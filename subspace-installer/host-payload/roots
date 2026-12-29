@@ -1,0 +1,7 @@
+# The directories the host installers send to the VM as the installer payload (pack-payload.sh, install.ps1).
+subspace-installer
+subspace-api
+subspace-web
+subspace-irc
+scripts/local-stack
+agent-skills

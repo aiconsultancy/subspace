@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, delay, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
+import { milestoneKeys } from "@/integrations/milestones/keys.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -47,10 +48,6 @@ describe("a project's overview", () => {
     expect(
       within(screen.getByRole("list", { name: "Status" })).getByText("Started"),
     ).toHaveAttribute("aria-current", "step");
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=PLAT",
-    );
     await waitFor(() => {
       expect(document.title).toBe("Platform API · Subspace");
     });
@@ -84,7 +81,7 @@ describe("a project's overview", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("shows an archived project's properties and its issues", async () => {
+  it("shows an archived project's properties", async () => {
     await renderApp("/projects/LEG");
 
     const aside = await screen.findByRole("complementary", {
@@ -93,10 +90,6 @@ describe("a project's overview", () => {
 
     expect(within(aside).getByText("No priority")).toBeVisible();
     expect(within(aside).getByText("No update")).toBeVisible();
-    expect(screen.getByRole("link", { name: "View issues" })).toHaveAttribute(
-      "href",
-      "/issues?project=LEG",
-    );
     expect(screen.queryByRole("note")).toBeNull();
   });
 
@@ -129,10 +122,27 @@ describe("a project's overview", () => {
       within(trackers)
         .getAllByRole("link")
         .map((link) => link.getAttribute("href")),
-    ).toStrictEqual(["/issues/PLAT-20", "/issues/PLAT-1", "/issues/PLAT-7"]);
+    ).toStrictEqual([
+      "/issues/PLAT-20?project=PLAT",
+      "/issues/PLAT-1?project=PLAT",
+      "/issues/PLAT-7?project=PLAT",
+    ]);
     expect(
       within(trackers).getAllByRole("progressbar", { name: "Sub-issues done" }),
     ).toHaveLength(3);
+    await userEvent.setup().click(
+      within(trackers).getByRole("link", {
+        name: /Live updates for the web app/u,
+      }),
+    );
+
+    const breadcrumb = await screen.findByRole("navigation", {
+      name: "Breadcrumb",
+    });
+
+    expect(
+      within(breadcrumb).getByRole("link", { name: "Issues" }),
+    ).toHaveAttribute("href", "/projects/PLAT/issues");
   });
 
   it("shows the properties, issue progress and latest update", async () => {
@@ -179,24 +189,128 @@ describe("a project's overview", () => {
     await renderApp("/projects/PLAT");
 
     await expect(
-      screen.findByText(
-        "The milestones did not load. Reload the page to try again.",
-      ),
+      screen.findByText("The milestones did not load."),
     ).resolves.toBeVisible();
     await expect(
       screen.findByText("The latest update did not load."),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByText(
-        "The trackers did not load. Reload the page to try again.",
-      ),
+      screen.findByText("The trackers did not load."),
     ).resolves.toBeVisible();
+  });
+
+  it("leaves the repositories to the project's settings", async () => {
+    await renderApp("/projects/PLAT", { persona: "admin" });
+
+    await screen.findByRole("region", { name: "Trackers" });
+    expect(
+      screen.queryByRole("region", { name: "GitHub repositories" }),
+    ).toBeNull();
+  });
+
+  it("retries one section at a time", async () => {
+    const user = userEvent.setup();
+
+    server.use(
+      http.get("*/api/v1/projects/:project/milestones", failingTimes(3, 500)),
+      http.get("*/api/v1/issues", failingTimes(3, 500)),
+    );
+    await renderApp("/projects/PLAT", { persona: "admin" });
+
+    await screen.findByText("The trackers did not load.");
+    await user.click(
+      await screen.findByRole("button", { name: "Retry milestones" }),
+    );
+    const timeline = screen.getByRole("region", { name: /^Timeline/u });
+    await within(timeline).findByText("Hardening");
+    expect(screen.getByText("The trackers did not load.")).toBeVisible();
+
+    await user.click(screen.getByRole("button", { name: "Retry trackers" }));
+    const trackers = await screen.findByRole("region", { name: "Trackers" });
+    await waitFor(() => {
+      expect(within(trackers).getAllByRole("link")).toHaveLength(3);
+    });
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
+  });
+
+  it.each([
+    {
+      subject: "milestones",
+      heading: /^Timeline/u,
+      loading: "Loading the timeline",
+      path: "*/api/v1/projects/:project/milestones",
+    },
+    {
+      subject: "trackers",
+      heading: /^Trackers$/u,
+      loading: "Loading trackers",
+      path: "*/api/v1/issues",
+    },
+  ])(
+    "keeps focus on the $subject heading throughout a keyboard retry",
+    async ({ subject, heading, loading, path }) => {
+      const user = userEvent.setup();
+      const held = Promise.withResolvers<void>();
+
+      onTestFinished(() => {
+        held.resolve();
+      });
+      server.use(http.get(path, failWith(500)));
+      await renderApp("/projects/PLAT");
+
+      const retry = await screen.findByRole("button", {
+        name: `Retry ${subject}`,
+      });
+
+      const panel = screen.getByRole("region", { name: heading });
+      const title = within(panel).getByRole("heading", { name: heading });
+
+      server.resetHandlers();
+      server.use(http.get(path, () => held.promise));
+      retry.focus();
+      await user.keyboard("{Enter}");
+      await within(panel).findByText(loading);
+      expect(title).toHaveFocus();
+      held.resolve();
+      await within(panel).findByRole("list");
+      expect(title).toHaveFocus();
+    },
+  );
+
+  it("keeps the previous milestones visible during a failed refresh and retries in place", async () => {
+    const user = userEvent.setup();
+    const { services } = await renderApp("/projects/PLAT");
+    const timeline = await screen.findByRole("region", { name: /^Timeline/u });
+
+    await within(timeline).findByText("Hardening");
+    server.use(
+      http.get("*/api/v1/projects/:project/milestones", failingTimes(3, 500)),
+    );
+    await act(async () => {
+      await services.queryClient.invalidateQueries({
+        queryKey: milestoneKeys.list("PLAT"),
+      });
+    });
+
+    const retry = await within(timeline).findByRole("button", {
+      name: "Retry milestones",
+    });
+
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
+    await user.click(retry);
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(within(timeline).getByText("Hardening")).toBeVisible();
   });
 
   it("says when the documents did not load, and tries again", async () => {
     const user = userEvent.setup();
     server.use(
-      http.get("*/api/v1/projects/:project/documents", failingTimes(3, 500)),
+      http.get(
+        "*/api/v1/document-references/project/:project",
+        failingTimes(3, 500),
+      ),
     );
     await renderApp("/projects/PLAT");
 

@@ -1,0 +1,16 @@
+{
+  "title": "Canary update in progress",
+  "background": "#212730",
+  "layout": "stacked",
+  "crop": [
+    1184,
+    790,
+    1598,
+    1350
+  ],
+  "panels": [
+    {
+      "image": "canary.png"
+    }
+  ]
+}

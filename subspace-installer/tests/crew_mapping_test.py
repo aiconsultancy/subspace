@@ -60,7 +60,7 @@ def fleet_api():
 
 class CrewMappingTests(unittest.TestCase):
     def query(self, port, *arguments):
-        with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
             path = str(Path(directory) / "mapping.sock")
             token_file = Path(directory) / "api-token"
             token_file.write_text(TOKEN + "\n")

@@ -27,6 +27,8 @@ pub struct DecisionAnswer {
     pub status: DecisionStatus,
     #[serde(default)]
     pub selected_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_answer: Option<String>,
     #[serde(default)]
     pub option_label: Option<String>,
     /// Hidden, as none, from callers who may not read the decision's notes.

@@ -11,7 +11,8 @@ import {
   notesLabel,
   outcomeHeading,
 } from "./answering.ts";
-import { readFilters, searchFor } from "./filters.ts";
+import { responderOf } from "./wording.ts";
+import { filterCount, readFilters, searchFor } from "./filters.ts";
 import {
   listShowsNoPrimaryIssue,
   listsEveryLink,
@@ -69,6 +70,7 @@ describe("the log's filters", () => {
       project: "PLAT",
       maker: null,
       assignedToMe: false,
+      assigneeId: null,
       q: "",
     });
   });
@@ -79,6 +81,18 @@ describe("the log's filters", () => {
     ).toMatchObject({ status: "withdrawn", assignedToMe: true });
   });
 
+  it.each([
+    [{ status: "all", q: "tokens" }, 0],
+    [{ assignedToMe: true }, 1],
+    [{ project: "PLAT" }, 0],
+    [{ project: "PLAT", maker: "agent", assignedToMe: true }, 2],
+  ])(
+    "counts the filters besides the project, the status and the search: %o",
+    (search, count) => {
+      expect(filterCount(readFilters(search))).toBe(count);
+    },
+  );
+
   it("writes Proposed as no status and every status as all", () => {
     expect(
       searchFor({
@@ -86,6 +100,7 @@ describe("the log's filters", () => {
         project: null,
         maker: "agent",
         assignedToMe: false,
+        assigneeId: null,
         q: "",
       }),
     ).toStrictEqual({
@@ -93,6 +108,7 @@ describe("the log's filters", () => {
       project: undefined,
       maker: "agent",
       assignedToMe: undefined,
+      assigneeId: undefined,
       q: undefined,
     });
   });
@@ -440,5 +456,41 @@ describe("logging", () => {
         "p",
       ),
     ).toBe("D-1 is rejected. Only an accepted decision can be replaced.");
+  });
+});
+
+describe("proposal responders", () => {
+  const proposal = detail("D-00040-PLAT");
+  const approval = detail("D-00041-PLAT");
+
+  const rule = approval.approvalProgress;
+  const assignee = proposal.assignee;
+
+  if (!rule || !assignee) throw new Error("Missing responder fixtures");
+
+  it("prioritises required reviewers over an assignment", () => {
+    expect(
+      responderOf({
+        ...approval,
+        assignee,
+        approvalProgress: { ...rule, mode: "all" },
+      }),
+    ).toBe("All must approve · Ada Kim, Rui Barros");
+  });
+
+  it("marks former members instead of implying they can still respond", () => {
+    expect(
+      responderOf({ ...proposal, assignee: { ...assignee, available: false } }),
+    ).toBe("Assigned to Ada Kim (unavailable)");
+  });
+
+  it("does not describe hidden names or closed decisions as open", () => {
+    expect(responderOf({ ...proposal, assignee: null })).toBe(
+      "Assignee unavailable",
+    );
+    expect(responderOf({ ...approval, requiredApprovers: [] })).toBe(
+      "Approvers unavailable",
+    );
+    expect(responderOf({ ...proposal, status: "accepted" })).toBeNull();
   });
 });

@@ -2,7 +2,6 @@
 
 mod fallback;
 
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyView, Context, Focusable as _, IntoElement, Render, TestAppContext, Window};
 use subspace_framework::dashboard::{DashboardHandle, ListDashboard as _, secondary};
 
@@ -52,7 +51,7 @@ fn find_uses_the_issue_list_search_and_matches_child_titles_on_the_tracker(
     render(cx);
     press(cx, secondary!("f"));
     assert!(has(cx, "find-in-page-bar"));
-    cx.update(|window, cx| window.input("fixture child", cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, "fixture child", cx));
     render(cx);
     assert_eq!(
         label(cx, "find-match-count").as_deref(),
@@ -108,7 +107,10 @@ fn searching_opens_populated_groups_without_changing_list_preferences(cx: &mut T
     groups[2].total = Some(0);
     groups[2].more = More::None;
     board.update(cx, |board, cx| {
-        board.folds.record("state-started", groups[0].kind, true);
+        board
+            .layout
+            .folds
+            .record("state-started", groups[0].kind, true);
         board.query = "fixture words".into();
         super::show_groups(board, groups.clone(), cx);
         assert!(!board.list().is_folded("group:state-started"));

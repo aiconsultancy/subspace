@@ -16,7 +16,8 @@ export type DecisionCommentWrite =
     }
   | { readonly action: "delete"; readonly comment: DecisionComment };
 
-const commentKey = (id: string) => ["decisions", "comments", id] as const;
+export const decisionCommentKey = (id: string) =>
+  ["decisions", "comments", id] as const;
 
 /** Decision roots or one thread's replies, through the same bounded paging reader. */
 export function useDecisionComments(
@@ -27,7 +28,7 @@ export function useDecisionComments(
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...commentKey(id), root],
+    queryKey: [...decisionCommentKey(id), root],
     enabled,
     queryFn: async ({ signal }) =>
       collectPages(async (query) => {
@@ -49,10 +50,32 @@ export function useDecisionComments(
   });
 }
 
+/** The linked comment identifies which reply thread to expand. */
+export function useDecisionComment(id: string, commentId: string | undefined) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [...decisionCommentKey(id), "item", commentId],
+    enabled: commentId !== undefined,
+    queryFn: async ({ signal }) =>
+      api.unwrap(
+        api.client.GET("/api/v1/decisions/{id}/comments/{commentId}", {
+          params: { path: { id, commentId: commentId ?? "" } },
+          signal,
+        }),
+      ),
+  });
+}
+
 export function useWriteDecisionComment(id: string) {
   const { api, queryClient } = useServices();
 
+  const refresh = async () =>
+    queryClient.invalidateQueries({ queryKey: decisionCommentKey(id) });
+
   return useMutation({
+    // Without a network it fails, and gives the text back.
+    networkMode: "always",
     mutationFn: async (change: DecisionCommentWrite) => {
       if (change.action === "add") {
         const body: { body: string; parentCommentId?: string } = {
@@ -87,7 +110,10 @@ export function useWriteDecisionComment(id: string) {
         }),
       );
     },
-    onSettled: async () =>
-      queryClient.invalidateQueries({ queryKey: commentKey(id) }),
+    onSuccess: refresh,
+    // The text comes back at once, not after the reads.
+    onError: () => {
+      void refresh();
+    },
   });
 }

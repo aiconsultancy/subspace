@@ -6,11 +6,15 @@
 # pre-release fixtures (test-prereleases.py) drop the same ones.
 mise_session_variables='^(__MISE_(DIFF|SESSION|ORIG_PATH|WATCH)|MISE_(SHELL|ENV|ORIGINAL_CWD|CONFIG_ROOT|PROJECT_ROOT|TASK_.*))$'
 
+cleanup_product_fixture() {
+    rm -rf "${fixture_repo:?}"
+}
+
 setup_product_fixture() {
     local root="${root:?}"
     local checksum temporary="${TMPDIR:-/tmp}"
     fixture_repo="$(mktemp -d "${temporary%/}/subspace-products.XXXXXX")"
-    trap 'rm -rf "${fixture_repo:?}"' EXIT
+    trap cleanup_product_fixture EXIT
     # Resolve the fixture's own mise config: trust it, and drop what mise set
     # for the project, session and task that started the tests. Everything
     # else stays, such as where mise keeps its tools and the caller's trusted
@@ -293,9 +297,17 @@ BINARY
             jq -nc --arg package "$package" --arg executable "$directory/$package$exe" \
                 '{reason:"compiler-artifact",target:{name:$package,kind:["bin"]},executable:$executable,fresh:true}'
         fi
-        if [[ -n "${FIXTURE_DAEMON_PID:-}" ]]; then
-            python3 -c 'import subprocess; print(subprocess.Popen(["sleep", "60"], start_new_session=True).pid)' \
-                < /dev/null > "$FIXTURE_DAEMON_PID" 2>&1
+        if [[ -n "${FIXTURE_DAEMON_PIPE:-}" ]]; then
+            python3 - "${FIXTURE_DAEMON_PIPE:?}" "${FIXTURE_DAEMON_STARTED:?}" \
+                "${FIXTURE_DAEMON_STOPPED:?}" >/dev/null 2>&1 <<'PY' &
+import os, sys
+pipe, started, stopped = sys.argv[1:]
+fd = os.open(pipe, os.O_RDONLY | os.O_NONBLOCK)
+os.set_blocking(fd, True)
+open(started, "w").close()
+os.read(fd, 1)
+open(stopped, "w").close()
+PY
         fi
         if [[ -n "${FIXTURE_BUILD_GATE:-}" ]]; then
             touch "$FIXTURE_BUILD_GATE/built"
@@ -357,6 +369,12 @@ EOF
 printf '%s %s\n' "$(basename "$0")" "$*" >>"$FIXTURE/actions.log"
 EOF
     done
+    cat >"$fixture/scripts/bundle-opencode.sh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$1/Contents/Resources/subspace-fleet-opencode-pairing"
+echo "$2" >"$1/Contents/Resources/subspace-fleet-opencode-pairing/version"
+EOF
     # Isolated stub for the mise bundling helper: no network, no real
     # extraction. It only proves that build-macos-app.sh bundles mise and
     # package-macos.sh's nested-before-outer signing order; the helper's own

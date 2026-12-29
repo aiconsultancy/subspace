@@ -1,6 +1,7 @@
 import { Effect, Schema, SchemaGetter } from "effect";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { CurrentMember } from "./identity";
+import { OptionalRelay, optionalRequestBody, relayPayload, withCrew } from "./crew";
+import { CurrentMember, type Member } from "./identity";
 import { IssueSubscriptionState } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { notificationFromValues, notificationTypes } from "./notification-types";
@@ -29,10 +30,18 @@ const Notification = Schema.Struct({
   isRead: Schema.Boolean,
   createdAt: Timestamp,
   actionUrl: Schema.String,
-  relatedEntityType: Schema.Literals(["Issue", "IssueComment", "Decision", "DecisionComment"]),
+  relatedEntityType: Schema.Literals([
+    "Issue",
+    "IssueComment",
+    "Decision",
+    "DecisionComment",
+    "Document",
+    "DocumentComment",
+  ]),
   relatedEntityId: Uuid,
   issueId: Schema.NullOr(Uuid),
   decisionId: Schema.NullOr(Uuid),
+  documentId: Schema.NullOr(Uuid),
   commentId: Schema.NullOr(Uuid),
   actorUserId: Schema.NullOr(Uuid),
   actorKind: Schema.NullOr(Schema.Literals(["human", "agent"])),
@@ -47,18 +56,22 @@ const filterFields = {
   important: Schema.optionalKey(Schema.Boolean),
 };
 const types = Schema.Array(NotificationType).check(Schema.isMinLength(1));
-export const NotificationFilterBody = Schema.Struct({
+const filterBody = Schema.Struct({
   types: Schema.optionalKey(types),
   ...filterFields,
 });
 
+export const NotificationFilterBody = Schema.Struct({
+  ...filterBody.fields,
+  relayedCrew: OptionalRelay,
+});
 const listFields = {
   ...PageQuery,
   unreadOnly: Schema.optional(Schema.Boolean),
 };
 export const NotificationQuery = Schema.Struct({
   ...listFields,
-  ...NotificationFilterBody.fields,
+  ...filterBody.fields,
 });
 
 const FilterQuery = {
@@ -87,31 +100,37 @@ function normaliseTypes(types: NotificationFilters["types"]) {
   return types === undefined ? undefined : [...new Set(types)].sort();
 }
 
-function notificationTarget(row: NotificationRow) {
-  if (row.decisionId) {
-    const decisionUrl = `/api/v1/decisions/${row.decisionId}`;
-    return row.commentId
-      ? {
-          actionUrl: `${decisionUrl}/comments/${row.commentId}`,
-          relatedEntityType: "DecisionComment" as const,
-          relatedEntityId: row.commentId,
-        }
-      : {
-          actionUrl: decisionUrl,
-          relatedEntityType: "Decision" as const,
-          relatedEntityId: row.decisionId,
-        };
-  }
-  return row.commentId
+/** A record with its own comments, or the one comment the notice is about. */
+function discussed<Type extends "Document" | "Decision">(
+  type: Type,
+  url: string,
+  id: string,
+  commentId: string | null,
+) {
+  return commentId
     ? {
-        actionUrl: `/api/v1/issue-comments/${row.commentId}/location`,
+        actionUrl: `${url}/comments/${commentId}`,
+        relatedEntityType: `${type}Comment` as const,
+        relatedEntityId: commentId,
+      }
+    : { actionUrl: url, relatedEntityType: type, relatedEntityId: id };
+}
+
+function notificationTarget({ documentId, decisionId, issueId, commentId }: NotificationRow) {
+  if (documentId)
+    return discussed("Document", `/api/v1/documents/${documentId}`, documentId, commentId);
+  if (decisionId)
+    return discussed("Decision", `/api/v1/decisions/${decisionId}`, decisionId, commentId);
+  return commentId
+    ? {
+        actionUrl: `/api/v1/issue-comments/${commentId}/location`,
         relatedEntityType: "IssueComment" as const,
-        relatedEntityId: row.commentId,
+        relatedEntityId: commentId,
       }
     : {
-        actionUrl: `/api/v1/issues/${row.issueId}`,
+        actionUrl: `/api/v1/issues/${issueId}`,
         relatedEntityType: "Issue" as const,
-        relatedEntityId: row.issueId!,
+        relatedEntityId: issueId!,
       };
 }
 
@@ -126,6 +145,7 @@ function dto(row: NotificationRow) {
     ...notificationTarget(row),
     issueId: row.issueId,
     decisionId: row.decisionId,
+    documentId: row.documentId,
     commentId: row.commentId,
     actorUserId: row.actorUserId,
     actorKind: row.actorKind,
@@ -282,11 +302,23 @@ export function listSubscribersWith(
 export const listNotifications = (member: AuditActor, query: typeof NotificationQuery.Type) =>
   Effect.flatMap(Notifications, (store) => listNotificationsWith(store, member, query));
 
-export const markNotification = (member: AuditActor, id: string, read: boolean) =>
-  Effect.flatMap(Notifications, (store) => markNotificationWith(store, member, id, read));
+export const markNotification = (
+  member: Member,
+  id: string,
+  read: boolean,
+  relayedCrew?: Member["relayedCrew"],
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) => markNotificationWith(store, actor, id, read)),
+  );
 
-export const markAllNotifications = (member: AuditActor, filters: NotificationFilters = {}) =>
-  Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, member, filters));
+export const markAllNotifications = (
+  member: Member,
+  { relayedCrew, ...filters }: typeof NotificationFilterBody.Type = {},
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) => markAllNotificationsWith(store, actor, filters)),
+  );
 
 export function unreadCountsWith(
   store: NotificationReads,
@@ -307,9 +339,16 @@ export function unreadCountsWith(
 const unreadCounts = (member: AuditActor, filters: NotificationFilters) =>
   Effect.flatMap(Notifications, (store) => unreadCountsWith(store, member, filters));
 
-export const chooseSubscription = (member: AuditActor, reference: string, subscribed: boolean) =>
-  Effect.flatMap(Notifications, (store) =>
-    chooseSubscriptionWith(store, member, reference, subscribed),
+export const chooseSubscription = (
+  member: Member,
+  reference: string,
+  subscribed: boolean,
+  relayedCrew?: Member["relayedCrew"],
+) =>
+  Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+    Effect.flatMap(Notifications, (store) =>
+      chooseSubscriptionWith(store, actor, reference, subscribed),
+    ),
   );
 
 export const listSubscribers = (
@@ -341,20 +380,19 @@ export const notificationsGroup = HttpApiGroup.make("notifications")
       error: endpointErrors,
     })
       .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
-      .annotate(OpenApi.Transform, (operation) => ({
-        ...operation,
-        requestBody: { ...operation.requestBody, required: false },
-      })),
+      .annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.post("read", "/notifications/:notificationId/read", {
       params: notificationParams,
+      payload: relayPayload,
       success: Notification,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.post("unread", "/notifications/:notificationId/unread", {
       params: notificationParams,
+      payload: relayPayload,
       success: Notification,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.get("subscribers", "/issues/:reference/subscribers", {
       params: issueParams,
       query: PageQuery,
@@ -363,7 +401,7 @@ export const notificationsGroup = HttpApiGroup.make("notifications")
     }),
     HttpApiEndpoint.put("subscribe", "/issues/:reference/subscription", {
       params: issueParams,
-      payload: Schema.Struct({ subscribed: Schema.Boolean }),
+      payload: Schema.Struct({ subscribed: Schema.Boolean, relayedCrew: OptionalRelay }),
       success: Subscription,
       error: endpointErrors,
     }),
@@ -387,17 +425,17 @@ export const notificationHandlers = (
         Effect.flatMap(CurrentMember, (member) => markAllNotifications(member, payload ?? {})),
       ),
     )
-    .handle("read", ({ params }) =>
+    .handle("read", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          markNotification(member, params.notificationId, true),
+          markNotification(member, params.notificationId, true, payload?.relayedCrew),
         ),
       ),
     )
-    .handle("unread", ({ params }) =>
+    .handle("unread", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          markNotification(member, params.notificationId, false),
+          markNotification(member, params.notificationId, false, payload?.relayedCrew),
         ),
       ),
     )
@@ -409,7 +447,7 @@ export const notificationHandlers = (
     .handle("subscribe", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          chooseSubscription(member, params.reference, payload.subscribed),
+          chooseSubscription(member, params.reference, payload.subscribed, payload.relayedCrew),
         ),
       ),
     );

@@ -731,7 +731,7 @@ describe("the SQLite write path", () => {
     const written = await h.inTransaction((edits) =>
       edits.changeUsername(
         org.id,
-        { id: other, version: 1, username: "otherguy", agentRank: null },
+        { id: other, version: 1, username: "otherguy", agentRank: null, service: false },
         "kerra",
       ),
     );
@@ -753,7 +753,7 @@ describe("the SQLite write path", () => {
     const written = await h.inTransaction((edits) =>
       edits.changeUsername(
         org.id,
-        { id: user, version: 1, username: null, agentRank: null },
+        { id: user, version: 1, username: null, agentRank: null, service: false },
         "new",
       ),
     );

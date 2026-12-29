@@ -147,9 +147,9 @@ fn decode_invite(contents: &str, api: &Url) -> Result<String, PairingError> {
         .ok_or_else(invalid)
 }
 
-/// Refuses a saved identity store the vault would read as empty and then
-/// overwrite: one that exists but is not a readable, owner-only JSON object
-/// of text entries. A missing store is fine.
+/// Names the path when the saved identity store cannot be read as a JSON
+/// object of text entries. Also refuses symlinks, blank files and files over
+/// the size limit. A missing store is fine.
 pub(crate) fn check_identity_store(path: &Path) -> Result<(), PairingError> {
     let unreadable = || {
         PairingError::new(

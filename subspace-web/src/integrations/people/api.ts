@@ -8,15 +8,28 @@ export async function fetchUsers(
   api: ApiClient,
   query: UserQuery,
 ): Promise<readonly UserChoice[]> {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/users", {
-        params: { query: { ...query, ...page } },
-      }),
-    ),
+  const batch = await fetchUserBatch(api, query);
+
+  return batch.items;
+}
+
+/** Continue the access directory after a full batch without raising the shared page cap. */
+export async function fetchUserBatch(
+  api: ApiClient,
+  query: UserQuery,
+  cursor?: string,
+) {
+  const { items, last } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/users", {
+          params: { query: { ...query, ...page } },
+        }),
+      ),
+    cursor === undefined ? {} : { cursor },
   );
 
-  return items;
+  return { items, nextCursor: last.nextCursor };
 }
 
 /** One page of the access view: at most this many waiting people. */
@@ -24,12 +37,12 @@ export const pendingAccessPageSize = 50;
 
 export interface PendingAccess {
   /** People waiting for an initiative on the first page, not counting yourself. */
-  readonly count: number;
-  /** More than one page waits: show "<count>+". */
+  readonly people: readonly UserChoice[];
+  /** More than one page waits: show their number as "<count>+". */
   readonly more: boolean;
 }
 
-/** People who belong to no initiative yet, for the People badge. */
+/** People who belong to no initiative yet, for the Admin badge and Needs you. */
 export async function fetchPendingAccess(
   api: ApiClient,
   selfId: string,
@@ -47,7 +60,7 @@ export async function fetchPendingAccess(
   );
 
   return {
-    count: page.items.filter((person) => person.id !== selfId).length,
+    people: page.items.filter((person) => person.id !== selfId),
     more: page.nextCursor !== null,
   };
 }

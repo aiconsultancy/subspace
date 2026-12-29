@@ -10,14 +10,14 @@ use crate::state::Attention;
 /// The notice for `attention` on the network named `network`: one sentence
 /// for the toast and the OS title, and the network as the OS body.
 pub(crate) fn notice(attention: &Attention, network: &str) -> Notice {
-    Notice::described(
-        headline(&attention.buffer.target, attention.from.as_deref()),
-        network.to_owned(),
-    )
+    Notice::described(headline(attention), network.to_owned())
 }
 
-fn headline(target: &Target, from: Option<&str>) -> String {
-    match (target, from) {
+fn headline(attention: &Attention) -> String {
+    match (&attention.buffer.target, attention.from.as_deref()) {
+        (Target::Channel(channel), _) if attention.kind == crate::state::AttentionKind::Reply => {
+            format!("New reply in {channel}")
+        }
         (Target::Query(nick), _) => format!("{nick} sent you a private message"),
         (Target::Channel(channel), Some(from)) => format!("{from} mentioned you in {channel}"),
         (Target::Channel(channel), None) => format!("You were mentioned in {channel}"),

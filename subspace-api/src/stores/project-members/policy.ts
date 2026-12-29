@@ -8,7 +8,10 @@ import type { MembershipRole } from "../initiative-members/contract";
 import { requireActiveBranch, requireInitiativeAdministrator } from "../initiative-members/policy";
 import type { ProjectRosterEdits, ProjectRosterStore } from "./contract";
 
-function projectOf(edits: ProjectRosterEdits, organisationId: string, id: string) {
+// PostgreSQL stores the shared project version as a signed 32-bit integer.
+export const maxProjectVersion = 2_147_483_647;
+
+export function projectOf(edits: ProjectRosterEdits, organisationId: string, id: string) {
   return Effect.gen(function* () {
     const row = yield* edits.project(organisationId, id);
     if (!row) return yield* Effect.fail(problem(404, "Project not found."));
@@ -116,7 +119,7 @@ export function changeProjectMemberWith(
             member: role === null || !person ? null : { ...person, role },
           };
           if (from === role) return result;
-          if (version === 2147483647)
+          if (version === maxProjectVersion)
             return yield* Effect.fail(
               problem(409, "The project version limit is reached.", version),
             );

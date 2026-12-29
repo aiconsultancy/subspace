@@ -1,0 +1,10 @@
+{
+  "title": "Start from a template",
+  "description": "The project’s templates come first, followed by those of the organisation.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "templates.png"
+    }
+  ]
+}

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { apiErrorFor } from "@/lib/api/errors.ts";
 
 import {
-  approvalFor,
   approvalStateLabel,
   authorName,
   documentKindLabel,
@@ -40,7 +39,8 @@ describe("reading ?revision=", () => {
     ["0", { kind: "invalid", text: "0" }],
     ["03", { kind: "invalid", text: "03" }],
     ["-1", { kind: "invalid", text: "-1" }],
-    ["1234567890", { kind: "invalid", text: "1234567890" }],
+    ["2147483647", { kind: "number", number: 2_147_483_647 }],
+    ["2147483648", { kind: "invalid", text: "2147483648" }],
     ["abc", { kind: "invalid", text: "abc" }],
   ])("reads %s", (value, expected) => {
     expect(parseRevision(value)).toStrictEqual(expected);
@@ -82,30 +82,6 @@ describe("the document page's wording", () => {
     expect(revisionLine("D-1", 3, 5)).toBe("D-1 · revision 3 of 5");
     expect(revisionCount("D-1", 1)).toBe("D-1 has 1 revision.");
     expect(revisionCount("D-1", 4)).toBe("D-1 has 4 revisions.");
-  });
-
-  it("finds the approval for exactly this revision", () => {
-    const approvals = {
-      allMet: false,
-      frontendDesignRequired: false,
-      items: [
-        {
-          documentId: "00000000-0000-4000-8000-000000000a04",
-          documentReference: "PLAT-DOC-4",
-          documentType: "design",
-          title: "Design",
-          revision: 5,
-          status: "proposed" as const,
-          decisionReference: "D-00042-PLAT",
-        },
-      ],
-    };
-
-    expect(approvalFor(approvals, "plat-doc-4", 5)?.decisionReference).toBe(
-      "D-00042-PLAT",
-    );
-    expect(approvalFor(approvals, "PLAT-DOC-4", 4)).toBeUndefined();
-    expect(approvalFor(undefined, "PLAT-DOC-4", 5)).toBeUndefined();
   });
 
   it("reads a 403 on a document as not found", () => {

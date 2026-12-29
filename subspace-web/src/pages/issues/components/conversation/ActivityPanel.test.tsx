@@ -7,7 +7,7 @@ import { commentId } from "@/mocks/fixtures/issues-conversation.ts";
 import { failNext } from "@/mocks/state.ts";
 import { send } from "@/test/mock-requests.ts";
 import { activity, article, formOf } from "@/test/conversation.ts";
-import { holdNextPost } from "@/test/hold-request.ts";
+import { holdNextRequest } from "@/test/hold-request.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** The comment a field belongs to. */
@@ -35,15 +35,19 @@ describe("the conversation", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows people's comments first, counting each kind's threads", async () => {
-    const { panel } = await activity();
+  it("opens on all threads and keeps the people filter available", async () => {
+    const { panel, user } = await activity();
     const whose = within(panel).getByRole("group", { name: "Whose comments" });
 
+    expect(
+      within(whose).getByRole("button", { name: /^All/u }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(within(panel).getByText(/sends a keepalive/u)).toBeVisible();
+    await user.click(within(whose).getByRole("button", { name: /^People/u }));
     expect(
       within(whose).getByRole("button", { name: /^People/u }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(whose).toHaveTextContent("All3People2Agents1");
-    expect(within(panel).getByText(/Should the stream share/u)).toBeVisible();
     expect(
       within(panel).queryByText(/sends a keepalive/u),
     ).not.toBeInTheDocument();
@@ -69,12 +73,11 @@ describe("the conversation", () => {
   it("says when nobody of the chosen kind has commented", async () => {
     await renderApp("/issues/PLAT-4");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
+    await userEvent.click(
+      await within(panel).findByRole("button", { name: /^People/u }),
+    );
     await expect(
       within(panel).findByText("No comments from people yet."),
     ).resolves.toBeInTheDocument();
@@ -131,7 +134,7 @@ describe("the conversation", () => {
 
   it("keeps an edit's draft when a reply sent before it lands", async () => {
     const { user, panel } = await activity();
-    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
+    const held = holdNextRequest("*/api/v1/issues/PLAT-31/comments");
 
     await user.click(
       within(article(panel, "Should the stream share")).getByRole("button", {
@@ -212,21 +215,6 @@ describe("the conversation", () => {
 
     await expect(within(panel).findByRole("alert")).resolves.toBeVisible();
     expect(box).toHaveValue("Looks good.");
-  });
-
-  it("keeps a follow-up written while the last comment was being posted", async () => {
-    const { user, panel } = await activity();
-    const box = within(panel).getByRole("textbox", { name: "Add a comment" });
-    const held = holdNextPost("*/api/v1/issues/PLAT-31/comments");
-
-    await user.type(box, "First.");
-    await user.click(within(panel).getByRole("button", { name: "Comment" }));
-    await user.clear(box);
-    await user.type(box, "Second.");
-    held.release();
-
-    await expect(within(panel).findByText("First.")).resolves.toBeVisible();
-    expect(box).toHaveValue("Second.");
   });
 
   it("replies to a thread and resolves it", async () => {
@@ -324,11 +312,7 @@ describe("the conversation", () => {
   it("says when there are no comments, with every choice at none", async () => {
     await renderApp("/issues/PLAT-1");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
     await expect(
       within(panel).findByText("No comments yet."),

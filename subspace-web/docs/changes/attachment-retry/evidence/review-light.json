@@ -1,0 +1,5 @@
+{
+  "title": "Retry the attachment list",
+  "crop": [221, 104, 1028, 361],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

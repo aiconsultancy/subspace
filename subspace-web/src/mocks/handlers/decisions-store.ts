@@ -4,7 +4,6 @@
  * lifecycle fields). `resetMockState` puts them back.
  */
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { decisions as seed } from "@/mocks/fixtures/decisions.ts";
 import {
   canEditProject,
@@ -12,6 +11,8 @@ import {
   signedInPerson,
 } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
+
+import { projects } from "./project-store.ts";
 
 import type {
   Decision,
@@ -23,7 +24,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 import type {
   FixtureDecision,
   FixtureLink,
-} from "@/mocks/fixtures/decisions.ts";
+} from "@/mocks/fixtures/decision-seeds.ts";
 
 let records: FixtureDecision[] = [...seed];
 
@@ -46,7 +47,10 @@ export function saveRecord(record: FixtureDecision) {
 }
 
 export function projectOf(key: string): Project | undefined {
-  return projects.find((project) => project.key === key.toUpperCase());
+  return projects.find(
+    (project) =>
+      project.key === key.toUpperCase() || project.id === key.toLowerCase(),
+  );
 }
 
 /** Can the persona read decisions in this project? Archived projects count. */
@@ -188,6 +192,21 @@ function related(id: string | null) {
   };
 }
 
+/**
+ * When a proposal got its answer; null for one logged as decided. The API
+ * tells them apart by fields the fixtures lack, so this reads the history.
+ */
+export function answerTime({ status, revisions, answeredAt }: FixtureDecision) {
+  const hasAnswer = revisions.some(
+    ({ changedFields }) =>
+      changedFields.includes("answerChange") ||
+      (changedFields.includes("status") &&
+        !changedFields.includes("supersededById")),
+  );
+
+  return hasAnswer && status !== "withdrawn" ? answeredAt : null;
+}
+
 /** A decision as `GET /decisions` lists it, for the persona. */
 export function toItem(record: FixtureDecision): Decision {
   const project = projectOf(record.projectKey);
@@ -201,6 +220,11 @@ export function toItem(record: FixtureDecision): Decision {
     identifier: record.identifier,
     title: record.title,
     status: record.status,
+    approvalProgress: record.approvalProgress,
+    requiredApprovers: proposed
+      ? (record.approvalProgress?.approvers.flatMap((id) => member(id) ?? []) ??
+        [])
+      : [],
     requiredApprover:
       proposed && approvalOf(record) !== null
         ? member(record.requiredApproverId)
@@ -209,8 +233,10 @@ export function toItem(record: FixtureDecision): Decision {
     canAnswer: proposed && answerRefusal(record) === null,
     canChangeAnswer: mayChangeAnswer(record, project),
     ...lifecycleFields(record),
+    customAnswer: record.customAnswer ?? null,
     answerNotes: record.answerNotes,
     decidedOn: record.decidedOn,
+    answeredAt: answerTime(record),
     projectId: project?.id ?? "",
     projectKey: record.projectKey,
     project: {
@@ -275,14 +301,13 @@ export function toDetail(record: FixtureDecision): DecisionDetail {
 
   return {
     ...item,
-    answerChanges: [],
+    answerChanges: record.answerChanges ?? [],
     decision: record.decision,
     context: record.context,
     why: record.why,
     implications: record.implications,
     alternatives: record.alternatives,
     choices: record.choices,
-    approvalProgress: record.approvalProgress,
     selectedOptionId: record.selectedOptionId,
     chatAnswerSource: record.chatAnswerSource,
     acceptedAt: accepted.at,

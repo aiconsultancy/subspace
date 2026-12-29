@@ -1,5 +1,6 @@
 //! Slice 5 exercises the real toolbar controls and their hub query.
 
+mod compact;
 mod counts;
 
 use gpui_kit::test::TestWindowExt as _;
@@ -11,12 +12,12 @@ use super::{docks, has, labelled, listed, press, render};
 use crate::Issues;
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, id, cx));
     render(cx);
 }
 
 fn pick(cx: &mut VisualTestContext, text: &str) {
-    cx.update(|window, cx| window.input(text, cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, text, cx));
     render(cx);
     press(cx, "enter");
 }
@@ -37,9 +38,12 @@ fn assignee_menu_applies_and_clears_a_filter(cx: &mut TestAppContext) {
     let (board, cx) = listed(cx);
     click(cx, "issues-assignee-button");
     pick(cx, "No assignee");
+    assert!(has(cx, "menu"));
+    press(cx, "escape");
     assert!(parameters(&board, cx).contains(&("assignee".into(), "none".into())));
     click(cx, "issues-assignee-button");
     pick(cx, "All assignees");
+    press(cx, "escape");
     assert!(
         !parameters(&board, cx)
             .iter()
@@ -179,10 +183,7 @@ fn my_issues_filters_do_not_leak_into_other_tabs(cx: &mut TestAppContext) {
                 .any(|(key, _)| key == "assignee" || key == "includeOwned"),
             "My issues supplies its own personal filter"
         );
-        assert_eq!(
-            cx.update(|_, cx| board.read(cx).filters.assignee.clone()),
-            None
-        );
+        assert_eq!(cx.update(|_, cx| board.read(cx).filters.assignees.len()), 0);
     }
 }
 
@@ -240,4 +241,46 @@ fn empty_filtered_lists_describe_the_filters(cx: &mut TestAppContext) {
             "No active issues"
         );
     });
+}
+
+#[gpui_kit::test]
+fn people_filters_combine_roles_and_clear_them_independently(cx: &mut TestAppContext) {
+    let (board, cx) = listed(cx);
+    for label in ["Me", "No assignee", "No owner"] {
+        click(cx, "issues-assignee-button");
+        pick(cx, label);
+        assert!(has(cx, "menu"));
+        press(cx, "escape");
+    }
+    let params = parameters(&board, cx);
+    assert!(params.contains(&("assignee".into(), "me".into())));
+    assert!(params.contains(&("assignee".into(), "none".into())));
+    assert!(params.contains(&("owner".into(), "none".into())));
+    click(cx, "issues-assignee-button");
+    pick(cx, "All assignees");
+    let params = parameters(&board, cx);
+    assert!(!params.iter().any(|(key, _)| key == "assignee"));
+    assert!(params.contains(&("owner".into(), "none".into())));
+}
+
+#[gpui_kit::test]
+fn trackers_returns_to_the_previous_type_with_other_choices_intact(cx: &mut TestAppContext) {
+    let (board, cx) = listed(cx);
+    board.update(cx, |board, _| {
+        board.filters.pick("type:issue");
+        board.filters.pick("priority:2");
+        board.filters.pick("owner:me");
+    });
+    click(cx, "issues-trackers");
+    assert!(parameters(&board, cx).contains(&("type".into(), "tracker".into())));
+    board.update(cx, |board, cx| {
+        board.set_list_project(crate::model::ProjectScope::AllProjects);
+        board.set_tab(crate::model::Tab::Backlog, cx);
+    });
+    render(cx);
+    click(cx, "issues-trackers");
+    let params = parameters(&board, cx);
+    assert!(params.contains(&("type".into(), "issue".into())));
+    assert!(params.contains(&("owner".into(), "me".into())));
+    assert!(params.contains(&("priority".into(), "2".into())));
 }

@@ -340,15 +340,19 @@ fn kind_glyph(target: &Target) -> &'static str {
 /// The unread count, in the accent tone when it includes a mention, after
 /// a distinct `@` mark for the mention.
 fn count(buffer: &Buffer) -> Vec<Glyph> {
-    if buffer.unread == 0 {
+    attention_glyphs(buffer.unread, buffer.highlights > 0)
+}
+
+pub(crate) fn attention_glyphs(unread: usize, mentions: bool) -> Vec<Glyph> {
+    if unread == 0 {
         return Vec::new();
     }
-    let text = if buffer.unread > MAX_COUNT {
+    let text = if unread > MAX_COUNT {
         format!("{MAX_COUNT}+")
     } else {
-        buffer.unread.to_string()
+        unread.to_string()
     };
-    if buffer.highlights > 0 {
+    if mentions {
         return vec![
             Glyph::new(MENTION, Tone::Red),
             Glyph::new(text, Tone::Accent),
@@ -389,8 +393,18 @@ pub(crate) fn listed_accessible_label(row: &Row) -> SharedString {
 }
 
 /// The row's spoken name, with its unread state.
+#[cfg(test)]
 pub(crate) fn accessible_label(title: &str, buffer: &Buffer) -> SharedString {
-    match (buffer.unread, buffer.highlights) {
+    accessible_label_counts(title, buffer.unread, buffer.highlights)
+}
+
+/// Formats a row's spoken name from its unread and mention counts.
+pub(crate) fn accessible_label_counts(
+    title: &str,
+    unread: usize,
+    highlights: usize,
+) -> SharedString {
+    match (unread, highlights) {
         (0, _) => title.to_owned().into(),
         (unread, 0) => format!("{title}, {unread} unread").into(),
         (unread, mentions) => format!("{title}, {unread} unread, {mentions} mentioning you").into(),

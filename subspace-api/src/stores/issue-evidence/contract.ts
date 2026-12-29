@@ -82,6 +82,7 @@ export type IssueEvidenceReadStore = IssueScopeReads & {
     issueId: string,
     limit: number,
     after?: string,
+    pullRequestUrl?: string,
   ) => Query<readonly IssueEvidenceRow[]>;
   /** The ready screenshots of the given entries, in upload order. */
   readonly images: (

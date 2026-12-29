@@ -31,6 +31,7 @@ pub(super) struct TabContent {
     unread: usize,
     mention: bool,
     context: Option<String>,
+    briefing: bool,
 }
 
 /// What a buffer's tab says: its name, with the server buffer named after
@@ -71,10 +72,16 @@ impl Conversation {
             .state
             .buffer(&self.buffer)
             .map_or((0, false), |held| (held.unread, held.highlights > 0));
+        let (unread, mention) = self
+            .hub
+            .read(cx)
+            .channel_attention(&self.buffer, cx)
+            .unwrap_or((unread, mention));
         TabContent {
             unread,
             mention,
             context: self.header_facts(cx).map(|facts| facts.context()),
+            briefing: self.hub.read(cx).briefing(&self.buffer, cx).is_some(),
         }
     }
 }
@@ -130,6 +137,7 @@ impl Panel for Conversation {
             unread,
             mention,
             context,
+            ..
         } = self.tab_content(cx);
         let label = self.tab_label(cx);
         let mut description = tab_description(&label, unread, mention);
@@ -159,6 +167,12 @@ impl Panel for Conversation {
             .when(unread > 0, |title| {
                 title.child(badge::badge(unread.to_string(), background, foreground))
             })
+    }
+
+    // With one conversation the workspace header already identifies it.
+    // The dock always keeps its real tabs when more than one panel is open.
+    fn title_bar(&self, cx: &App) -> bool {
+        self.hub.read(cx).briefing(&self.buffer, cx).is_none()
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {

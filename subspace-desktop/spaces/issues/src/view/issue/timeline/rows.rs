@@ -8,7 +8,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    Styled as _, TestSupportExt as _, div,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div,
 };
 use subspace_api_client::model::{ActivityKind, Comment, IssueActivity};
 use subspace_framework::dashboard::comment_thread::{self, CommentFacts, CommentRow};
@@ -99,7 +99,7 @@ fn merged_entries<'a>(
         .iter()
         .filter_map(|entry| entry.comment.as_ref().map(|c| c.id.as_str()))
         .collect();
-    let mut entries: Vec<_> = visible
+    let mut keyed: Vec<_> = visible
         .iter()
         .map(|e| Entry::Activity(e))
         .chain(
@@ -108,13 +108,10 @@ fn merged_entries<'a>(
                 .filter(|c| !loaded_ids.contains(c.id.as_str()))
                 .map(Entry::Posted),
         )
+        .map(|entry| (parse_date(entry.at()), entry))
         .collect();
-    entries.sort_by(|a, b| {
-        parse_date(a.at())
-            .cmp(&parse_date(b.at()))
-            .then_with(|| a.id().cmp(b.id()))
-    });
-    entries
+    keyed.sort_by(|(ta, a), (tb, b)| ta.cmp(tb).then_with(|| a.id().cmp(b.id())));
+    keyed.into_iter().map(|(_, entry)| entry).collect()
 }
 
 fn threaded_replies<'a>(
@@ -145,12 +142,17 @@ fn entry_date(entry: Entry<'_>) -> String {
 }
 
 fn time(entry: Entry<'_>, group_date: &str) -> String {
-    if group_date.is_empty() || entry_date(entry) != group_date {
+    if group_date.is_empty() {
         return stamp(entry.at());
     }
-    parse_date(entry.at()).map_or_else(String::new, |instant| {
-        instant.with_timezone(&Local).format("%H:%M").to_string()
-    })
+    let Some(instant) = parse_date(entry.at()) else {
+        return stamp(entry.at());
+    };
+    let local = instant.with_timezone(&Local);
+    if local.format("%-d %b %Y").to_string() != group_date {
+        return stamp(entry.at());
+    }
+    local.format("%H:%M").to_string()
 }
 
 fn as_event(entry: Entry<'_>) -> Option<&IssueActivity> {
@@ -199,11 +201,25 @@ fn row(entry: Entry<'_>, scope: &RowScope<'_, '_>, nested: bool, timestamp: Stri
                 .child("Reply in a thread"),
         );
     }
-    row.children(
-        live.into_iter()
-            .flat_map(|comment| comment_content(comment, entry, scope)),
-    )
-    .render(tokens)
+    let row = row
+        .children(
+            live.into_iter()
+                .flat_map(|comment| comment_content(comment, entry, scope)),
+        )
+        .render(tokens);
+    match entry
+        .comment()
+        .and_then(|comment| scope.issues.issue_view.comment_anchor(&comment.id))
+    {
+        Some(anchor) => div().min_w_0().child(
+            div()
+                .id("inbox-comment-target")
+                .min_w_0()
+                .anchor_scroll(Some(anchor))
+                .child(row),
+        ),
+        None => row,
+    }
 }
 
 /// The comment's body and media tiles, and where it was imported from.

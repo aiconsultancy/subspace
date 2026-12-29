@@ -26,6 +26,7 @@ mod layout;
 mod marks;
 mod paint;
 mod plot;
+mod stack;
 
 use std::rc::Rc;
 

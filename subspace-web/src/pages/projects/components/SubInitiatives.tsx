@@ -17,7 +17,7 @@ export interface SubInitiativesProps {
   /** Every readable initiative. */
   readonly initiatives: readonly Initiative[];
   /** Every readable project, to count each child's own. */
-  readonly projects: readonly Project[];
+  readonly projects: readonly Project[] | undefined;
   /** Show the person's role on each (not for administrators). */
   readonly showRoles: boolean;
 }
@@ -45,7 +45,7 @@ export function SubInitiatives({
       </h2>
       <ul>
         {children.map((child) => {
-          const count = projects.filter(
+          const count = projects?.filter(
             (project) => project.initiativeId === child.id && !project.archived,
           ).length;
 
@@ -54,8 +54,8 @@ export function SubInitiatives({
           return (
             <li key={child.id} className="border-t border-line">
               <Link
-                to="/projects"
-                search={{ initiative: child.id }}
+                to="/initiatives/$id"
+                params={{ id: child.id }}
                 className="group flex items-center gap-2 rounded-sm py-2.5 text-[13px] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
               >
                 <Icon
@@ -64,7 +64,7 @@ export function SubInitiatives({
                 />
                 <span className="group-hover:underline">
                   <b className="font-semibold text-strong">{child.name}</b>
-                  {` · ${projectCount(count)}`}
+                  {count === undefined ? null : ` · ${projectCount(count)}`}
                   {role === null ? null : ` · ${role}`}
                 </span>
               </Link>

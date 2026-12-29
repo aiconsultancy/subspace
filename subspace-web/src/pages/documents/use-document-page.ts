@@ -7,6 +7,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 import {
   projectByKey,
@@ -14,6 +15,7 @@ import {
 } from "@/integrations/projects/directory.ts";
 
 import { useDocumentReads } from "./use-document-reads.ts";
+import { useKeptRecord } from "./use-kept-record.ts";
 
 import type { RequestedRevision } from "./document-view.ts";
 
@@ -30,7 +32,7 @@ export function useDocumentPage(
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const reads = useDocumentReads(reference, requested);
-  const issue = reads.issue.data;
+  const issue = reads.visibleIssue;
   const issueId = reads.record?.issueId;
 
   // The document's own reads, and its issue (read through the issue's key).
@@ -50,6 +52,12 @@ export function useDocumentPage(
       void queryClient.resetQueries({ queryKey });
   });
 
+  useOnDecisionChange(() => {
+    void queryClient.invalidateQueries({
+      queryKey: documentKeys.approvalEvidence(reference),
+    });
+  });
+
   const found =
     issue === undefined
       ? undefined
@@ -59,6 +67,8 @@ export function useDocumentPage(
 
   return {
     ...reads,
+    /** The document that an editor is open for, also while it is read again. */
+    kept: useKeptRecord(reference, reads.record, reads.document.error),
     project,
     readOnly:
       project !== undefined &&

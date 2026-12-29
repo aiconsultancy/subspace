@@ -1,15 +1,33 @@
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
-import { epochMilliseconds, projectMemberships, projects, users } from "../../db/sqlite-schema";
+import {
+  epochMilliseconds,
+  issues,
+  states,
+  projectUpdates,
+  projectMemberships,
+  projectChatTopics,
+  projects,
+  users,
+} from "../../db/sqlite-schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { type SqliteIssueActivity } from "../issue-activity/sqlite";
-import type { ProjectRosterEdits, ProjectRosterStore } from "./contract";
+import type { ChatCount, ProjectRosterEdits, ProjectRosterStore } from "./contract";
 import { rosterEditsSqlite as initiativeEdits } from "../initiative-members/sqlite";
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { rosterQueries } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-const query = rosterQueries({ users, projects, projectMemberships });
+const query = rosterQueries({
+  users,
+  projects,
+  projectMemberships,
+  projectChatTopics,
+  issues,
+  states,
+  projectUpdates,
+});
 
 /**
  * The roster reads and writes inside the caller's transaction. `accessChanged` is the after-commit
@@ -20,6 +38,21 @@ export function projectRosterEditsSqlite(
   accessChanged: Effect.Effect<void>,
 ): ProjectRosterEdits {
   return {
+    scopedPolicy: sqliteInitiativeAuthorisation(tx).scoped,
+    chatCounts: (organisationId, projectId) =>
+      tx.all<ChatCount>(query.chatCounts(organisationId, projectId)),
+    chatUpdate: (organisationId, projectId) =>
+      tx
+        .all<{ body: string }>(query.chatUpdate(organisationId, projectId))
+        .pipe(Effect.map(([row]) => row?.body ?? null)),
+    topics: (organisationId, projectId, userId) =>
+      tx
+        .select(query.topicFields)
+        .from(projectChatTopics)
+        .where(query.topicScope(organisationId, projectId, userId))
+        .pipe(Effect.map(([row]) => row?.topics ?? [])),
+    setTopics: (organisationId, projectId, userId, topics) =>
+      tx.run(query.setTopics(organisationId, projectId, userId, topics)).pipe(Effect.asVoid),
     actor: (organisationId, userId) =>
       tx
         .select(query.actorFields)

@@ -1,8 +1,9 @@
 import { Effect } from "effect";
 import type { DeploymentState, GithubIntegration, RepositoryChange } from "../../github";
 import { isAdministrator, type Member } from "../../identity";
-import { byKey, page } from "../../paging";
+import { byKey, cursorAfter, cursorAnchor, decodeDescendingTimestamp, page } from "../../paging";
 import { problem } from "../../problems";
+import { type PullRequestReference, repositoryItems } from "../../project-repositories";
 import { projectDto } from "../../projects";
 import { dateTime, dateTimeOrNull } from "../../validation";
 import {
@@ -88,13 +89,7 @@ function repositoryList(
     project,
     version,
     supportsFleetCheckout: true as const,
-    items: repositories.map(({ repository, fleetCheckoutEnabled }) => ({
-      repository,
-      githubRepositoryId: null,
-      url: fullUrl(repository),
-      archived: null,
-      fleetCheckoutEnabled,
-    })),
+    items: repositoryItems(repositories),
   };
 }
 
@@ -232,34 +227,56 @@ export function setFleetCheckoutWith(
   );
 }
 
-function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
-  const [owner, name] = row.repository.split("/");
-  const repository = {
-    owner: owner!,
-    name: name!,
-    fullName: row.repository,
-    url: fullUrl(row.repository),
-  };
+function pullDetails(row: PullRequestRow) {
   return {
-    id: row.id,
-    repository,
+    repository: row.repository,
     number: row.number,
-    url: `${repository.url}/pull/${row.number}`,
+    url: `${fullUrl(row.repository)}/pull/${row.number}`,
     title: row.title,
     authorLogin: row.authorLogin,
     state: row.state,
     isDraft: row.isDraft,
     headBranch: row.headBranch,
     baseBranch: row.baseBranch,
+    githubUpdatedAt: dateTime(row.githubUpdatedAt),
+    lastObservedAt: dateTime(row.lastObservedAt),
+  };
+}
+
+function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
+  const [owner, name] = row.repository.split("/");
+  return {
+    ...pullDetails(row),
+    id: row.id,
+    repository: {
+      owner: owner!,
+      name: name!,
+      fullName: row.repository,
+      url: fullUrl(row.repository),
+    },
     referenceKind: link.kind,
     referenceSources: link.sources,
     referenceActive: link.active,
     completion: link.completion,
     mergedAt: dateTimeOrNull(row.mergedAt),
     closedAt: dateTimeOrNull(row.closedAt),
-    githubUpdatedAt: dateTime(row.githubUpdatedAt),
-    lastObservedAt: dateTime(row.lastObservedAt),
   };
+}
+
+export function resolvePullRequestsWith(
+  store: GithubReadStore,
+  member: InitiativeCaller,
+  references: readonly PullRequestReference[],
+) {
+  const valid = references.filter(({ number }) => number <= 2_147_483_647);
+  if (!valid.length) return Effect.succeed([]);
+  return store.reads((reads) =>
+    Effect.gen(function* () {
+      const policy = yield* reads.scope(member);
+      const rows = yield* reads.pullsByReference(member.organisationId, policy, valid);
+      return rows.map(({ pr, review }) => ({ ...pullDetails(pr), review }));
+    }),
+  );
 }
 
 export function listPullRequestsWith(
@@ -290,6 +307,34 @@ export function listPullRequestsWith(
   );
 }
 
+const DEPLOYMENT_CURSOR_PATTERN =
+  /^(\d{16}):([A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}):([1-9]\d{0,15}):([1-9]\d{0,15})$/u;
+
+function isSafeGitHubId(value: string) {
+  const numeric = Number(value);
+  return Number.isSafeInteger(numeric) && numeric >= 1;
+}
+
+function readDeploymentStatusCursor(scope: object, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(scope, cursor), (anchor) => {
+    if (anchor === undefined) return Effect.succeed(undefined);
+    const [, time, repository, deploymentId, statusId] =
+      DEPLOYMENT_CURSOR_PATTERN.exec(anchor) ?? [];
+    if (
+      time &&
+      repository &&
+      deploymentId &&
+      statusId &&
+      isSafeGitHubId(deploymentId) &&
+      isSafeGitHubId(statusId)
+    ) {
+      const occurredAt = decodeDescendingTimestamp(time);
+      if (occurredAt) return Effect.succeed({ occurredAt, repository, deploymentId, statusId });
+    }
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
 export function listDeploymentStatusesWith(
   store: GithubReadStore,
   member: InitiativeCaller,
@@ -299,19 +344,22 @@ export function listDeploymentStatusesWith(
   return store.reads((reads) =>
     Effect.gen(function* () {
       const { project } = yield* readVisibleProject(reads, member, reference);
-      const rows = yield* reads.deploymentStatuses(member.organisationId, project.id);
+      const scope = { org: member.organisationId, deployments: project.id };
+      const after = yield* readDeploymentStatusCursor(scope, query.cursor);
+      const limit = query.limit ?? 50;
+      const rows = yield* reads.deploymentStatuses(member.organisationId, project.id, {
+        after,
+        limit: limit + 1,
+      });
       const key = (status: DeploymentStatusRow) =>
         `${String(Number.MAX_SAFE_INTEGER - status.occurredAt.valueOf()).padStart(16, "0")}:${status.repository}:${status.deploymentId}:${status.statusId}`;
-      const result = yield* page(
-        [...rows].sort(byKey(key)),
-        { org: member.organisationId, deployments: project.id },
-        key,
-        query.limit,
-        query.cursor,
-      );
+      const pageRows = rows.slice(0, limit);
+      const last = pageRows.at(-1);
+      const nextCursor =
+        last !== undefined && rows.length > limit ? cursorAfter(scope, key(last)) : null;
       return {
-        ...result,
-        items: result.items.map((status) => ({
+        nextCursor,
+        items: pageRows.map((status) => ({
           ...status,
           state: status.state as typeof DeploymentState.Type,
           occurredAt: dateTime(status.occurredAt),

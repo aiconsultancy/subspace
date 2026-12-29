@@ -25,10 +25,15 @@ pinned versions are used.
 | `mise run oxlint`    | The lint-list check, then Oxlint, type-aware, warnings denied.                                                   |
 | `mise run lint`      | `oxlint` and `fmt-check`.                                                                                        |
 | `mise run typecheck` | tsrs on `tsconfig.app.json` and `tsconfig.node.json`.                                                            |
-| `mise run check`     | Everything CI runs: lint, conventions, typecheck, tests, the production and mock builds and their `dist` checks. |
+| `mise run check`     | Everything CI runs: lint, conventions, typecheck, tests, the production, mock and demo builds with their checks. |
 
 `pnpm typecheck:tsc` runs the same type check with `tsc` from TypeScript 7.
 It is there to compare the two compilers; `check` uses tsrs.
+
+`pnpm build:demo` builds the public, read-only demo and `pnpm check:demo` also
+checks it; see [the public demo](../README.md#the-public-demo).
+`node scripts/serve-mock-api.ts` serves the mock API over HTTP to other
+clients.
 
 The build needs no environment variables. `pnpm install --frozen-lockfile &&
 pnpm build` gives `dist/index.html`, hashed files under `dist/assets/` and the
@@ -326,16 +331,30 @@ lint rules cannot:
 | `routes.ts`     | A route file with JSX, an export other than `Route` and types, or a component import used outside `component`, `pendingComponent`, `errorComponent` or `notFoundComponent` (it would pull the page into the eager chunk). |
 | `api-types.ts`  | `schema.d.ts` differs from what `openapi.json` generates, or is over 2 MiB.                                                                                                                                               |
 
-`check:dist` builds twice. `scripts/conventions/check-dist.ts` then checks:
+`check:dist` builds the app, the mock build and the demo.
+`scripts/conventions/check-dist.ts` checks the first two:
 
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
-- the entry (the JavaScript and CSS that `index.html` loads) is at most
-  120,000 bytes after Brotli at quality 11;
+- the JavaScript and CSS that `index.html` loads fit the
+  [entry budget](../scripts/conventions/check-dist.ts) after Brotli compression
+  at quality 11;
+- no style sheet holds a font as a `data:` URL, which the API's
+  `font-src 'self'` refuses, and the entry declares no font beyond basic
+  Latin (`src/styles/all-fonts.css` loads those later);
 - the mock build (`dist-mock/`) has the marker and the worker.
+
+`scripts/check-demo.ts` checks the demo (`dist-demo/`), built for
+`/subspace/demo/`: it has the marker but no worker and no web manifest, asks
+not to be indexed, loads nothing from outside its folder and lists its pages
+in `route-prefixes.json`.
 
 Each check has unit tests next to it, and `theme-contrast.test.ts` checks
 that both themes define the same tokens and that text pairs meet 4.5:1.
+
+The sample pictures carry no marker, so `check:dist` looks for their bytes, as
+files or inlined: none in the production build, and every one in the mock
+build.
 
 ## API types
 
@@ -354,11 +373,20 @@ in the runtime-config module.
 - Unit and component tests: Vitest with two projects. `app` runs
   `src/**/*.test.{ts,tsx}` in jsdom with `src/test/setup.ts`; `scripts` runs
   `scripts/**/*.test.ts` in Node. `TZ` is UTC.
+- Time limits: Testing Library's `findBy*` and `waitFor` wait up to 5 seconds
+  (`src/test/setup.ts`) and an `app` test may take 15 (`testTimeout` in
+  `vite.config.ts`). A page's first render can take 2 seconds when other work
+  loads the machine, so the library's own 1 second is too short. The test
+  limit stays well above the wait, so a missing element fails with Testing
+  Library's message, which names it, and not with a bare test timeout. Some
+  issue and document tests still set an older, longer wait for their page to
+  open. Do not add more: if 5 seconds is not enough, change the shared wait.
 - Network: MSW, with the same handlers as `pnpm dev:mock`
   (`src/mocks/handlers/`), as the admin persona with no latency. Tests switch
   persona or API mode with `setPersona` and `setApiMode`, inject a failure
   with `failNext`, or override a route with `server.use(...)`; the state is
-  reset after each test. The server fails on any unhandled request.
+  reset after each test. The server fails on any unhandled request. The
+  sample clock of mock mode does not run in unit tests.
 - Helpers in `src/test/`: `renderApp(path, { persona, api })` in
   `render.tsx` renders the whole app at an address, signed in through
   development sign-in (`persona: null` stays signed out), and
@@ -373,7 +401,47 @@ in the runtime-config module.
   5179 so it never reuses another server on 5173 and needs no API. Tests sign
   in with `?as=<persona>&latency=0`. `e2e/shell.test.ts` runs axe
   (`@axe-core/playwright`) over the shell in both themes and walks the
-  keyboard paths.
+  keyboard paths. The `demo` project runs `e2e/demo.test.ts` against a demo
+  build in a folder, served by `scripts/serve-demo.ts` on the first port plus
+  1,000. Its tests fail on any request outside that folder.
+
+## The chat client
+
+`src/lib/irc/` is the client for a fleet's IRC server. `ChatClient` is what
+the app uses; it knows the network only by `OpenLines`
+(`lines-transport.ts`), so another route to the server can take the place of
+the WebSocket. The password is issued for each connection and never kept.
+`src/integrations/chat/fleet-chats.ts` holds one client for each fleet and
+closes them all on sign-out and when the person's access changes.
+
+The desktop app has its own client in Rust. Both must show the same thing:
+
+- `src/lib/irc/conversations/*.json` holds what a server sends and, in the
+  `expect` steps, what a client then shows. `conversations.test.ts` runs them
+  here, and `conversations.rs` of `subspace-irc-core` runs them in the desktop
+  app. The desktop app decides what is right. To change a conversation, edit
+  its steps, set new `expect` steps to `null`, and let the desktop app write
+  them, in `subspace-desktop/`. Then run `pnpm format` here, for the desktop app
+  lays the files out in its own way:
+
+  ```sh
+  UPDATE_CONVERSATIONS=1 cargo test -p subspace-irc-core conversations
+  ```
+
+- `pnpm check:irc` runs the client against the real server image in
+  `../subspace-irc`, a lost connection included. It needs Docker and takes
+  about half a minute, so no hook runs it. Run it after a change to
+  `src/lib/irc/` or to the image.
+
+`src/mocks/irc-server.ts` stands in for the server: in mock mode and in tests
+behind MSW's WebSocket, and in the public demo inside the page
+(`src/mocks/in-page-chat.ts`).
+
+## Sample data
+
+Mock mode, the tests and the public demo share one set of data that tells one
+story. Read [Sample data](sample-data.md) before you add to it or choose a
+record to show.
 
 ## Hooks
 

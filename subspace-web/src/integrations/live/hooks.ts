@@ -4,7 +4,7 @@ import { useServices } from "@/app/services-context.ts";
 
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
-/** The live connection's status, for the rail. */
+/** The live connection's status, for the account menu. */
 export function useLiveStatus() {
   const { live } = useServices();
 
@@ -78,4 +78,50 @@ export function useLiveConnection() {
   const { live } = useServices();
 
   useEffect(() => live.start(), [live]);
+}
+
+/** Refresh data derived from decisions on the shared stream. */
+export function useOnDecisionChange(listener: (id: string | null) => void) {
+  const { live } = useServices();
+  const onChange = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (event.type === "decisionChanged") onChange(event.decisionId);
+      }),
+    [live],
+  );
+}
+
+type DocumentListener = (documentId: string | null) => void;
+
+function useDocumentEvents(comments: boolean, listener: DocumentListener) {
+  const { live } = useServices();
+  const onChange = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (event.type === "documentChanged") {
+          if ((event.commentId !== null) === comments)
+            onChange(event.documentId);
+        } else if (event.type === "ready" && event.reconnected) onChange(null);
+      }),
+    [live, comments],
+  );
+}
+
+/**
+ * Runs `listener` with the project or initiative document that has a new
+ * revision, or with null when that is unknown: after a reconnection changes
+ * may have been missed.
+ */
+export function useOnDocumentChange(listener: DocumentListener) {
+  useDocumentEvents(false, listener);
+}
+
+/** As `useOnDocumentChange`, for the comments on a document. */
+export function useOnDocumentComment(listener: DocumentListener) {
+  useDocumentEvents(true, listener);
 }

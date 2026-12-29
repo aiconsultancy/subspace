@@ -144,7 +144,7 @@ export function IssuePreview({
           ? { top: 0, left: 0, visibility: "hidden" }
           : { top: place.top, left: place.left }),
       }}
-      className="fixed z-40 flex flex-col gap-3 overflow-y-auto rounded-xl border-2 border-muted-foreground bg-pane p-4 text-[13px] text-foreground shadow-2xl"
+      className="fixed z-40 flex flex-col gap-3 overflow-y-auto rounded-xl border-2 border-muted-foreground bg-pane p-4 text-[13px] text-foreground shadow-2xl *:shrink-0"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-xs text-muted-foreground tabular-nums wrap-anywhere">

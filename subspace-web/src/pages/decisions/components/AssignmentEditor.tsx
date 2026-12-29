@@ -93,7 +93,8 @@ export function AssignmentEditor(props: EditorProps) {
       )}
       <EditorButtons
         save="Save assignment"
-        disabled={saving || people.isPending}
+        saving={saving}
+        loading={people.isPending}
         onCancel={onCancel}
       />
     </form>

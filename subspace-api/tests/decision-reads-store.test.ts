@@ -754,6 +754,20 @@ function contract(harness: Harness) {
           "D-00001-NAV",
         ]);
         expect(identifiers(yield* reads.list({ project: "OLD" }))).toEqual(["D-00001-OLD"]);
+        const selected = { projectIds: [ids.old.toUpperCase(), ids.foreignProject] };
+        expect(identifiers(yield* reads.list({ ...selected, limit: 1 }))).toEqual(["D-00001-OLD"]);
+        expect(yield* reads.count(selected)).toMatchObject({ accepted: 1, total: 1 });
+        expect(yield* reads.count({ ...selected, project: "NAV" })).toMatchObject({ total: 0 });
+        expect(identifiers(yield* reads.list({ projectIds: [] }))).toEqual([]);
+        const both = { projectIds: [ids.nav, ids.old, ids.nav] };
+        expect(yield* reads.count(both)).toMatchObject({ total: 5 });
+        const subset = { projectIds: [ids.nav, ids.foreignProject] };
+        const first = yield* reads.list({ ...subset, limit: 2 });
+        expect(identifiers(first)).toEqual(["D-00004-NAV", "D-00003-KV"]);
+        expect(first.nextCursor).toBeString();
+        const rest = yield* reads.list({ ...subset, limit: 2, cursor: first.nextCursor! });
+        expect(identifiers(rest)).toEqual(["D-00002-NAV", "D-00001-NAV"]);
+        expect(rest.nextCursor).toBeNull();
         expect(identifiers(yield* reads.list({ project: ids.nav.toUpperCase() }))).toEqual([
           "D-00004-NAV",
           "D-00003-KV",

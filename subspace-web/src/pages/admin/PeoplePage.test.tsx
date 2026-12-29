@@ -76,7 +76,7 @@ describe("the People page", () => {
     expect(
       screen.getByRole("heading", { name: "Awaiting access 2" }),
     ).toBeVisible();
-    expect(screen.getByRole("heading", { name: "People 7" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "People 9" })).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
@@ -312,7 +312,7 @@ describe("the People page", () => {
       screen.findByRole("heading", { name: "Awaiting access 1" }),
     ).resolves.toBeVisible();
     await expect(
-      screen.findByRole("link", { name: /People.*1.*awaiting access/u }),
+      screen.findByRole("link", { name: /Admin.*1.*awaiting access/u }),
     ).resolves.toBeVisible();
   });
 
@@ -406,11 +406,10 @@ describe("the People page", () => {
 
     expect(platform).toHaveDisplayValue("Viewer");
     await user.selectOptions(platform, "Contributor");
+    await user.click(within(drawer).getByRole("button", { name: "Change" }));
 
     await expect(
-      within(drawer).findByText(
-        "Noor Haddad is now a contributor in Platform launch.",
-      ),
+      within(drawer).findByText("Saved as “Contributor”."),
     ).resolves.toBeVisible();
     await user.click(within(drawer).getByRole("button", { name: "Done" }));
     await waitFor(() => {
@@ -463,16 +462,18 @@ describe("the People page", () => {
     expect(payments).toHaveDisplayValue("Contributor from Platform launch");
     failNext({ status: 409, path: "/members/", method: "PUT" });
     await user.selectOptions(payments, "Viewer");
+    await user.click(within(drawer).getByRole("button", { name: "Change" }));
 
     await expect(within(drawer).findByRole("alert")).resolves.toHaveTextContent(
       "Someone else changed this initiative’s access while you were working.",
     );
-    await waitFor(() => {
-      expect(
-        within(drawer).getByRole("combobox", { name: "Payments" }),
-      ).toHaveDisplayValue("Contributor from Platform launch");
-    });
-    expect(within(drawer).queryByRole("status")).not.toBeInTheDocument();
+    // What was chosen stays, beside the saved role, until it is saved.
+    expect(payments).toHaveDisplayValue("Viewer");
+    expect(
+      within(drawer).getByText(
+        /from “Contributor from Platform launch” to “Viewer”\?$/u,
+      ),
+    ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
@@ -494,6 +495,17 @@ describe("the People page", () => {
       within(drawer).findAllByText("Not loaded"),
     ).resolves.not.toHaveLength(0);
     expect(within(drawer).getAllByRole("alert")[0]).toBeVisible();
+  });
+
+  it("opens Give access when the address asks, and clears only that", async () => {
+    const { router } = await renderApp("/admin/people?project=PLAT&grant=true");
+
+    await expect(
+      screen.findByRole("dialog", { name: "Give access" }),
+    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(router.state.location.href).toBe("/admin/people?project=PLAT");
+    });
   });
 
   it("is closed to people who are not administrators", async () => {

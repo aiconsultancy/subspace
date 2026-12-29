@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -13,9 +14,10 @@ from urllib.parse import parse_qs, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 import fleet_checkout
+import fleet_drain
 import crew_mapping
 import runtime
-from toolchains import Invalid
+from fleet_validate import Invalid
 
 
 class FleetCheckoutTests(unittest.TestCase):
@@ -118,22 +120,43 @@ class FleetCheckoutTests(unittest.TestCase):
             client.return_value.request.side_effect = request
             self.assertFalse(fleet_checkout.local_work_idle(None, [engine]))
 
+    def test_checkout_can_repair_a_malformed_marker_through_stargate_claim(self):
+        marker = "malformed"
+
+        def request(bun, source, user, action, record):
+            nonlocal marker
+            if action == "read":
+                if marker == "malformed":
+                    raise subprocess.CalledProcessError(1, [bun])
+                return marker
+            marker = [record[k] for k in ("runID", "pid", "startedAt")] if action == "claim" else None
+
+        with patch.object(fleet_drain, "drain_request", request):
+            with fleet_checkout.hold_admission("bun", "source", ["gateway"]):
+                self.assertTrue(marker[0].startswith("fleet-checkout-"))
+        self.assertIsNone(marker)
+
     def test_partial_drain_claim_releases_users_that_were_already_held(self):
         events = []
 
-        def run(args, *, input, **_):
-            user = args[2]
-            phase = json.loads(input)["phase"]
-            events.append((user, args[-1], phase))
-            if user == "ss-second" and args[-1] == "claim":
-                raise subprocess.CalledProcessError(1, args)
+        markers = {}
+        def run(bun, source, user, action, record):
+            if action == "read":
+                return markers.get(user)
+            if action == "claim":
+                markers[user] = [record[k] for k in ("runID", "pid", "startedAt")]
+            else:
+                del markers[user]
+            events.append((user, action, record["phase"]))
+            if user == "ss-second" and action == "claim":
+                raise subprocess.CalledProcessError(1, [bun])
 
         with TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "src/maintenance/maintenance-drain.ts"
             source.parent.mkdir(parents=True)
             source.touch()
-            with patch.object(fleet_checkout.subprocess, "run", run):
+            with patch.object(fleet_drain, "drain_request", run):
                 with self.assertRaises(subprocess.CalledProcessError):
                     with fleet_checkout.hold_admission("bun", fleet_checkout.drain_source(root),
                                                        ["ss-first", "ss-second"]):
@@ -141,6 +164,7 @@ class FleetCheckoutTests(unittest.TestCase):
         self.assertEqual(events, [
             ("ss-first", "claim", "draining"),
             ("ss-second", "claim", "draining"),
+            ("ss-second", "write", "aborted"),
             ("ss-first", "write", "aborted"),
         ])
 
@@ -149,7 +173,7 @@ class FleetCheckoutTests(unittest.TestCase):
         extra = {"id": "site", "url": "https://github.com/example/site.git", "private": False}
         admiral = {"id": "example-admiral"}
         fleet = {"fleetCheckout": {"defaultRepository": "default"}, "members": [admiral],
-                 "integrations": {"slack": None, "teams": None},
+                 "integrations": {"slack": None, "teams": None}, "irc": {"auth": "password"},
                  "stargate": {"ref": "example-ref", "api": {"port": 8484}}}
         staged = {"previous": [], "phase": "staging", "staged": [extra]}
 
@@ -169,11 +193,15 @@ class FleetCheckoutTests(unittest.TestCase):
             token.write_text("fixture")
             for name in ("engine-example-admiral.json", "extra-secrets.json"):
                 (root / name).write_text("{}")
+            (root / "extra-secrets.json").chmod(0o600)  # The protected credential cache, as the real reader wants it.
             lookup = SimpleNamespace(returncode=0, stdout=json.dumps({"repositories": ["example/site"]}))
             with (patch.multiple(runtime, APP=root, ETC=root, STATE=root),
+                  patch.object(runtime.installer_io, "ROOT_UID", os.getuid()),
                   patch.object(runtime, "validate", validate), patch.object(runtime, "write", write),
                   patch.object(runtime, "read_json", lambda path, **_: json.loads(path.read_text())),
                   patch.object(runtime, "subspace_request", return_value=[]),
+                  patch.object(runtime, "applied_stargate", return_value=root),
+                  patch.object(runtime, "stargate_features"),
                   patch.object(runtime.subprocess, "run", return_value=lookup),
                   patch.object(runtime, "run") as service,
                   patch.object(runtime, "render") as render,

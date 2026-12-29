@@ -1,11 +1,11 @@
-import { panelClass } from "@/components/patterns/classes.ts";
+import { RecordProperties } from "@/components/patterns/RecordProperties.tsx";
 import { useEffect } from "react";
 
 import { editableFields } from "@/pages/issues/properties.ts";
 
 import { FollowBlock } from "./FollowBlock.tsx";
 import { PropertyRow } from "./PropertyRow.tsx";
-import { rowLabel, rowsFor } from "./property-rows.ts";
+import { rowLabel, rowsFor, summaryOf } from "./property-rows.ts";
 import { usePropertyChoices } from "./use-property-choices.ts";
 import { usePropertyEditor } from "./use-property-editor.ts";
 
@@ -17,6 +17,7 @@ import type { Project } from "@/integrations/projects/types.ts";
 
 export interface PropertiesPanelProps {
   readonly issue: IssueDetail;
+  readonly issueKey: string;
   readonly project: Project | undefined;
   readonly states: readonly WorkflowState[] | undefined;
   readonly canEdit: boolean;
@@ -30,6 +31,7 @@ export interface PropertiesPanelProps {
 /** The issue's properties, edited one at a time in place, and Follow. */
 export function PropertiesPanel({
   issue,
+  issueKey,
   project,
   states,
   canEdit,
@@ -38,7 +40,7 @@ export function PropertiesPanel({
   onNotice,
 }: PropertiesPanelProps) {
   const editable = editableFields(issue, project?.estimateScale, canEdit);
-  const editor = usePropertyEditor(issue, editable);
+  const editor = usePropertyEditor(issue, issueKey, editable);
 
   const choices = usePropertyChoices(
     editor.editing?.field ?? null,
@@ -59,30 +61,33 @@ export function PropertiesPanel({
   );
 
   return (
-    <aside
-      aria-label="Properties"
-      className={`${panelClass} sticky top-20 flex flex-col gap-3 max-[980px]:static`}
+    <RecordProperties
+      label="Properties"
+      summary={summaryOf(issue)}
+      notice={
+        editor.lost === null ? null : (
+          <output className="block pt-3 text-xs text-muted-foreground">
+            {`${rowLabel(editor.lost)} can no longer be changed here, so your edit was discarded.`}
+          </output>
+        )
+      }
     >
-      <h3 className="text-[15px] font-semibold text-strong">Properties</h3>
-      {editor.lost === null ? null : (
-        <output className="text-xs text-muted-foreground">
-          {`${rowLabel(editor.lost)} can no longer be changed here, so your edit was discarded.`}
-        </output>
-      )}
-      <dl className="flex flex-col text-[13px]">
-        {rowsFor(issue, editable, evidenceCount, canEdit).map((row) => (
-          <PropertyRow
-            key={row.id}
-            row={row}
-            issue={issue}
-            project={project}
-            editable={editable}
-            editor={editor}
-            choices={choices}
-          />
-        ))}
-      </dl>
-      <FollowBlock issue={issue} onNotice={onNotice} />
-    </aside>
+      <div className="flex flex-col gap-3">
+        <dl className="flex flex-col text-[13px]">
+          {rowsFor(issue, editable, evidenceCount, canEdit).map((row) => (
+            <PropertyRow
+              key={row.id}
+              row={row}
+              issue={issue}
+              project={project}
+              editable={editable}
+              editor={editor}
+              choices={choices}
+            />
+          ))}
+        </dl>
+        <FollowBlock issue={issue} onNotice={onNotice} />
+      </div>
+    </RecordProperties>
   );
 }

@@ -1,4 +1,14 @@
-import { and, eq, inArray, isNotNull, or, sql, type Column } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  or,
+  sql,
+  type Column,
+  type SQLWrapper,
+} from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { Member } from "../../identity";
@@ -38,7 +48,19 @@ export function readableIds(
       eq(issues.organisationId, member.organisationId),
       policy ? inArray(issues.projectId, readableProjects(member, policy)) : undefined,
     )})`;
-  return { readableProjects, readableIssues };
+  const readableIssueExists = (
+    member: Scope,
+    policy: InitiativePolicy | null,
+    issueId: SQLWrapper,
+  ) =>
+    exists(
+      sql`(select 1 from ${issues} where ${and(
+        eq(issues.organisationId, member.organisationId),
+        eq(issues.id, issueId),
+        policy ? inArray(issues.projectId, readableProjects(member, policy)) : undefined,
+      )})`,
+    );
+  return { readableProjects, readableIssues, readableIssueExists };
 }
 
 type InitiativeTables = Pick<

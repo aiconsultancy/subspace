@@ -1,19 +1,27 @@
-import { useState } from "react";
-
 import { Button } from "@/components/ui/button.tsx";
-import { useFleetGrantChange } from "@/integrations/fleets/mutations.ts";
+import {
+  useFleetGrantChange,
+  useFleetGrantSaving,
+} from "@/integrations/fleets/mutations.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
+import { splitFieldErrors } from "@/lib/api/messages.ts";
 
 import { FleetGrantFields } from "./FleetGrantFields.tsx";
+import { FleetGrantReview } from "./FleetGrantReview.tsx";
 import { RemoveControl } from "./RemoveControl.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
-import { allMembers, hasOfficerCode } from "./fleet-access.ts";
+import {
+  allMembers,
+  eligibleForOptions,
+  grantLimit,
+  grantProblem,
+  sameGrant,
+  savedGrant,
+  withRole,
+  withinGrantLimit,
+} from "./fleet-access.ts";
 
-import type {
-  FleetAccessUpdate,
-  FleetGrant,
-} from "@/integrations/fleets/types.ts";
+import type { GrantDraft } from "./fleet-access.ts";
 
 interface FleetGrantFormProps {
   readonly fleetId: string;
@@ -21,9 +29,12 @@ interface FleetGrantFormProps {
   readonly name: string;
   readonly eligible: boolean;
   readonly self: boolean;
-  readonly grant: FleetGrant | undefined;
+  readonly grant: Omit<GrantDraft, "version"> | undefined;
   readonly version: number;
   readonly stale: boolean;
+  /** The unsaved change. Its owner asks before losing it. */
+  readonly draft: GrantDraft | null;
+  readonly onDraft: (draft: GrantDraft | null) => void;
   readonly onBusy: (busy: boolean) => void;
 }
 
@@ -37,21 +48,17 @@ export function FleetGrantForm({
   grant,
   version,
   stale,
+  draft,
+  onDraft: setDraft,
   onBusy,
 }: FleetGrantFormProps) {
   const mutation = useFleetGrantChange(fleetId);
-  const [draft, setDraft] = useState<FleetAccessUpdate | null>(null);
+  const saving = useFleetGrantSaving(fleetId, subject);
 
-  const base = {
-    version,
-    role: grant?.role ?? null,
-    pairing: grant?.pairing ?? false,
-    providers: grant?.providers ?? false,
-  };
+  const base = savedGrant(grant, version);
 
   const value = draft ?? base;
   const { role, pairing, providers } = value;
-  const isAll = subject === allMembers;
   const error = mutation.error === null ? null : toApiError(mutation.error);
   const conflict = error?.kind === "versionConflict";
 
@@ -60,37 +67,35 @@ export function FleetGrantForm({
       ? {}
       : splitFieldErrors(error, {
           role: "role",
+          officerCode: "officerCode",
           pairing: "pairing",
           providers: "providers",
         }).fields;
 
-  const outstanding =
-    draft !== null &&
-    (role !== base.role ||
-      pairing !== base.pairing ||
-      providers !== base.providers);
+  const needsReview = draft !== null && (draft.version !== version || conflict);
+  const blocked = stale || saving || needsReview;
+  const optionalGrants = subject !== allMembers && eligibleForOptions(role);
 
-  const blocked = stale || mutation.isPending;
-  const optionalGrants = !isAll && hasOfficerCode(role);
+  const maximum = grantLimit(subject, self, base);
 
-  const maximum = self
-    ? base
-    : ({
-        version,
-        role: isAll ? "observer" : "fleetAdmin",
-        pairing: !isAll,
-        providers: !isAll,
-      } as const);
+  const canSave =
+    !blocked &&
+    eligible &&
+    role !== null &&
+    !sameGrant(value, grant) &&
+    withinGrantLimit(value, maximum);
 
-  const intent = role === null && draft !== null ? "revoke" : "set";
+  function update(next: Partial<GrantDraft>) {
+    setDraft(
+      next.role === undefined
+        ? { ...value, ...next }
+        : withRole(value, value, next.role),
+    );
 
-  function update(next: Partial<FleetAccessUpdate>) {
-    setDraft({ ...(draft ?? base), ...next });
-
-    if (!conflict) mutation.reset();
+    mutation.reset();
   }
 
-  async function apply(body: FleetAccessUpdate) {
+  async function apply(body: GrantDraft) {
     setDraft(body);
     onBusy(true);
 
@@ -104,18 +109,17 @@ export function FleetGrantForm({
     onBusy(false);
   }
 
-  const requestedVersion = conflict ? version : (draft?.version ?? version);
-
   return (
     <form
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
 
-        if (!blocked && eligible && role !== null && outstanding) {
+        if (canSave) {
           void apply({
-            version: requestedVersion,
+            version,
             role,
+            officerCode: optionalGrants && value.officerCode,
             pairing: optionalGrants && pairing,
             providers: optionalGrants && providers,
           });
@@ -129,19 +133,21 @@ export function FleetGrantForm({
         errors={fieldErrors}
         onChange={update}
       />
-      {conflict ? (
-        <StatusNotice
-          notice={{
-            tone: "warning",
-            text: stale
-              ? "Fleet grants changed. Refresh them before applying your change again."
-              : "Fleet grants changed. Review the current grants before applying your change again.",
+      {needsReview && !mutation.isPending ? (
+        <FleetGrantReview
+          current={base}
+          draft={draft}
+          stale={stale || draft.version === version}
+          allowed={eligible && withinGrantLimit(draft, maximum)}
+          onReview={(keep) => {
+            setDraft(keep ? { ...draft, version } : null);
+            mutation.reset();
           }}
         />
       ) : null}
       {error !== null && !conflict ? (
         <StatusNotice
-          notice={{ tone: "error", text: writeProblem(error, "fleet grant") }}
+          notice={{ tone: "error", text: grantProblem(error, name) }}
         />
       ) : null}
       {mutation.isSuccess ? (
@@ -156,22 +162,19 @@ export function FleetGrantForm({
         />
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button
-          type="submit"
-          size="sm"
-          disabled={blocked || !eligible || role === null || !outstanding}
-        >
+        <Button type="submit" size="sm" disabled={!canSave}>
           Save grant
         </Button>
         {grant === undefined ? null : (
           <RemoveControl
-            key={grant.role}
+            key={version}
             name={`the grant for ${name}`}
             busy={blocked}
             onRemove={() => {
               void apply({
-                version: intent === "revoke" ? requestedVersion : version,
+                version,
                 role: null,
+                officerCode: false,
                 pairing: false,
                 providers: false,
               });

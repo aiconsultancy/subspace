@@ -235,9 +235,11 @@ deletion and reuse of a chat UUID after a failed discard on both engines.
 
 - Issue list and group search, Project evidence search, and decision list and
   count search now use the same case rules on each side of the comparison.
-  PostgreSQL folds both sides with `lower()`. SQLite builds the search term
-  with `sqliteComparisonKey()` and uses a literal glob for evidence title and
-  note fields, which have no stored comparison keys.
+  Both engines build the search term with `sqliteComparisonKey()`, using
+  the bundled PostgreSQL image's lowercase mapping. PostgreSQL folds ASCII
+  with `lower()` under `COLLATE "C"` and applies `translate()` to non-ASCII
+  variants of letters in the search term. SQLite uses a literal glob for
+  evidence title and note fields, which have no stored comparison keys.
 - Project evidence cursors check the group tuple against the requested
   grouping. A tracker label includes the issue number used to sort the group.
   Milestones have an empty label, and the `none` and `all` groups use their
@@ -288,6 +290,22 @@ The shared store tests exercise concurrent requests, repeated and changed
 payloads, different callers and entries, activity counts, media separation
 and replays at the screenshot limit. HTTP tests send both kinds of keys and
 check the original response and invalid-key errors.
+
+### Screenshot revision checks
+
+The `projectEvidenceMediaPrecondition` feature, advertised by `/api/v1/me`
+and `subspace_whoami`, lets a client send `expectedMediaRevision` with a
+REST or MCP entry edit. The write checks the entry's `version` first and
+its `mediaRevision` second. A stale media revision returns 409 with
+`currentMediaRevision` and leaves the entry and activity unchanged.
+
+A multipart screenshot upload accepts optional decimal fields `version`
+and `expectedMediaRevision`. Uploads and MCP edits that copy screenshots
+check preconditions both when reserving slots and when publishing. If
+another write wins during the upload, the server discards the staged
+copies. A completed keyed replay still returns the saved result after that
+request advances the media revision. If a multipart replay supplies
+`version`, it must match.
 
 ### Follow-ups (SUB-163)
 

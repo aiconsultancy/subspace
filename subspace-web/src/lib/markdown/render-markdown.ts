@@ -5,6 +5,7 @@ import {
   REF_REVISION_ATTRIBUTE,
   linkRefs,
 } from "@/lib/refs/ref-dom.ts";
+import { findRefs } from "@/lib/refs/ref-pattern.ts";
 
 import {
   FILE_IMAGE_SOURCE_ATTRIBUTE,
@@ -13,10 +14,15 @@ import {
   sharedMarkdownParser,
 } from "./markdown-parser.ts";
 import { MENTION_CLASS, MENTION_MEMBER_ATTRIBUTE } from "./mentions.ts";
+import { passageSource } from "./passages.ts";
 import { sanitiseMarkdownHtml } from "./sanitise.ts";
+import { placeTokens, readPositions } from "./source-positions.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
-import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
+import type { Cut } from "./source-cuts.ts";
+import type { SourcePositions } from "./source-positions.ts";
+import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
+import type { Token } from "marked";
 
 /**
  * Renders the API's Markdown to sanitised HTML for the UI to place, and
@@ -30,6 +36,8 @@ import type { RefKind, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
  *   then it puts a tile in the span's place (or leaves it, if the key does
  *   not resolve). Touching punctuation shares a `ref-group` span with it,
  *   which should not wrap;
+ * - a pull request's bare address is a link already, so that link carries
+ *   the attributes and stays a link until the pull request resolves;
  * - mentions are `<span class="mention" data-member-id>`;
  * - links to managed files carry `data-file-index`, their place in `files`.
  *   They need the sign-in token, so the UI opens them in the viewer on
@@ -48,12 +56,7 @@ export interface MarkdownMention {
 }
 
 /** A key in the text, to resolve before showing its tile. */
-export interface MarkdownReference {
-  readonly kind: RefKind;
-  readonly key: string;
-  readonly projectKey: string;
-  readonly revision: number | null;
-}
+export type MarkdownReference = Ref;
 
 /** A managed file the text links to or shows. */
 export interface MarkdownFile {
@@ -68,6 +71,8 @@ export interface MarkdownFile {
 export interface RenderedMarkdown {
   /** Sanitised HTML. */
   readonly html: string;
+  /** Original code payloads in document order, independent of the displayed LF offsets. */
+  readonly codeCopies?: readonly string[];
   /** The people mentioned, each once, in order. */
   readonly mentions: readonly MarkdownMention[];
   /** The keys, each once, in order. */
@@ -105,18 +110,32 @@ function pageOrigin(): string | null {
   return typeof location === "undefined" ? null : location.origin;
 }
 
+function markRef(element: Element, match: RefMatch) {
+  element.setAttribute(REF_KIND_ATTRIBUTE, match.kind);
+  element.setAttribute(REF_KEY_ATTRIBUTE, match.key);
+
+  if (match.revision !== null)
+    element.setAttribute(REF_REVISION_ATTRIBUTE, String(match.revision));
+}
+
 function refSpan(document: Document, match: RefMatch): Element {
   const span = document.createElement("span");
 
-  span.setAttribute(REF_KIND_ATTRIBUTE, match.kind);
-  span.setAttribute(REF_KEY_ATTRIBUTE, match.key);
-
-  if (match.revision !== null)
-    span.setAttribute(REF_REVISION_ATTRIBUTE, String(match.revision));
-
+  markRef(span, match);
   span.textContent = match.label;
 
   return span;
+}
+
+/** Marks the links that show a pull request's bare address. */
+function markPullRequestLinks(root: ParentNode, pattern: RefPattern | null) {
+  for (const link of Array.from(root.querySelectorAll("a[href]"))) {
+    const address = link.textContent;
+    const [match] = findRefs(address, pattern);
+
+    if (match?.label === address && link.getAttribute("href") === address)
+      markRef(link, match);
+  }
 }
 
 /**
@@ -184,35 +203,85 @@ function collectMentions(root: ParentNode): MarkdownMention[] {
   return [...mentions.values()];
 }
 
-/** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
-export function renderMarkdown(
-  source: string | null | undefined,
-  options: RenderMarkdownOptions = {},
-): RenderedMarkdown {
-  if (source === null || source === undefined || source.trim() === "")
-    return EMPTY;
-
-  const parser = sharedMarkdownParser({
+function parserFor(options: RenderMarkdownOptions) {
+  return sharedMarkdownParser({
     origin: options.origin === undefined ? pageOrigin() : options.origin,
     fileImages: options.fileImages ?? "inline",
   });
+}
 
-  const fragment = sanitiseMarkdownHtml(parser.parse(source, { async: false }));
+/** CR and CRLF endings indexed by their position in the LF-normalised source. */
+function originalEndings(source: string): ReadonlyMap<number, string> {
+  const endings = new Map<number, string>();
+  let removed = 0;
+
+  for (const { 0: ending, index } of source.matchAll(/\r\n?/gu)) {
+    endings.set(index - removed, ending);
+    removed += ending.length - 1;
+  }
+
+  return endings;
+}
+
+/** Code text with the line endings of its original source lines. */
+function codeCopies(
+  parser: ReturnType<typeof parserFor>,
+  tokens: Token[],
+  source: string,
+  codeSources: ReadonlyMap<Token, Cut>,
+) {
+  const copies: string[] = [];
+  const endings = originalEndings(source);
+
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type !== "code" || typeof token.text !== "string") return;
+
+    const { raw } = token;
+    const text = token.text;
+
+    const fenced = token.codeBlockStyle !== "indented";
+    const written = codeSources.get(token);
+
+    if (written === undefined) {
+      const terminated =
+        raw.endsWith("\n") ||
+        (fenced && raw.split("\n").length > text.split("\n").length + 1);
+
+      copies.push(
+        text !== "" && terminated && !text.endsWith("\n") ? `${text}\n` : text,
+      );
+
+      return;
+    }
+
+    copies.push(
+      written.text.replaceAll(
+        "\n",
+        (_ending, index: number) =>
+          endings.get(written.at[index] ?? -1) ?? "\n",
+      ),
+    );
+  });
+
+  return copies;
+}
+
+/** Marks the keys and files in sanitised HTML and says what it holds. */
+function finishMarkdown(
+  fragment: DocumentFragment,
+  { refPattern: pattern = null }: RenderMarkdownOptions,
+): RenderedMarkdown {
   const document = fragment.ownerDocument;
   const references = new Map<string, MarkdownReference>();
 
+  markPullRequestLinks(fragment, pattern);
   linkRefs(
     fragment,
-    options.refPattern ?? null,
+    pattern,
     (match) => {
-      const { kind, key, projectKey, revision } = match;
+      const { label: _label, index: _index, ...reference } = match;
 
-      references.set(`${key} ${revision ?? ""}`, {
-        kind,
-        key,
-        projectKey,
-        revision,
-      });
+      references.set(`${reference.key} ${reference.revision ?? ""}`, reference);
 
       return refSpan(document, match);
     },
@@ -230,5 +299,65 @@ export function renderMarkdown(
     mentions,
     references: [...references.values()],
     files,
+  };
+}
+
+function hasCode(parser: ReturnType<typeof parserFor>, tokens: Token[]) {
+  let found = false;
+
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type === "code") found = true;
+  });
+
+  return found;
+}
+
+/** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
+export function renderMarkdown(
+  source: string | null | undefined,
+  options: RenderMarkdownOptions = {},
+): RenderedMarkdown {
+  if (source === null || source === undefined || source.trim() === "")
+    return EMPTY;
+
+  const parser = parserFor(options);
+  const text = passageSource(source);
+  const tokens = parser.lexer(text);
+
+  if (!hasCode(parser, tokens))
+    return {
+      ...finishMarkdown(sanitiseMarkdownHtml(parser.parser(tokens)), options),
+      codeCopies: [],
+    };
+
+  const placed = placeTokens(tokens, text, { includeText: false });
+  const html = parser.parser(placed.tokens);
+
+  return {
+    ...finishMarkdown(sanitiseMarkdownHtml(html), options),
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
+  };
+}
+
+export interface PlacedMarkdown extends RenderedMarkdown {
+  readonly positions: SourcePositions;
+}
+
+/** Renders as `renderMarkdown` does, and says where the text stands in the source. */
+export function renderPlacedMarkdown(
+  source: string,
+  options: RenderMarkdownOptions = {},
+): PlacedMarkdown {
+  const parser = parserFor(options);
+  const text = passageSource(source);
+  const tokens = parser.lexer(text);
+  const placed = placeTokens(tokens, text);
+  const fragment = sanitiseMarkdownHtml(parser.parser(placed.tokens));
+  const positions = readPositions(fragment, placed, text);
+
+  return {
+    ...finishMarkdown(fragment, options),
+    positions,
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
   };
 }

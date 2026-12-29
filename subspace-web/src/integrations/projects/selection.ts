@@ -1,6 +1,7 @@
 import { apiErrorFor, toApiError } from "@/lib/api/errors.ts";
 
-import { projectByKey, useProjectDirectory } from "./directory.ts";
+import { useWorkDirectory } from "./work-directory.ts";
+import { projectByKey } from "./directory.ts";
 
 import type { ApiError } from "@/lib/api/errors.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -95,12 +96,20 @@ export function resolveProjectSelection(
 }
 
 /** Project pickers share a directory and remember the choice across work pages. */
-export function useProjectSelection(fromUrl: string | undefined) {
-  const directory = useProjectDirectory();
+export function useProjectSelection(
+  fromUrl: string | undefined,
+  inProject: boolean,
+) {
+  const directory = useWorkDirectory(inProject, fromUrl?.trim());
   const error = directory.error === null ? null : toApiError(directory.error);
+  const selection = resolveProjectSelection(fromUrl, directory.data, error);
 
   return {
-    selection: resolveProjectSelection(fromUrl, directory.data, error),
+    linkedInitiativeId:
+      selection.status === "selected"
+        ? directory.outsideProject?.initiativeId
+        : undefined,
+    selection,
     refetch: directory.refetch,
     refreshFailed: directory.isRefetchError,
   };

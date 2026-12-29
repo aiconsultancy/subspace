@@ -18,7 +18,7 @@ pub use decision::{
     DecisionProvenance, DecisionRevision, DecisionRevisionDetail, DecisionScope, DecisionStatus,
     DecisionSummary, DesignApproval,
 };
-pub use initiative::{Fleet, FleetAgent, FleetShip, MemberInitiative};
+pub use initiative::{Fleet, FleetAgent, FleetShip, InitiativeAccess, MemberInitiative};
 pub use media::IssueMedia;
 pub(crate) use media::MediaBinding;
 pub use notification::{
@@ -32,7 +32,7 @@ pub use activity::{
     ActivityActor, ActivityActorType, ActivityKind, ActivityPage, ActivityReferences,
     IssueActivity, LastActivity,
 };
-pub use comment::{Comment, CommentProvenance};
+pub use comment::{Comment, CommentFields, CommentProvenance};
 pub use pull_request::{PullRequest, PullRequestRepository, PullRequestSummary};
 
 /// Complete counts and bounded first pages, including empty terminal groups.

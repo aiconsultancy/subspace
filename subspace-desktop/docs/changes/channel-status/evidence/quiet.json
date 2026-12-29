@@ -1,0 +1,10 @@
+{
+  "title": "Routine updates stay quiet",
+  "description": "The same two requests and the officer briefing stay visible while the next update is pending.",
+  "layout": "side-by-side",
+  "crop": [245, 100, 990, 632],
+  "panels": [
+    { "image": "quiet-before.png", "label": "Before" },
+    { "image": "quiet-after.png", "label": "After" }
+  ]
+}

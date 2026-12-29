@@ -26,7 +26,6 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
         {
           tables: schema,
           calendar: alias(schema.cycles, "calendar"),
-          textId: (column) => sql`${column}::text`,
           cycleNumber: sql`${schema.cycles.number}::text`,
           stateName: sql`lower(${schema.states.name})`,
           search: postgresLiteralSearch,

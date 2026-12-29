@@ -81,6 +81,8 @@ export function createProjectWith(
   return Effect.gen(function* () {
     yield* store.lockIssues(member.organisationId);
     yield* store.requireScopedAdmin(member);
+    if (payload.initiativeId !== undefined)
+      yield* validateProjectInitiativeWith(store, member, payload.initiativeId);
     const leadId = payload.leadId ?? member.id;
     const lead = yield* store.activeLead(member.organisationId, leadId);
     if (!lead) return yield* Effect.fail(problem(400, "Project lead must be an active member."));
@@ -100,8 +102,6 @@ export function createProjectWith(
       member,
       approvalTypes ?? [],
     );
-    if (fields.initiativeId !== undefined)
-      yield* validateProjectInitiativeWith(store, member, fields.initiativeId);
     const project = yield* store.insertProject({
       ...fields,
       requiredHumanApprovalTypes,
@@ -286,9 +286,10 @@ export function editProjectWith(
                   .join(",")
             );
           }));
-      const removesNamedApprovers = Object.keys(project.humanApprovalApprovers).some(
-        (type) => !enabled.has(type),
-      );
+      const removesNamedApprovers = [
+        ...Object.keys(project.humanApprovalApprovers),
+        ...Object.keys(project.humanApprovalRules),
+      ].some((type) => !enabled.has(type));
       if (!seesInitiative && (namedApproversChanged || namedRulesChanged || removesNamedApprovers))
         return yield* Effect.fail(
           problem(403, "Editing named approvers requires access to the project initiative."),
@@ -319,7 +320,8 @@ export function editProjectWith(
         return yield* Effect.fail(problem(400, "Choose at most 200 human approval rules."));
       for (const [key, rule] of Object.entries(rawRules)) {
         const type = key.toLowerCase();
-        if (!types.includes(type) || Object.hasOwn(rules, type) || Object.hasOwn(approvers, type))
+        if (humanApprovalRules === undefined && !enabled.has(type)) continue;
+        if (!enabled.has(type) || Object.hasOwn(rules, type) || Object.hasOwn(approvers, type))
           return yield* Effect.fail(
             problem(400, "Choose one rule for an enabled type and clear its single reviewer."),
           );

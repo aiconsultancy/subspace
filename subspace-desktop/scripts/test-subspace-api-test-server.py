@@ -3,6 +3,9 @@
 
 import importlib.util
 import json
+import os
+import tempfile
+from unittest.mock import patch
 import sys
 import uuid
 from datetime import date, datetime
@@ -33,8 +36,8 @@ class FixtureCase(unittest.TestCase):
     """Starts a fixture server for each test and holds the request helpers the fixture tests share."""
 
     def setUp(self):
-        self.server = FIXTURE.FixtureServer(0, 'fixture-access')
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.server = FIXTURE.FixtureServer(0, 'fixture-access', fleet=getattr(self,'fleet',False))
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         self.addCleanup(self.close_server)
 
@@ -84,6 +87,34 @@ class FixtureCase(unittest.TestCase):
         status, body, _ = self.media_request(
             route, body, 'POST', f'multipart/form-data; boundary={boundary}', timeout=timeout)
         return status, json.loads(body)
+
+
+class ChannelStatusTests(FixtureCase):
+    fleet = True
+
+    def test_channel_status_reuses_the_fleet_decision(self):
+        self.server.channel_status = True
+        path = '/fleets/aurora/channel-status'
+        base, ship = self.get(path + 'es')['items']
+        self.assertEqual(base['actions'], ship['actions'])
+        self.assertTrue(ship['confirmed'])
+        first, merge = ship['actions']
+        self.assertEqual(merge['kind'], 'merge')
+        self.assertEqual(first['reference'], self.server.fixture.decisions[first['id']][0]['identifier'])
+        page = self.get(path + '?shipId=' + ship['shipId'])
+        self.assertEqual(page['current'], ship['current'])
+        self.assertLess(page['history'][0]['revision'], ship['current']['revision'])
+        decision_path = '/decisions/' + first['id']
+        decision = self.get(decision_path)
+        code, result, _ = self.request(decision_path + '/status',
+                                       dict(version=decision['version'], status='accepted'), method='PUT')
+        self.assertEqual((code, result.get('status')), (200, 'accepted'))
+        for status in self.get(path + 'es')['items']:
+            self.assertEqual(status['actions'], [merge])
+        self.assertEqual(self.get(path + '?shipId=' + ship['shipId'])['current'], ship['current'])
+        with tempfile.NamedTemporaryFile() as marker, patch.dict(os.environ, CAPTURE_OVERLAY_MERGED=marker.name):
+            for status in self.get(path + 'es')['items']:
+                self.assertEqual(status['actions'], [])
 
 
 class FixtureTests(FixtureCase):
@@ -511,6 +542,11 @@ class FixtureTests(FixtureCase):
         self.assertTrue(detail['canChangeAnswer'])
         change, = detail['answerChanges']
         self.assertEqual((change['from']['status'], change['to']['status']), ('rejected', 'accepted'))
+        # The answer has its own date. A decision logged afterwards and an
+        # open proposal have only the date they were given.
+        self.assertEqual(detail['answeredAt'], change['changedAt'])
+        self.assertEqual({row['status']: row['answeredAt'] for row in rows},
+                         {'proposed': None, 'accepted': detail['acceptedAt'], 'superseded': None})
         roots = self.get(f"/decisions/{accepted['id']}/comments")
         self.assertEqual([root['replyCount'] for root in roots['items']], [1, 0])
         self.assertIsNone(roots['nextCursor'])
@@ -526,7 +562,7 @@ class FixtureTests(FixtureCase):
         self.assertNotIn('FLT', [row['key'] for row in self.get('/projects')['items']])
         self.assertEqual(self.request('/issues/FLT-212')[0], 404)
         fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True)
-        worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+        worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(fleet.origin + '/api/v1/issues/FLT-212',
@@ -556,7 +592,7 @@ class FixtureTests(FixtureCase):
             ('http://127.0.0.1:41234', 41235, 'http://127.0.0.1:41234', ('127.0.0.1', 41235, False)),
         ):
             fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True, fleet_api_url=url, fleet_irc_port=port)
-            worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+            worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
             worker.start()
             try:
                 request = Request(fleet.origin + '/api/v1/me/initiatives',
@@ -578,7 +614,7 @@ class FixtureTests(FixtureCase):
         self.assertEqual(status, 200, value)
         self.assertTrue(value['items'])
         lonely = FIXTURE.FixtureServer(0, 'fixture-access', memberships=False)
-        worker = threading.Thread(target=lonely.serve_forever, daemon=True)
+        worker = threading.Thread(target=lonely.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(lonely.origin + '/api/v1/me/initiatives',
@@ -592,7 +628,7 @@ class FixtureTests(FixtureCase):
 
     def test_the_memberships_read_can_be_held_as_a_waking_api_would(self):
         slow = FIXTURE.FixtureServer(0, 'fixture-access', initiatives_delay=0.3)
-        worker = threading.Thread(target=slow.serve_forever, daemon=True)
+        worker = threading.Thread(target=slow.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(slow.origin + '/api/v1/me/initiatives',
@@ -611,7 +647,7 @@ class FixtureTests(FixtureCase):
         status, value, _ = self.request('/me/irc-credential', body=fleet, method='POST')
         self.assertEqual(status, 404, value)
         issuing = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True, irc_credential=True)
-        worker = threading.Thread(target=issuing.serve_forever, daemon=True)
+        worker = threading.Thread(target=issuing.serve_forever, args=(0.01,), daemon=True)
         worker.start()
 
         def post(body, jwt='fixture-access'):
@@ -775,6 +811,8 @@ class FixtureTests(FixtureCase):
         self.assertEqual((status, saved['version']), (200, 3))
         status, accepted, _ = self.request(path + '/status', dict(version=3, status='accepted'), method='PUT')
         self.assertEqual((status, accepted['status']), (200, 'accepted'))
+        self.assertIsNone(saved['answeredAt'])
+        self.assertEqual((accepted['answeredAt'], accepted['decidedOn']), (accepted['acceptedAt'], '2026-11-24'))
         self.assertEqual(self.get('/decisions/' + previous['id'])['status'], 'superseded')
         self.assertEqual(self.request(path, dict(version=4, title='Edit after accept'), method='PUT')[0], 409)
         revisions = self.get(path + '/revisions')['items']
@@ -799,7 +837,7 @@ class FixtureTests(FixtureCase):
 
     def test_channels_tracker_writes_ready_for_agents_fleet_assignees_and_decisions(self):
         fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True)
-        worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+        worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         self.addCleanup(worker.join)
         self.addCleanup(fleet.server_close)

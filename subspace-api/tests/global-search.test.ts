@@ -105,6 +105,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       moved = await read<Issue>(`/issues/${from.id}`);
       sharedIssue = await issue(shared, "Compass issue", { summary: "Literal %_ value" });
       await issue(shared, "Mentions the former key", { summary: previous });
+      await issue(shared, "Parallel work", { type: "tracker" });
+      await issue(shared, "Parallel work");
       await issue(hidden, "Compass private issue");
       const archived = await issue(shared, "Compass archived issue");
       await write(`/issues/${archived.id}/archive`, {}, 200);
@@ -133,6 +135,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
     afterAll(async () => {
       await api?.close();
       await database?.drop();
+    });
+
+    test("distinguishes identical titles and includes decision context", async () => {
+      const results = await search("Parallel work", {}, viewer);
+      expect(results.issues.items).toHaveLength(2);
+      for (const type of ["issue", "tracker"]) {
+        expect(results.issues.items).toContainEqual(
+          expect.objectContaining({
+            type,
+            title: "Parallel work",
+            stateName: expect.any(String),
+            stateType: expect.any(String),
+          }),
+        );
+      }
+      const hit = await search(exactDecision.identifier, {}, viewer);
+      expect(hit.decisions.items[0]).toMatchObject({ status: "proposed", decidedOn: "2026-11-01" });
     });
 
     test("ranks exact and moved issue identifiers first and uses literal text", async () => {

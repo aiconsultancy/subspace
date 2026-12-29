@@ -48,6 +48,7 @@ pub(crate) struct Fields {
 #[derive(Debug)]
 pub(crate) enum Problem {
     RevisionNotes,
+    CustomAnswer,
     Write(DecisionWriteError),
     Link,
     Empty,
@@ -63,6 +64,7 @@ pub(crate) enum Problem {
 impl Problem {
     pub(super) fn message(&self) -> String {
         match self {
+            Self::CustomAnswer => "Enter an answer of up to 2,000 characters.".to_owned(),
             Self::RevisionNotes => {
                 "Describe what needs to change in up to 2,000 characters.".to_owned()
             }

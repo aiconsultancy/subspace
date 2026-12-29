@@ -63,3 +63,11 @@ mise exec -- cargo fmt -p subspace-api-client
 ```
 
 Cargo permits lockfile updates by default. Its `--locked` flag takes no value.
+
+### Channel status
+
+Use `Client::channel_statuses` on a background worker to read Starbase and
+the ships together. `Client::channel_status` reads one history page. Omit
+the ship for Starbase and pass the previous page’s `next_before` to read
+older revisions. Actions belong to the current account and are never
+taken from history. Keep the transcript available on unsupported servers.

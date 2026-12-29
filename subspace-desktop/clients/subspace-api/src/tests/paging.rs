@@ -194,3 +194,33 @@ fn relations_accept_one_through_one_hundred_and_reject_larger_pages_offline() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].path, "/api/v1/issues/SUB-1/relations?limit=100");
 }
+
+#[test]
+fn people_filters_repeat_each_role_without_duplicates() {
+    let list = ListQuery::new(ListTab::All).people(&["me", "none", "me"], &["user-2", "user-1"]);
+    for params in [
+        list.grouped_parameters().unwrap(),
+        list.hidden_count_parameters().unwrap().unwrap(),
+    ] {
+        let people: Vec<_> = params
+            .iter()
+            .filter(|(k, _)| matches!(k.as_str(), "owner" | "assignee"))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            people,
+            [
+                ("assignee", "me"),
+                ("assignee", "none"),
+                ("owner", "user-1"),
+                ("owner", "user-2")
+            ]
+        );
+    }
+    assert!(
+        ListQuery::default()
+            .people(&[], &["invalid id"])
+            .grouped_parameters()
+            .is_err()
+    );
+}

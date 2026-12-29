@@ -4,6 +4,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, Subscription, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_framework::contracts::decisions::OpenDecision;
+use subspace_framework::contracts::documents::OpenDocument;
 use subspace_framework::contracts::github::OpenPullRequest;
 use subspace_framework::dashboard::contracts::{
     self, BoardContracts, Declaration, MessageKey, Role,
@@ -16,6 +17,7 @@ use crate::tests::{has, label, press, render};
 
 const URL: &str = "https://github.com/octo-org/api/pull/421";
 const RESPONDS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenPullRequest>()]);
+const PROJECTS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDocument>()]);
 const DECISIONS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDecision>()]);
 
 #[derive(Default)]
@@ -101,7 +103,7 @@ fn row_click_enter_and_palette_emit_the_declared_navigation(cx: &mut TestAppCont
         label(cx, "issue-pr:fixture-pr").as_deref(),
         Some("Open octo-org/api#421 in PRs: Fixture pull request, Open")
     );
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     for _ in 0..30 {
         press(cx, "tab");
         if cx.update(|window, _| window.find("issue-pr:fixture-pr").focused()) == Some(true) {
@@ -142,7 +144,7 @@ fn unavailable_prs_falls_back_with_a_notice(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, false);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
     assert_eq!(
@@ -159,7 +161,7 @@ fn secondary_click_enter_and_palette_open_the_browser(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr-browser:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr-browser:fixture-pr", cx));
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
     cx.update(|_, cx| cx.open_url("https://example.test/before-enter"));
     // Clicking a Link focuses it; Enter retains the panel's native Link path.
@@ -190,7 +192,7 @@ fn invalid_pr_link_falls_back_without_navigation(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(url));
     assert_eq!(
@@ -207,7 +209,7 @@ fn unsafe_link_is_blocked_and_reports_the_failure(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert!(cx.opened_url().is_none());
     assert_eq!(events.borrow().notices, ["This link cannot be opened."]);
@@ -218,10 +220,11 @@ fn unsafe_link_is_blocked_and_reports_the_failure(cx: &mut TestAppContext) {
 fn issues_declares_navigation_and_retains_its_existing_roles() {
     use subspace_framework::contracts::issues::{Changed, CurrentScope, Refresh, Resolve};
     let declared = Issues::contracts();
-    assert_eq!(declared.declarations().len(), 6);
+    assert_eq!(declared.declarations().len(), 7);
     for (role, key) in [
         (Role::Requests, MessageKey::request::<OpenPullRequest>()),
         (Role::Requests, MessageKey::request::<OpenDecision>()),
+        (Role::Requests, MessageKey::request::<OpenDocument>()),
         (Role::Responds, MessageKey::request::<CurrentScope>()),
         (Role::Responds, MessageKey::request::<Resolve>()),
         (Role::Responds, MessageKey::request::<Refresh>()),
@@ -234,6 +237,7 @@ fn issues_declares_navigation_and_retains_its_existing_roles() {
             (crate::ID, declared),
             ("fixture-prs", RESPONDS),
             ("fixture-decisions", DECISIONS),
+            ("fixture-projects", PROJECTS),
         ])
         .is_ok()
     );

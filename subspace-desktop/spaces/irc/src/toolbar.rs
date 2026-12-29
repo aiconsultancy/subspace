@@ -30,7 +30,11 @@ pub(crate) fn is_online(status: &ConnectionStatus) -> bool {
     )
 }
 
-pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<OverflowToolbar>> {
+pub(crate) fn render(
+    board: &mut Irc,
+    window: &mut Window,
+    cx: &mut Context<Irc>,
+) -> Option<Entity<OverflowToolbar>> {
     let Some(state) = board
         .hub
         .as_ref()
@@ -50,27 +54,17 @@ pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<Ov
         connection(board, network, status.is_some_and(is_online)),
         join(board, join_unavailable(status)),
     ];
-    let units = vec![find(), more(board, network_items, cx), refresh(board)];
+    let crew_diff = crate::view::inspector::diffs::unit(board, cx);
+    dismiss_changed_crew_diff(board, crew_diff.as_ref(), window, cx);
+    let units = crew_diff
+        .into_iter()
+        .chain([find(), more(board, network_items, cx), refresh(board)])
+        .collect();
     Some(OverflowToolbar::sync(&mut board.toolbar, units, cx))
 }
 
-/// Closes the initiative chooser and both toolbars' overflow menus, the
-/// leading pickers' and the trailing actions'.
-pub(crate) fn close_menus(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) {
-    board.initiative_menu.dismiss(window, cx);
-    for toolbar in [&board.toolbar, &board.leading].into_iter().flatten() {
-        toolbar.update(cx, |toolbar, cx| toolbar.dismiss(window, cx));
-    }
-}
-
-/// Whether the initiative chooser or a toolbar's overflow menu is open.
-pub(crate) fn any_menu_open(board: &Irc, cx: &App) -> bool {
-    board.initiative_menu.is_open()
-        || [&board.toolbar, &board.leading]
-            .into_iter()
-            .flatten()
-            .any(|toolbar| toolbar.read(cx).is_open(cx))
-}
+mod menus;
+pub(crate) use menus::{any_menu_open, close_menus, crew_menu_open, dismiss_changed_crew_diff};
 
 /// A command of the More menu, which runs `run` when chosen.
 #[derive(Clone)]

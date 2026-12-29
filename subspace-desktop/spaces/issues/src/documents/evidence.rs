@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _, ObjectFit,
-    ParentElement as _, RenderImage, Styled as _, StyledImage as _, Task, TestSupportExt as _, img,
-    rems,
+    AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
+    ObjectFit, ParentElement as _, RenderImage, Styled as _, StyledImage as _, Task,
+    TestSupportExt as _, img, rems,
 };
 use subspace_api_client::uploads::{MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS};
 use subspace_framework::dashboard::action::{Intent, action_button};
@@ -17,6 +17,18 @@ use crate::Issues;
 #[derive(Default)]
 pub(super) struct Evidence {
     selection: Option<Selection>,
+}
+
+impl Evidence {
+    pub(crate) fn clear(&mut self, cx: &mut App) {
+        if let Some(Selection {
+            image: Some(Ok(image)),
+            ..
+        }) = self.selection.take()
+        {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
 }
 
 struct Selection {
@@ -120,6 +132,7 @@ fn read_evidence(issues: &mut Issues, id: &str, cx: &mut Context<Issues>) {
             }
         });
     });
+    reader.evidence.clear(cx);
     reader.evidence.selection = Some(Selection {
         id: id.into(),
         image: None,

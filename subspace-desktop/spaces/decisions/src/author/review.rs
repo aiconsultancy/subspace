@@ -33,6 +33,16 @@ impl Editor {
 
 fn response_with_text(review: &DecisionReview, value: &str) -> Result<DecisionReview, Problem> {
     Ok(match review {
+        DecisionReview::Custom(_) => DecisionReview::Custom(
+            DecisionReview::answer_notes(
+                value,
+                subspace_api_client::model::DecisionOptionNotes::Required,
+            )
+            .ok()
+            .flatten()
+            .ok_or(Problem::CustomAnswer)?
+            .to_owned(),
+        ),
         DecisionReview::RequestChanges(_) => DecisionReview::RequestChanges(required_notes(value)?),
         DecisionReview::Withdraw(_) => DecisionReview::Withdraw(required_notes(value)?),
         DecisionReview::Choose { id, label } => DecisionReview::ChooseWithNotes {
@@ -161,6 +171,14 @@ impl Decisions {
                 .review_item()
                 .is_some_and(|item| item.can_withdraw.is_some());
             match review {
+                DecisionReview::Custom(_) => {
+                    response = Some(super::draft::paragraph(
+                        "",
+                        "Write an alternative answer",
+                        window,
+                        cx,
+                    ));
+                }
                 DecisionReview::RequestChanges(_) => {
                     response = Some(super::draft::paragraph(
                         "",

@@ -1,6 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Context, type Effect } from "effect";
 import { memberKind, type Member } from "../../identity";
+import type { InboxCursorAnchor } from "../../paging";
 import type {
   InitiativeCaller,
   InitiativeFailure,
@@ -13,7 +14,14 @@ type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 /** The member fields an audit row attributes to its actor, and the fields its read policy needs. */
 export type AuditActor = Pick<
   Member,
-  "id" | "organisationId" | "displayName" | "agentRank" | "agentFleetId" | "role" | "source"
+  | "id"
+  | "organisationId"
+  | "displayName"
+  | "agentRank"
+  | "agentFleetId"
+  | "role"
+  | "source"
+  | "relayedCrew"
 >;
 
 /** The caller-supplied part of an audit row, before attribution and storage. */
@@ -49,6 +57,8 @@ export type AuditFilter = {
   readonly actorId?: string;
   readonly from?: Date;
   readonly to?: Date;
+  readonly after?: InboxCursorAnchor;
+  readonly limit?: number;
 };
 
 export type AuditRow = {
@@ -89,6 +99,9 @@ export class AuditReader extends Context.Service<AuditReader, AuditStore>()(
 export function auditInput(actor: AuditActor, fields: AuditFields): AuditInput {
   return {
     ...fields,
+    changes: actor.relayedCrew
+      ? { ...fields.changes, relayedCrew: actor.relayedCrew }
+      : fields.changes,
     organisationId: actor.organisationId,
     actorId: actor.id.toLowerCase(),
     actorType: memberKind(actor),

@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
+import { useDecisionReturn } from "./use-decision-return.ts";
 import {
   useDecision,
   useDecisionRevisions,
@@ -23,6 +24,7 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
+  const origin = useDecisionReturn();
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
@@ -31,7 +33,11 @@ export function useDecisionPage(reference: string) {
   const revisions = useDecisionRevisions(record?.id);
   const [announcement, setAnnouncement] = useState("");
   const [generation, setGeneration] = useState(0);
-  const [ownHeading, setOwnHeading] = useState<string | null>(null);
+
+  const [own, setOwn] = useState<{ version: number; heading: string } | null>(
+    null,
+  );
+
   const [focusOutcome, setFocusOutcome] = useState(false);
 
   const projectKey = record?.projectKey;
@@ -47,6 +53,7 @@ export function useDecisionPage(reference: string) {
   });
 
   return {
+    origin,
     decision,
     /** The decision to show: undefined while it loads or once it is gone. */
     record,
@@ -60,15 +67,19 @@ export function useDecisionPage(reference: string) {
     announcement,
     announce: setAnnouncement,
     /** The person's own outcome, just after answering or withdrawing here. */
-    ownHeading,
+    ownHeading: own && own.version === record?.version ? own.heading : null,
     /** The Outcome heading takes focus once it shows. */
     focusOutcome,
     /** Answered or withdrawn here: the outcome takes focus and is announced. */
     finish: (saved: DecisionDetail) => {
       const heading = outcomeHeading(saved);
 
-      setOwnHeading(heading);
-      setFocusOutcome(true);
+      setOwn(
+        saved.status === "proposed"
+          ? null
+          : { heading, version: saved.version },
+      );
+      setFocusOutcome(saved.status !== "proposed");
       setAnnouncement(heading);
     },
     answeredMeanwhile: () => {

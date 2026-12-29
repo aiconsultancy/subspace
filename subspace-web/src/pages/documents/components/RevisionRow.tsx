@@ -1,8 +1,9 @@
-import { textLinkClass } from "@/components/patterns/classes.ts";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { DateText } from "@/components/patterns/DateText.tsx";
+import { textLinkClass } from "@/components/patterns/classes.ts";
+import { revisionSearch } from "@/lib/document-search.ts";
 
 import type { DocumentRevision } from "@/integrations/documents/types.ts";
 
@@ -27,7 +28,9 @@ export function RevisionRow({
       <Link
         to="/documents/$reference"
         params={{ reference }}
-        search={latest ? {} : { revision: revision.number }}
+        search={(previous) =>
+          revisionSearch(previous, latest ? undefined : revision.number)
+        }
         activeOptions={{ exact: true }}
         aria-current={current ? "page" : undefined}
         className={cn(textLinkClass, current && "font-semibold")}

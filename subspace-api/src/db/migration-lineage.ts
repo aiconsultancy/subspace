@@ -2,6 +2,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
+export interface MigrationStatus {
+  readonly pending: readonly string[];
+  readonly unknown: number;
+}
+
 /** A new database installs the baseline. An existing database reaches it through its old history. */
 export function migrationLineage(folder: string) {
   const active = readMigrationFiles({ migrationsFolder: folder });
@@ -31,9 +36,9 @@ export function migrationPlan(
       : undefined;
   return {
     bridging,
-    pending:
-      lineage.active.filter(({ name }) => !done.has(name)).length +
-      (bridging ? lineage.legacy.filter(({ name }) => !done.has(name)).length : 0),
+    pending: [...(bridging ? lineage.legacy : []), ...lineage.active]
+      .filter(({ name }) => !done.has(name))
+      .map(({ name }) => name),
     unknown: [...done].filter((name) => !known.has(name)).length,
   };
 }

@@ -46,6 +46,7 @@ async function signedDocumentWrites(
       params: { name, arguments: args },
     });
   let documentPath: string;
+  let draftPath: string;
   try {
     const fleet = await api.call("/api/v1/fleets", admin, "POST", {
       name: "Example fleet",
@@ -83,8 +84,19 @@ async function signedDocumentWrites(
       { type: "general", title: "Runbook", content: "First revision" },
     );
     expect(created.status).toBe(201);
-    const { reference } = (await created.json()) as { reference: string };
+    const { reference, id } = (await created.json()) as { reference: string; id: string };
+    draftPath = `/api/v1/projects/${projectId}/document-drafts/issue/${id}`;
     documentPath = `/api/v1/documents/${reference}`;
+    const updateIssueDocument = async (key: AgentKey, input: object) => {
+      const path = `/api/v1/issues/${issueId}/issue-documents/${id}`;
+      return (await api.call(path, await agentToken(key, audience), "PUT", input)).status;
+    };
+    for (const input of [
+      { version: 1, body: "Updated runbook" },
+      { version: 1, archived: true },
+      { version: 9, archived: true },
+    ])
+      expect(await updateIssueDocument(captainKey, input)).toBe(403);
     const change = { baseRevision: 1, content: "Updated runbook" };
     const denied = await api.call(
       documentPath,
@@ -93,6 +105,11 @@ async function signedDocumentWrites(
       change,
     );
     expect(denied.status).toBe(403);
+    const refusedDraft = await api.call(draftPath, await agentToken(captainKey, audience), "PUT", {
+      ...change,
+      title: "Runbook",
+    });
+    expect(refusedDraft.status).toBe(403);
     const deniedMcp = await mcp(captainKey, "subspace_update_document", {
       document: reference,
       ...change,
@@ -112,11 +129,29 @@ async function signedDocumentWrites(
     });
     expect(edited.status).toBe(200);
     expect((await edited.json()).result.isError).not.toBe(true);
+    const savedDraft = await api.call(draftPath, await agentToken(admiralKey, audience), "PUT", {
+      baseRevision: 2,
+      title: "Runbook",
+      content: "An officer's private draft",
+    });
+    expect(savedDraft.status).toBe(200);
+    const { draft } = (await savedDraft.json()) as { draft: { token: string } };
+    const discardedDraft = await api.call(
+      `${draftPath}/discard`,
+      await agentToken(admiralKey, audience),
+      "POST",
+      {
+        token: draft.token,
+      },
+    );
+    expect(discardedDraft.status).toBe(200);
     for (const action of ["subspace_archive_document", "subspace_unarchive_document"]) {
       const changed = await mcp(admiralKey, action, { document: reference });
       expect(changed.status).toBe(200);
       expect((await changed.json()).result.isError).not.toBe(true);
     }
+    expect(await updateIssueDocument(admiralKey, { version: 4, archived: true })).toBe(200);
+    expect(await updateIssueDocument(admiralKey, { version: 5, archived: false })).toBe(200);
   } finally {
     await api.close();
   }
@@ -134,6 +169,9 @@ async function signedDocumentWrites(
       { baseRevision: 2, content: "Compatible captain revision" },
     );
     expect(override.status).toBe(200);
+    const draft = await compatibility.call(draftPath, await agentToken(captainKey, audience));
+    expect(draft.status).toBe(200);
+    expect(await draft.json()).toEqual({ latestRevision: 3, draft: null });
   } finally {
     await compatibility.close();
   }

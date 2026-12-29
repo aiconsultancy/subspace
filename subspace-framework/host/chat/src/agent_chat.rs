@@ -20,6 +20,7 @@ mod ingestion;
 mod interaction;
 mod lifecycle;
 mod logic;
+mod markdown_cache;
 mod rename;
 mod sessions;
 mod sign_in;
@@ -62,7 +63,6 @@ use subspace_agent::{
 };
 
 use crate::measure;
-use crate::rich::{Format, rich_text};
 use crate::{Tokens, prefs, services};
 
 use crate::{input, shared};
@@ -103,6 +103,8 @@ const MIN_WIDTH: f32 = 300.;
 const MAX_WIDTH_FRACTION: f32 = 0.6;
 
 const PENDING_HEIGHT: f32 = 240.;
+/// About one line: what a short pane leaves of a request above its buttons.
+const PENDING_MIN_TEXT: f32 = 20.;
 const HANDLE_LEFT: f32 = -3.;
 const HANDLE_WIDTH: f32 = 6.;
 const FULL_FRACTION: f32 = 1.;

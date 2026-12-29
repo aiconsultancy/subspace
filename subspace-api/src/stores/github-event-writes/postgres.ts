@@ -83,27 +83,36 @@ export function postgresGithubEventStore(db: Db, organisationId: string): Github
           ),
         ),
     targets: (projectIds, identifiers) =>
-      db
-        .select({ issue: issues, alias: issueAliases.identifier })
-        .from(issues)
-        .leftJoin(
-          issueAliases,
-          and(
-            eq(issueAliases.organisationId, organisationId),
-            eq(issueAliases.issueId, issues.id),
-            inArray(issueAliases.identifier, [...identifiers]),
-          ),
-        )
-        .where(
-          and(
-            eq(issues.organisationId, organisationId),
-            inArray(issues.projectId, [...projectIds]),
-            or(
-              inArray(issues.identifier, [...identifiers]),
-              inArray(issueAliases.identifier, [...identifiers]),
+      Effect.gen(function* () {
+        if (!projectIds.length || !identifiers.length) return [];
+        const projects = [...projectIds];
+        const ids = [...identifiers];
+        const direct = yield* db
+          .select({ issue: issues, alias: sql<string | null>`null` })
+          .from(issues)
+          .where(
+            and(
+              eq(issues.organisationId, organisationId),
+              inArray(issues.identifier, ids),
+              inArray(issues.projectId, projects),
             ),
-          ),
-        ),
+          );
+        const aliased = yield* db
+          .select({ issue: issues, alias: issueAliases.identifier })
+          .from(issueAliases)
+          .innerJoin(
+            issues,
+            and(eq(issues.organisationId, organisationId), eq(issues.id, issueAliases.issueId)),
+          )
+          .where(
+            and(
+              eq(issueAliases.organisationId, organisationId),
+              inArray(issueAliases.identifier, ids),
+              inArray(issues.projectId, projects),
+            ),
+          );
+        return [...direct, ...aliased];
+      }),
     project: (projectId) =>
       db
         .select({ archivedAt: projects.archivedAt })

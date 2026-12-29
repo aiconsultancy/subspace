@@ -1,7 +1,7 @@
 //! The board's view: the workspace (buffer list, conversations, member
 //! list), rows from the state, and keeping the hub told which buffer is read.
 
-use gpui_kit::{AnyElement, App, Context, Entity, SharedString, WeakEntity, Window};
+use gpui_kit::{AnyElement, App, Context, Entity, SharedString, Subscription, WeakEntity, Window};
 use subspace_client_irc::{BufferKey, Target};
 use subspace_framework::dashboard::avatar::FleetUniverse;
 use subspace_framework::dashboard::list::GroupIndicator;
@@ -17,13 +17,14 @@ use crate::{Irc, hub, listing, remove, rows, setup, transcript};
 mod comms;
 mod conversations;
 mod details;
+pub(crate) mod drafts;
 mod empty;
 mod frame;
 mod hosting;
 pub(crate) mod inspector;
 mod navigator;
 
-pub(crate) use comms::Comms;
+pub(crate) use comms::{Comms, show_comms};
 use details::{kind, kind_icon};
 
 pub(crate) use details::{server_summary, status_line};
@@ -41,18 +42,7 @@ pub(crate) const HISTORY_PAGE: u16 = 100;
 
 pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
     let focus = cx.focus_handle();
-    let subscriptions = vec![
-        cx.observe_window_activation(window, |board, window, cx| {
-            board.window_active = window.is_window_active();
-            publish_visible(board, cx);
-        }),
-        // A fleet's own channels' rows take the universe's words on Save.
-        cx.observe_global::<FleetUniverse>(|board, cx| {
-            if let Some(hub) = board.hub.clone() {
-                navigator::apply(board, &hub, cx);
-            }
-        }),
-    ];
+    let subscriptions = observe_workspace(window, cx);
     let mut board = Irc {
         me: cx.entity().downgrade(),
         focus,
@@ -73,11 +63,12 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         inspector_crew_focus: inspector::crew::CrewFocus::new(cx),
         inspector_activity: None,
         inspector_activity_action: cx.focus_handle().tab_stop(true),
+        inspector_thread_status: cx.focus_handle().tab_stop(true),
         threads: Default::default(),
         seen_groups: Default::default(),
         selection_group: None,
         hub: None,
-        hub_subscription: None,
+        hub_subscriptions: Vec::new(),
         networks: Vec::new(),
         active: false,
         find_revision: 0,
@@ -85,6 +76,9 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
         dock: IrcDock::new(window, cx),
         join: None,
         initiative_menu: Default::default(),
+        crew_diff_menu: None,
+        crew_diff_key: None,
+        drafts: Default::default(),
         toolbar: None,
         leading: None,
         reveal: None,
@@ -97,6 +91,21 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
     board
 }
 
+fn observe_workspace(window: &mut Window, cx: &mut Context<Irc>) -> Vec<Subscription> {
+    vec![
+        cx.observe_window_activation(window, |board, window, cx| {
+            board.window_active = window.is_window_active();
+            publish_visible(board, cx);
+        }),
+        // A fleet's own channels' rows take the universe's words on Save.
+        cx.observe_global::<FleetUniverse>(|board, cx| {
+            if let Some(hub) = board.hub.clone() {
+                navigator::apply(board, &hub, cx);
+            }
+        }),
+    ]
+}
+
 /// Follows the process hub: it starts after the board in some launches and
 /// is replaced when Settings turns the board off and on again.
 pub(crate) fn bind_hub(board: &mut Irc, cx: &mut Context<Irc>) {
@@ -104,15 +113,19 @@ pub(crate) fn bind_hub(board: &mut Irc, cx: &mut Context<Irc>) {
     if current == board.hub {
         return;
     }
-    board.hub_subscription = current
-        .as_ref()
-        .map(|hub| cx.observe(hub, |board, _, cx| sync(board, cx)));
+    board.hub_subscriptions = current.as_ref().map_or_else(Vec::new, |hub| {
+        vec![
+            cx.observe(hub, |board, _, cx| sync(board, cx)),
+            cx.subscribe(hub, |board, _, _: &hub::HubEvent, cx| sync(board, cx)),
+        ]
+    });
     board.hub = current;
     inspector::activity::close(board, cx);
     board.watch.forget_hub();
     board.ship_panel = Default::default();
     board.dock.reset();
     board.comms = Comms::default();
+    board.drafts = Default::default();
     board.find_revision = board.find_revision.wrapping_add(1);
     let owner = cx.entity().downgrade();
     cx.defer(move |cx| {
@@ -176,7 +189,8 @@ pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     if board.comms.active {
         inspector::activity::close(board, cx);
     }
-    let front = board.active && board.window_active && !board.comms.active;
+    let front =
+        board.active && board.window_active && !board.comms.active && !reading_status(board, cx);
     let visible = front.then(|| board.dock.focused.clone()).flatten();
     let shown = if front {
         dock::shown(board, cx)
@@ -186,6 +200,28 @@ pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     if let Some(hub) = board.hub.clone() {
         hub.update(cx, |hub, cx| hub.set_visible(visible, shown, cx));
     }
+}
+
+pub(crate) fn reading_status(board: &Irc, cx: &App) -> bool {
+    !board.comms.active
+        && board
+            .dock
+            .focused
+            .as_ref()
+            .and_then(|b| board.dock.open.get(b))
+            .is_some_and(|host| host.entity.read(cx).reading_status(cx))
+}
+
+pub(crate) fn inspector_open(board: &Irc, cx: &App) -> bool {
+    if reading_status(board, cx) {
+        return board
+            .dock
+            .focused
+            .as_ref()
+            .and_then(|b| board.dock.open.get(b))
+            .is_some_and(|host| host.entity.read(cx).brief.inspector);
+    }
+    board.dock.members_open()
 }
 
 /// Selects buffer `buffer` in the list and shows its conversation.
@@ -210,7 +246,17 @@ pub(crate) fn show_notified(board: &mut Irc, buffer: &BufferKey, cx: &mut Contex
         .as_ref()
         .is_some_and(|hub| hub.read(cx).state.removed().get(buffer).is_some());
     match (&buffer.target, removed) {
-        (_, false) => reveal(board, buffer, cx),
+        (_, false) => {
+            reveal(board, buffer, cx);
+            // The dock opens the requested buffer on the next window update.
+            // A mention should reveal its conversation even on a managed ship.
+            let key = buffer.clone();
+            dock::with_window(board, cx, move |board, _, cx| {
+                if let Some(view) = board.dock.open.get(&key) {
+                    view.entity.update(cx, |v, cx| v.show_messages(cx));
+                }
+            });
+        }
         (Target::Query(nick), true) => board.open_query(&buffer.network, nick, cx),
         _ => {}
     }
@@ -306,11 +352,13 @@ impl ListDashboard for Irc {
         if self.listed.contains_key(&row.key) {
             return rows::listed_accessible_label(row);
         }
-        let base = match self
-            .buffer_state(&row.key, cx)
-            .filter(|_| !row.trailing.is_empty())
+        let base = match (!row.trailing.is_empty())
+            .then(|| self.buffer_counts(&row.key, cx))
+            .flatten()
         {
-            Some(buffer) => rows::accessible_label(&row.title, &buffer),
+            Some((unread, highlights)) => {
+                rows::accessible_label_counts(&row.title, unread, highlights)
+            }
             None => row.title.clone(),
         };
         let mark = navigator::spoken_mark(self, &row.key, cx);

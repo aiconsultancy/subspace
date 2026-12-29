@@ -35,6 +35,10 @@ export function pollQueries({
         eq(githubPollCheckpoints.organisationId, org),
         eq(githubPollCheckpoints.repository, repository),
       ),
+    recordCoverage: (org: string, repository: string, available: "ok" | "denied" | "offline") =>
+      available === "ok"
+        ? sql`delete from github_poll_failures where organisation_id=${org} and repository=${repository}`
+        : sql`insert into github_poll_failures(organisation_id,repository,failure) values(${org},${repository},${available}) on conflict(organisation_id,repository) do update set failure=excluded.failure where excluded.failure='denied'`,
     advanceCheckpoint: (org: string, repository: string, observedThrough: Date) =>
       // NOT NULL rejects a null proposal before conflict handling; even unchanged times update.
       sql`insert into ${githubPollCheckpoints} (

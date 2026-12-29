@@ -2,6 +2,7 @@ import { and, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import type { ListQuery } from "./contract";
+import { approvalDecision } from "../decision-access/query";
 import { evidenceLimit } from "./policy";
 
 type Tables = Pick<
@@ -64,7 +65,7 @@ export function evidenceQueries(
       from project_decisions d join project_decision_revisions r
         on r.decision_id = d.id and r.organisation_id = ${org}
       where d.organisation_id = ${org} and d.project_id in (${projectIds})
-        and d.choices->>'documentApproval' is null and d.choices->>'designApproval' is null
+        and not ${approvalDecision(sql.raw("d.choices"))}
         and r.saved_at >= ${from} and r.saved_at < ${through}
         and not exists (select 1 from project_decision_revisions later
           where later.organisation_id = ${org} and later.decision_id = d.id

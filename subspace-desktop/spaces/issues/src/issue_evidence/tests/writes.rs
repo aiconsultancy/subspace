@@ -3,7 +3,7 @@ mod fixture;
 mod removals;
 mod uploads;
 
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, test::TestWindowExt as _};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_framework::dashboard::Dashboard as _;
 
@@ -23,9 +23,9 @@ const ADD: &str = "issue-evidence-add";
 const EDIT: &str = "issue-evidence-edit:entry-a";
 const SUBMIT: &str = "issue-evidence-submit";
 fn click(cx: &mut VisualTestContext, id: &str) {
-    render(cx);
-    cx.update(|window, cx| window.click(id.to_owned(), cx));
-    render(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| crate::tests::click_id(window, id.to_owned(), cx));
+    cx.run_until_parked();
 }
 
 fn fields(board: &Entity<Issues>, cx: &mut VisualTestContext, title: &str, notes: &str) {

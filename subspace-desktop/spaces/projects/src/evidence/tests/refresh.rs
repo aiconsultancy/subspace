@@ -6,18 +6,20 @@ use subspace_api_client::project_evidence::{ProjectEvidence, ProjectEvidenceRead
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{Filters, Read, complete, finish_read, group, page, row};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::narrow_no_frame;
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     evidence::PageResponse,
     requests::ProjectScope,
-    view::tests::{Page, narrow, settle},
+    view::tests::{Page, settle},
 };
 
 const DELAY: Duration = Duration::from_secs(1);
 
 #[gpui_kit::test]
 fn explicit_refresh_reprobes_an_absent_endpoint_for_the_selected_project(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         board.directory_task = Some(Task::ready(()));
         complete(
@@ -37,7 +39,7 @@ fn explicit_refresh_reprobes_an_absent_endpoint_for_the_selected_project(cx: &mu
     ] {
         view.update(|window, cx| {
             assert!(!board.read(cx).evidence.visible());
-            window.click("projects-refresh", cx);
+            click_and_draw(window, "projects-refresh", cx);
             board.update(cx, |board, cx| {
                 assert_eq!(board.evidence.pending.as_ref().unwrap().read, Read::Reprobe);
                 let mut reply = Some(reply);
@@ -67,7 +69,7 @@ fn explicit_refresh_reprobes_an_absent_endpoint_for_the_selected_project(cx: &mu
 
 #[gpui_kit::test]
 fn refresh_commits_two_pages_together_when_totals_change(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (first, second) = two_pages(4, 9);
     let mut replies = [first, second].into_iter();
     let requests = Rc::new(RefCell::new(Vec::new()));
@@ -110,7 +112,7 @@ fn refresh_commits_two_pages_together_when_totals_change(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn switching_filters_during_page_one_stops_the_old_refresh(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let requests = Rc::new(RefCell::new(Vec::new()));
     let (first, _) = two_pages(4, 9);
     board.update(view, |board, cx| {
@@ -159,7 +161,7 @@ fn refresh<F: Future<Output = PageResponse> + 'static>(
 
 fn seed_two_pages(board: &mut Projects, cx: &mut Context<Projects>) {
     let (first, second) = two_pages(2, 2);
-    board.tab = Tab::Evidence;
+    board.section = ProjectSection::Evidence;
     board.evidence.seed_for_test(first);
     complete(
         board,

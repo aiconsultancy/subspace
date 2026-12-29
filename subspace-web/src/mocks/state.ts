@@ -9,7 +9,7 @@ import { readStored, writeStored } from "@/lib/storage.ts";
 import { resetMockPairing } from "./pairing-state.ts";
 
 /** Who the mock signs in as. */
-export type Persona = "admin" | "contributor" | "viewer" | "waiting";
+export type Persona = (typeof personas)[number];
 
 /**
  * Which API the mock imitates:
@@ -39,17 +39,25 @@ export interface MockFailure {
 
 /** An event for the mock live stream, in the API's wire format. */
 export interface MockLiveEvent {
-  readonly event: "issueChanged" | "accessChanged" | "projectEvidenceChanged";
+  readonly event:
+    | "accessChanged"
+    | "documentChanged"
+    | "issueChanged"
+    | "projectEvidenceChanged";
   readonly data: Readonly<Record<string, unknown>>;
   readonly trackerProjectKey?: string;
 }
 
-export const personas: readonly Persona[] = [
+export const personas = [
   "admin",
   "contributor",
   "viewer",
   "waiting",
-];
+  "owner",
+  "project-admin",
+  "one-project",
+  "many-projects",
+] as const;
 
 export const apiModes: readonly ApiMode[] = ["accessContract", "organisation"];
 

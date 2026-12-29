@@ -1,0 +1,11 @@
+{
+  "title": "Fleet activity · light theme",
+  "panels": [
+    {
+      "image": "admin-light-before.png"
+    },
+    {
+      "image": "admin-light-after.png"
+    }
+  ]
+}

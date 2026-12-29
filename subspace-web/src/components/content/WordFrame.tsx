@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import { use, useEffect, useEffectEvent, useRef, useState } from "react";
 
+import { refuseStrayFiles } from "@/lib/files/stray-files.ts";
 import { previewFailure } from "@/lib/office/errors.ts";
 
 import { closeFileViewer } from "./file-viewer-store.ts";
@@ -22,7 +23,8 @@ const FRAME_SANDBOX =
 /**
  * Draws a Word document with docx-preview into a frame sandboxed without
  * scripts, then makes it inert with the sanitiser. "Preparing…" shows
- * until it is drawn. Escape inside the frame closes the viewer.
+ * until it is drawn. Escape inside the frame closes the viewer, and a file
+ * dropped there is refused.
  */
 export function WordFrame({ blob, title, onFailed }: WordFrameProps) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -32,6 +34,7 @@ export function WordFrame({ blob, title, onFailed }: WordFrameProps) {
 
   useEffect(() => {
     const frameDocument = frame.current?.contentDocument ?? null;
+    const allowFiles = frameDocument && refuseStrayFiles(frameDocument);
     let live = true;
 
     // Read through a call: the cleanup can clear it while a render awaits.
@@ -70,6 +73,7 @@ export function WordFrame({ blob, title, onFailed }: WordFrameProps) {
     return () => {
       live = false;
       frameDocument?.removeEventListener("keydown", onFrameKey);
+      allowFiles?.();
       host?.remove();
     };
   }, [blob, loadWordPreview]);

@@ -7,6 +7,9 @@ import {
   excel,
   imageTypes,
   issueFileTypes,
+  maxChatBytes,
+  maxImageBytes,
+  maxIssueBytes,
   mermaid,
   pdf,
   validContent,
@@ -14,7 +17,7 @@ import {
 } from "./file-validation";
 import { type Member } from "./identity";
 import { issueMediaReference, mediaDescriptor, mediaUrl } from "./issue-media";
-import { type ChatUploadInput } from "./media-contract";
+import type { AttachmentInput, ChatUploadInput } from "./media-contract";
 import { ascendingTimeKey, byKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
@@ -73,11 +76,8 @@ export const withStores = <A, E, R>(use: (stores: Stores) => Effect.Effect<A, E,
       }),
   });
 
-const maxChatBytes = 25_000_000;
-/** The largest file an issue or a project takes. */
-export const maxIssueBytes = 10_000_000;
 const chatExpiration = 30 * 86_400_000;
-const chatUploadChunkBytes = 32_768;
+const uploadChunkBytes = 32_768;
 
 export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -110,7 +110,7 @@ const imageDto = (row: Row, member: Member) => ({
   issueId: row.issueId!,
   uploadedBy: person(member)!,
   createdAt: dateTime(row.createdAt),
-  relayedCrew: null,
+  relayedCrew: row.relayedCrew,
 });
 
 type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;
@@ -277,7 +277,7 @@ export const chatUploadWith = (
 export const chatUpload = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => chatUploadWith(reads, chats, member, ref));
 
-function verifiedBytes(row: Row, cancellable = false) {
+export function verifiedBytes(row: Row, cancellable = false) {
   return Effect.gen(function* () {
     const store = yield* Storage;
     const bytes = yield* storageOperation((signal) =>
@@ -318,6 +318,18 @@ function readRange(row: Row, offset: number, length: number) {
 export const chatBytes = (member: Member, ref: string) =>
   withStores(({ chats, reads }) => Effect.flatMap(readChat(reads, chats, member, ref), readBytes));
 
+function bytePage(row: Row, offset: number) {
+  return Effect.gen(function* () {
+    if (offset > row.sizeBytes)
+      return yield* Effect.fail(problem(400, "The byte offset exceeds the file size."));
+    const length = Math.min(uploadChunkBytes, row.sizeBytes - offset);
+    const wholeFile = offset === 0 && length === row.sizeBytes;
+    const chunk = yield* wholeFile ? verifiedBytes(row) : readRange(row, offset, length);
+    const nextOffset = offset + length;
+    return { chunk, wholeFile, nextOffset: nextOffset < row.sizeBytes ? nextOffset : null };
+  });
+}
+
 export const readChatUploadWith = (
   media: MediaReadStore,
   chats: ChatUploadStore,
@@ -327,17 +339,12 @@ export const readChatUploadWith = (
 ) =>
   Effect.gen(function* () {
     const row = yield* readChat(media, chats, member, ref);
-    if (offset > row.sizeBytes)
-      return yield* Effect.fail(problem(400, "The byte offset exceeds the file size."));
-    const length = Math.min(chatUploadChunkBytes, row.sizeBytes - offset);
-    const wholeFile = offset === 0 && length === row.sizeBytes;
-    const chunk = yield* wholeFile ? verifiedBytes(row) : readRange(row, offset, length);
-    const nextOffset = offset + length;
+    const { chunk, wholeFile, nextOffset } = yield* bytePage(row, offset);
     return {
       ...fileFacts(row),
       reference: ref,
       offset,
-      nextOffset: nextOffset < row.sizeBytes ? nextOffset : null,
+      nextOffset,
       ...(wholeFile && row.contentType.startsWith("text/")
         ? { text: new TextDecoder().decode(chunk) }
         : { base64: Buffer.from(chunk).toString("base64") }),
@@ -347,38 +354,30 @@ export const readChatUploadWith = (
 export const readChatUpload = (member: Member, ref: string, offset: number) =>
   withStores(({ chats, reads }) => readChatUploadWith(reads, chats, member, ref, offset));
 
-export const resolveUploadsWith = (
+export const resolveChatUploadWith = (
   media: MediaReadStore,
   chats: ChatUploadStore,
   member: Member,
-  refs: readonly string[],
+  reference: string,
 ) =>
-  Effect.gen(function* () {
-    const items = yield* Effect.forEach(refs, (reference) =>
-      readChat(media, chats, member, reference).pipe(
-        Effect.map((row) => ({
+  readChat(media, chats, member, reference).pipe(
+    Effect.map((row) => ({
+      reference,
+      kind: "chatUpload" as const,
+      status: "available" as const,
+      upload: chatDto(row),
+    })),
+    Effect.catchIf(
+      (error) => "status" in error,
+      (error) =>
+        Effect.succeed({
           reference,
           kind: "chatUpload" as const,
-          status: "available" as const,
-          upload: chatDto(row),
-        })),
-        Effect.catchIf(
-          (error) => "status" in error,
-          (error) =>
-            Effect.succeed({
-              reference,
-              kind: "chatUpload" as const,
-              status: error.status === 410 ? ("expired" as const) : ("missing" as const),
-              upload: null,
-            }),
-        ),
-      ),
-    );
-    return { items };
-  });
-
-export const resolveUploads = (member: Member, refs: readonly string[]) =>
-  withStores(({ chats, reads }) => resolveUploadsWith(reads, chats, member, refs));
+          status: error.status === 410 ? ("expired" as const) : ("missing" as const),
+          upload: null,
+        }),
+    ),
+  );
 
 export const deleteChatWith = (
   media: MediaReadStore,
@@ -456,7 +455,7 @@ export const listFilesWith = (
     Effect.gen(function* () {
       const { items, nextCursor, issue } = yield* issueMediaPage(mediaScope, member, files, query);
       const removal = yield* mediaScope.removal(
-        issue,
+        { ...issue, projectArchived: items.some((row) => row.projectArchivedAt !== null) },
         items.map(({ upload }) => upload.id),
       );
       return {
@@ -509,9 +508,6 @@ export const listRemovedFiles = (member: Member, issue: string, query: MediaQuer
 
 export type UploadedFile = { path: string; name: string; contentType: string };
 
-/** The largest image an issue or an evidence entry takes. */
-export const maxImageBytes = 10 * 1024 * 1024;
-
 /** Reads an uploaded file's bytes once its declared type and size are allowed. */
 export function uploadedBytes(file: UploadedFile, allowed: readonly string[], maxBytes: number) {
   return Effect.gen(function* () {
@@ -523,6 +519,11 @@ export function uploadedBytes(file: UploadedFile, allowed: readonly string[], ma
   });
 }
 
+const issueUploadLimits = {
+  image: { allowed: imageTypes, maxBytes: maxImageBytes },
+  file: { allowed: issueFileTypes, maxBytes: maxIssueBytes },
+};
+
 const addIssueMedia = (
   writes: MediaWriteStore,
   member: Member,
@@ -531,12 +532,8 @@ const addIssueMedia = (
   file: UploadedFile,
 ) =>
   Effect.gen(function* () {
-    const image = kind === "image";
-    const bytes = yield* uploadedBytes(
-      file,
-      image ? imageTypes : issueFileTypes,
-      image ? maxImageBytes : maxIssueBytes,
-    );
+    const { allowed, maxBytes } = issueUploadLimits[kind];
+    const bytes = yield* uploadedBytes(file, allowed, maxBytes);
     return yield* storeIssueMedia(writes, member, ref, kind, file, bytes);
   });
 
@@ -619,6 +616,20 @@ export const addFileWith = (
 export const addFile = (member: Member, ref: string, file: UploadedFile) =>
   withStores(({ writes }) => addFileWith(writes, member, ref, file));
 
+/** Direct MCP uploads share multipart validation and publication, with safe retries per author. */
+export const uploadIssueMedia = (member: Member, ref: string, kind: Kind, input: AttachmentInput) =>
+  withStores(({ writes }) =>
+    Effect.gen(function* () {
+      const bytes = yield* canonicalBase64(input.base64);
+      const { allowed, maxBytes } = issueUploadLimits[kind];
+      if (bytes.length > maxBytes || !allowed.some((type) => type === input.contentType))
+        return yield* Effect.fail(problem(400, "This file type or size is not supported."));
+      const file = { name: input.fileName, contentType: input.contentType };
+      const row = yield* storeIssueMedia(writes, member, ref, kind, file, bytes, true);
+      return kind === "image" ? imageDto(row, member) : mediaDescriptor(row);
+    }),
+  );
+
 const readIssueMedia = (media: MediaReadStore, member: Member, id: string, kind?: Kind) =>
   Effect.gen(function* () {
     const row = yield* media.readyMedia(member.organisationId, id, kind);
@@ -626,6 +637,21 @@ const readIssueMedia = (media: MediaReadStore, member: Member, id: string, kind?
     yield* requireReadableIssue(media, member, row.issueId);
     return row;
   });
+
+/** Return exact bytes even for short text, where decoding could strip a BOM. */
+export const readAttachment = (member: Member, id: string, offset: number) =>
+  withStores(({ reads }) =>
+    Effect.gen(function* () {
+      const row = yield* readIssueMedia(reads, member, id);
+      const { chunk, nextOffset } = yield* bytePage(row, offset);
+      return {
+        ...mediaDescriptor(row),
+        offset,
+        nextOffset,
+        base64: Buffer.from(chunk).toString("base64"),
+      };
+    }),
+  );
 
 export const issueBytesWith = (media: MediaReadStore, member: Member, id: string, kind?: Kind) =>
   Effect.flatMap(readIssueMedia(media, member, id, kind), readBytes);

@@ -5,7 +5,6 @@ import { useFocusKey } from "./use-focus-key.ts";
 export interface SwitchControlProps {
   readonly label: string;
   readonly value: boolean;
-  readonly disabled: boolean;
   readonly focusKey: number;
   readonly describedBy: string | undefined;
   readonly onChange: (value: boolean) => void;
@@ -15,7 +14,6 @@ export interface SwitchControlProps {
 export function SwitchControl({
   label,
   value,
-  disabled,
   focusKey,
   describedBy,
   onChange,
@@ -31,7 +29,6 @@ export function SwitchControl({
           role="switch"
           aria-checked={value}
           checked={value}
-          disabled={disabled}
           aria-invalid={describedBy === undefined ? undefined : true}
           aria-describedby={describedBy}
           onChange={(event) => {

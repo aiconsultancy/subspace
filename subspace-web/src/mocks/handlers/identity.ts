@@ -31,7 +31,10 @@ function me(): Me {
     isAdmin: person.isAdmin,
     role: person.isAdmin ? "admin" : "member",
     roleSource: "token",
-    features,
+    features:
+      person.projectMembershipRoles === true
+        ? [...features, "projectMembershipRoles"]
+        : features,
     initiativeAccessMode: accessMode(),
     accessStatus:
       scoped && waitsForAccess() ? "waitingForInitiative" : "available",

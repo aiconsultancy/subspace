@@ -1,0 +1,6 @@
+{
+  "title": "Select several owners on the issue board",
+  "description": "Two owners and two assignees selected in the light theme.",
+  "crop": [210, 94, 1350, 495],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

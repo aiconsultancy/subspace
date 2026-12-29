@@ -10,8 +10,10 @@ runtime.
 ## Snapshot, changes and lines
 
 `ChannelsSnapshot` carries networks and buffer metadata only: topic, joined
-state, unread and mention counts, members, the newest line sequence and the
-history state. It never holds transcript lines. Call `snapshot()` for it.
+state, unread and mention counts, the newest line sequence and the
+history state. It never holds transcript lines or member rosters. Call
+`snapshot()` for overview metadata and `members(buffer_id)` when a buffer's
+member roster is needed on demand.
 `newest_seq` is `None` when the buffer holds no visible lines, otherwise the
 last displayed line's identity, not a position. An arriving line's identity is
 always greater than the previous newest, so a coalesced change can keep the
@@ -32,7 +34,10 @@ buffer with a new id, and the old buffer stays until the app forgets it.
 - `reload` means the client dropped coalesced detail. Fetch `snapshot()` and
   every visible `lines()` window again instead of applying the change.
 - `state_changed` means the snapshot is stale, including unread and mention
-  counts.
+  counts. Buffer-only changes that do not alter snapshot metadata (reactions,
+  member roster updates on existing buffers, and read markers that do not
+  change unread counts) leave `state_changed` false and report only the
+  affected buffer in `buffers`.
 - `buffers` names the buffers whose lines changed, by opaque id, with each
   one's newest line identity (`None` when empty). Intermediate entries for a
   buffer are coalesced, so the newest identity wins. `reset` means lines were
@@ -155,10 +160,13 @@ Shutdown releases the provider.
 ## The app over the core
 
 `CoreChannelsService` is the production `ChannelsService`. It registers a
-`ChannelsObserver` that merges callbacks on the delivery thread, so the main
-actor applies the latest union of changes once. It keeps one line window per
-conversation, by opaque buffer ID; `ChannelBuffer.id` is that ID as a string,
-so a selection survives a display-name change. A `reload` or `state_changed`
+`ChannelsObserver` that merges callbacks on the delivery thread, and runs all
+synchronous Rust FFI reads (`snapshot`, `lines` and buffer actions),
+presentation mapping and snapshot diffing on a background actor off
+`@MainActor`, hopping to `@MainActor` only to publish a changed
+`ChannelSnapshot`. It keeps one presented line window per conversation, by
+opaque buffer ID; `ChannelBuffer.id` is that ID as a string, so a selection
+survives a display-name change. A `reload` or `state_changed`
 refetches the snapshot and drops the windows of conversations that are gone. A
 buffer change with `reset` or `changed_in_place` refetches that window: its
 newest lines, then older pages until it holds as many as the reader asked for.

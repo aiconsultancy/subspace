@@ -1,15 +1,17 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
+import { AnsweredAt } from "./decision-answer-contract";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import { search, searchKinds } from "./stores/search/read";
+import { decisionStatuses, issueTypes, stateTypes } from "./schema";
 import { Line, Paragraph, Uuid } from "./validation";
 
 const Types = Schema.String.check(
   Schema.makeFilter(
     (value) => value.split(",").every((kind) => searchKinds.has(kind.trim().toLowerCase())),
-    { expected: "a comma-separated list of issues, decisions or projects" },
+    { expected: "a comma-separated list of issues, decisions, projects or documents" },
   ),
 );
 
@@ -33,8 +35,29 @@ export const searchGroup = HttpApiGroup.make("search")
         limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 }))),
       },
       success: Schema.Struct({
-        issues: group(record),
-        decisions: group(record),
+        issues: group(
+          Schema.Struct({
+            ...record.fields,
+            type: Schema.Literals(issueTypes),
+            stateName: Schema.String,
+            stateType: Schema.Literals(stateTypes),
+          }),
+        ),
+        decisions: group(
+          Schema.Struct({
+            ...record.fields,
+            status: Schema.Literals(decisionStatuses),
+            decidedOn: Schema.String,
+            answeredAt: AnsweredAt,
+          }),
+        ),
+        documents: group(
+          Schema.Struct({
+            id: Uuid,
+            title: Schema.String,
+            snippet: Schema.NullOr(Schema.String),
+          }),
+        ),
         projects: group(
           Schema.Struct({
             id: Uuid,
@@ -47,7 +70,7 @@ export const searchGroup = HttpApiGroup.make("search")
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Search visible issues, decisions and projects. The project filter narrows issues and decisions. Each group returns up to six matches by default, with exact references first.",
+      "Search visible issues, decisions, projects and documents. The project filter narrows issues, decisions and documents. Each group returns up to six matches by default.",
     ),
   )
   .prefix(versionedApi)

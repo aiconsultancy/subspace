@@ -1,14 +1,19 @@
+import { CommentRuns } from "@/components/patterns/CommentRuns.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 
+import { ArchivePaging } from "./ArchivePaging.tsx";
 import { CommentThread } from "./CommentThread.tsx";
 import { CommentWriter } from "./CommentWriter.tsx";
-import { commentFilters, filterThreads } from "./comment-filter.ts";
+import { ThreadNotice } from "./ThreadNotice.tsx";
+
+import { filterChoices, filterThreads, isStatus } from "./comment-filter.ts";
+import type { CommentOrder } from "./thread-order.ts";
 import { commentOrders, orderThreads } from "./thread-order.ts";
 
-import type { CommentFilter } from "./comment-filter.ts";
 import type { Conversation } from "./use-conversation.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
-import type { CommentOrder } from "@/lib/comment-order.ts";
+
+type CommentFilter = ReturnType<typeof filterChoices>[number]["id"];
 
 export interface CommentThreadsProps {
   readonly threads: readonly Thread[];
@@ -29,6 +34,14 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
   agents: "No comments from agents yet.",
 };
 
+function archiveEmpty(threads: readonly Thread[] | undefined) {
+  if (!threads) return null;
+
+  return threads.length === 0
+    ? "No archived threads."
+    : "No archived threads match this filter.";
+}
+
 /**
  * The issue's comment threads under "Comments", in the chosen order, with
  * the choice of whose to show and how many threads each choice shows
@@ -38,7 +51,7 @@ const emptyText: Readonly<Record<CommentFilter, string>> = {
  * under the threads when the oldest do.
  */
 export function CommentThreads({
-  threads,
+  threads: active,
   filter,
   onFilterChange,
   order,
@@ -47,25 +60,77 @@ export function CommentThreads({
   canDiscuss,
   userId,
 }: CommentThreadsProps) {
-  const shown = orderThreads(filterThreads(threads, filter), order);
+  const { archive } = conversation;
+  const { archived, headingRef, supported, handleSelect } = archive;
+  const threads = archived ? (archive.threads ?? []) : active;
 
-  const writer = (
+  const statusesInView = new Set(threads.filter((thread) => isStatus(thread)));
+  const discussion = threads.filter(({ root }) => root.kind !== "status");
+
+  // Keep the original API order for archive links, regardless of display order.
+  const counted = archived
+    ? threads.filter(
+        (thread) => thread.root.kind !== "status" || statusesInView.has(thread),
+      )
+    : discussion;
+
+  const shown = new Set(filterThreads(counted, filter));
+
+  const ordered = orderThreads(threads, order);
+
+  const statuses = ordered.filter(
+    (thread) => statusesInView.has(thread) && (!archived || shown.has(thread)),
+  );
+
+  const showEmpty =
+    shown.size === 0 && (counted.length > 0 || statuses.length === 0);
+
+  const renderThread = (thread: Thread, hidden: boolean) => (
+    <CommentThread
+      key={thread.root.id}
+      hidden={hidden}
+      thread={thread}
+      conversation={conversation}
+      canDiscuss={canDiscuss}
+      userId={userId}
+    />
+  );
+
+  const empty = archived
+    ? archiveEmpty(archive.threads)
+    : emptyText[threads.length === 0 ? "all" : filter];
+
+  const writer = archived ? null : (
     <CommentWriter conversation={conversation} canDiscuss={canDiscuss} />
   );
 
   return (
     <div className="flex flex-col gap-2">
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-        <h4 className="text-sm font-semibold text-strong">Comments</h4>
+        <h4
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-sm font-semibold text-strong focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+        >
+          Comments
+        </h4>
         <ToggleTabs
           label="Whose comments"
-          items={commentFilters.map((choice) => ({
-            ...choice,
-            count: filterThreads(threads, choice.id).length,
-          }))}
+          items={filterChoices(counted)}
           current={filter}
           onSelect={onFilterChange}
         />
+        {supported ? (
+          <ToggleTabs
+            label="Thread status"
+            items={[
+              { id: "active", label: "Active" },
+              { id: "archived", label: "Archived" },
+            ]}
+            current={archived ? "archived" : "active"}
+            onSelect={handleSelect}
+          />
+        ) : null}
         {/* At the right edge, and right-aligned on its own line when the row wraps. */}
         <div className="ml-auto min-w-0">
           <ToggleTabs
@@ -76,24 +141,39 @@ export function CommentThreads({
           />
         </div>
       </div>
+      <ThreadNotice conversation={conversation} />
       {order === "newest" ? writer : null}
-      {shown.length === 0 ? (
-        <p className="text-[13px] text-muted-foreground">
-          {threads.length === 0 ? emptyText.all : emptyText[filter]}
+      {statuses.length > 0 ? (
+        <section
+          aria-label="Status threads"
+          className="rounded-lg border border-line bg-card px-3 pt-3"
+        >
+          <h5 className="text-sm font-semibold text-strong">
+            {archived ? "Archived statuses" : "Current status"}
+          </h5>
+          <ol>{statuses.map((thread) => renderThread(thread, false))}</ol>
+        </section>
+      ) : null}
+      {showEmpty ? (
+        <p className="text-[13px] text-muted-foreground empty:hidden">
+          {empty}
         </p>
-      ) : (
-        <ol className="flex flex-col">
-          {shown.map((thread) => (
-            <CommentThread
-              key={thread.root.id}
-              thread={thread}
-              conversation={conversation}
-              canDiscuss={canDiscuss}
-              userId={userId}
-            />
-          ))}
-        </ol>
-      )}
+      ) : null}
+      <CommentRuns
+        className="flex flex-col"
+        items={ordered}
+        root={(thread) => thread.root}
+        replies={(thread) => thread.replies}
+        visible={(thread) => shown.has(thread) && !statusesInView.has(thread)}
+        renderThread={renderThread}
+      />
+      {archived && archive.threads ? (
+        <ArchivePaging
+          latest={Array.from(shown).at(-1)?.root.id}
+          what="archived threads"
+          paging={archive.threadPaging}
+        />
+      ) : null}
       {order === "oldest" ? writer : null}
     </div>
   );

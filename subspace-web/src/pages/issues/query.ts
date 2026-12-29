@@ -7,7 +7,7 @@ import { isClosedType } from "./workflow.ts";
 
 import type { IssueFilters } from "./filters.ts";
 import type { IssueQuery } from "@/integrations/issues/types.ts";
-import type { MyIssuesTab } from "./my-issues-tabs.ts";
+import type { MyIssuesTab } from "./my-issues-tab.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 /** A project's views: Active, Backlog, Done and All. */
@@ -109,8 +109,8 @@ export function activeFilterCount(filters: IssueFilters) {
     [
       filters.type,
       filters.priority,
-      filters.assignee,
-      filters.owner,
+      filters.assignee?.length ? filters.assignee : undefined,
+      filters.owner?.length ? filters.owner : undefined,
       filters.label,
     ].filter((value) => value !== undefined).length +
     Number(filters.hasEvidence !== undefined)
@@ -136,9 +136,9 @@ function filterQuery(filters: IssueFilters) {
   if (filters.priority !== undefined)
     query.priority = [String(filters.priority)];
 
-  if (filters.assignee !== undefined) query.assignee = [filters.assignee];
+  if (filters.assignee?.length) query.assignee = [...filters.assignee];
 
-  if (filters.owner !== undefined) query.owner = [filters.owner];
+  if (filters.owner?.length) query.owner = [...filters.owner];
 
   if (filters.label !== undefined) query.label = [filters.label];
 
@@ -153,6 +153,7 @@ export function myIssuesQuery(
   tab: MyIssuesTab,
   applied: IssueFilters,
   projectKey?: string,
+  projectIds?: string[],
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
@@ -160,6 +161,7 @@ export function myIssuesQuery(
   };
 
   if (projectKey) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   if (tab === "assigned") query.assignee = ["me"];
   else if (tab === "owned") query.owner = ["me"];
@@ -176,6 +178,7 @@ export function projectIssuesQuery(
   projectKey: string | undefined,
   view: IssueView,
   applied: IssueFilters,
+  projectIds?: string[],
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
@@ -183,6 +186,7 @@ export function projectIssuesQuery(
   };
 
   if (projectKey) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   const { stateTypes } = issueViews[view];
 

@@ -63,7 +63,7 @@ describe("the administration mock", () => {
     const rows = (body as PeopleBody).items;
 
     expect(rows.every((row) => row.kind === "human")).toBe(true);
-    expect(rows).toHaveLength(7);
+    expect(rows).toHaveLength(9);
 
     const waiting = await call(
       "/api/v1/users?view=initiativeAccess&membership=none",
@@ -131,13 +131,28 @@ describe("the administration mock", () => {
     expect(events).toStrictEqual([]);
   });
 
-  it("writes against the version, and answers a stale one with 409", async () => {
+  it("sends an access event only for the reader's own membership, as the API", async () => {
     const events: string[] = [];
+    const research = membersOf(initiativeIds.research);
 
     onLive((event) => {
       events.push(event.event);
     });
 
+    await call(`${research}/${people.mei.id}`, {
+      method: "PUT",
+      body: { role: "contributor", version: 1 },
+    });
+    expect(events).toStrictEqual([]);
+
+    await call(`${research}/${people.ada.id}`, {
+      method: "PUT",
+      body: { role: "contributor", version: 2 },
+    });
+    expect(events).toStrictEqual(["accessChanged"]);
+  });
+
+  it("writes against the version, and answers a stale one with 409", async () => {
     const path = `${membersOf(initiativeIds.research)}/${people.mei.id}`;
 
     await expect(
@@ -146,7 +161,6 @@ describe("the administration mock", () => {
       status: 200,
       body: { version: 2, member: { role: "contributor" } },
     });
-    expect(events).toStrictEqual(["accessChanged"]);
 
     await expect(
       call(path, { method: "PUT", body: { role: "viewer", version: 1 } }),

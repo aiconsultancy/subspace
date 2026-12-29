@@ -20,7 +20,7 @@ import {
 } from "./policy";
 import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
-function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
+export function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
   return {
     lockIssues: (organisationId) => lockInitiativeWrites(db, organisationId).pipe(Effect.asVoid),
     readableIssue: (member, reference) => readableIssuePostgres(db, member, reference),
@@ -62,16 +62,26 @@ function mediaWriteOpsPostgres(db: EffectPgDatabase): MediaWriteOps {
 
 export function mediaWriteStorePostgres(db: EffectPgDatabase): MediaWriteStore {
   return {
-    reserve: (member, reference, kind, file, reuseOriginal) =>
+    reserve: (member, reference, kind, file, reuseOriginal, projectAttachmentId) =>
       db.transaction((tx) =>
-        reserveIssueMedia(mediaWriteOpsPostgres(tx), member, reference, kind, file, reuseOriginal),
+        reserveIssueMedia(
+          mediaWriteOpsPostgres(tx),
+          member,
+          reference,
+          kind,
+          file,
+          reuseOriginal,
+          projectAttachmentId,
+        ),
       ),
     reserveProject: (member, reference, file, reuseOriginal) =>
       db.transaction((tx) =>
         reserveProjectMedia(mediaWriteOpsPostgres(tx), member, reference, file, reuseOriginal),
       ),
-    publish: (member, row) =>
-      db.transaction((tx) => publishIssueMedia(mediaWriteOpsPostgres(tx), member, row)),
+    publish: (member, row, projectAttachmentId) =>
+      db.transaction((tx) =>
+        publishIssueMedia(mediaWriteOpsPostgres(tx), member, row, projectAttachmentId),
+      ),
     publishProject: (member, row) =>
       db.transaction((tx) => publishProjectMedia(mediaWriteOpsPostgres(tx), member, row)),
     cleanup: uploadCleanupPostgres(db),

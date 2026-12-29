@@ -65,6 +65,31 @@ export function projectGrant(policy: InitiativePolicy, project: ProjectScopeTarg
     : (policy.projectGrants.get(project.id) ?? policy.grants.get(project.initiativeId));
 }
 
+/** Project work requires current contributor access and an active project and grant. */
+export function canEditProjectWork(
+  project: { archivedAt: Date | null },
+  policy: InitiativePolicy | null | undefined,
+  grant: ProjectGrant | undefined,
+) {
+  return (
+    !project.archivedAt &&
+    (!policy || (grant !== undefined && !grant.archived && grant.role !== "viewer"))
+  );
+}
+
+/** Its lead or an organisation admin manages a project, while its work can change. */
+export function canManageProject(
+  project: ProjectScopeTarget & { archivedAt: Date | null; leadId: string },
+  policy: InitiativePolicy | null | undefined,
+  member: Pick<Member, "id" | "role" | "agentRank">,
+) {
+  return (
+    canEditProjectWork(project, policy, policy ? projectGrant(policy, project) : undefined) &&
+    !member.agentRank &&
+    (isAdministrator(member) || member.id === project.leadId)
+  );
+}
+
 export function visibleProject(policy: InitiativePolicy | null, project: ProjectScopeTarget) {
   return !policy || projectGrant(policy, project) !== undefined;
 }
@@ -119,20 +144,28 @@ export function initiativeAccessDto(
   };
 }
 
+const requireContributor = Effect.fnUntraced(function* (
+  target: "project" | "initiative",
+  grant: Pick<ProjectGrant, "role" | "archived"> | undefined,
+) {
+  if (!grant)
+    return yield* Effect.fail(
+      problem(404, target === "project" ? "Project not found." : "Initiative not found."),
+    );
+  if (grant.role === "viewer")
+    return yield* Effect.fail(
+      problem(403, `Contributing to this ${target} requires Contributor access.`),
+    );
+  if (grant.archived)
+    return yield* Effect.fail(problem(409, "Unarchive the initiative branch before editing."));
+});
+
 export function requireProjectContributor(
   policy: InitiativePolicy | null,
   project: ProjectScopeTarget,
 ) {
   return Effect.gen(function* () {
-    if (!policy) return;
-    const access = projectGrant(policy, project);
-    if (!access) return yield* Effect.fail(problem(404, "Project not found."));
-    if (access.role === "viewer")
-      return yield* Effect.fail(
-        problem(403, "Contributing to this project requires Contributor access."),
-      );
-    if (access.archived)
-      return yield* Effect.fail(problem(409, "Unarchive the initiative branch before editing."));
+    if (policy) yield* requireContributor("project", projectGrant(policy, project));
   });
 }
 
@@ -281,6 +314,12 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     return actor;
   });
 
+  const requireInitiativeWrite = Effect.fnUntraced(function* (member: Member, id: string) {
+    const actor = yield* currentScopedActor(member);
+    yield* requireContributor("initiative", (yield* load(actor)).grants.get(id));
+    return actor;
+  });
+
   const profile = Effect.fnUntraced(function* (member: Member) {
     const accessMode = yield* mode(member);
     const waiting =
@@ -296,8 +335,19 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "issueThreadArchive",
         "fleetOfferRotation",
         "projectEvidence",
+        "projectEvidenceMediaPrecondition",
         ...(member.agentRank ? [] : ["fleetAccess"]),
         "globalSearch",
+        "documents",
+        "documentHomes",
+        "documentNesting",
+        "documentTemplates",
+        "documentFavourites",
+        "documentIssueLinks",
+        "issueDocuments",
+        "documentComments",
+        "documentReviews",
+        "documentTransfer",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
@@ -314,6 +364,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     requirePeople,
     requireAdmin,
     requireProjectWrite,
+    requireInitiativeWrite,
     profile,
   };
 }

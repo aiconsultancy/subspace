@@ -32,6 +32,10 @@ export type ApprovalCandidateReads<P extends ApprovalPerson> = {
   ) => Query<ReadonlySet<string>>;
 };
 
+export type CachedApprovalCandidateReads<P extends ApprovalPerson> = ApprovalCandidateReads<P> & {
+  readonly preloadPlacements: (initiativeIds: readonly string[]) => Query<void>;
+};
+
 export function approvalCandidatesWith<P extends ApprovalPerson>(
   reads: ApprovalCandidateReads<P>,
   initiativeId: string | null,

@@ -286,7 +286,6 @@ pub struct IrcBufferState {
     pub joined: bool,
     pub unread_count: u64,
     pub mention_count: u64,
-    pub members: Vec<IrcMember>,
     /// The newest displayed line identity, or `None` when empty. Folded
     /// lines are skipped, so it matches `lines(Newest).last()`. Treat it as
     /// an identity, not a position.
@@ -888,14 +887,32 @@ impl ChannelsClient {
     }
 
     pub fn mark_read(&self, buffer: u64) -> Result<(), ChannelsError> {
-        let key = self.buffer_key(buffer)?;
+        self.mark_read_through(buffer, None)
+    }
+
+    /// Marks `buffer` read only if it has not advanced past `max_seq`, so a
+    /// queued read receipt never marks messages the user has not seen yet.
+    pub fn mark_read_through(
+        &self,
+        buffer: u64,
+        max_seq: Option<i64>,
+    ) -> Result<(), ChannelsError> {
         let Ok(mut model) = self.inner.model.lock() else {
             return Err(ChannelsError::RuntimeStopped);
         };
         self.ensure_running()?;
+        let Some(key) = model.buffers.key(buffer) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
         let Some(held) = model.irc_state.buffer(&key) else {
             return Err(ChannelsError::BufferNotFound);
         };
+        let newest = newest_seq(held);
+        if let Some(visible) = max_seq
+            && has_unread_after(held, visible)
+        {
+            return Ok(());
+        }
         let Some(time) = held.entries.back().map(|entry| entry.line.time) else {
             return Ok(());
         };
@@ -905,7 +922,6 @@ impl ChannelsClient {
         if !needed {
             return Ok(());
         }
-        let newest = newest_seq(held);
         // Model then runtime, as `configure_networks` does. Holding the
         // model keeps a newer line from being marked by the older time sent.
         self.send_command(Command::MarkRead {
@@ -983,6 +999,21 @@ impl ChannelsClient {
             anchor,
             limit,
         )
+    }
+
+    /// Members currently in `buffer`, fetched on demand rather than carried
+    /// in every [`ChannelsSnapshot`].
+    pub fn members(&self, buffer: u64) -> Result<Vec<IrcMember>, ChannelsError> {
+        let Ok(model) = self.inner.model.lock() else {
+            return Err(ChannelsError::RuntimeStopped);
+        };
+        let Some(key) = model.buffers.key(buffer) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
+        let Some(held) = model.irc_state.buffer(&key) else {
+            return Err(ChannelsError::BufferNotFound);
+        };
+        Ok(held.members.iter().map(convert_member).collect())
     }
 
     pub fn snapshot(&self) -> ChannelsSnapshot {
@@ -1447,6 +1478,44 @@ struct ChangedBuffer {
     changed_in_place: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FoldedFingerprint {
+    len: usize,
+    sum: u64,
+    xor: u64,
+}
+
+fn folded_fingerprint(folded: &std::collections::HashSet<i64>) -> FoldedFingerprint {
+    let mut sum: u64 = 0;
+    let mut xor: u64 = 0;
+    for &seq in folded {
+        let mixed = mix_u64(seq as u64);
+        sum = sum.wrapping_add(mixed);
+        xor ^= mixed;
+    }
+    FoldedFingerprint {
+        len: folded.len(),
+        sum,
+        xor,
+    }
+}
+
+fn mix_u64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Whether `update` only mutates buffer-scoped state (reactions, member roster
+/// or read markers) rather than snapshot-level metadata, given whether the
+/// buffer already existed and its unread counts before and after reduction.
+enum SnapshotImpact {
+    Always,
+    OnlyIfBufferCreated,
+    OnlyIfCountsOrBufferChanged,
+}
+
 fn apply_updates(
     model: &mut ChannelsModel,
     updates: Vec<(Option<u64>, Update)>,
@@ -1475,14 +1544,14 @@ fn apply_updates(
             continue;
         }
         let buffer = update_buffer(&update).cloned();
+        let existing_buffer = buffer.as_ref().and_then(|key| model.irc_state.buffer(key));
+        let buffer_existed = existing_buffer.is_some();
+        let counts_before = existing_buffer.map(|held| (held.unread, held.highlights));
         // Typing lives in the model but not in the snapshot or line windows,
         // so its changes are not reported. A notice that opens a buffer is
         // reported, because the buffer list itself changed.
         let typing = matches!(&update, Update::Event(Event::Typing { .. }));
-        let typing_created = typing
-            && buffer
-                .as_ref()
-                .is_some_and(|key| model.irc_state.buffer(key).is_none());
+        let typing_created = typing && !buffer_existed;
         // History, backfill and a replay insert lines before the end, so an
         // existing window can no longer catch up with `After`.
         let reset = matches!(
@@ -1502,10 +1571,6 @@ fn apply_updates(
             Update::Event(Event::OwnNick { network, .. }) => (Some(network.clone()), true),
             _ => (None, false),
         };
-        let folded_before = buffer
-            .as_ref()
-            .and_then(|key| model.irc_state.buffer(key))
-            .map(|held| held.folded.clone());
         // Reactions, read markers, member lists and our own nick change held
         // lines without adding one.
         let mut changed_in_place = matches!(
@@ -1521,6 +1586,25 @@ fn apply_updates(
                         | Event::OwnNick { .. }
                 )
         );
+        let snapshot_impact = match &update {
+            Update::Reaction(_)
+            | Update::ReactionRefused { .. }
+            | Update::Event(
+                Event::Members { .. }
+                | Event::MemberJoined { .. }
+                | Event::MemberLeft { .. }
+                | Event::MemberChanged { .. },
+            ) => SnapshotImpact::OnlyIfBufferCreated,
+            Update::Event(Event::ReadMarker { .. }) => SnapshotImpact::OnlyIfCountsOrBufferChanged,
+            _ => SnapshotImpact::Always,
+        };
+        // Only fingerprint the folded set when `changed_in_place` and `reset`
+        // are not already set, avoiding any allocation or scan on every event.
+        let folded_before = if !changed_in_place && !reset {
+            existing_buffer.map(|held| folded_fingerprint(&held.folded))
+        } else {
+            None
+        };
         let reactions = model.reactions.entry(network).or_default();
         let applied = match update {
             Update::Event(event) => {
@@ -1540,12 +1624,25 @@ fn apply_updates(
         if typing && !typing_created {
             continue;
         }
-        changed.changed = true;
-        if let Some(key) = &buffer
+        let snapshot_changed = match snapshot_impact {
+            SnapshotImpact::Always => true,
+            SnapshotImpact::OnlyIfBufferCreated => !buffer_existed,
+            SnapshotImpact::OnlyIfCountsOrBufferChanged => {
+                !buffer_existed
+                    || buffer
+                        .as_ref()
+                        .and_then(|key| model.irc_state.buffer(key))
+                        .map(|held| (held.unread, held.highlights))
+                        != counts_before
+            }
+        };
+        if snapshot_changed {
+            changed.changed = true;
+        }
+        if let Some(before) = folded_before
+            && let Some(key) = &buffer
             && let Some(held) = model.irc_state.buffer(key)
-            && folded_before
-                .as_ref()
-                .is_some_and(|before| &held.folded != before)
+            && folded_fingerprint(&held.folded) != before
         {
             // A line folded, unfolded or replaced a fold in the window.
             changed_in_place = true;
@@ -1860,6 +1957,29 @@ fn newest_seq(buffer: &Buffer) -> Option<i64> {
         .map(|entry| entry.seq)
 }
 
+/// Whether any visible unread entry sits chronologically after `visible_seq`,
+/// or `visible_seq` is no longer present while visible unread entries remain.
+/// Earlier backfill (read or unread, including outside Swift's bounded window)
+/// sits before `visible_seq` and therefore never vetoes a receipt at the bottom.
+fn has_unread_after(buffer: &Buffer, visible_seq: i64) -> bool {
+    if buffer.unread_entries.is_empty() {
+        return false;
+    }
+    let mut saw_unread = false;
+    for entry in buffer.entries.iter().rev() {
+        if buffer.folded.contains(&entry.seq) {
+            continue;
+        }
+        if entry.seq == visible_seq {
+            return saw_unread;
+        }
+        if buffer.unread_entries.contains(&entry.seq) {
+            saw_unread = true;
+        }
+    }
+    saw_unread
+}
+
 fn build_snapshot(model: &mut ChannelsModel) -> ChannelsSnapshot {
     let ChannelsModel {
         irc_state,
@@ -1909,7 +2029,6 @@ fn convert_buffer(id: u64, key: &BufferKey, buffer: &Buffer) -> IrcBufferState {
         joined: buffer.joined,
         unread_count: buffer.unread as u64,
         mention_count: buffer.highlights as u64,
-        members: buffer.members.iter().map(convert_member).collect(),
         newest_seq: newest_seq(buffer),
         history_state: convert_history_state(buffer.history.state),
     }
@@ -5596,6 +5715,342 @@ mod tests {
 
         client.shutdown();
         server_thread.join().unwrap();
+    }
+
+    #[test]
+    fn members_are_fetched_on_demand_per_buffer_and_member_events_are_buffer_scoped() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+
+        let general = subspace_client_irc::BufferKey {
+            network: subspace_client_irc::NetworkId("local".into()),
+            target: subspace_client_irc::Target::Channel("#general".into()),
+        };
+        let random = subspace_client_irc::BufferKey {
+            network: subspace_client_irc::NetworkId("local".into()),
+            target: subspace_client_irc::Target::Channel("#random".into()),
+        };
+        let now = chrono::Utc::now();
+        let generation = {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            let initial = super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+                            buffer: general.clone(),
+                        }),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Joined {
+                            buffer: random.clone(),
+                        }),
+                    ),
+                ],
+                now,
+            );
+            assert!(initial.changed);
+            generation
+        };
+
+        let snapshot = client.snapshot();
+        let general_id = snapshot
+            .buffers
+            .iter()
+            .find(|buffer| {
+                buffer.key.target
+                    == IrcTarget::Channel {
+                        name: "#general".into(),
+                    }
+            })
+            .unwrap()
+            .id;
+
+        // A MemberJoined event on an existing buffer must not flag snapshot state_changed
+        // and must only mark the affected buffer.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let changed = super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::MemberJoined {
+                        buffer: general.clone(),
+                        member: subspace_client_irc::Member {
+                            nick: "bob".into(),
+                            prefixes: "@".into(),
+                            away: false,
+                            account: Some("bob".into()),
+                        },
+                    }),
+                )],
+                now,
+            );
+            assert!(
+                !changed.changed,
+                "member roster updates must not invalidate snapshot metadata"
+            );
+            assert_eq!(changed.buffers.len(), 1);
+            assert!(changed.buffers[&general].changed_in_place);
+            assert!(!changed.buffers.contains_key(&random));
+        }
+
+        let members = client.members(general_id).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].nick, "bob");
+        assert_eq!(members[0].prefixes, "@");
+        assert!(matches!(
+            client.members(999_999),
+            Err(ChannelsError::BufferNotFound)
+        ));
+
+        // A ReadMarker that does not change unread counts must not set state_changed.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let changed = super::apply_updates(
+                &mut model,
+                vec![(
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::ReadMarker {
+                        buffer: general.clone(),
+                        time: now,
+                    }),
+                )],
+                now,
+            );
+            assert!(
+                !changed.changed,
+                "a no-op read marker must not invalidate snapshot metadata"
+            );
+            assert_eq!(changed.buffers.len(), 1);
+            assert!(changed.buffers[&general].changed_in_place);
+        }
+    }
+
+    #[test]
+    fn folded_fingerprint_detects_insert_remove_and_replacement_without_cloning() {
+        let mut set = std::collections::HashSet::new();
+        let empty = super::folded_fingerprint(&set);
+        set.insert(10);
+        let one = super::folded_fingerprint(&set);
+        assert_ne!(empty, one);
+
+        set.insert(20);
+        let two = super::folded_fingerprint(&set);
+        assert_ne!(one, two);
+
+        // 1-for-1 replacement keeps the same length.
+        set.remove(&20);
+        set.insert(30);
+        let replaced = super::folded_fingerprint(&set);
+        assert_ne!(two, replaced);
+
+        // Restoring the original elements produces the identical fingerprint.
+        set.remove(&30);
+        set.insert(20);
+        assert_eq!(super::folded_fingerprint(&set), two);
+    }
+
+    #[test]
+    fn mark_read_through_skips_when_newer_unseen_line_exists() {
+        let client = ChannelsClient::new().unwrap();
+        let mut config = local_network_config(1);
+        config.auto_connect = false;
+        client.configure_networks(vec![config], vec![]).unwrap();
+        client
+            .open_query("local".to_owned(), "bob".to_owned())
+            .unwrap();
+        let deadline = Instant::now() + WAIT;
+        while history_state(&client.snapshot()).is_none() {
+            assert!(Instant::now() < deadline, "no query buffer");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let make_line = |id: &str, time: &str, text: &str| {
+            serde_json::from_value(serde_json::json!({
+                "buffer": {"network": "local", "target": {"Query": "bob"}},
+                "id": id,
+                "time": time,
+                "kind": "Privmsg",
+                "from": "bob",
+                "account": null,
+                "text": text,
+                "highlight": false,
+                "own": false,
+            }))
+            .unwrap()
+        };
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m1", "2026-12-09T12:00:00Z", "first"),
+                        )),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m2", "2026-12-09T12:00:01Z", "second"),
+                        )),
+                    ),
+                ],
+                chrono::Utc::now(),
+            );
+        }
+        let before = client.snapshot();
+        let buffer = before
+            .buffers
+            .iter()
+            .find(|buffer| buffer.key == bob())
+            .unwrap();
+        assert_eq!(buffer.unread_count, 2);
+        let lines = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
+        assert_eq!(lines.len(), 2);
+        let older_seq = lines[0].seq;
+        let newest_seq = lines[1].seq;
+        assert!(newest_seq > older_seq);
+
+        // Stale visible watermark must not clear unread counts or advance the read marker.
+        client
+            .mark_read_through(buffer.id, Some(older_seq))
+            .unwrap();
+        let after_stale = client.snapshot();
+        let stale_buf = after_stale
+            .buffers
+            .iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(stale_buf.unread_count, 2);
+
+        // Matching the newest line clears unread counts.
+        client
+            .mark_read_through(buffer.id, Some(newest_seq))
+            .unwrap();
+        let after_current = client.snapshot();
+        let current_buf = after_current
+            .buffers
+            .iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(current_buf.unread_count, 0);
+
+        // Add >200 newer lines plus an UNREAD earlier backfill BEFORE the start of
+        // Swift's 200-line window (whose seq is higher than the tail line):
+        // reaching the bottom (`tail_seq`) must clear the badge instead of getting stuck.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            let key = model.buffers.key(buffer.id).unwrap();
+            let mut updates = Vec::new();
+            for offset in 0..205 {
+                let ts = chrono::DateTime::parse_from_rfc3339("2026-12-09T12:00:05Z")
+                    .unwrap()
+                    .with_timezone(&chrono::Utc)
+                    + chrono::Duration::seconds(offset);
+                updates.push((
+                    Some(generation),
+                    subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                        make_line(&format!("m-win-{offset}"), &ts.to_rfc3339(), "window fill"),
+                    )),
+                ));
+            }
+            updates.push((
+                Some(generation),
+                subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
+                    buffer: key,
+                    lines: vec![make_line(
+                        "m-backfill-outside-window",
+                        "2026-12-09T12:00:03Z",
+                        "unread earlier outside 200-line window",
+                    )],
+                }),
+            ));
+            super::apply_updates(&mut model, updates, chrono::Utc::now());
+        }
+        let window_200 = client.lines(buffer.id, IrcLineAnchor::Newest, 200).unwrap();
+        let tail_seq = window_200.last().unwrap().seq;
+        let all_lines = client.lines(buffer.id, IrcLineAnchor::Newest, 250).unwrap();
+        let backfill_seq = all_lines
+            .iter()
+            .find(|line| line.msgid.as_deref() == Some("m-backfill-outside-window"))
+            .unwrap()
+            .seq;
+        assert!(
+            backfill_seq > tail_seq,
+            "earlier unread backfill outside the 200-line window has a higher seq than tail"
+        );
+        assert!(
+            !window_200.iter().any(|line| line.seq == backfill_seq),
+            "backfill line must sit outside the 200-line window"
+        );
+
+        // Receipt at the bottom (`tail_seq`) succeeds despite the higher-seq earlier unread backfill.
+        client.mark_read_through(buffer.id, Some(tail_seq)).unwrap();
+        let cleared = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(cleared.unread_count, 0);
+
+        // An already-read backfill line (older than the read marker) also never vetoes a receipt.
+        {
+            let mut model = client.inner.model.lock().unwrap();
+            let generation = model.configs.values().next().unwrap().generation;
+            let key = model.buffers.key(buffer.id).unwrap();
+            super::apply_updates(
+                &mut model,
+                vec![
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Line(
+                            make_line("m4", "2026-12-09T12:10:10Z", "visible unread"),
+                        )),
+                    ),
+                    (
+                        Some(generation),
+                        subspace_client_irc::Update::Event(subspace_client_irc::Event::Backfill {
+                            buffer: key,
+                            lines: vec![make_line(
+                                "m-old-read",
+                                "2026-12-09T11:59:00Z",
+                                "already read older history",
+                            )],
+                        }),
+                    ),
+                ],
+                chrono::Utc::now(),
+            );
+        }
+        let lines_after_old_backfill = client.lines(buffer.id, IrcLineAnchor::Newest, 10).unwrap();
+        let m4_seq = lines_after_old_backfill.last().unwrap().seq;
+        let all_after_old = client.lines(buffer.id, IrcLineAnchor::Newest, 300).unwrap();
+        let old_read_seq = all_after_old
+            .iter()
+            .find(|line| line.msgid.as_deref() == Some("m-old-read"))
+            .unwrap()
+            .seq;
+        assert!(old_read_seq > m4_seq);
+
+        client.mark_read_through(buffer.id, Some(m4_seq)).unwrap();
+        let cleared_after_old = client
+            .snapshot()
+            .buffers
+            .into_iter()
+            .find(|candidate| candidate.id == buffer.id)
+            .unwrap();
+        assert_eq!(cleared_after_old.unread_count, 0);
+        client.shutdown();
     }
 }
 

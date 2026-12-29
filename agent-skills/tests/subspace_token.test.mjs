@@ -567,6 +567,7 @@ function setupKit(f) {
   copyFileSync(script, join(dir, 'subspace_token.mjs'));
   copyFileSync(fileURLToPath(new URL('../bin/subspace_workos.mjs', import.meta.url)), join(dir, 'subspace_workos.mjs'));
   writeFileSync(join(dir, 'subspace_irc.mjs'), '// Fixture for the independently built IRC helper.\n');
+  writeFileSync(join(dir, 'subspace_fleets.mjs'), '// Fixture for a module of the IRC helper.\n');
   return join(dir, 'subspace_token.mjs');
 }
 
@@ -840,7 +841,7 @@ test('setup writes private settings, installs executable helpers and requires --
   assert.deepEqual(readJson(first.settings), { api_url: base.url, identity_provider: 'dev' });
   mode(first.settings, 0o600);
   assert.deepEqual(readdirSync(bin).sort(), [
-    'subspace_irc.mjs', 'subspace_irc.py', 'subspace_token.mjs', 'subspace_token.py', 'subspace_workos.mjs',
+    'subspace_fleets.mjs', 'subspace_irc.mjs', 'subspace_irc.py', 'subspace_token.mjs', 'subspace_token.py', 'subspace_workos.mjs',
   ]);
   for (const name of ['subspace_token.py', 'subspace_irc.py']) assert.equal(readFileSync(join(bin, name), 'utf8'), 'old');
   assert.deepEqual(readFileSync(first.helper), readFileSync(kit));

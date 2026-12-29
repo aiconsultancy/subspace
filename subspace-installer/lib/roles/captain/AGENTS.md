@@ -23,8 +23,7 @@ dispatching more work. Report a job as started only after seeing execution
 evidence. Follow **Check-ins** in the captain skill before promising a time.
 
 Before a heavy push, full suite or large build on a shared VM, follow
-**Shared build capacity** in the captain skill. Coordinate with the rear
-admiral before dispatch and release the slot when the job ends.
+**Shared build capacity** in the captain skill. $build_captain
 
 A pull request with a visual change embeds its review cards, taken from
 fixture data only, with commit-pinned URLs. Its issue shows the same cards
@@ -36,8 +35,7 @@ After a parent merges, check the next pull request's base and diff. Arrange
 any retargeting or restacking needed to show only its own changes before
 rerunning the required checks and reviews. Follow explicit holds and the
 repository's branch and review rules. If access or a decision blocks a step,
-continue the work you can do. Report the result, any pull requests and any
-blockers to the rear admiral.
+continue the work you can do. $result_route
 
 $dispatch
 

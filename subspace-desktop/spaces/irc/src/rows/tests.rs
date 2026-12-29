@@ -1,7 +1,7 @@
 use subspace_client_irc::{ConnectionStatus, Event, Target};
 use subspace_framework::dashboard::Tone;
 
-use super::{Layout, Rosters, accessible_label, row_key, status_label};
+use super::{Layout, Rosters, accessible_label, accessible_label_counts, row_key, status_label};
 use crate::fixtures::{at, channel, config, message, network_id, query};
 use crate::state::{IrcState, server_key};
 
@@ -210,6 +210,26 @@ fn search_finds_listed_channels_as_not_joined() {
     let found = index.search("rust", 5);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].1.title.as_ref(), "#rust");
+}
+
+#[test]
+fn accessible_label_counts_formats_all_unread_states() {
+    assert_eq!(
+        accessible_label_counts("#subspace", 0, 0).as_ref(),
+        "#subspace"
+    );
+    assert_eq!(
+        accessible_label_counts("#subspace", 0, 3).as_ref(),
+        "#subspace"
+    );
+    assert_eq!(
+        accessible_label_counts("#subspace", 4, 0).as_ref(),
+        "#subspace, 4 unread"
+    );
+    assert_eq!(
+        accessible_label_counts("#subspace", 4, 2).as_ref(),
+        "#subspace, 4 unread, 2 mentioning you"
+    );
 }
 
 mod activity;

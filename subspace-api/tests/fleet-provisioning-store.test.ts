@@ -53,11 +53,12 @@ type Snapshot = {
 type Adapter = {
   readonly organisation: () => string;
   readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
+  readonly setDesktopUrl: (id: string) => Effect.Effect<void, unknown>;
   readonly deactivateOwner: (externalId: string) => Effect.Effect<void, unknown>;
   readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
   readonly access: (
     result: Provisioned,
-    revoke?: boolean,
+    change?: Pick<Parameters<typeof updateFleetAccess>[2], "role" | "officerCode">,
   ) => Effect.Effect<Effect.Success<ReturnType<typeof getFleetAccess>>, unknown>;
   readonly services: (result: Provisioned) => Effect.Effect<unknown, unknown>;
   readonly bootstrap: (result: Provisioned) => Effect.Effect<unknown, unknown>;
@@ -181,7 +182,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
   return {
     organisation: uniqueOrganisation,
     provision: (spec) => provisionFleetSqlite(activity, spec, reserved),
-    access: (result, revoke) =>
+    access: (result, change) =>
       provide(
         Effect.gen(function* () {
           const [owner] = yield* db
@@ -189,11 +190,11 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
             .from(sqlite.users)
             .where(eq(sqlite.users.id, result.ownerId));
           const access = yield* getFleetAccess(owner!, result.fleetId);
-          return revoke
+          return change
             ? yield* updateFleetAccess(owner!, result.fleetId, {
                 subject: result.ownerId,
                 version: access.version,
-                role: null,
+                ...change,
                 pairing: false,
                 providers: false,
               })
@@ -203,6 +204,13 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
     services: (result) => provide(replaceFleetServices(result.fleetId, {})),
     bootstrap: (result) => provide(bootstrapFleetAccess(result.fleetId, initialGrants(result))),
 
+    setDesktopUrl: (id) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(sqlite.fleets)
+          .set({ fleetApiUrl: "https://desktop.example.com" })
+          .where(eq(sqlite.fleets.id, id));
+      }),
     deactivateOwner: (externalId) =>
       Effect.gen(function* () {
         const [organisation] = yield* db
@@ -299,7 +307,7 @@ function postgresAdapter(url: string): Adapter {
   return {
     organisation: uniqueOrganisation,
     provision: (spec) => provisionFleet(spec, reserved).pipe(Effect.provide(databaseLayer(url))),
-    access: (result, revoke) =>
+    access: (result, change) =>
       Effect.gen(function* () {
         const db = yield* Database;
         const [owner] = yield* db
@@ -307,11 +315,11 @@ function postgresAdapter(url: string): Adapter {
           .from(postgres.users)
           .where(eq(postgres.users.id, result.ownerId));
         const access = yield* getFleetAccess(owner!, result.fleetId);
-        return revoke
+        return change
           ? yield* updateFleetAccess(owner!, result.fleetId, {
               subject: result.ownerId,
               version: access.version,
-              role: null,
+              ...change,
               pairing: false,
               providers: false,
             })
@@ -324,6 +332,15 @@ function postgresAdapter(url: string): Adapter {
         Effect.provide(databaseLayer(url)),
       ),
 
+    setDesktopUrl: (id) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(postgres.fleets)
+            .set({ fleetApiUrl: "https://desktop.example.com" })
+            .where(eq(postgres.fleets.id, id));
+        }),
+      ),
     deactivateOwner: (externalId) =>
       withDb((db) =>
         Effect.gen(function* () {
@@ -434,7 +451,12 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const spec = {
           ...specFor(externalId),
           fleetAccess: {
-            bootstrapOwner: { role: "fleetAdmin" as const, pairing: true, providers: false },
+            bootstrapOwner: {
+              role: "fleetAdmin" as const,
+              pairing: true,
+              providers: false,
+              officerCode: true,
+            },
             services: { stargate: "https://stargate.example.com", officerCode: true },
           },
         };
@@ -442,21 +464,51 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         expect(yield* a.access(first)).toMatchObject({
           role: "fleetAdmin",
           pairing: true,
+          officerCode: true,
           providers: false,
           services: { stargate: "https://stargate.example.com", officerCode: true },
         });
-        const revoked = yield* a.access(first, true);
-        expect(revoked).toMatchObject({ role: null, pairing: false, canManage: true, grants: [] });
+        const legacy = yield* a.access(first, { role: "admiral" });
+        expect(legacy).toMatchObject({
+          officerCode: true,
+          grants: [{ officerCode: true, pairing: false }],
+        });
+        const disabled = yield* a.access(first, { role: "admiral", officerCode: false });
+        expect(disabled).toMatchObject({
+          officerCode: false,
+          version: legacy.version + 1,
+          services: { officerCode: true },
+          grants: [{ officerCode: false }],
+        });
+        expect(
+          yield* a.access(first, { role: "admiral", officerCode: true }).pipe(Effect.flip),
+        ).toMatchObject({ status: 403 });
+        expect(
+          yield* a.access(first, { role: "observer", officerCode: true }).pipe(Effect.flip),
+        ).toMatchObject({ status: 400 });
+        const revoked = yield* a.access(first, { role: null });
+        expect(revoked).toMatchObject({
+          role: "fleetAdmin",
+          pairing: false,
+          canManage: true,
+          grants: [],
+        });
         yield* a.provision(spec);
         expect(yield* a.access(first)).toEqual(revoked);
         yield* a.services(first);
         expect(yield* a.access(first)).toMatchObject({
           version: revoked.version + 1,
-          role: null,
+          role: "fleetAdmin",
           grants: [],
           services: { stargate: null, officerCode: false },
         });
         const snapshot = yield* a.snapshot(externalId);
+        expect(snapshot.auditRows).toContainEqual(
+          expect.objectContaining({
+            action: "fleetAccessChanged",
+            changes: expect.objectContaining({ officerCode: true, role: "fleetAdmin" }),
+          }),
+        );
         expect(
           snapshot.auditRows.filter((row) => row.action === "fleetServicesChanged"),
         ).toHaveLength(2);
@@ -471,6 +523,59 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       }),
   ],
   [
+    "defaults Stargate only from an explicit canonical HTTPS origin and keeps the first registration",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const provision = (fleetApiUrl: string) =>
+          a.provision({ ...spec, fleet: { ...spec.fleet, fleetApiUrl } });
+        const result = yield* a.provision(spec);
+        yield* a.setDesktopUrl(result.fleetId);
+        yield* a.provision(spec);
+        expect((yield* a.access(result)).services.stargate).toBeNull();
+        for (const address of [
+          "http://127.0.0.1:8484",
+          "https://127.1.2.3",
+          "https://[::ffff:7f00:1]",
+          "https://local.localhost.",
+          "https://stargate.example.com/",
+          "https://stargate.example.com/api/v1",
+        ]) {
+          yield* provision(address);
+          expect((yield* a.access(result)).services.stargate).toBeNull();
+        }
+        const origin = "https://stargate.example.com:8443";
+        yield* provision(origin);
+        const registered = yield* a.access(result);
+        expect(registered.services.stargate).toBe(origin);
+        yield* provision("https://other.example.com");
+        expect(yield* a.access(result)).toEqual(registered);
+      }),
+  ],
+  [
+    "honours an explicit service catalogue and never promotes the stored desktop URL",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const services = { agentsview: "https://agentsview.example.com" };
+        const result = yield* a.provision({
+          ...spec,
+          fleet: { ...spec.fleet, fleetApiUrl: "https://legacy.example.com" },
+          fleetAccess: { services },
+        });
+        const access = yield* a.access(result);
+        expect(access.services).toMatchObject({ ...services, stargate: null });
+        yield* a.provision(spec);
+        yield* a.provision({
+          ...spec,
+          fleet: { ...spec.fleet, fleetApiUrl: "https://gateway.example.com" },
+        });
+        expect(yield* a.access(result)).toEqual(access);
+      }),
+  ],
+  [
     "allows one explicit host import for an existing single-owner fleet, even if services are registered",
     (a) =>
       Effect.gen(function* () {
@@ -478,19 +583,23 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const existing = yield* a.provision(specFor(externalId));
         yield* a.services(existing);
         expect(yield* a.access(existing)).toMatchObject({
-          role: null,
+          role: "fleetAdmin",
           canManage: true,
           grants: [],
         });
         yield* a.bootstrap(existing);
         expect(yield* a.access(existing)).toMatchObject({
           role: "fleetAdmin",
+          officerCode: false,
           pairing: false,
           providers: false,
         });
-        expect(yield* a.access(existing, true)).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.access(existing, { role: null })).toMatchObject({
+          role: "fleetAdmin",
+          grants: [],
+        });
         expect(yield* a.bootstrap(existing).pipe(Effect.flip)).toMatchObject({ status: 409 });
-        expect(yield* a.access(existing)).toMatchObject({ role: null, grants: [] });
+        expect(yield* a.access(existing)).toMatchObject({ role: "fleetAdmin", grants: [] });
         const snapshot = yield* a.snapshot(externalId);
         expect(snapshot.auditRows).toContainEqual(
           expect.objectContaining({

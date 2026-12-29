@@ -34,7 +34,7 @@ DECISIONS_PATH = '/api/v1/decisions'
 RELATIONS_UNAVAILABLE = os.environ.get('CAPTURE_RELATIONS_UNAVAILABLE') == '1'
 DECISION_SCENARIOS = ('normal', 'missing', 'forbidden', 'unavailable', 'conflict', 'paging', 'choices',
                       'choices-expired', 'answer-notes', 'design-approval', 'document-approval',
-                      'named-approval-group')
+                      'named-approval-group', 'any-approval-group')
 DECISION_TEXT = ('decision', 'context', 'why', 'implications', 'alternatives')
 
 
@@ -163,7 +163,7 @@ def decision_record(key, title, status, at, decided, project_row, linked_issues,
                       madeByAgentModel='fixture-model' if agent else None,
                       evidenceKind='documentOrUrl', evidenceReference='https://example.invalid/fixture-review',
                       evidenceExcerpt='A fictional review note for Desktop capture.')
-    row = dict(id=uid('decision-' + key), title=title, status=status, decidedOn=decided,
+    row = dict(id=uid('decision-' + key), title=title, status=status, decidedOn=decided, answeredAt=None,
                projectId=project_row['id'], projectKey=project_row['key'],
                project=dict(id=project_row['id'], name=project_row['name'], archived=False),
                supersedesId=None, supersededById=None, supersedes=None, supersededBy=None,
@@ -563,6 +563,42 @@ def add_fleet(fixture, now):
     add_fleet_decisions(fixture, project_row, now)
 
 
+def channel_status(fixture, path, query):
+    """A shared decision and a separate merge request on Aurora and Lark."""
+    decision = fixture.decisions[uid('decision-drift-overlay')][0]
+    active = decision['status'] == 'proposed'
+    action = dict(id=decision['id'], reference=decision['identifier'], kind='decision',
+                  title=decision['title'], urgent=False, createdAt=decision['createdAt'])
+
+    merge = dict(id=uid('map-merge'), reference='example/navigation#86', kind='merge',
+                 title='Merge the overlay fix so the release can proceed.', urgent=False,
+                 shipId='fixture-ship-lark', createdAt='2026-01-01T10:00:00Z')
+
+    actions = [action] if active else []
+    if not os.path.exists(os.environ.get('CAPTURE_OVERLAY_MERGED', '')):
+        actions.append(merge)
+
+    def status(ship):
+        author = 'Lark' if ship else 'Titan'
+        current = dict(revision=2, author=author, updatedAt='2026-12-14T13:06:00Z',
+                       headline='The route preview is ready for review.' if ship else 'Navigation checks passed.',
+                       body='NAV-2 covers the route overlay. The existing map stays available.',
+                       phase='review', generated=False, nextStep='Next up is the navigation rehearsal.')
+        return dict(shipId=ship, enabled=True, freshness='current', confirmed=True, current=current,
+                    actions=actions)
+
+    ships = [None, 'fixture-ship-lark']
+    if path.endswith('/channel-statuses'):
+        return 200, dict(items=[status(ship) for ship in ships])
+    ship = query.get('shipId', [None])[0]
+    if ship not in ships:
+        raise Problem(404, 'Unknown channel.')
+    result = status(ship)
+    prior = dict(result['current'], revision=1, updatedAt=decision['createdAt'],
+                 headline='The route preview is in progress.', body='', nextStep='Run the navigation checks.')
+    return 200, dict(result, history=[prior], nextBefore=None)
+
+
 def add_fleet_decisions(fixture, project_row, now):
     instant_now = parse_instant(now)
     records = {}
@@ -935,6 +971,7 @@ def update_decision(fixture, row, detail, payload, review, scenario):
     detail.update({key: payload[key] for key in DECISION_TEXT if key in changed})
     if review:
         status = row['status']
+        row['answeredAt'] = now
         detail.update({f'{status}At': now, f'{status}ByUserId': ADA['userId']})
         if status == 'accepted' and row['supersedesId']:
             old, older_detail = fixture.decisions[row['supersedesId']]
@@ -1540,13 +1577,28 @@ class FixtureServer(ThreadingHTTPServer):
                         ], designApproval=dict(issueId=issue['id'], documentId=uid('design-doc'),
                                                documentReference='SUB-DOC-3', documentRevision=2)),
                     )
-        if decision_scenario in ('document-approval', 'named-approval-group'):
+        if decision_scenario in ('document-approval', 'named-approval-group', 'any-approval-group'):
             self.approval_document = self.seed_document_approval()
-        if decision_scenario == 'named-approval-group':
-            self.seed_named_approval_group()
+        if decision_scenario in ('named-approval-group', 'any-approval-group'):
+            self.seed_named_approval_group('any' if decision_scenario == 'any-approval-group' else 'all')
         self.notifications = NotificationStore(
             dict(grace=GRACE, orbit=AGENT), self.fixture.issues,
             [row for row, _ in self.fixture.decisions.values()][:3])
+        mention = self.notifications.items[0]
+        row = self.fixture.find_issue(mention['issueId'])
+        note = comment(row['id'], 'Ada, could you confirm who will test the connection before Friday?',
+                       None, mention['createdAt'], GRACE)
+        note['id'] = mention['commentId']
+        self.fixture.comments.append(note)
+        row['commentCount'] += 1
+        event = activity(row, mention['createdAt'], 'comment.created', note)
+        event.update(actor=actor(GRACE))
+        self.fixture.events[row['id']].insert(0, event)
+        discussion = next(n for n in self.notifications.items if n['type'] == 'decisionCommentAdded')
+        decision_id = discussion['decisionId']
+        root = self.fixture.decision_conversations[decision_id]['roots'][0]
+        discussion.update(commentId=root['id'], relatedEntityId=root['id'],
+                          actionUrl=f"/api/v1/decisions/{decision_id}/comments/{root['id']}")
         self.fixture.decision_revisions = {}
         self.fixture.decision_conflicts = set()
         for row, detail in self.fixture.decisions.values():
@@ -1557,6 +1609,7 @@ class FixtureServer(ThreadingHTTPServer):
         self.initiative_settings = None
         self.irc_credential = irc_credential
         self.managed_irc = None
+        self.channel_status = False
         self.issued_passphrase = None
         # Off: the fixture person belongs to no initiative.
         self.memberships = memberships
@@ -1647,18 +1700,20 @@ class FixtureServer(ThreadingHTTPServer):
         row['version'] += 1
         return dict(version=row['version'], items=repos)
 
-    def seed_named_approval_group(self):
+    def seed_named_approval_group(self, mode):
         project = next(project for project in self.fixture.projects if project['key'] == 'SUB')
-        rule = dict(mode='all', approvers=[ADA['userId'], GRACE['userId']],
+        rule = dict(mode=mode, approvers=[ADA['userId'], GRACE['userId']],
                     ruleVersion=uid('spec-approval-rule'))
-        project.update(humanApprovalApprovers={}, humanApprovalRules={'spec': rule})
+        project.update(humanApprovalApprovers={}, humanApprovalRules={'spec': rule},
+                       humanApprovalRuleModes=['any', 'all'])
         row, detail = next(
             (row, detail) for row, detail in self.fixture.decisions.values()
             if row['identifier'] == 'D-00003-SUB'
         )
-        progress = dict(rule, approvedBy=[GRACE['userId']])
-        row.update(approvalProgress=progress, canAnswer=True)
-        detail.update(approvalProgress=progress, canAnswer=True)
+        progress = dict(rule, approvedBy=[GRACE['userId']] if mode == 'all' else [])
+        reviewers = [decision_maker(person) for person in (ADA, GRACE)]
+        row.update(approvalProgress=progress, requiredApprovers=reviewers, canAnswer=True)
+        detail.update(approvalProgress=progress, requiredApprovers=reviewers, canAnswer=True)
 
     def seed_document_approval(self):
         issue = self.fixture.find_issue('SUB-4')
@@ -1920,6 +1975,9 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         catalogue = re.fullmatch(r'/api/v1/initiatives/([^/]+)/repositories', path)
         if method == 'GET' and catalogue:
             return 200, self.server.initiative_repositories(catalogue[1])
+        if method == 'GET' and self.server.channel_status and path in (
+                '/api/v1/fleets/aurora/channel-statuses', '/api/v1/fleets/aurora/channel-status'):
+            return channel_status(fixture, path, query)
         if method == 'GET' and path == '/api/v1/fleets/borealis' and self.server.secondary_fleet:
             return 200, self.server.secondary_fleet
         if method == 'GET' and path == '/api/v1/projects':
@@ -1948,7 +2006,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
                 dict(id='47d093d1-2498-4943-b0fd-b816d3b83425', name='Observatory', status='active', archived=False),
             ], query, 'initiatives')
         candidates = re.fullmatch(r'/api/v1/projects/([^/]+)/human-approval-candidates', path)
-        if method == 'GET' and candidates and self.server.decision_scenario in ('answer-notes', 'named-approval-group'):
+        if method == 'GET' and candidates and self.server.decision_scenario in ('answer-notes', 'named-approval-group', 'any-approval-group'):
             if not any(candidates[1] in (row['id'], row['key']) for row in fixture.projects):
                 raise Problem(404, 'Project not found.')
             return 200, {'items': [{key: person[key] for key in ('userId', 'displayName')} for person in (ADA, GRACE)]}
@@ -1965,6 +2023,17 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             return 200, dict(
                 page([dict(EXAMPLE_DOCUMENT_TYPE, version=1)], query, path), canManage=True,
             )
+        match = re.fullmatch(r'/api/v1/projects/([^/]+)/issue-documents', path)
+        if method == 'GET' and match:
+            project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
+            if project_row is None:
+                raise Problem(404, 'Project not found.')
+            term = query.get('q', [''])[0].strip().casefold()
+            doc = dict(EXAMPLE_ISSUE_DOCUMENT, issueReference='SUB-1')
+            visible = project_row['key'] == 'SUB' and any(
+                term in doc[field].casefold() for field in ('title', 'reference', 'issueReference', 'type')
+            )
+            return 200, page([doc] if visible else [], query, path)
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/documents(?:/([^/]+))?', path)
         if method == 'GET' and match:
             project_row = next((p for p in fixture.projects if match[1] in (p['key'], p['id'])), None)
@@ -1982,7 +2051,7 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
             else:
                 raise Problem(404, 'Document not found.')
             return 200, dict(
-                page(rows, query, path), version=project_row['version'],
+                page([row for row in rows if query.get('q', [''])[0].strip().casefold() in row['title'].casefold()], query, path), version=project_row['version'],
                 canChangeReferences=True, canCreate=True,
             )
         match = re.fullmatch(r'/api/v1/projects/([^/]+)/updates', path)
@@ -2141,6 +2210,12 @@ class Handler(AttachmentHandler, BaseHTTPRequestHandler):
         if method == 'GET' and suffix == '/comments':
             rows = [c for c in fixture.comments if c['issueId'] == row['id'] and c['parentCommentId'] is None]
             return 200, page(sorted(rows, key=lambda c: (c['displayCreatedAt'], c['id']), reverse=True), query, row['id'] + suffix)
+        match = re.fullmatch(r'/comments/([^/]+)', suffix)
+        if method == 'GET' and match:
+            item = next((c for c in fixture.comments if c['issueId'] == row['id'] and c['id'] == match[1]), None)
+            if item is None:
+                raise Problem(404, 'Comment not found.')
+            return 200, item
         match = re.fullmatch(r'/comments/([^/]+)/replies', suffix)
         if method == 'GET' and match:
             find_root(fixture.comments, row['id'], match[1])
@@ -2304,6 +2379,7 @@ def main():
                         help='Retitle SUB-1 SECONDS after its first detail read.')
     parser.add_argument('--decision-scenario', choices=DECISION_SCENARIOS, default='normal',
                         help='Choose which fictional Decisions response to capture.')
+    parser.add_argument('--channel-status', action='store_true', help='Enable the Aurora channel status fixture.')
     parser.add_argument('--fleet', action='store_true',
                         help='Add the fictional FLT, NAV, MAP, WARP and RELAY projects and their issues, for web Space evidence.')
     parser.add_argument('--shared-fleets', action='store_true',
@@ -2336,7 +2412,7 @@ def main():
     args = parser.parse_args()
     with FixtureServer(args.port, args.access_jwt, fail_chat_uploads=args.fail_chat_uploads,
                        updates_stream=not args.no_updates_stream, change_after=args.change_after,
-                       decision_scenario=args.decision_scenario, fleet=args.fleet or args.shared_fleets,
+                       decision_scenario=args.decision_scenario, fleet=args.fleet or args.shared_fleets or args.channel_status,
                        fleet_api_url=args.fleet_api_url, irc_credential=args.irc_credential,
                        memberships=not args.no_memberships,
                        initiatives_delay=args.initiatives_delay, fleet_irc_port=args.fleet_irc_port,
@@ -2353,6 +2429,7 @@ def main():
             server.fixture.issues = [row for row in server.fixture.issues if row['projectKey'] == 'SUB']
         server.member_management = args.member_management
         server.managed_irc = args.managed_irc
+        server.channel_status = args.channel_status
         if args.shared_fleets:
             ids = ['aurora', 'borealis']
             server.fleet_initiative.update(name='Navigation console', fleetIds=ids, effectiveFleetIds=ids)

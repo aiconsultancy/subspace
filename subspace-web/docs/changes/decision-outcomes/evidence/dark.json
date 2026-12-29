@@ -1,0 +1,5 @@
+{
+  "title": "Custom decision answer and previous option",
+  "crop": [216, 194, 1022, 715],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

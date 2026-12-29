@@ -19,39 +19,39 @@ fn property_pickers_use_the_api_and_tracker_controls_refuse_direct_values(cx: &m
     let (board, cx) = board_with_hub(&fixture, cx);
     settle_board(&board, cx, |b| b.can_create_issue());
     render(cx);
-    cx.update(|w, cx| w.press("c", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "c", cx));
     render(cx);
     assert!(!has(cx, "issue-edit-owner"));
-    cx.update(|w, cx| w.click("issue-edit-assignee", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-edit-assignee", cx));
     settle_board(&board, cx, |b| b.menu.is_some());
     wait_for_option(cx, 1);
     cx.update(|w, cx| {
-        w.input("Orbit", cx);
-        w.press("enter", cx);
+        crate::tests::commit_text(w, "Orbit", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     assert!(crate::tests::labelled(
         cx,
         "Assignee: Orbit Fixture (agent)"
     ));
-    cx.update(|w, cx| w.click("issue-edit-estimate", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-edit-estimate", cx));
     wait_for_option(cx, 5);
     cx.update(|w, cx| {
-        w.input("XL", cx);
-        w.press("enter", cx);
+        crate::tests::commit_text(w, "XL", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     assert!(crate::tests::labelled(cx, "Estimate: XL"));
-    cx.update(|w, cx| w.click("issue-edit-type", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-edit-type", cx));
     render(cx);
     cx.update(|w, cx| {
-        w.input("Tracker", cx);
-        w.press("enter", cx);
+        crate::tests::commit_text(w, "Tracker", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     cx.update(|w, cx| {
-        w.click("issue-edit-state", cx);
-        w.click("issue-edit-estimate", cx);
+        crate::tests::click_id(w, "issue-edit-state", cx);
+        crate::tests::click_id(w, "issue-edit-estimate", cx);
     });
     render(cx);
     assert!(!has(cx, "menu"));
@@ -76,7 +76,7 @@ fn description_and_due_edits_send_sparse_fields_and_keep_mentions(cx: &mut TestA
     let (board, cx) = open_editor(&fixture, cx);
     let description =
         "## Outcome\n\nKeep @[Ada Fixture](member:12345678-1234-1234-1234-123456789abc)";
-    cx.update(|w, cx| w.click(("issue-description-mode", 1_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id(w, ("issue-description-mode", 1_usize), cx));
     render(cx);
     assert!(!cx.update(|_, cx| board.read(cx).issue_editor_dirty(cx)));
     cx.update(|w, cx| {
@@ -85,10 +85,10 @@ fn description_and_due_edits_send_sparse_fields_and_keep_mentions(cx: &mut TestA
             Some(true)
         );
         w.within("issue-edit-description").click("input-state", cx);
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.input(description, cx);
-        w.input("[", cx);
-        w.press("tab", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::commit_text(w, description, cx);
+        crate::tests::commit_text(w, "[", cx);
+        crate::tests::press_key(w, "tab", cx);
         assert_eq!(
             w.within("issue-edit-description")
                 .find("input-state")
@@ -97,7 +97,7 @@ fn description_and_due_edits_send_sparse_fields_and_keep_mentions(cx: &mut TestA
         );
     });
     render(cx);
-    cx.update(|w, cx| w.click(("issue-description-mode", 0_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, ("issue-description-mode", 0_usize), cx));
     render(cx);
     cx.update(|w, _| {
         assert_eq!(
@@ -107,10 +107,12 @@ fn description_and_due_edits_send_sparse_fields_and_keep_mentions(cx: &mut TestA
     });
     tab_to_visible_field(cx, "issue-edit-due");
     cx.update(|w, cx| {
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.input("2026-12-01", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::commit_text(w, "2026-12-01", cx);
     });
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
+    cx.update(|w, cx| {
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("enter"), cx)
+    });
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -127,19 +129,21 @@ fn the_default_markdown_editor_saves_a_formatted_description(cx: &mut TestAppCon
             w.find(("issue-description-mode", 0_usize)).checked(),
             Some(true)
         );
-        w.click("issue-description-mode:formatted", cx);
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.input("A formatted outcome", cx);
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.press(subspace_framework::dashboard::secondary!("b"), cx);
+        crate::tests::click_id(w, "issue-description-mode:formatted", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::commit_text(w, "A formatted outcome", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("b"), cx);
         let editing = w.focused(cx).expect("Markdown editor has focus");
-        w.press("tab", cx);
+        crate::tests::press_key(w, "tab", cx);
         assert_ne!(w.focused(cx).as_ref(), Some(&editing));
-        w.click("issue-description-mode:formatted", cx);
+        crate::tests::click_id(w, "issue-description-mode:formatted", cx);
         assert_eq!(w.focused(cx), Some(editing));
     });
     render(cx);
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
+    cx.update(|w, cx| {
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("enter"), cx)
+    });
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -157,7 +161,7 @@ pub(super) fn tab_to_visible_field(cx: &mut VisualTestContext, id: &'static str)
             });
             return;
         }
-        cx.update(|window, cx| window.press("tab", cx));
+        cx.update(|window, cx| crate::tests::press_key(window, "tab", cx));
         cx.run_until_parked();
     }
     panic!("Tab did not reach {id}");
@@ -205,16 +209,16 @@ fn owner_picker_offers_humans_and_saves_only_the_versioned_owner(cx: &mut TestAp
         crate::tests::label(cx, "issue-property:Owner").as_deref(),
         Some("Owner: Former Fixture (former member)"),
     );
-    cx.update(|w, cx| w.press("e", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "e", cx));
     render(cx);
     assert!(has(cx, "issue-edit-owner"));
-    cx.update(|w, cx| w.press("escape", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "escape", cx));
     render(cx);
-    cx.update(|w, cx| w.click("issue-property-edit:Owner", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-property-edit:Owner", cx));
     wait_for_option(cx, 0);
     cx.update(|w, cx| {
         assert!(w.try_find(("menu-option", 1_usize)).is_none());
-        w.press("enter", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     settle_board(&board, cx, |b| {

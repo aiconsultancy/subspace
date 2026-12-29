@@ -144,7 +144,13 @@ impl CopilotAgents {
             ],
         };
         let banner = self.sessions_error(key, "github-copilot-agents-banner", cx);
-        let log = self.item_log(key).map(|log| log_block(key, &log, &tokens));
+        let log = self.item_log(key).map(|log| {
+            let prepared = self
+                .log
+                .as_ref()
+                .and_then(|open| logs::prepared_log_markdown(open, key));
+            log_block(key, &log, prepared, &tokens)
+        });
         v_flex()
             .id(ITEM_ID)
             .test_support()
@@ -236,7 +242,19 @@ fn prose(detail_id: &SharedString, index: usize, part: &Section, tokens: &Tokens
 }
 
 /// The session log at the pane's full width.
-fn log_block(key: &str, log: &Section, tokens: &Tokens) -> AnyElement {
+fn log_block(
+    key: &str,
+    log: &Section,
+    prepared: Option<SharedString>,
+    tokens: &Tokens,
+) -> AnyElement {
+    let body_id = SharedString::from(format!("github-copilot-agents-log-body:{key}"));
+    let body = match prepared {
+        Some(markdown) => {
+            rich::rich_text_prepared(body_id, markdown, |_, _, _| false).into_any_element()
+        }
+        None => list::render_body(body_id, &log.body, tokens),
+    };
     v_flex()
         .id("github-copilot-agents-log")
         .test_support()
@@ -251,10 +269,6 @@ fn log_block(key: &str, log: &Section, tokens: &Tokens) -> AnyElement {
                 .text_color(tokens.fg_strong)
                 .child(log.heading.clone()),
         )
-        .child(list::render_body(
-            SharedString::from(format!("github-copilot-agents-log-body:{key}")),
-            &log.body,
-            tokens,
-        ))
+        .child(body)
         .into_any_element()
 }

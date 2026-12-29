@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { discussionKinds } from "./comment-kinds";
 import { DecisionMember } from "./decision-answer-contract";
 import { DecisionRef } from "./decisions";
 import { CurrentMember } from "./identity";
@@ -7,6 +8,7 @@ import { Version } from "./initiative-contract";
 import { CommentInput, Mention } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
+import { ServiceAccess } from "./service-access";
 import {
   changeDecisionComment,
   createDecisionComment,
@@ -16,10 +18,13 @@ import {
 import { PageQuery, pageOf, Timestamp, Uuid } from "./validation";
 
 export const DecisionCommentInput = Schema.Struct({
+  needsAttention: CommentInput.fields.needsAttention,
   body: CommentInput.fields.body,
   parentCommentId: CommentInput.fields.parentCommentId,
 });
 const DecisionComment = Schema.Struct({
+  kind: Schema.Literals(discussionKinds),
+  needsAttention: Schema.Boolean,
   id: Uuid,
   decisionId: Uuid,
   parentCommentId: Schema.NullOr(Uuid),
@@ -45,27 +50,31 @@ export const decisionCommentGroup = HttpApiGroup.make("decisionComments")
       query: PageQuery,
       success: pageOf(DecisionComment),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.get("listDecisionCommentReplies", "/decisions/:id/comments/:root/replies", {
       params: { ...decision, root: Uuid },
       query: PageQuery,
       success: pageOf(DecisionComment),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.post("createDecisionComment", "/decisions/:id/comments", {
       params: decision,
       payload: DecisionCommentInput,
       success: DecisionComment.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.get("getDecisionComment", "/decisions/:id/comments/:commentId", {
       params: comment,
       success: DecisionComment,
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.put("editDecisionComment", "/decisions/:id/comments/:commentId", {
       params: comment,
-      payload: Schema.Struct({ ...version, body: CommentInput.fields.body }),
+      payload: Schema.Struct({
+        ...version,
+        body: CommentInput.fields.body,
+        needsAttention: CommentInput.fields.needsAttention,
+      }),
       success: DecisionComment,
       error: endpointErrors,
     }),

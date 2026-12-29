@@ -3,17 +3,21 @@ import { Effect } from "effect";
 import { isAdministrator, type Member } from "../../identity";
 import { byKey, page } from "../../paging";
 import { problem } from "../../problems";
-import type { LabelInput } from "../../projects";
+import type { LabelInput, LabelList } from "../../projects";
 import type { labels } from "../../schema";
 import type { AuditFields } from "../audit/contract";
 
 type Row = typeof labels.$inferSelect;
 type Input = typeof LabelInput.Type;
-export type LabelQuery = { cursor?: string; limit?: number; includeArchived?: boolean };
+export type LabelQuery = typeof LabelList.Type;
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 export type LabelInventory = {
-  readonly list: (organisationId: string, includeArchived: boolean) => Query<Row[]>;
+  readonly list: (
+    organisationId: string,
+    state: Row["state"] | undefined,
+    q?: string,
+  ) => Query<Row[]>;
   readonly create: (organisationId: string, fields: Input) => Query<Row | undefined>;
 };
 
@@ -33,12 +37,17 @@ const nameTaken = () => problem(409, "A label already uses that name.");
 
 export function listLabelsWith(store: LabelInventory, member: Member, query: LabelQuery) {
   return Effect.gen(function* () {
-    const includeArchived = Boolean(query.includeArchived);
-    const rows = yield* store.list(member.organisationId, includeArchived);
+    const state = query.state ?? (query.includeArchived ? undefined : "active");
+    const rows = yield* store.list(member.organisationId, state, query.q);
     const key = (row: Row) => `${row.name.toLowerCase()}:${row.id}`;
     return yield* page(
       rows.sort(byKey(key)),
-      { org: member.organisationId, labels: includeArchived },
+      {
+        org: member.organisationId,
+        labels: state === undefined,
+        archivedOnly: state === "archived" || undefined,
+        q: query.q,
+      },
       key,
       query.limit,
       query.cursor,

@@ -5,8 +5,6 @@ import type {
   DocumentReviewStatus,
   DocumentRevision,
   DocumentRevisionDetail,
-  HumanApprovalItem,
-  HumanApprovalStatus,
   IssueDocument,
   ReviewRequirement,
 } from "@/integrations/documents/types.ts";
@@ -17,7 +15,8 @@ export type RequestedRevision =
   | { readonly kind: "number"; readonly number: number }
   | { readonly kind: "invalid"; readonly text: string };
 
-const revisionNumber = /^[1-9]\d{0,8}$/u;
+const maximumRevision = 2_147_483_647;
+const revisionNumber = /^[1-9]\d{0,9}$/u;
 
 /** Reads `?revision=`: only a whole number from 1 (no leading zero) names a revision. */
 export function parseRevision(value: string | undefined): RequestedRevision {
@@ -25,9 +24,18 @@ export function parseRevision(value: string | undefined): RequestedRevision {
 
   if (text === "") return { kind: "latest" };
 
-  return revisionNumber.test(text)
+  return revisionNumber.test(text) && Number(text) <= maximumRevision
     ? { kind: "number", number: Number(text) }
     : { kind: "invalid", text };
+}
+
+/** The revision asked for, unless it is the one shown. */
+export function missingRevision(requested: RequestedRevision, shown: number) {
+  if (requested.kind === "invalid") return requested.text;
+
+  return requested.kind === "latest" || requested.number === shown
+    ? null
+    : requested.number;
 }
 
 const kindLabels: Readonly<Record<string, string>> = {
@@ -84,24 +92,6 @@ const approvalStates: Readonly<Record<string, string>> = {
 
 export function approvalStateLabel(state: string) {
   return approvalStates[state] ?? state;
-}
-
-/**
- * The approval the API names for exactly this revision. The API reports
- * only each document's current revision, so an older one never matches.
- */
-export function approvalFor(
-  status: HumanApprovalStatus | undefined,
-  reference: string,
-  revision: number,
-): HumanApprovalItem | undefined {
-  const wanted = reference.toUpperCase();
-
-  return status?.items.find(
-    (item) =>
-      item.documentReference.toUpperCase() === wanted &&
-      item.revision === revision,
-  );
 }
 
 /** A revision's author, marked when an agent wrote it. */

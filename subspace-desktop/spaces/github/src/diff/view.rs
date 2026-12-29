@@ -208,11 +208,15 @@ pub struct DiffView {
     expanded: HashSet<(usize, usize)>,
     /// The expanding side of each file (head, or merge base for removed).
     texts: HashMap<usize, Text>,
-    /// Syntax runs per patch line, per file, made when the file first shows.
+    /// Syntax runs per patch line, per file, computed off the UI thread when
+    /// the file first shows.
     highlights: HashMap<usize, Arc<Vec<Runs>>>,
+    highlighting: HashMap<usize, u64>,
     highlight_theme: Option<Arc<gpui_kit::component::highlighter::HighlightTheme>>,
     /// Syntax runs per line of the loaded text, for expanded lines.
     context_highlights: HashMap<usize, Arc<Vec<Runs>>>,
+    context_highlighting: HashSet<usize>,
+    highlight_generation: u64,
     viewed: HashSet<String>,
     current: usize,
     last_top: usize,
@@ -262,8 +266,11 @@ impl DiffView {
             expanded: HashSet::new(),
             texts: HashMap::new(),
             highlights: HashMap::new(),
+            highlighting: HashMap::new(),
             highlight_theme: None,
             context_highlights: HashMap::new(),
+            context_highlighting: HashSet::new(),
+            highlight_generation: 0,
             viewed: HashSet::new(),
             current: 0,
             last_top: 0,

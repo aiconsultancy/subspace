@@ -6,6 +6,7 @@
 //!
 //! Build a [`CommentRow`] for each comment from what it shows, its
 //! [`CommentFacts`], and put the replies under their root with [`thread`].
+//! [`DeleteQuestion`] asks under a comment before it is deleted.
 //! Element IDs start with the owner's scope, so
 //! `scope-comment:<id>`, `scope-tombstone:<id>`, `scope-author:<id>`,
 //! `scope-time:<id>` and `scope-notes:<id>` are unique on the page.
@@ -20,6 +21,9 @@ use gpui_kit::{
 use crate::Tokens;
 use crate::rich;
 use crate::row_menu::MenuChat;
+
+mod delete;
+pub use delete::DeleteQuestion;
 
 /// What a deleted comment shows in its place.
 pub const TOMBSTONE: &str = "Comment deleted";

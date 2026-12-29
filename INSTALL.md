@@ -243,7 +243,10 @@ answer it now.
      for the account the operator signs in to first. Use `--irc-auth password` only for a
      server that cannot take certificates, and then its operator sets each
      officer's password. See
-     [IRC sign-in](subspace-installer/README.md#irc-sign-in).
+     [IRC sign-in](subspace-installer/README.md#irc-sign-in). Ask its operator
+     to confirm that it
+     [saves every channel's history](subspace-installer/README.md#channel-history);
+     otherwise its restarts can lose the fleet's messages.
 
    **If the user cannot answer, put Ergo on the fleet VM**: it creates no
    extra cloud resources and costs nothing more. Tell them that moving to a
@@ -750,6 +753,12 @@ FILE`; the dry run checks that the API answers,
 that the token is valid (without using it) and that the Stargate commit has
 `subspaceAgents`. Later runs need no token unless an officer is added or a key
 replaced; then ask the API's administrator for a fresh one.
+
+For hosted Stargate web reads, configure the [private Stargate HTTPS
+site](docs/headscale.md#stargate-web-reads) and pass its canonical origin
+with `--fleet-api-url`. Use the same origin for trusted API-host
+registration. Allow the API's source addresses on the private site and
+check a live crew diff through the signed-in web app after setup.
 
 For an existing PostgreSQL (question 16), add `--database-url-file FILE`
 (`--database-ca-file FILE` for a private CA, `--migrate` to apply missing
@@ -1259,9 +1268,17 @@ subnets in the user's virtual network. Run it only when the user asks.
 1. Creates the local VM, or checks the remote VM's host key and sudo access.
    It does not create cloud VMs: you create those first, as in
    [Create a cloud VM](#create-a-cloud-vm).
-2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/` and
-   `subspace-irc/` to `/opt/subspace/bootstrap` on the VM. The API image is
-   built there and includes the web app.
+2. Copies `subspace-installer/`, `subspace-api/`, `subspace-web/`,
+   `subspace-irc/`, `scripts/local-stack/` and `agent-skills/` to
+   `/opt/subspace/bootstrap` on the VM. The API image is
+   built there and includes the web app. The payload's `source.json` records
+   the Git commit it came from, its origin only if it is HTTPS and its path
+   uses plain visible ASCII, and whether there are local changes within the
+   copied paths, including untracked files that are shipped. The recorded
+   origin omits credentials, query and fragment.
+   Without Git metadata all three values are `null`.
+   This describes the copied payload, not the version of an already running
+   API container.
 3. Runs `subspace-setup` there, which:
    - writes the fleet's settings to `/root/fleet/` and generates every
      password and key on the VM;
@@ -1269,9 +1286,11 @@ subnets in the user's virtual network. Run it only when the user asks.
      API's main port, PostgreSQL and the cloud metadata service (agent
      isolation, which never blocks your own login and is never rolled back),
      and lets only the officers' users reach the API's agent listener;
-   - runs the [fleet installer](subspace-installer/README.md): the latest
-     Stargate (its newest `vX.Y.Z` release, looked up on every run and pinned
-     in `fleet.json`; pass `--stargate-ref <SHA>` to stay on one commit),
+   - runs the [fleet installer](subspace-installer/README.md): Stargate
+     (its newest public `vX.Y.Z` release on a fresh install, pinned in
+     `fleet.json` and kept on reruns; pass `--stargate-ref latest` to
+     refresh the public pin, or `--stargate-repo <URL> --stargate-ref <SHA>`
+     to use a fork),
      CLIProxyAPI, OpenCode, optional AgentsView, the dashboard, a Linux user and tmux
      session for the rear admiral and each captain, the crew's worktrees and
      each captain's pinned session, and Ergo IRC;

@@ -5,6 +5,7 @@
 import { renderApp } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
+import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 import type { RenderAppOptions } from "@/test/render.tsx";
 
@@ -29,6 +30,27 @@ export function liveTestTransport() {
     transport,
     /** The project keys the newest connection watches. */
     watched: () => streams.at(-1)?.projectKeys ?? [],
+    reconnect: () => {
+      streams.at(-1)?.onEvent({ event: "ready", data: "{}", id: null });
+    },
+    accessChanged: () => {
+      streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
+    },
+    decisionChanged: (decisionId?: string) => {
+      streams.at(-1)?.onEvent({
+        event: "decisionChanged",
+        data: JSON.stringify({ decisionId }),
+        id: null,
+      });
+    },
+    /** A new revision, or a change to the comment that is given. */
+    documentChanged: (documentId?: string, commentId: string | null = null) => {
+      streams.at(-1)?.onEvent({
+        event: "documentChanged",
+        data: JSON.stringify({ documentId, commentId }),
+        id: null,
+      });
+    },
     evidenceChanged: (projectKey: string) => {
       streams.at(-1)?.onEvent({
         event: "projectEvidenceChanged",
@@ -40,7 +62,7 @@ export function liveTestTransport() {
       projectKey: string,
       issueId: string,
       identifier: string,
-      action = "updated",
+      action: IssueChangeAction = "issueUpdated",
     ) => {
       streams.at(-1)?.onEvent({
         event: "issueChanged",

@@ -5,7 +5,9 @@ import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
-import { countIssuesPostgres, getIssue, listIssues, listRelations } from "../src/issues";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import type { Member } from "../src/identity";
+import { countIssuesPostgres, editIssue, getIssue, listIssues, listRelations } from "../src/issues";
 import type { IssueFilter } from "../src/issue-filter";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
@@ -51,6 +53,8 @@ const issue = (
   title: `${key}-${number}`,
   summary: `${key}-${number}`,
   parentId,
+  projectRank: number,
+  subIssueRank: parentId ? number : null,
   createdById: ids.ada,
   createdAt: at(number),
   updatedAt: at(number),
@@ -167,7 +171,10 @@ type Reads = {
   readonly list: () => Effect.Effect<readonly string[], unknown>;
   readonly detail: (reference: string) => Effect.Effect<Detail, unknown>;
   readonly relations: (reference: string) => Effect.Effect<readonly string[], unknown>;
-  readonly relationPage: (cursor?: string) => Effect.Effect<
+  readonly relationPage: (
+    cursor?: string,
+    kind?: "duplicateOf",
+  ) => Effect.Effect<
     {
       readonly items: readonly {
         readonly identifier: string;
@@ -223,6 +230,22 @@ const visibleRelations = visibleRelationKinds.map((kind) => ({
 const allIdentifiers = ["CLOSED-3", "CLOSED-4", "OPEN-1", "OPEN-2"];
 const visibleIdentifiers = ["OPEN-1", "OPEN-2"];
 
+function expectScopedReorder(member: Member) {
+  return Effect.gen(function* () {
+    const child = yield* getIssue(member, ids.childOfHidden);
+    expect(child.subIssueRank).toBeNull();
+    for (const change of [
+      { subIssuePosition: { at: "first" } },
+      { parentId: ids.visibleIssue, subIssuePosition: { after: ids.hiddenChild } },
+      { projectPosition: { before: ids.hiddenParent } },
+    ] as const) {
+      expect(
+        yield* Effect.flip(editIssue(member, child.id, { version: child.version, ...change })),
+      ).toMatchObject({ status: 404 });
+    }
+  });
+}
+
 function expectScopedReads(reads: Reads) {
   return Effect.gen(function* () {
     expect(yield* reads.count({})).toBe(2);
@@ -244,6 +267,10 @@ function expectScopedReads(reads: Reads) {
     expect(parent.relations).toEqual({ items: [], nextCursor: null });
     expect(parent.pullRequestSummary?.total).toBe(1);
     expect(yield* reads.relations(ids.visibleIssue)).toEqual([]);
+    expect(yield* reads.relationPage(undefined, "duplicateOf")).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     for (const reference of [ids.hiddenParent, "CLOSED-3", uuid(999)]) {
       expect(yield* Effect.flip(reads.relations(reference))).toMatchObject({
         status: 404,
@@ -266,6 +293,9 @@ function expectOrganisationReads(reads: Reads) {
       parent: { identifier: "CLOSED-3" },
     });
     expect(yield* reads.relations(ids.visibleIssue)).toEqual(["CLOSED-3"]);
+    expect((yield* reads.relationPage(undefined, "duplicateOf")).items).toMatchObject([
+      { identifier: "CLOSED-3" },
+    ]);
     expect((yield* reads.detail(ids.visibleIssue)).duplicateOf).toMatchObject({
       id: ids.hiddenParent,
       identifier: "CLOSED-3",
@@ -312,8 +342,8 @@ describe("scoped issue reads on SQLite", () => {
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
             ),
           detail: (reference) => getIssueSqlite(db, grace, reference),
-          relationPage: (cursor) =>
-            listRelationsSqlite(db, grace, ids.visibleIssue, { limit: 1, cursor }),
+          relationPage: (cursor, kind) =>
+            listRelationsSqlite(db, grace, ids.visibleIssue, { limit: 1, cursor, kind }),
           relations: (reference) =>
             listRelationsSqlite(db, grace, reference, {}).pipe(
               Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -326,6 +356,12 @@ describe("scoped issue reads on SQLite", () => {
               .pipe(Effect.asVoid),
         };
         yield* expectScopedReads(reads);
+        yield* expectScopedReorder(grace).pipe(
+          Effect.provideService(SelectedDatabase, {
+            backend: "sqlite",
+            ...sqliteIssueActivity(db, () => Effect.void),
+          }),
+        );
         yield* db.insert(sqlite.issueRelations).values(visibleRelations);
         yield* expectPopulatedRelations(reads);
         yield* db
@@ -422,8 +458,8 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
               ),
             detail: (reference) => onPostgres(getIssue(grace, reference)),
-            relationPage: (cursor) =>
-              onPostgres(listRelations(grace, ids.visibleIssue, { limit: 1, cursor })),
+            relationPage: (cursor, kind) =>
+              onPostgres(listRelations(grace, ids.visibleIssue, { limit: 1, cursor, kind })),
             relations: (reference) =>
               onPostgres(listRelations(grace, reference, {})).pipe(
                 Effect.map(({ items }) => items.map(({ identifier }) => identifier)),
@@ -436,6 +472,7 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
                 .pipe(Effect.asVoid),
           };
           yield* expectScopedReads(reads);
+          yield* onPostgres(expectScopedReorder(grace));
           yield* db.insert(postgres.issueRelations).values(visibleRelations);
           yield* expectPopulatedRelations(reads);
           yield* db

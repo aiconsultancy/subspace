@@ -12,6 +12,10 @@ import type { AuditFields } from "../audit/contract";
 import type { ApprovalReads } from "../decision-access/policy";
 import type { DecisionDetailDto, DecisionDto, DecisionRecord } from "../decision-reads/contract";
 import type { initiativeAuthorisation } from "../initiative-access/policy";
+import type { CallerRecheck } from "../people/contract";
+import type { NewDecision } from "../../decisions";
+
+export type NewDecisionInput = typeof NewDecision.Type;
 
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 type ProblemError = ReturnType<typeof problem>;
@@ -56,6 +60,8 @@ export type DecisionState = {
 export type DecisionWriteStore = {
   readonly lockIssues: () => Query<void>;
   readonly authorisation: ReturnType<typeof initiativeAuthorisation>;
+  /** The caller's membership and key credential as they stand, read under the write lock. */
+  readonly recheck: CallerRecheck;
   readonly approvals: ApprovalReads;
   readonly project: (reference: string) => Query<ProjectRow | undefined, ProblemError>;
   readonly decision: (

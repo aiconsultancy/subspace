@@ -1,0 +1,14 @@
+{
+  "title": "Project backlog order",
+  "description": "PLAT-20 moves above PLAT-6 with both sub-issues still nested beneath it.",
+  "background": "#202327",
+  "crop": [220, 92, 1334, 352],
+  "panels": [
+    {
+      "image": "backlog-dark-before.png"
+    },
+    {
+      "image": "backlog-dark-after.png"
+    }
+  ]
+}

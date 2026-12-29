@@ -39,6 +39,9 @@ pub struct AgentActivity {
 pub struct ActivityAgent {
     /// The registration ID.
     pub id: String,
+    /// Present for crew worker subjects (`/ships/{ship}/crew/{member}/activity`).
+    #[serde(default)]
+    pub member: Option<String>,
     pub role: crate::model::Role,
     pub backend: String,
     /// False while this gateway does not collect turns for the backend.
@@ -87,10 +90,12 @@ pub struct TurnSummary {
     pub session: Option<TurnSession>,
 }
 
-/// A child session's relationship to the officer's root turn.
+/// A session's native ID and parent relationship to an officer or crew root turn.
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TurnSession {
+    #[serde(default)]
+    pub id: Option<String>,
     pub parent: Option<TurnParent>,
 }
 
@@ -431,12 +436,15 @@ pub struct ItemVersion {
     pub bytes: u64,
 }
 
-/// `V1AgentActivityEvent`: one coalesced change to an officer's turns.
+/// `V1AgentActivityEvent`: one coalesced change to an officer's or crew member's turns.
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct AgentActivityEvent {
     pub agent_id: String,
+    /// Present on crew worker events (`?crew={ship}/{member}`).
+    #[serde(default)]
+    pub member: Option<String>,
     pub turn_id: String,
     pub generation: String,
     pub seq: u64,
@@ -448,11 +456,29 @@ pub struct AgentActivityEvent {
     pub(crate) bytes: usize,
 }
 
+impl AgentActivityEvent {
+    /// The feed subject key matching `watch_activity`: `"{agent_id}/{member}"`
+    /// for crew workers, or `agent_id` for officers.
+    pub(crate) fn subject(&self) -> String {
+        activity_subject(&self.agent_id, self.member.as_deref())
+    }
+}
+
+/// Build the feed subject key for [`crate::FleetApi::watch_activity`]:
+/// `"{agent_id}/{member}"` for crew workers, or `agent_id` for officers.
+pub fn activity_subject(agent_id: &str, member: Option<&str>) -> String {
+    match member.filter(|value| !value.is_empty()) {
+        Some(member) => format!("{agent_id}/{member}"),
+        None => agent_id.to_owned(),
+    }
+}
+
 /// Names only what identifies the change, never its content.
 impl std::fmt::Debug for AgentActivityEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AgentActivityEvent")
             .field("agent_id", &self.agent_id)
+            .field("member", &self.member)
             .field("turn_id", &self.turn_id)
             .field("generation", &self.generation)
             .field("seq", &self.seq)

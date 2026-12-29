@@ -3,7 +3,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
   currentScopedActor,
-  readableIssueIds,
+  readableIssueExists,
   readableProjectIds,
   scopedInitiativePolicy,
 } from "../../initiative-policy";
@@ -11,6 +11,7 @@ import { lockInitiativeWrites } from "../../organisation-lock";
 import { issueNotifications, issueSubscriptions, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
+import { readableDocumentExists } from "../documents/access";
 import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
 import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
@@ -21,7 +22,8 @@ const inbox = inboxQueries(
   issueNotifications,
   users,
   readableProjectIds,
-  readableIssueIds,
+  readableIssueExists,
+  readableDocumentExists.postgres,
   sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
 );
 const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
@@ -86,6 +88,7 @@ function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
       writeSubscription(
         (statement) => tx.execute(statement, "objects"),
         issueSubscriptions,
+        issueSubscriptions.issueId,
         actor,
         issueId,
         subscribed,

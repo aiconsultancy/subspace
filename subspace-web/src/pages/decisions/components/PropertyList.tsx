@@ -3,7 +3,7 @@ import {
   linkedPrimaryIssue,
   primaryIssueMissing,
 } from "@/pages/decisions/lifecycle.ts";
-import { DateText } from "@/components/patterns/DateText.tsx";
+import { DecisionDate } from "@/pages/decisions/components/DecisionDate.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { StatusLozenge } from "@/components/patterns/StatusLozenge.tsx";
 
@@ -46,6 +46,15 @@ function agentLine(decision: DecisionDetail) {
   return parts.length === 0 ? undefined : parts.join(" · ");
 }
 
+/** Whether a named approver has approved, when every one of them must. */
+function voteLine({ approvalProgress }: DecisionDetail, userId: string) {
+  const vote = approvalProgress?.approvedBy.includes(userId)
+    ? "Approved"
+    : "Not approved yet";
+
+  return approvalProgress?.mode === "all" ? vote : undefined;
+}
+
 /** The decision's properties, as a definition list. */
 export function PropertyList({
   decision,
@@ -71,7 +80,7 @@ export function PropertyList({
         <StatusLozenge kind="decision" value={decision.status} />
       </PropertyRow>
       <PropertyRow term={proposed ? "Proposed on" : "Decided on"}>
-        <DateText value={decision.decidedOn} />
+        <DecisionDate decision={decision} />
       </PropertyRow>
       <PropertyRow term="Proposed by">
         <PersonChip
@@ -83,7 +92,26 @@ export function PropertyList({
       <PropertyRow term="Recorded by">
         <PersonChip person={chip(decision.recordedBy)} emptyLabel="Unknown" />
       </PropertyRow>
-      {showsAssignee ? (
+      {decision.requiredApprovers?.length ? (
+        <PropertyRow
+          term={
+            decision.approvalProgress?.mode === "all"
+              ? "All must approve"
+              : "Any can approve"
+          }
+        >
+          <div className="flex flex-wrap gap-2">
+            {decision.requiredApprovers.map((person) => (
+              <PersonChip
+                key={person.userId}
+                person={chip(person)}
+                details={voteLine(decision, person.userId)}
+              />
+            ))}
+          </div>
+        </PropertyRow>
+      ) : null}
+      {!decision.requiredApprovers?.length && showsAssignee ? (
         <PropertyRow term="Assigned to">
           <PersonChip
             person={chip(assigned)}

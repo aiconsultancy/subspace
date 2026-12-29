@@ -6,8 +6,8 @@ Run with Python 3.10 or later: python3 -B subspace-installer/tests/memory_test.p
 import contextlib
 import io
 import json
-import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,7 +17,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import memory  # noqa: E402
 from memory import GIB, OFF  # noqa: E402
+from policy_test import fresh_host_installer  # noqa: E402
 import runtime  # noqa: E402
+import setup_stubs  # noqa: E402
+import fixture  # noqa: E402
 
 runtime.readable_without_credentials = lambda url: True
 
@@ -247,7 +250,7 @@ class OverrideTests(unittest.TestCase):
                       "effect.", result["warnings"])
 
 
-class ReportTests(unittest.TestCase):
+class ReportTests(setup_stubs.OfflineStargateTest):
     def test_the_dry_run_says_what_each_engine_gets_and_why(self):
         lines = memory.plan_lines(sized(VMS[64], 4))
         self.assertEqual(lines[0], "Memory: this VM has 62.7 GiB. Each officer's engine gets these limits, sized from "
@@ -281,7 +284,7 @@ class ReportTests(unittest.TestCase):
                 patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false"])
+            fixture.run_plan([str(root / "fleet.json"), str(root / "fleet.secrets.json"), "false"])
         lines = [line for line in output.getvalue().splitlines() if line.startswith(("Memory", "Swap", "  "))]
         self.assertIn("  captains ouzel, rigel, deneb and mira, crew included: hard cap 20 GiB, soft limit 18 GiB, swap "
                       "4 GiB, at most 4096 tasks.", lines)
@@ -294,7 +297,7 @@ class ReportTests(unittest.TestCase):
                 patch.object(memory, "total_memory", return_value=VMS[64]), \
                 patch.object(memory, "swap_state", return_value=state()), \
                 patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["plan", str(root / "fleet.json"), str(root / "fleet.secrets.json"), "", "false", "no-systemd"])
+            fixture.run_plan([str(root / "fleet.json"), str(root / "fleet.secrets.json"), "false", "--no-systemd"])
         self.assertEqual([line for line in output.getvalue().splitlines() if line.startswith("Swap")],
                          ["Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is."])
         # The install summary reads the installed fleet: the swap it has now.
@@ -313,13 +316,14 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Swap: this VM has swap: /subspace-fleet.swap (the installer's), 8 GiB with none in use. The "
                       "kernel's vm.swappiness is 10, the installer's setting", output.getvalue())
         # An install with --no-systemd leaves swap alone, and says so.
-        output = io.StringIO()
-        with patch.object(runtime, "ETC", etc), patch.object(memory, "total_memory", return_value=VMS[64]), \
-                patch.object(memory, "swap_state", return_value=state()), \
-                patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
-            runtime.main(["memory-summary", "no-systemd"])
-        self.assertEqual(output.getvalue().splitlines()[-1],
-                         "Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is.")
+        for flag in ("--no-systemd", "no-systemd"):  # The previous installer used the bare argument.
+            output = io.StringIO()
+            with patch.object(runtime, "ETC", etc), patch.object(memory, "total_memory", return_value=VMS[64]), \
+                    patch.object(memory, "swap_state", return_value=state()), \
+                    patch.object(memory, "DROPIN_DIRS", (root / "control",)), contextlib.redirect_stdout(output):
+                runtime.main(["memory-summary", flag])
+            self.assertEqual(output.getvalue().splitlines()[-1],
+                             "Swap: this VM has no swap. With --no-systemd the installer leaves swap as it is.")
 
     def test_the_gateway_line_says_which_gateway_takes_the_rear_admirals_limits(self):
         def plan(config):
@@ -356,23 +360,28 @@ class ReportTests(unittest.TestCase):
         self.addCleanup(work.cleanup)
         root = Path(work.name)
         installer = root / "subspace-installer"
-        (installer / "lib").mkdir(parents=True)
-        # install.sh as it is, on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
+        # A dry run still validates the complete required payload before reaching the runtime stub.
+        fresh_host_installer(installer)
+        # The isolated install.sh on a VM it accepts (Ubuntu 24.04, amd64), with a runtime.py that prints its arguments.
         release = root / "os-release"
         release.write_text("ID=ubuntu\nVERSION_ID=24.04\n")
-        script = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+        script = (installer / "install.sh").read_text()
         for old, new in (("/etc/os-release", str(release)), ("$(dpkg --print-architecture)", "amd64")):
             self.assertEqual(script.count(old), 1, old)
             script = script.replace(old, new)
         (installer / "install.sh").write_text(script)
         (installer / "lib/runtime.py").write_text("import sys\nprint(' '.join(sys.argv[1:]))\n")
+        (installer / "lib/payload.py").touch()  # The dry run checks the payload before invoking plan.
+        for name in ("engineer-admission.guard", "staged-input.bytes"):  # The payload's shared constants.
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "lib" / name, installer / "lib" / name)
         (root / "fleet.json").write_text(EXAMPLE.read_text())
-        for flags, last in (([], "false"), (["--no-systemd"], "no-systemd")):
+        for flags, last in (([], "false"), (["--no-systemd"], "--no-systemd")):
             with self.subTest(flags):
                 result = subprocess.run(["bash", str(installer / "install.sh"), "--config", str(root / "fleet.json"),
                                          "--dry-run", *flags], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                plan = result.stdout.splitlines()[0].split()
+                # A non-root run on a systemd host can report a deferred sudoers check before the plan.
+                plan, = [line.split() for line in result.stdout.splitlines() if line.startswith("plan ")]
                 self.assertEqual((plan[0], plan[-1]), ("plan", last))
 
     def test_which_unit_each_officer_runs_in(self):

@@ -10,6 +10,7 @@ import json
 import re
 import socket
 import struct
+import subprocess
 import threading
 import sys
 import unittest
@@ -18,6 +19,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -26,6 +28,7 @@ FIXTURE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FIXTURE)
 
 TOKEN = 'fixture-fleet'
+FIXTURE_AT = 1_795_000_000
 WREN_DIFF = '/api/v1/ships/aurora-lark/crew/wren/diff'
 FLEET_FIELDS = set('apiVersion generatedAt name host gateway admiral ships longestIdle'.split())
 SHIP_FIELDS = set('id name captain repository available crew features'.split())
@@ -37,7 +40,7 @@ CONTEXT_FIELDS = set('project activity provisioned observed current queuedCount 
 class FleetFixtureTests(unittest.TestCase):
     def setUp(self):
         self.server = FIXTURE.FleetServer(0, TOKEN, tick=0.2)
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         self.addCleanup(self.close)
 
@@ -61,6 +64,46 @@ class FleetFixtureTests(unittest.TestCase):
 
     def diff(self, route=WREN_DIFF, **params):
         return self.get(route + '?' + urlencode(params))[:2]
+
+    def test_the_engineer_status_is_left_out_by_default(self):
+        status, fleet, _ = self.get('/api/v1/fleet')
+        self.assertEqual(status, 200)
+        self.assertNotIn('engineer', fleet)
+        self.assertEqual(set(fleet), FLEET_FIELDS)
+
+    def test_each_engineer_state_is_a_deterministic_version_1_document(self):
+        expected = {
+            'healthy': (dict(state='ok', at=FIXTURE_AT - 60, ok=True, failing=[]), None),
+            'canary': (dict(state='unknown', at=None, ok=None, failing=[]), 'canary-deploy'),
+            'halted': (dict(state='failing', at=FIXTURE_AT - 30, ok=False, failing=['subspace-api']), 'halted'),
+            'deferred': (dict(state='ok', at=FIXTURE_AT - 60, ok=True, failing=[]), 'deferred'),
+        }
+        for state, (health, rollout) in expected.items():
+            with self.subTest(state=state):
+                document = FIXTURE.Fleet(now=FIXTURE_AT * 1000, engineer=state).overview()['engineer']
+                again = FIXTURE.Fleet(now=FIXTURE_AT * 1000, engineer=state).overview()['engineer']
+                self.assertEqual(document, again)
+                self.assertEqual((document['version'], document['error'], document['fleet']), (1, None, 'aurora'))
+                self.assertEqual(document['health'], health)
+                self.assertEqual(document['rollout'] and document['rollout']['state'], rollout)
+        halted = FIXTURE.engineer_status('halted', 'aurora', FIXTURE_AT * 1000)
+        self.assertEqual(halted['rollout']['targets'], [dict(target='aurora', state='failed'),
+                                                        dict(target='fleet-b', state='pending')])
+        deferred = FIXTURE.engineer_status('deferred', 'aurora', FIXTURE_AT * 1000)
+        self.assertEqual((deferred['paused'], deferred['pendingDecisions']),
+                         (dict(by='control', until=None), ['D-00042-FIX']))
+        self.assertIsNone(FIXTURE.engineer_status('omitted', 'aurora', FIXTURE_AT * 1000))
+        with self.assertRaises(ValueError):
+            FIXTURE.Fleet(engineer='live')
+
+    def test_the_engineer_status_is_served_on_the_fleet_route(self):
+        self.close()
+        self.server = FIXTURE.FleetServer(0, TOKEN, tick=0, engineer='canary')
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
+        self.worker.start()
+        status, fleet, _ = self.get('/api/v1/fleet')
+        self.assertEqual((status, fleet['engineer']['rollout']['state']), (200, 'canary-deploy'))
+        self.assertEqual(fleet['engineer']['activeRun']['state'], 'applying')
 
     def test_officer_activity_snapshot_and_tool_pages(self):
         path = '/api/v1/agents/aurora-lark/activity'
@@ -220,7 +263,7 @@ class FleetFixtureTests(unittest.TestCase):
 
     def test_a_server_refusing_streams_still_serves_reads(self):
         busy = FIXTURE.FleetServer(0, TOKEN, tick=0, refuse_events=True)
-        worker = threading.Thread(target=busy.serve_forever, daemon=True)
+        worker = threading.Thread(target=busy.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(busy.origin + '/api/v1/events', headers={'Authorization': f'Bearer {TOKEN}'})
@@ -382,7 +425,8 @@ class FleetFixtureTests(unittest.TestCase):
         inbox = self.server.subscribe()
         self.addCleanup(self.server.unsubscribe, inbox)
         self.assertEqual(self.get(path + '/crew/quill', method='HEAD')[:2], (200, None))
-        status, held, _ = self.get(path + '/crew/quill')
+        with patch.object(FIXTURE, 'QUILL_CHECKOUT_DELAY_MS', 100):
+            status, held, _ = self.get(path + '/crew/quill')
         old = held['member']['contexts'][1]
         self.assertEqual((status, held['ship'], held['taskText']), (200, 'aurora-lark', 'full'))
         self.assertEqual((old['project'], old['git']['branch'], old['pullRequest']['number']),
@@ -449,6 +493,53 @@ class FleetFixtureTests(unittest.TestCase):
         for ship in overview['ships']:
             detail = fleet.ship(ship['id'])
             self.assertEqual(ship['crew']['busy'], sum(m['activity'] == 'running' for m in detail['crewMembers']))
+
+
+class SampleFleetTests(unittest.TestCase):
+    """The Example fleet of --sample-data; test-sample-data.py compares what it says with the web app's data."""
+
+    def setUp(self):
+        self.story = FIXTURE.EXAMPLE
+        self.fleet = FIXTURE.Fleet(now=FIXTURE_AT * 1000, story=self.story)
+
+    def test_it_has_the_shapes_and_nothing_of_the_default_fleet(self):
+        overview = self.fleet.overview()
+        self.assertEqual(set(overview), FLEET_FIELDS)
+        self.assertEqual({ship['name']: ship['captain']['name'] for ship in overview['ships']},
+                         {'Beacon': 'Perseus', 'Anvil': 'Moss', 'Compass': 'Juno', 'Harbour': 'Sable'})
+        for ship in overview['ships']:
+            self.assertEqual(ship['id'], ship['captain']['id'], 'Channels finds a ship by its captain')
+            for member in self.fleet.ship(ship['id'])['crewMembers']:
+                self.assertEqual(set(member), MEMBER_FIELDS)
+        activity = FIXTURE.officer_activity('example-perseus', 'opencode', 0, {}, self.story.activity)
+        said = json.dumps([self.fleet.snapshot(), activity])
+        self.assertIsNone(re.search(r'(?i)aurora|acme|waypoint|\b(NAV|MAP|RELAY|WARP)-', said))
+
+    def test_the_crew_checkout_has_its_changes_in_every_mode(self):
+        modes = self.story.checkouts['example-perseus', 'lynx'][1]
+        for mode, total, binary in (('branch', 6, 2), ('committed', 2, 0), ('working', 4, 2)):
+            status, value = FIXTURE.crew_diff(self.fleet, 'example-perseus', 'lynx', False, f'project=portal&mode={mode}')
+            self.assertEqual((status, value['total'], value['branch']), (200, total, 'plan-change-charge'))
+            self.assertEqual(sum('binary' in metadata for metadata, _, _ in modes[mode]), binary, mode)
+        for metadata, patches, _ in modes['branch']:
+            lines = [line for patch in patches for line in patch.splitlines() if not line.startswith('@@')]
+            if patches:
+                self.assertEqual((metadata['additions'], metadata['deletions']),
+                                 tuple(sum(line.startswith(sign) for line in lines) for sign in '+-'), metadata['path'])
+
+    def test_the_server_keeps_it_still(self):
+        for story, tick in ((self.story, 0), (FIXTURE.AURORA, 5)):
+            server = FIXTURE.FleetServer(0, TOKEN, story=story)
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.closing.set)
+            self.assertEqual(server.tick, tick)
+
+    def test_it_refuses_what_belongs_to_the_default_fleet(self):
+        flags = ['--tick', '1', '--engineer', 'halted', '--crew-detail-mode', 'over-cap']
+        result = subprocess.run([sys.executable, '-I', '-B', FIXTURE.__file__, '--snapshot', '--sample-data', *flags],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('not to --sample-data: --tick, --engineer, --crew-detail-mode', result.stderr)
 
 
 if __name__ == '__main__':

@@ -66,9 +66,52 @@ fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &m
     render(cx);
     assert!(has(cx, "document-reader"));
     assert!(!read("/api/v1/documents/SUB-DOC-1"));
-    cx.update(|window, cx| window.click("document-back", cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, "document-back", cx));
     render(cx);
     assert!(has(cx, "issues-detail"));
+}
+
+#[gpui_kit::test]
+fn a_document_opens_by_its_key_or_from_its_issue(cx: &mut TestAppContext) {
+    let fixture = offline_with(|request| {
+        let row = |id: &str, reference: Option<&str>| json!({"id":id,"reference":reference,"title":"Sample guide","revisionNumber":1});
+        let value = match request.path.as_str() {
+            "/api/v1/me" => {
+                json!({"userId":"fixture-me","kind":"human","displayName":"Ada Fixture",
+                "features":["issueDocuments"]})
+            }
+            "/api/v1/issues/1/issue-documents" => json!({
+                "items":[row("document-1", Some("SUB-DOC-1")), row("document-2", None)],
+                "nextCursor":null
+            }),
+            "/api/v1/documents/SUB-DOC-1" => json!({
+                "title":"Sample guide","content":"## Sample content","revision":1,"issueId":"1"
+            }),
+            "/api/v1/issues/1/issue-documents/document-2" => json!({
+                "title":"Sample guide","body":"## Sample content","revisionNumber":1,"issueId":"1"
+            }),
+            _ => return None,
+        };
+        Some((200, value.to_string()))
+    });
+    let (board, cx) = opened(&fixture, cx);
+    settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
+    for (document, path) in [
+        ("document-1", "/api/v1/documents/SUB-DOC-1"),
+        ("document-2", "/api/v1/issues/1/issue-documents/document-2"),
+    ] {
+        render(cx);
+        cx.update(|window, cx| {
+            crate::tests::click_id_current(window, format!("issue-document:{document}"), cx)
+        });
+        settle_board(&board, cx, |_| {
+            let requests = fixture.mock.requests();
+            requests.iter().any(|request| request.path == path)
+        });
+        render(cx);
+        assert!(has(cx, "document-reader"));
+        cx.update(|window, cx| crate::tests::click_id_current(window, "document-back", cx));
+    }
 }
 
 #[gpui_kit::test]
@@ -87,7 +130,7 @@ fn the_document_reader_keeps_its_page_on_escape_and_shell_dismissal(cx: &mut Tes
     });
     press(cx, "escape");
     assert!(has(cx, "document-reader"));
-    cx.update(|window, cx| window.click("document-back", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "document-back", cx));
     render(cx);
     assert!(has(cx, "issues-detail"));
 }

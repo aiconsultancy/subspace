@@ -223,9 +223,12 @@ line ([Strips line up, exactly](design-guide.md#the-rules)).
   the Space has none, such as an inspector with nothing to inspect), and
   flip and store one in `Dashboard::toggle_dock`. The shell draws the
   switches in the status bar (`workspace::dock_switch`) and redraws it after
-  a toggle. While the navigator is hidden, start the toolbar with an
-  `action::menu_button` that names the current view, so the views stay
-  reachable.
+  a toggle. `workspace::Docks` does this for a Space: `Docks::saved` reads
+  both choices, `Docks::switch` flips and stores one, and `Docks::fit` holds
+  a dock back while the window is too narrow for it. Draw and report the
+  docks that `fit` returns. While the navigator does not show, start the
+  toolbar with an `action::menu_button` that names the current view, so the
+  views stay reachable.
 - Show selection through the row's own fill, never a leading bar.
 - A toolbar has at most one primary action, the Space's main one, at its
   trailing end, built with `action::main_action`; its other actions are
@@ -235,7 +238,9 @@ line ([Strips line up, exactly](design-guide.md#the-rules)).
 
 Check the Space at the normal window size and in a narrow window, with both
 docks shown. The toolbar's leading items wrap onto another line and its
-trailing items stay on the first. The Component gallery shows each part in
+trailing items stay on the first. Where the trailing items need the whole
+line, use `Toolbar::one_line` with an `OverflowToolbar` on each side, and
+`Toolbar::fixed` for Back and the view menu. The Component gallery shows each part in
 its states: `workspace::Navigator`, `workspace::Toolbar`,
 `workspace::dock_switch`, `workspace::Pane` and `workspace::Inspector`.
 
@@ -665,6 +670,12 @@ and the Find bar closes when the user returns from a detail page to the list.
   `links::copy` copies; `ServiceLink` puts a service link on the detail
   panel; `reveal` shows a local file. Search citations go through
   `SearchNavigation`, never the OS.
+- **Decision comments**: for a specific comment use
+  `contracts::decisions::comment_link` with the existing `OpenDecision`
+  responder. Carry only the decision reference and comment ID. The
+  receiver validates them with `from_comment_link` and resolves the comment
+  under its own account. [Decision comment links](changes/decision-comment-links/README.md)
+  describes the format and fallback.
 - **Cross-board references**: today the only shared reference model is the
   search index's `ReferenceIdentity` with `related_items`. There is no
   Framework call to open a GitHub item in the PRs board from another board.

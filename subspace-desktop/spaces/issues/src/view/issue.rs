@@ -42,7 +42,7 @@ use subspace_framework::dashboard::feedback::{self, Words};
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::tabs::{self, TabSpec};
 use subspace_framework::dashboard::workspace::{
-    self, Inspector, Pane, READING_WIDTH_PX, Workspace,
+    self, Inspector, Pane, READING_WIDTH_PX, SpaceDock, Workspace,
 };
 use subspace_framework::lucide::IconName;
 
@@ -55,7 +55,6 @@ use panel::section_title;
 pub(crate) use record::format_date;
 
 use crate::Issues;
-use crate::docks::Dock;
 
 pub(super) fn render(
     issues: &Issues,
@@ -64,6 +63,7 @@ pub(super) fn render(
     window: &mut Window,
     cx: &mut Context<Issues>,
 ) -> AnyElement {
+    issues.issue_view.scroll_to_comment(window, cx);
     let modal = issues.decision.is_some();
     let shown = issues.shown_docks(tokens, cx);
     let strip = div().id("issue-tabs").child(open_tabs(issues, open, cx));
@@ -177,7 +177,7 @@ fn inspector(
     Inspector::new("issue-inspector", "Properties")
         .on_close(
             "Close inspector",
-            cx.listener(|this, _, _, cx| this.toggle_dock(Dock::Inspector, cx)),
+            cx.listener(|this, _, _, cx| this.toggle_dock(SpaceDock::Inspector, cx)),
         )
         .child(side_column(issues, detail, open, tokens, cx))
 }

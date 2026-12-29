@@ -1,5 +1,9 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
 import { collectPages } from "@/lib/api/pages.ts";
+import {
+  MAX_THREAD_REPLY_CONCURRENCY,
+  mapWithConcurrency,
+} from "@/lib/map-with-concurrency.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { progressFetch } from "@/lib/api/progress-fetch.ts";
 
@@ -23,6 +27,7 @@ import type {
   IssueTodo,
   Label,
   MoveIssueBody,
+  Thread,
   TodoChange,
   WorkflowState,
 } from "./types.ts";
@@ -60,10 +65,15 @@ export async function countIssues(api: ApiClient, query: IssueQuery) {
 }
 
 /** A project's trackers, or every readable tracker when `projectKey` is null. */
-export async function fetchTrackers(api: ApiClient, projectKey: string | null) {
+export async function fetchTrackers(
+  api: ApiClient,
+  projectKey: string | null,
+  projectIds?: string[],
+) {
   const query: IssueQuery = { type: "tracker" };
 
   if (projectKey !== null) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   return fetchIssues(api, query);
 }
@@ -81,19 +91,25 @@ export async function fetchChildren(
   api: ApiClient,
   parentKey: string,
 ): Promise<readonly IssueSummary[]> {
-  return fetchIssues(api, { parent: parentKey, includeArchived: "false" });
+  return fetchIssues(api, {
+    parent: parentKey,
+    includeArchived: "false",
+    order: "manual",
+  });
 }
 
-/** An issue's relations after the first page the detail carries, from its cursor. */
+/** One continuation page after the relations carried in the issue detail. */
 export async function fetchRelations(
   api: ApiClient,
   reference: string,
   cursor: string,
+  signal: AbortSignal,
 ) {
-  return collectPages(
+  const result = await collectPages(
     async (page) =>
       api.unwrap(
         api.client.GET("/api/v1/issues/{reference}/relations", {
+          signal,
           params: {
             path: { reference },
             query: page,
@@ -101,6 +117,32 @@ export async function fetchRelations(
         }),
       ),
     { cursor, maxPages: 1 },
+  );
+
+  return result.last;
+}
+
+/** Design metadata and managed images are separate from file attachments. */
+export async function fetchDesigns(api: ApiClient, reference: string) {
+  return collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/documents", {
+        params: {
+          path: { reference },
+          query: { ...page, type: "design", includeArchived: "true" },
+        },
+      }),
+    ),
+  );
+}
+
+export async function fetchIssueImages(api: ApiClient, reference: string) {
+  return collectPages(async (page) =>
+    api.unwrap(
+      api.client.GET("/api/v1/issues/{reference}/images", {
+        params: { path: { reference }, query: page },
+      }),
+    ),
   );
 }
 
@@ -167,9 +209,11 @@ export async function uploadAttachment(
   reference: string,
   upload: CheckedFile,
   onProgress?: UploadProgress,
+  signal?: AbortSignal,
 ) {
   return api.unwrap(
     api.client.POST("/api/v1/issues/{reference}/attachments", {
+      ...(signal && { signal }),
       ...fileUploadOptions(upload, onProgress),
       params: { path: { reference } },
     }),
@@ -327,56 +371,80 @@ export async function fetchActivity(
   );
 }
 
-export interface Thread {
-  readonly root: Comment;
-  readonly replies: readonly Comment[];
-}
+export type { Thread } from "./types.ts";
 
-async function fetchReplies(api: ApiClient, reference: string, root: string) {
-  const { items } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
-        params: {
-          path: { reference, root },
-          query: page,
-        },
-      }),
-    ),
+export type ThreadPage = Awaited<ReturnType<typeof fetchThreads>>;
+
+export async function fetchReplies(
+  api: ApiClient,
+  reference: string,
+  root: string,
+  signal: AbortSignal,
+  cursor: string | null = null,
+) {
+  const { items, last } = await collectPages(
+    async (page) => {
+      if (signal.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+
+      return api.unwrap(
+        api.client.GET("/api/v1/issues/{reference}/comments/{root}/replies", {
+          params: {
+            path: { reference, root },
+            query: page,
+          },
+          signal,
+        }),
+      );
+    },
+    cursor === null ? {} : { cursor },
   );
 
-  return items;
+  return { replies: items, nextReplyCursor: last.nextCursor };
 }
 
-/** Every comment thread: root comments with their replies, oldest first. */
+/** A bounded batch of root comments and their replies, oldest first. */
 export async function fetchThreads(
   api: ApiClient,
   reference: string,
-): Promise<readonly Thread[]> {
-  const { items: roots } = await collectPages(async (page) =>
-    api.unwrap(
-      api.client.GET("/api/v1/issues/{reference}/comments", {
-        params: {
-          path: { reference },
-          query: page,
-        },
-      }),
+  archived = false,
+  cursor: string | null = null,
+) {
+  const { items: roots, last } = await collectPages(
+    async (page) =>
+      api.unwrap(
+        api.client.GET("/api/v1/issues/{reference}/comments", {
+          params: {
+            path: { reference },
+            query: archived ? { ...page, archived: "true" } : page,
+          },
+        }),
+      ),
+    cursor === null ? {} : { cursor },
+  );
+
+  const rootComments = roots.filter(
+    (comment) => comment.parentCommentId === null,
+  );
+
+  const threads = await mapWithConcurrency(
+    rootComments,
+    MAX_THREAD_REPLY_CONCURRENCY,
+    async (root, signal): Promise<Thread> => ({
+      root,
+      ...(root.hasReplies
+        ? await fetchReplies(api, reference, root.id, signal)
+        : { replies: [], nextReplyCursor: null }),
+    }),
+  );
+
+  return {
+    items: threads.toSorted((a, b) =>
+      a.root.createdAt.localeCompare(b.root.createdAt),
     ),
-  );
-
-  const threads = await Promise.all(
-    roots
-      .filter((comment) => comment.parentCommentId === null)
-      .map(async (root) => ({
-        root,
-        replies: root.hasReplies
-          ? await fetchReplies(api, reference, root.id)
-          : [],
-      })),
-  );
-
-  return threads.toSorted((a, b) =>
-    a.root.createdAt.localeCompare(b.root.createdAt),
-  );
+    nextCursor: last.nextCursor,
+  };
 }
 
 export async function setFollowing(
@@ -507,6 +575,20 @@ export async function editComment(
     api.client.PUT("/api/v1/issues/{reference}/comments/{commentId}", {
       params: { path: { reference, commentId: comment.id } },
       body: { body, version: comment.version },
+    }),
+  );
+}
+
+export async function setThreadArchive(
+  api: ApiClient,
+  reference: string,
+  root: Pick<Comment, "id" | "version">,
+  archived: boolean,
+) {
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}/comments/{commentId}", {
+      params: { path: { reference, commentId: root.id } },
+      body: { archived, version: root.version },
     }),
   );
 }

@@ -16,7 +16,8 @@ import {
 import { hashKey } from "@tanstack/react-query";
 
 import { identityKeys } from "@/integrations/identity/keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -30,6 +31,12 @@ export type LiveCacheOptions = Pick<
   | "reloadReadableKeys"
   | "onAccessRequired"
 >;
+
+/** Re-read scope even while page components are waiting for fresh access. */
+export function refreshWorkScope(client: QueryClient) {
+  void client.invalidateQueries({ queryKey: initiativeKeys.all });
+  void client.invalidateQueries({ queryKey: projectReads.directory });
+}
 
 export function liveCacheOptions(
   queryClient: QueryClient,
@@ -67,7 +74,7 @@ export function watchStreamScope(
 ) {
   const inputs = new Set([
     hashKey(identityKeys.all),
-    hashKey(projectKeys.directory),
+    hashKey(projectReads.directory),
   ]);
 
   const scopeNow = () => {

@@ -161,6 +161,12 @@ heartbeats count as a dropped stream. The toolbar and a banner always say
 whether it is live, reconnecting, signed out (401), forbidden (403) or
 unreachable, and what to do about it.
 
+A fleet's optional `engineer` field, when the gateway sends it, fills the
+fleet inspector's **Engineer** section: the Chief Engineer's health, active
+and next work, rollout and revisions, read-only. A gateway without it shows
+no section; `null` or an unreadable document says so, and never reads as
+healthy. See [Fleet Console Engineer status](../../docs/changes/fleet-console-engineer/README.md).
+
 A ship event carries a bounded project summary. The selected crew view keeps
 the latest full project history alongside that summary.
 

@@ -73,11 +73,16 @@ export const listTypes = (member: Member, query: typeof TypeQuery.Type) =>
 
 type Db = (typeof Database)["Service"];
 
-export function readTypeWith(lookup: DocumentTypeLookup, member: Member, id: string) {
+export function readTypeWith(
+  lookup: DocumentTypeLookup,
+  member: Member,
+  id: string,
+  refusal: () => ReturnType<typeof problem<400 | 404>> = () =>
+    problem(404, "Active document type not found."),
+) {
   return Effect.gen(function* () {
     const row = yield* lookup(member.organisationId, id);
-    if (!row || !row.isActive)
-      return yield* Effect.fail(problem(404, "Active document type not found."));
+    if (!row?.isActive) return yield* Effect.fail(refusal());
     return row;
   });
 }

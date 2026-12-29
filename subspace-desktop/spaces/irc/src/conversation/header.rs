@@ -15,6 +15,7 @@ use subspace_framework::dashboard::badge::{Pill, PillTone};
 use subspace_framework::dashboard::panel::IconName;
 use subspace_framework::dashboard::{Tokens, Tone, avatar, truncated};
 
+mod status;
 use super::Conversation;
 use subspace_client_fleet::model::Activity;
 
@@ -222,6 +223,12 @@ impl Conversation {
     /// already says it.
     pub(crate) fn heading(&self, named: bool, cx: &App) -> Option<AnyElement> {
         let facts = self.header_facts(cx)?;
+        if named
+            && self.reading_status(cx)
+            && let Some(title) = status::briefing_title(self, &facts, cx)
+        {
+            return Some(title);
+        }
         Some(title(&self.buffer.target, &facts, named, cx))
     }
 }

@@ -6,13 +6,15 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
     Styled as _, Window,
 };
-use subspace_api_client::documents::{DocumentTypeRow, NewProjectDocument};
+use subspace_api_client::documents::DocumentTypeRow;
 use subspace_framework::dashboard::{
+    Tokens,
     action::{Intent, action_button},
-    anchored,
+    anchored, feedback,
     fields::{self, InputRole},
 };
 
+use super::start::{self, Start};
 use crate::Projects;
 
 const TITLE_LIMIT: usize = 200;
@@ -21,9 +23,9 @@ const MARKDOWN_MIN_ROWS: usize = 6;
 const MARKDOWN_MAX_ROWS: usize = 18;
 
 #[derive(Clone)]
-struct Choice {
-    id: String,
-    name: SharedString,
+pub(super) struct Choice {
+    pub(super) id: String,
+    pub(super) name: SharedString,
 }
 
 impl SelectItem for Choice {
@@ -37,16 +39,56 @@ impl SelectItem for Choice {
     }
 }
 
+/// Where the new document goes.
+#[derive(Clone)]
+pub(super) enum Place {
+    /// The open project as the person saw it, until a refusal says that it has
+    /// changed.
+    Project {
+        version: u32,
+        changed: bool,
+    },
+    Under(Parent),
+}
+
+/// The page that a new one goes under.
+#[derive(Clone)]
+pub(super) struct Parent {
+    pub(super) home: crate::search::Home,
+    pub(super) id: String,
+    pub(super) title: String,
+}
+
+impl Place {
+    pub(super) fn project(version: u32) -> Self {
+        Self::Project {
+            version,
+            changed: false,
+        }
+    }
+}
+
+/// What the person has typed and chosen.
+pub(super) struct Text {
+    pub(super) template: Option<(String, Option<String>)>,
+    pub(super) title: String,
+    pub(super) content: String,
+    pub(super) type_id: Option<String>,
+}
+
 pub(super) struct Form {
-    pub(super) version: Option<u32>,
-    title: Entity<InputState>,
+    pub(super) start: Option<Start>,
+    pub(super) checking: Option<gpui_kit::Task<()>>,
+    pub(super) withdrawn: bool,
+    pub(super) place: Place,
+    pub(super) title: Entity<InputState>,
     content: Entity<TextareaState>,
     choices: Option<Entity<SelectState<SearchableVec<Choice>>>>,
 }
 
 impl Form {
     pub(super) fn new(
-        version: u32,
+        place: Place,
         types: Option<&[DocumentTypeRow]>,
         window: &mut Window,
         cx: &mut Context<Projects>,
@@ -79,14 +121,42 @@ impl Form {
         });
         title.read(cx).focus_handle(cx).focus(window, cx);
         Self {
-            version: Some(version),
+            start: None,
+            checking: None,
+            withdrawn: false,
+            place,
             title,
             content,
             choices,
         }
     }
 
-    pub(super) fn payload(&self, cx: &App) -> Result<NewProjectDocument, &'static str> {
+    pub(super) fn parent(&self) -> Option<&Parent> {
+        match &self.place {
+            Place::Project { .. } => None,
+            Place::Under(parent) => Some(parent),
+        }
+    }
+
+    /// Goes on with the project as a read has brought it.
+    pub(super) fn follow_project(&mut self, version: u32) {
+        if let Place::Project { .. } = self.place {
+            self.place = Place::project(version);
+        }
+    }
+
+    pub(super) fn refused(&mut self) {
+        if let Place::Project { changed, .. } = &mut self.place {
+            *changed = true;
+        }
+    }
+
+    /// Whether the project has to be read again first.
+    pub(super) fn waits(&self) -> bool {
+        matches!(self.place, Place::Project { changed: true, .. })
+    }
+
+    pub(super) fn text(&self, cx: &App) -> Result<Text, &'static str> {
         let title = self.title.read(cx).value().trim().to_owned();
         let content = self.content.read(cx).value().to_string();
         if title.is_empty()
@@ -95,15 +165,25 @@ impl Form {
         {
             return Err("Enter a title of 1 to 200 characters on one line.");
         }
-        if content.encode_utf16().count() > CONTENT_LIMIT || content.contains('\0') {
+        let template = self
+            .start
+            .as_ref()
+            .map(|start| {
+                start
+                    .template()
+                    .map(|row| row.map(|row| (row.id.clone(), start.copy_type(row))))
+            })
+            .transpose()?
+            .flatten();
+        if template.is_none()
+            && (content.encode_utf16().count() > CONTENT_LIMIT || content.contains('\0'))
+        {
             return Err("Enter at most 65,536 characters.");
         }
-        Ok(NewProjectDocument {
+        Ok(Text {
+            template,
             title,
             content,
-            version: self
-                .version
-                .ok_or("Reload the project before submitting this draft.")?,
             type_id: self
                 .choices
                 .as_ref()
@@ -116,54 +196,72 @@ impl Form {
 pub(super) fn render(
     form: &Form,
     projects: &Projects,
+    tokens: &Tokens,
     cx: &Context<Projects>,
 ) -> impl gpui_kit::IntoElement {
     let busy = projects.documents.busy();
+    let under = form.parent();
+    let start = form.start.as_ref();
+    let blank = start.is_none_or(|s| matches!(s.template(), Ok(None)));
     v_flex()
         .gap_3()
+        .children(under.map(|parent| {
+            let under = format!("Under “{}”", parent.title);
+            feedback::empty_line(tokens, "project-document-under", under)
+        }))
         .child(fields::form_field(
             "Title",
             fields::input(&form.title, InputRole::Configuration, "Title").disabled(busy),
         ))
+        .children(start.map(|s| start::field(s, projects, tokens, cx)))
+        .children(start.and_then(|s| start::about(s, tokens)))
         .children(
-            form.choices.as_ref().map(|choices| {
+            form.choices.as_ref().filter(|_| blank).map(|choices| {
                 fields::form_field("Type", anchored::select(choices).disabled(busy))
             }),
         )
-        .child(fields::form_field(
-            "Content",
-            fields::textarea(&form.content, "Markdown").disabled(busy),
-        ))
+        .children(blank.then(|| {
+            fields::form_field(
+                "Content",
+                fields::textarea(&form.content, "Markdown").disabled(busy),
+            )
+        }))
+        .child(actions(form, projects, cx))
+}
+
+fn actions(form: &Form, projects: &Projects, cx: &Context<Projects>) -> impl gpui_kit::IntoElement {
+    let busy = projects.documents.busy();
+    let waits = form.waits();
+    let gone = form.start.as_ref().is_some_and(|s| s.template().is_err());
+    h_flex()
+        .gap_2()
         .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    action_button(
-                        "project-document-save",
-                        Intent::Primary,
-                        None,
-                        "Create document",
-                    )
-                    .disabled(busy || projects.documents.uncertain || form.version.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.create_document(cx))),
-                )
-                .children(form.version.is_none().then(|| {
-                    action_button(
-                        "project-document-reload",
-                        Intent::Quiet,
-                        None,
-                        "Reload project",
-                    )
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)))
-                }))
-                .child(
-                    action_button("project-document-cancel", Intent::Quiet, None, "Cancel")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.documents.form = None;
-                            this.read_documents(false, false, cx);
-                        })),
-                ),
+            action_button(
+                "project-document-save",
+                Intent::Primary,
+                None,
+                if form.withdrawn {
+                    "Use blank document"
+                } else {
+                    "Create document"
+                },
+            )
+            .disabled(busy || projects.documents.uncertain || waits || gone)
+            .on_click(cx.listener(|this, _, _, cx| this.create_document(cx))),
+        )
+        .children(waits.then(|| {
+            action_button(
+                "project-document-reload",
+                Intent::Quiet,
+                None,
+                "Reload project",
+            )
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)))
+        }))
+        .child(
+            action_button("project-document-cancel", Intent::Quiet, None, "Cancel")
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
         )
 }

@@ -1,3 +1,5 @@
+import { decisionReads } from "./read-keys.ts";
+
 import type { DecisionFilters } from "./types.ts";
 
 /** Query keys for decisions. */
@@ -8,10 +10,10 @@ export const decisionKeys = {
   allCounts: ["decisions", "counts"] as const,
   counts: (filters: Omit<DecisionFilters, "status">) =>
     ["decisions", "counts", filters] as const,
-  details: ["decisions", "detail"] as const,
+  details: decisionReads,
   /** One decision by the reference in the address (an identifier or a UUID), upper-cased. */
   detail: (reference: string) =>
-    ["decisions", "detail", reference.toUpperCase()] as const,
+    [...decisionReads, reference.toUpperCase()] as const,
   revisions: (decisionId: string) =>
     ["decisions", "revisions", decisionId] as const,
 };

@@ -1,7 +1,9 @@
-import { Schema } from "effect";
+import { Schema, SchemaGetter } from "effect";
+import { commentKinds } from "./comment-kinds";
 import { OptionalRelay, RelayedCrew } from "./crew";
 import { HumanApprovalStatus } from "./human-approvals";
 import { Version } from "./initiative-contract";
+import { IssueProvenance, CommentProvenance } from "./issue-provenance";
 import { Attachment } from "./media-contract";
 import { Todo } from "./todo-model";
 import { Label, Person, StateType } from "./projects";
@@ -18,6 +20,7 @@ import {
   Ref,
   Timestamp,
   Uuid,
+  siblingPositionSchema,
 } from "./validation";
 
 export const Mention = Schema.Struct({
@@ -82,6 +85,8 @@ export const IssueFields = Schema.Struct({
   labels: Schema.Array(Label),
   milestoneId: Schema.NullOr(Uuid),
   parentId: Schema.NullOr(Uuid),
+  projectRank: Schema.Int,
+  subIssueRank: Schema.NullOr(Schema.Int),
   blocked: Schema.Boolean,
   archivedAt: Schema.NullOr(Timestamp),
   createdAt: Timestamp,
@@ -93,7 +98,14 @@ export const IssueFields = Schema.Struct({
   lastActivityAt: Timestamp,
   lastActivity: Schema.NullOr(ActivityHead),
   relayedCrew: Schema.NullOr(RelayedCrew),
-  provenance: Schema.Null,
+  workedBy: Schema.Array(
+    Schema.Struct({
+      person: Person,
+      addedAt: Timestamp,
+      reason: Schema.Literals(["assigned", "backfilled"]),
+    }),
+  ),
+  provenance: Schema.NullOr(IssueProvenance),
   cycle: Schema.NullOr(CycleSummary),
   cycleId: Schema.NullOr(Uuid),
   pullRequestSummary: Schema.NullOr(
@@ -121,6 +133,11 @@ export const Relation = Schema.Struct({
   ...IssueFields.fields,
   kind: Schema.Literals(["blocks", "blockedBy", "relatedTo", "duplicateOf", "duplicatedBy"]),
 }).annotate({ identifier: "IssueRelation" });
+export const RelationQuery = Schema.Struct({
+  ...PageQuery,
+  kind: Schema.optional(Relation.fields.kind),
+  includeArchived: Schema.optional(Schema.Boolean),
+});
 export const IssueSubscriptionState = Schema.Struct({
   subscribed: Schema.Boolean,
   explicitChoice: Schema.Boolean,
@@ -142,7 +159,22 @@ export const IssueDetail = Schema.Struct({
   subscription: IssueSubscriptionState,
   humanApproval: Schema.optional(HumanApprovalStatus),
 }).annotate({ identifier: "IssueDetail" });
+// HTTP normally ignores extra fields. Keep these options mutually exclusive on every transport.
+const absent = Schema.optionalKey(Schema.Never);
+export const IssuePosition = siblingPositionSchema(Ref).annotate({
+  identifier: "IssuePosition",
+  description: "Choose one neighbour by issue key or UUID, or one end of the list.",
+});
+
+// Retain the usual handling of unrelated client extensions while refusing actor
+// overrides, server-computed history and attempts to edit an existing import.
+const immutableSource = { isImport: absent, provenance: absent };
 const editable = {
+  workedBy: absent,
+  createdBy: absent,
+  createdById: absent,
+  projectPosition: Schema.optional(IssuePosition),
+  subIssuePosition: Schema.optional(IssuePosition),
   relayedCrew: OptionalRelay,
   type: Schema.optional(IssueType),
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),
@@ -167,6 +199,8 @@ export const RelationList = Schema.Struct({
 const DuplicateTarget = Schema.optional(Schema.NullOr(Ref));
 
 export const NewIssue = Schema.Struct({
+  isImport: Schema.optionalKey(Schema.Boolean),
+  provenance: Schema.optionalKey(IssueProvenance),
   relations: Schema.optional(
     Schema.Struct({ ...RelationList.fields, duplicateOf: DuplicateTarget }),
   ),
@@ -205,6 +239,7 @@ export const AssignFleetOffer = Schema.Struct({
 });
 
 export const EditIssue = Schema.Struct({
+  ...immutableSource,
   /** Require the caller's fleet to still be primary when accepting or closing an automatic offer. */
   primaryFleetDispatch: Schema.optional(Schema.Literal(true)),
   relations: Schema.optional(
@@ -251,6 +286,7 @@ export const IssueFilter = {
   activitySince: Schema.optional(Schema.DateTimeUtcFromString),
   type: Schema.optional(IssueType),
   parent: Schema.optional(Ref),
+  parentFor: Schema.optional(Ref),
   q: Schema.optional(Paragraph(200)),
   includeArchived: Schema.optional(Schema.Boolean),
   order: Schema.optional(Schema.Literals(["created", "priority", "manual", "activity"])),
@@ -258,7 +294,6 @@ export const IssueFilter = {
 };
 export const IssueQuery = Schema.Struct({
   ...IssueFilter,
-  parentFor: Schema.optional(Ref),
   ...PageQuery,
 });
 export const GroupQuery = Schema.Struct({
@@ -278,7 +313,30 @@ export const IssueGroups = Schema.Struct({
     }),
   ),
 }).annotate({ identifier: "IssueGroups" });
+const CommentKind = Schema.Literals(commentKinds);
+export const CommentFilters = {
+  from: Schema.optionalKey(Schema.Literals(["people", "agents"])),
+  kind: Schema.optionalKey(Schema.Array(CommentKind).check(Schema.isMinLength(1))),
+};
+export const CommentListQuery = Schema.Struct({
+  ...PageQuery,
+  archived: Schema.optional(Schema.Literals(["true", "false"])),
+  from: CommentFilters.from,
+  kind: Schema.optionalKey(
+    Schema.ArrayEnsure(Schema.String).pipe(
+      Schema.decodeTo(Schema.Array(Schema.String), {
+        decode: SchemaGetter.transform((values: readonly string[]) =>
+          values.flatMap((value) => value.split(",").map((kind) => kind.trim())),
+        ),
+        encode: SchemaGetter.passthrough(),
+      }),
+      Schema.decodeTo(Schema.Array(CommentKind).check(Schema.isMinLength(1))),
+    ),
+  ),
+});
 export const Comment = Schema.Struct({
+  kind: CommentKind,
+  needsAttention: Schema.Boolean,
   id: Uuid,
   issueId: Uuid,
   parentCommentId: Schema.NullOr(Uuid),
@@ -295,20 +353,31 @@ export const Comment = Schema.Struct({
   archivedAt: Schema.optional(Schema.NullOr(Timestamp)),
   replyCount: Schema.Int,
   hasReplies: Schema.Boolean,
-  provenance: Schema.Null,
+  provenance: Schema.NullOr(CommentProvenance),
   relayedCrew: Schema.NullOr(RelayedCrew),
   media: Schema.Array(Attachment),
   mentions: Schema.Array(Mention),
 }).annotate({ identifier: "Comment" });
+const commentAuthor = { actualAuthor: absent, authorId: absent };
 export const CommentInput = Schema.Struct({
+  ...commentAuthor,
+  isImport: Schema.optionalKey(Schema.Boolean),
+  provenance: Schema.optionalKey(CommentProvenance),
+  needsAttention: Schema.optionalKey(Schema.Boolean),
   relayedCrew: OptionalRelay,
   body: Paragraph(50_000).check(Schema.isPattern(/\S/u)),
   parentCommentId: Schema.optional(Schema.NullOr(Uuid)),
 });
-export const EditComment = Schema.Struct({
+export const StatusComment = Schema.Struct({
+  ...commentAuthor,
+  ...immutableSource,
   relayedCrew: OptionalRelay,
   body: CommentInput.fields.body,
   version: Schema.optional(Version),
+});
+export const EditComment = Schema.Struct({
+  ...StatusComment.fields,
+  needsAttention: CommentInput.fields.needsAttention,
 });
 export const RemoveComment = Schema.Struct({
   version: Schema.optional(Version),
@@ -331,7 +400,11 @@ export const CommentLocation = Schema.Struct({
   beforeCursor: NullableString,
   afterCursor: NullableString,
 });
-export const ActivityQuery = Schema.Struct({ ...PageQuery, before: OptionalString });
+export const ActivityQuery = Schema.Struct({
+  ...PageQuery,
+  before: OptionalString,
+  kind: Schema.optional(Line(80).check(Schema.isPattern(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/u))),
+});
 
 export const ActivityEntry = Schema.Struct({
   id: Uuid,
@@ -339,15 +412,30 @@ export const ActivityEntry = Schema.Struct({
   displayAt: Timestamp,
   comment: Schema.NullOr(Comment),
 }).annotate({ identifier: "ActivityEntry" });
+export const ActivityReferences = Schema.Struct({
+  issues: Schema.Array(
+    Schema.Struct({
+      id: Uuid,
+      identifier: IssueReference.fields.identifier,
+      title: IssueReference.fields.title,
+      summary: IssueReference.fields.summary,
+      type: IssueReference.fields.type,
+      archived: Schema.Boolean,
+    }),
+  ),
+  people: Schema.Array(Person),
+  labels: Schema.Array(Label),
+  projects: Schema.Array(Schema.Struct({ id: Uuid, name: Line(200) })),
+  decisions: Schema.Array(
+    Schema.Struct({
+      id: Uuid,
+      identifier: Line(100),
+      title: Line(200),
+      status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
+    }),
+  ),
+}).annotate({ identifier: "ActivityReferences" });
 export const ActivityPage = Schema.Struct({
   ...pageOf(ActivityEntry).fields,
-  references: Schema.Struct({
-    decisions: Schema.Array(
-      Schema.Struct({
-        id: Uuid,
-        title: Line(200),
-        status: Schema.Literals(["proposed", "accepted", "rejected", "superseded", "withdrawn"]),
-      }),
-    ),
-  }),
+  references: ActivityReferences,
 });

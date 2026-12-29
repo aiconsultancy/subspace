@@ -1,5 +1,17 @@
-import { HumanApprovalRules } from "./human-approval-rules";
-import { inArray } from "drizzle-orm";
+import { NoRelay, OptionalRelay } from "./crew";
+import {
+  ApprovalRuleMode,
+  HumanApprovalRules,
+  humanApprovalRuleModes,
+} from "./human-approval-rules";
+import { inArray, sql, type SQL } from "drizzle-orm";
+import { ProjectRepository, repositoryItems } from "./project-repositories";
+import type { GithubReadReads } from "./stores/github-read-settings/contract";
+import { readsPostgres } from "./stores/github-read-settings/postgres";
+import { readsSqlite } from "./stores/github-read-settings/sqlite";
+import type { ProjectUpdateReads } from "./stores/project-updates/contract";
+import { projectUpdatesPostgres } from "./stores/project-updates/postgres";
+import { projectUpdatesSqlite } from "./stores/project-updates/sqlite";
 import { Effect, Schema } from "effect";
 import type { Database } from "./db";
 import { onBackend } from "./db/selected";
@@ -28,6 +40,8 @@ import {
   stateTypes,
 } from "./schema";
 import {
+  canEditProjectWork,
+  canManageProject,
   projectGrant,
   type InitiativeCaller,
   type InitiativePolicy,
@@ -53,7 +67,9 @@ import { projectAccessPostgres } from "./stores/project-access/postgres";
 import { projectAccessSqlite } from "./stores/project-access/sqlite";
 import {
   listCyclesWith,
+  type CycleListQuery,
   listUsersInScopeWith,
+  type UserListQuery,
   projectStatesWith,
 } from "./stores/project-inventory/policy";
 import { projectInventoryPostgres } from "./stores/project-inventory/postgres";
@@ -80,8 +96,10 @@ import {
   Name,
   NullableString,
   PageQuery,
+  pageOf,
   Paragraph,
   Priority,
+  Ref,
   Timestamp,
   today,
   Uuid,
@@ -109,6 +127,7 @@ const projectInput = {
 };
 
 export const ProjectAssignment = Schema.Struct({
+  relayedCrew: NoRelay,
   initiativeId: Schema.NullOr(Uuid),
   version: Version,
 });
@@ -171,7 +190,21 @@ export const Project = Schema.Struct({
   requiredHumanApprovalTypes: RequiredHumanApprovalTypes,
   humanApprovalApprovers: HumanApprovalApprovers,
   humanApprovalRules: HumanApprovalRules,
+  humanApprovalRuleModes: Schema.optional(Schema.Array(ApprovalRuleMode)),
 }).annotate({ identifier: "Project" });
+const OpenIssueCounts = Schema.Struct({
+  triage: Schema.Int,
+  backlog: Schema.Int,
+  unstarted: Schema.Int,
+  started: Schema.Int,
+});
+export const ProjectDetail = Schema.Struct({
+  ...Project.fields,
+  openIssueCounts: OpenIssueCounts,
+  repositories: Schema.Array(ProjectRepository),
+  latestUpdateId: Schema.NullOr(Uuid),
+  latestUpdateAt: Schema.NullOr(Timestamp),
+}).annotate({ identifier: "ProjectDetail" });
 export const ProjectState = Schema.Struct({
   id: Uuid,
   projectId: Uuid,
@@ -220,11 +253,31 @@ export const Label = Schema.Struct({
   color: Schema.String,
   state: Schema.Literals(["active", "archived"]),
 }).annotate({ identifier: "Label" });
+export const DirectorySearch = Schema.Struct({ ...PageQuery, q: Schema.optional(Paragraph(200)) });
+export const LabelList = Schema.Struct({
+  ...DirectorySearch.fields,
+  includeArchived: Schema.optional(Schema.Boolean),
+  state: Schema.optional(Label.fields.state),
+});
 export const LabelInput = Schema.Struct({
   name: Name,
   color: Schema.String.check(Schema.isPattern(/^#[a-fA-F0-9]{6}$/)),
   state: Schema.optional(Label.fields.state),
 });
+export const MilestoneQuery = {
+  ...PageQuery,
+  milestoneId: Schema.optional(Uuid),
+  includeContent: Schema.optional(Schema.Boolean),
+  sort: Schema.optional(Schema.Literals(["order", "date"])),
+  from: Schema.optional(DateOnly),
+  through: Schema.optional(DateOnly),
+};
+export const CycleQuery = {
+  ...PageQuery,
+  project: Schema.optional(Ref),
+  state: Schema.optional(Schema.Literals(["current", "upcoming", "closed", "finished"])),
+  number: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 2147483647 }))),
+};
 export const Milestone = Schema.Struct({
   id: Uuid,
   name: Name,
@@ -237,12 +290,27 @@ export const Milestone = Schema.Struct({
   sortOrder: Schema.Int,
   status: Schema.Literals(["unstarted", "next", "overdue", "done"]),
   completionSource: Schema.NullOr(Schema.Literals(["manual", "issues", "manualAndIssues"])),
-  issueProgress: Schema.optional(Schema.Struct({ total: Schema.Int, done: Schema.Int })),
+  issueProgress: Schema.optional(
+    Schema.Struct({
+      total: Schema.Int,
+      done: Schema.Int,
+      canceled: Schema.Int,
+      duplicate: Schema.Int,
+    }),
+  ),
   completedAt: Schema.NullOr(Timestamp),
   completedBy: Schema.NullOr(Person),
   contentIncluded: Schema.Boolean,
 }).annotate({ identifier: "Milestone" });
+export const MilestonePage = Schema.Struct({
+  ...pageOf(Milestone).fields,
+  totalCount: Schema.Int,
+  doneCount: Schema.Int,
+  today: DateOnly,
+  timeZone: Schema.Literal("UTC"),
+}).annotate({ identifier: "MilestonePage" });
 export const MilestoneInput = Schema.Struct({
+  relayedCrew: OptionalRelay,
   name: Name,
   description: Schema.optional(Schema.NullOr(Paragraph(50_000))),
   targetDate: Schema.optional(Schema.NullOr(DateOnly)),
@@ -288,9 +356,7 @@ export function projectDto(
 ) {
   const grant = policy ? projectGrant(policy, project) : undefined;
   const admin = member !== undefined && isAdministrator(member);
-  const canEditWork =
-    !project.archivedAt &&
-    (!policy || (grant !== undefined && !grant.archived && grant.role !== "viewer"));
+  const canEditWork = canEditProjectWork(project, policy, grant);
   const from = grant?.fromInitiativeId;
   const initiativeId =
     !policy || (project.initiativeId && policy.grants.has(project.initiativeId))
@@ -310,8 +376,7 @@ export function projectDto(
                 : "inherited",
         fromInitiativeId: from && policy?.grants.has(from) ? from : null,
         canEditWork,
-        canManageSettings:
-          canEditWork && !member.agentRank && (admin || member.id === project.leadId),
+        canManageSettings: canManageProject(project, policy, member),
         canManageMembers: admin && !project.archivedAt && project.initiativeId !== null,
       }
     : undefined;
@@ -328,6 +393,7 @@ export function projectDto(
     initiativeId,
     leadName: lead.displayName,
     leadAvailable: lead.active,
+    humanApprovalRuleModes,
     archived: project.archivedAt !== null,
     archivedAt: dateTimeOrNull(project.archivedAt),
     createdAt: dateTime(project.createdAt),
@@ -469,10 +535,64 @@ export const listProjects = (member: Member, query: typeof ProjectQuery.Type) =>
       ),
   });
 
+type OpenCount = { type: keyof typeof OpenIssueCounts.Type; count: number };
+
+// Resolve access before reading project detail. Use the same snapshot and
+// ordering as the repository and update endpoints, without enriching list rows.
+function projectDetail<E>(
+  member: Member,
+  reference: string,
+  updates: ProjectUpdateReads,
+  github: Pick<GithubReadReads, "repositories">,
+  counts: (statement: SQL) => Effect.Effect<readonly OpenCount[], E>,
+) {
+  return Effect.gen(function* () {
+    const { project, lead, policy } = yield* readProjectWith(updates, member, reference);
+    const { organisationId, id } = project;
+    const rows = yield* counts(sql`
+      select s.type, cast(count(*) as integer) as count
+      from issues i join workflow_states s
+        on s.organisation_id = i.organisation_id and s.project_id = i.project_id and s.id = i.state_id
+      where i.organisation_id = ${organisationId} and i.project_id = ${id} and i.archived_at is null
+        and s.type in ('triage', 'backlog', 'unstarted', 'started')
+      group by s.type`);
+    const openIssueCounts = { triage: 0, backlog: 0, unstarted: 0, started: 0 };
+    for (const row of rows) openIssueCounts[row.type] = row.count;
+    const repositories = yield* github.repositories(organisationId, id);
+    const [latest] = yield* updates.updates(organisationId, id, { limit: 1 });
+    return {
+      ...projectDto(project, lead, policy, member),
+      openIssueCounts,
+      repositories: repositoryItems(repositories),
+      latestUpdateId: latest?.row.id ?? null,
+      latestUpdateAt: dateTimeOrNull(latest?.row.createdAt ?? null),
+    };
+  });
+}
+
 export const getProject = (member: Member, reference: string) =>
-  Effect.map(readSelectedProject(member, reference), ({ project, lead, policy }) =>
-    projectDto(project, lead, policy, member),
-  );
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          projectDetail(
+            member,
+            reference,
+            projectUpdatesPostgres(tx),
+            readsPostgres(tx),
+            (statement) => tx.execute<OpenCount>(statement, "objects"),
+          ),
+        readOnly,
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          projectDetail(member, reference, projectUpdatesSqlite(tx), readsSqlite(tx), (statement) =>
+            tx.all<OpenCount>(statement),
+          ),
+        ),
+      ),
+  });
 
 export const createProject = (member: Member, payload: typeof ProjectInput.Type) =>
   onBackend({
@@ -517,10 +637,7 @@ export const projectStates = (
       ),
   });
 
-export const listUsers = (
-  member: Member,
-  query: { cursor?: string; limit?: number; project?: string; decisionAssignees?: "true" },
-) =>
+export const listUsers = (member: Member, query: UserListQuery) =>
   onBackend({
     postgres: (db) =>
       db.transaction(
@@ -589,14 +706,30 @@ export const createLabel = (member: Member, fields: typeof LabelInput.Type) =>
       ),
   });
 
+export function milestoneComplete(progress?: typeof Milestone.fields.issueProgress.Type) {
+  return Boolean(progress && progress.done > 0 && progress.done === progress.total);
+}
+
+export function milestoneStatus(
+  row: Pick<typeof milestones.$inferSelect, "completedAt" | "targetDate">,
+  complete: boolean,
+  day: string,
+  next: boolean,
+) {
+  if (row.completedAt || complete) return "done" as const;
+  if (row.targetDate && row.targetDate < day) return "overdue" as const;
+  return next ? ("next" as const) : ("unstarted" as const);
+}
+
 export function milestoneDto(
   row: typeof milestones.$inferSelect,
   author?: Member,
   includeContent = true,
-  progress?: { total: number; done: number },
+  progress?: typeof Milestone.fields.issueProgress.Type,
   next = false,
+  day = today(),
 ) {
-  const complete = Boolean(progress && progress.done > 0 && progress.done === progress.total);
+  const complete = milestoneComplete(progress);
   return {
     ...row,
     createdAt: dateTime(row.createdAt),
@@ -606,14 +739,7 @@ export function milestoneDto(
     contentIncluded: includeContent,
     description: includeContent ? row.description : null,
     issueProgress: progress,
-    status:
-      row.completedAt || complete
-        ? ("done" as const)
-        : row.targetDate && row.targetDate < today()
-          ? ("overdue" as const)
-          : next
-            ? ("next" as const)
-            : ("unstarted" as const),
+    status: milestoneStatus(row, complete, day, next),
     completionSource: row.completedAt
       ? complete
         ? ("manualAndIssues" as const)
@@ -626,7 +752,11 @@ export function milestoneDto(
 
 export const listMilestones = (member: Member, reference: string, query: MilestoneListQuery) =>
   onBackend({
-    postgres: (db) => listMilestonesWith(milestonesPostgres(db), member, reference, query),
+    postgres: (db) =>
+      db.transaction(
+        (tx) => listMilestonesWith(milestonesPostgres(tx), member, reference, query),
+        readOnly,
+      ),
     sqlite: ({ db }) => listMilestonesSqlite(db, member, reference, query),
   });
 
@@ -642,10 +772,7 @@ export const createMilestone = (member: Member, reference: string, fields: Miles
     sqlite: (activity) => createMilestoneSqlite(activity, member, reference, fields),
   });
 
-export const listCycles = (
-  member: Member,
-  query: { project?: string; limit?: number; cursor?: string },
-) =>
+export const listCycles = (member: Member, query: CycleListQuery) =>
   onBackend({
     postgres: (db) =>
       db.transaction(

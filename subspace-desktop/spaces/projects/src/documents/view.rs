@@ -1,43 +1,30 @@
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::{h_flex, v_flex};
+use super::row::{attach_row, open_row};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
-    TestSupportExt as _, div,
+    AnyElement, Context, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, TestSupportExt as _,
 };
-use subspace_api_client::documents::{DocumentContent, ProjectDocument};
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::{Tokens, feedback, rich, row_menu::MenuChat};
+use subspace_framework::dashboard::icon_button::IconButton;
+use subspace_framework::dashboard::{Tokens, feedback};
 use subspace_framework::lucide::IconName;
 
 use super::Documents;
-use crate::{Projects, Tab};
+use crate::Projects;
 
 pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
     let docs = &projects.documents;
-    let mut page = v_flex()
+    let page = v_flex()
         .id("project-documents")
         .test_support()
         .min_w_0()
         .gap_3();
-    if let Some(error) = &docs.error {
-        page = page.child(feedback::empty_line(
-            tokens,
-            "project-documents-error",
-            error.clone(),
-        ));
+    if let Some(form) = form(projects, tokens, cx) {
+        return page.child(form).into_any_element();
     }
-    if let Some(form) = &docs.form {
-        return page
-            .child(super::form::render(form, projects, cx))
-            .into_any_element();
-    }
-    if let Some(document) = &docs.reader {
-        return page
-            .child(reader(document, projects.tab, tokens, cx))
-            .into_any_element();
-    }
-    if docs.task.is_some() && docs.list.is_none() {
+    let page = page.children(error(docs, tokens));
+    if docs.task.is_some() && docs.list.is_none() && docs.matches.is_none() {
         return page
             .child(feedback::loading_line(
                 tokens,
@@ -46,69 +33,47 @@ pub(crate) fn render(projects: &Projects, tokens: &Tokens, cx: &Context<Projects
             ))
             .into_any_element();
     }
-    page.child(if docs.choosing {
-        candidates(docs, tokens, cx)
-    } else {
-        documents(docs, tokens, cx)
-    })
-    .into_any_element()
+    page.child(super::catalogue::toolbar(docs, cx))
+        .child(if docs.issues {
+            super::catalogue::results(docs, tokens, cx)
+        } else if docs.choosing {
+            candidates(docs, tokens, cx)
+        } else {
+            documents(projects, tokens, cx)
+        })
+        .into_any_element()
 }
 
-fn reader(
-    document: &DocumentContent,
-    tab: Tab,
+fn error(docs: &Documents, tokens: &Tokens) -> Option<Div> {
+    let error = docs.error.clone()?;
+    let line = feedback::empty_line(tokens, "project-documents-error", error);
+    Some(line)
+}
+
+/// The form of a new document while it is open, in place of what it was
+/// opened from.
+pub(super) fn form(
+    projects: &Projects,
     tokens: &Tokens,
     cx: &Context<Projects>,
-) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(
-            action_button(
-                "project-document-back",
-                Intent::Quiet,
-                Some(IconName::ArrowLeft),
-                if tab == Tab::Overview {
-                    "Back to overview"
-                } else {
-                    "Back to documents"
-                },
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.documents.reader = None;
-                cx.notify();
-            })),
-        )
-        .child(
-            div()
-                .text_size(tokens.heading_font)
-                .text_color(tokens.fg_strong)
-                .child(document.title.clone()),
-        )
-        .child(
-            div()
-                .text_color(tokens.muted)
-                .child(format!("Revision {}", document.revision)),
-        )
-        .child(
-            rich::rich_text(
-                "project-document-content",
-                rich::Format::Markdown,
-                &document.content,
-            )
-            .chat(MenuChat::Off),
-        )
+) -> Option<AnyElement> {
+    let docs = &projects.documents;
+    let form = super::form::render(docs.form.as_ref()?, projects, tokens, cx);
+    let page = v_flex().gap_3().children(error(docs, tokens)).child(form);
+    Some(page.into_any_element())
 }
 
-fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
-    let busy = docs.busy();
+fn documents(this: &Projects, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
+    let docs = &this.documents;
+    let busy = docs.busy() || this.write_task.is_some();
     let refresh = button("project-documents-refresh", "Reload documents")
         .disabled(busy)
         .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)));
-    let mut actions = h_flex().gap_2().child(refresh);
+    let mut actions = h_flex().flex_wrap().gap_2().child(refresh);
     let Some(list) = &docs.list else {
         return actions.into_any_element();
     };
-    if list.can_create.unwrap_or(list.can_change_references) {
+    if list.can_change_references {
         actions = actions.child(
             action_button(
                 "project-document-add",
@@ -119,33 +84,40 @@ fn documents(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyEl
             .disabled(busy)
             .on_click(cx.listener(|this, _, window, cx| this.new_document(window, cx))),
         );
-    }
-    if list.can_change_references {
         actions = actions.child(
             button("project-document-attach", "Attach existing")
                 .disabled(busy)
                 .on_click(cx.listener(|this, _, _, cx| this.read_documents(true, false, cx))),
         );
     }
-    v_flex()
-        .gap_2()
-        .child(actions)
-        .when(list.items.is_empty(), |page| {
-            page.child(feedback::empty_line(
-                tokens,
-                "project-documents-empty",
-                "No documents linked yet",
-            ))
-        })
-        .children(
-            list.items
-                .iter()
-                .map(|item| row(item, false, busy, tokens, cx)),
-        )
-        .when(list.next_cursor.is_some(), |page| {
-            page.child(more(false, busy, cx))
-        })
-        .into_any_element()
+    let page = v_flex().gap_2().child(actions);
+    if docs.shows_tree() {
+        return page
+            .child(super::pages::render(this, &list.items, tokens, cx))
+            .into_any_element();
+    }
+    page.when(list.items.is_empty(), |page| {
+        page.child(feedback::empty_line(
+            tokens,
+            "project-documents-empty",
+            if docs.title.is_empty() {
+                "No documents linked yet"
+            } else {
+                "No matching documents"
+            },
+        ))
+    })
+    .children(list.items.iter().map(|item| {
+        let row = open_row("project-document", item, busy, tokens, cx);
+        h_flex()
+            .min_w_0()
+            .child(gpui_kit::div().flex_1().min_w_0().child(row))
+            .children(crate::favourites::view::star(this, item, cx))
+    }))
+    .when(list.next_cursor.is_some(), |page| {
+        page.child(more(false, busy, cx))
+    })
+    .into_any_element()
 }
 
 fn candidates(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyElement {
@@ -175,73 +147,12 @@ fn candidates(docs: &Documents, tokens: &Tokens, cx: &Context<Projects>) -> AnyE
     .children(
         list.items
             .iter()
-            .map(|item| row(item, true, busy || !list.can_change_references, tokens, cx)),
+            .map(|item| attach_row(item, busy || !list.can_change_references, tokens, cx)),
     )
     .when(list.next_cursor.is_some(), |page| {
         page.child(more(true, busy, cx))
     })
     .into_any_element()
-}
-
-fn row(
-    item: &ProjectDocument,
-    attach: bool,
-    busy: bool,
-    tokens: &Tokens,
-    cx: &Context<Projects>,
-) -> AnyElement {
-    let id = item.id.clone();
-    let title = item.title.clone();
-    let main = if attach {
-        let label = if item.already_referenced {
-            "Already attached"
-        } else {
-            "Attach"
-        };
-        h_flex()
-            .gap_2()
-            .min_w_0()
-            .child(div().child(title))
-            .child(
-                button(format!("project-attach:{id}"), label)
-                    .disabled(busy || item.already_referenced)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.attach_project_document(id.clone(), cx)
-                    })),
-            )
-            .into_any_element()
-    } else {
-        action_button(
-            format!("project-document:{id}"),
-            Intent::Quiet,
-            Some(IconName::FileText),
-            title,
-        )
-        .disabled(busy)
-        .on_click(cx.listener(move |this, _, _, cx| this.open_project_document(id.clone(), cx)))
-        .into_any_element()
-    };
-    h_flex()
-        .min_w_0()
-        .gap_3()
-        .child(main)
-        .children(item.document_type.as_ref().map(|kind| {
-            let name = if kind.is_active {
-                kind.name.clone()
-            } else {
-                format!("{} · Retired", kind.name)
-            };
-            div().text_color(tokens.muted).child(name)
-        }))
-        .child(
-            div()
-                .text_color(tokens.muted)
-                .child(format!("Revision {}", item.revision_number)),
-        )
-        .when(item.archived_at.is_some(), |row| {
-            row.child(div().text_color(tokens.muted).child("Archived"))
-        })
-        .into_any_element()
 }
 
 fn more(candidates: bool, busy: bool, cx: &Context<Projects>) -> impl IntoElement {
@@ -250,9 +161,6 @@ fn more(candidates: bool, busy: bool, cx: &Context<Projects>) -> impl IntoElemen
         .on_click(cx.listener(move |this, _, _, cx| this.read_documents(candidates, true, cx)))
 }
 
-fn button(
-    id: impl Into<gpui_kit::ElementId>,
-    label: &'static str,
-) -> subspace_framework::dashboard::icon_button::IconButton {
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> IconButton {
     action_button(id, Intent::Quiet, None, label)
 }

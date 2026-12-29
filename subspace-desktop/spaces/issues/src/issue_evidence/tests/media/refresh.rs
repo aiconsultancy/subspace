@@ -27,7 +27,7 @@ fn removing_three_pending_previews_frees_slots_and_refuses_late_completions(
     let replacement: IssueEvidence = serde_json::from_value(row).unwrap();
     cx.update(|_, cx| {
         board.update(cx, |board, cx| {
-            board.clear_evidence_previews();
+            board.clear_evidence_previews(cx);
             let old: Vec<_> = ["entry-a", "entry-b"]
                 .into_iter()
                 .flat_map(|id| board.issue_evidence_images(id).unwrap())

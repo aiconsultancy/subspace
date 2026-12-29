@@ -17,11 +17,10 @@ export function InitiativeCrumbs({
     (item) => nameOf(item.id) !== undefined,
   );
 
-  if (ancestors.length === 0) return null;
-
   return (
     <Breadcrumbs
       items={[
+        { label: "Initiatives", to: "/initiatives" },
         ...ancestors.map((item) => ({
           label: item.name,
           to: "/projects",

@@ -6,6 +6,7 @@ import { mentionPeople } from "../../mentions";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { cursorTime } from "../../paging";
 import { recordAuditPostgres } from "../audit/postgres";
+import { callerRecheckPostgres } from "../people/postgres";
 import { rowData } from "../decision-reads/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import type { CommentStore } from "./policy";
@@ -17,6 +18,7 @@ function postgresStore(db: Db, member: Member): CommentStore {
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
     authorisation,
+    recheck: callerRecheckPostgres(db),
     decision: (reference) =>
       Effect.gen(function* () {
         const policy = yield* authorisation.scoped(member);
@@ -32,7 +34,8 @@ function postgresStore(db: Db, member: Member): CommentStore {
         now: sql`now()`,
       },
     ),
-    mentionPeople: (ids) => mentionPeople(db, member, ids),
+    // A service identity looks up no one: mentions would name people outside its project.
+    mentionPeople: (ids) => (member.service ? Effect.succeed([]) : mentionPeople(db, member, ids)),
     audit: (fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }

@@ -9,20 +9,23 @@ import {
   browserSessionTabs,
   createAdapter,
 } from "@/lib/auth/session.ts";
+import { lazyTransport } from "@/lib/live/lazy-transport.ts";
 import { LiveUpdates } from "@/lib/live/live-updates.ts";
-import { createFetchTransport } from "@/lib/live/transport.ts";
 import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
 import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
-import { forgetRecordReads } from "./access-reads.ts";
+import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
-import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
+import {
+  liveCacheOptions,
+  refreshWorkScope,
+  watchStreamScope,
+} from "./live-cache.ts";
 
 import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { AuthSessionOptions } from "@/lib/auth/session.ts";
-import type { UpdateTransport } from "@/lib/live/transport.ts";
 
 type QueryClient = ReturnType<typeof createQueryClient>;
 
@@ -36,6 +39,7 @@ export interface Services {
    * but not on an access change.
    */
   readonly sessionResets: AccessResets;
+  readonly catalogueTrail: ReturnType<typeof createCatalogueTrail>;
   readonly api: ApiClient;
   readonly live: LiveUpdates;
   readonly queryClient: QueryClient;
@@ -48,13 +52,15 @@ export interface ServicesOptions {
   readonly configRetryDelayMs?: AuthSessionOptions["retryDelayMs"];
   /** The other tabs of this browser; the browser's own by default. */
   readonly tabs?: AuthSessionOptions["tabs"];
-  readonly transport?: UpdateTransport;
+  readonly transport?: ReturnType<typeof lazyTransport>;
 }
 
 export function createServices(options: ServicesOptions = {}): Services {
   const queryClient = options.queryClient ?? createQueryClient();
   const accessResets = createAccessResets();
   const sessionResets = createAccessResets();
+  const catalogueTrail = createCatalogueTrail();
+  accessResets.register(catalogueTrail.clear);
 
   const auth = new AuthSession({
     loadConfig: options.loadConfig ?? (async () => loadRuntimeConfig()),
@@ -79,7 +85,7 @@ export function createServices(options: ServicesOptions = {}): Services {
   const cache = liveCacheOptions(queryClient, api);
 
   const live = new LiveUpdates({
-    transport: options.transport ?? createFetchTransport(getAccessToken),
+    transport: options.transport ?? lazyTransport(getAccessToken),
     ...cache,
     onUnauthorised: () => {
       auth.noteUnauthorised();
@@ -116,6 +122,9 @@ export function createServices(options: ServicesOptions = {}): Services {
 
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
+
+    if (event.type === "ready" && event.reconnected)
+      refreshWorkScope(queryClient);
   });
 
   // Records and their key tiles are forgotten with the access they were read under.
@@ -128,5 +137,13 @@ export function createServices(options: ServicesOptions = {}): Services {
     live.refresh();
   });
 
-  return { auth, accessResets, sessionResets, api, live, queryClient };
+  return {
+    auth,
+    accessResets,
+    sessionResets,
+    catalogueTrail,
+    api,
+    live,
+    queryClient,
+  };
 }

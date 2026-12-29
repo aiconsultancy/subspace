@@ -22,7 +22,7 @@ export function DocumentContent({
   document,
   page,
 }: DocumentContentProps) {
-  const issue = page.issue.data;
+  const issue = page.visibleIssue;
 
   return (
     <>
@@ -32,7 +32,7 @@ export function DocumentContent({
           ...(issue === undefined
             ? []
             : [{ label: issue.identifier, to: `/issues/${issue.identifier}` }]),
-          { label: reference },
+          { label: document.reference },
         ]}
       />
       {page.readOnly && page.project ? (

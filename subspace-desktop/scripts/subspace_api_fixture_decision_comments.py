@@ -34,6 +34,8 @@ def seed_conversation(detail, row, people, now):
     """Gives the decision one answer change, its flag and three comments."""
     ada, grace = people
     row['canChangeAnswer'] = True
+    # The latest answer dates the decision, as the API reports it.
+    row['answeredAt'] = detail['acceptedAt'] = stamp(now, 20)
     detail['answerChanges'] = [dict(
         id=f"{row['id']}-change-1",
         **{'from': dict(status='rejected', selectedOptionId=None, optionLabel=None,
@@ -41,7 +43,7 @@ def seed_conversation(detail, row, people, now):
         to=dict(status='accepted', selectedOptionId=None, optionLabel=None,
                 answerNotes='Start with the shared queue and review it after a week.'),
         reason='The trial week showed reviews were not being missed.',
-        changedBy=member(ada), changedAt=stamp(now, 20),
+        changedBy=member(ada), changedAt=row['answeredAt'],
     )]
 
     def comment(key, author, body, minutes, parent=None, replies=0, edited=False, mentions=()):
@@ -59,7 +61,7 @@ def seed_conversation(detail, row, people, now):
 
 
 def decision_comments(conversation, method, suffix, query, decision_id):
-    """GET …/comments and GET …/comments/:root/replies."""
+    """Read a page of comments, a specific comment or a page of replies."""
     if method != 'GET':
         raise Problem(405, 'The fixture keeps its comments as they are.')
     if conversation is None:
@@ -67,6 +69,12 @@ def decision_comments(conversation, method, suffix, query, decision_id):
     if suffix == 'comments':
         return page(conversation['roots'], query, decision_id, maximum=100)
     root, _, rest = suffix.removeprefix('comments/').partition('/')
+    if suffix == f'comments/{root}':
+        rows = conversation['roots'] + [item for thread in conversation['replies'].values() for item in thread]
+        found = next((item for item in rows if item['id'] == root), None)
+        if found is None:
+            raise Problem(404, 'Comment not found.')
+        return found
     if rest != 'replies':
         raise Problem(404, 'Route not found.')
     return page(conversation['replies'].get(root, []), query, root, maximum=100)

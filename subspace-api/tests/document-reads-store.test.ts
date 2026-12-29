@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -13,6 +14,7 @@ import { documentReadStorePostgres } from "../src/stores/document-reads/postgres
 import {
   docDto,
   listDocumentsWith,
+  listProjectIssueDocumentsWith,
   listRevisionsWith,
   requireDocument,
   requireRevision,
@@ -173,7 +175,7 @@ function seedSqlite(db: SqliteDatabase) {
       { organisationId: ids.home, identifier: "NAV-3", issueId: ids.issue },
       { organisationId: ids.foreign, identifier: "NAV-3", issueId: ids.foreignIssue },
     ]);
-    yield* db.insert(sqlite.issueDocuments).values([
+    yield* insertIssueDocumentsSqlite(db, [
       {
         id: ids.specDoc,
         organisationId: ids.home,
@@ -425,7 +427,7 @@ function seedPostgres(db: PgDb) {
       { organisationId: ids.home, identifier: "NAV-3", issueId: ids.issue },
       { organisationId: ids.foreign, identifier: "NAV-3", issueId: ids.foreignIssue },
     ]);
-    yield* db.insert(postgres.issueDocuments).values([
+    yield* insertIssueDocumentsPostgres(db, [
       {
         id: ids.specDoc,
         organisationId: ids.home,
@@ -578,9 +580,9 @@ const reviseSqlite =
         createdAt: at(number + 10),
       });
       yield* tx
-        .update(sqlite.issueDocuments)
-        .set({ currentRevision: number })
-        .where(eq(sqlite.issueDocuments.id, documentId));
+        .update(sqlite.documents)
+        .set({ revisionNumber: number, version: number })
+        .where(eq(sqlite.documents.id, documentId));
     });
 
 const revisePostgres =
@@ -598,9 +600,9 @@ const revisePostgres =
         createdAt: at(number + 10),
       });
       yield* tx
-        .update(postgres.issueDocuments)
-        .set({ currentRevision: number })
-        .where(eq(postgres.issueDocuments.id, documentId));
+        .update(postgres.documents)
+        .set({ revisionNumber: number, version: number })
+        .where(eq(postgres.documents.id, documentId));
     });
 
 /** An organisation administrator, whose initiative scope is the whole organisation. */
@@ -730,6 +732,47 @@ function cases(run: Harness) {
           status: 404,
           detail: "Issue not found.",
         });
+      }),
+    ));
+
+  test("the catalogue searches current readable revisions and binds cursors to filters", () =>
+    run((engine) =>
+      Effect.gen(function* () {
+        yield* engine.seed();
+        const reads = engine.reads(ids.home);
+        const first = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", { limit: 1 });
+        expect(first.items).toHaveLength(1);
+        expect(first.nextCursor).toBeTruthy();
+        const second = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+          limit: 1,
+          cursor: first.nextCursor!,
+        });
+        expect(second.items).toHaveLength(1);
+        expect(titles(first.items)).toEqual(["NAV-DOC-3"]);
+        expect(titles(second.items)).toEqual(["NAV-DOC-4"]);
+        const search = yield* listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+          q: " sPeC v3 ",
+        });
+        expect(search.items).toHaveLength(1);
+        expect(search.items[0]).toMatchObject({
+          title: "Spec v3",
+          revision: 3,
+          issueReference: "NAV-7",
+        });
+        expect(search.items[0]?.content).toBeUndefined();
+        expect(
+          yield* Effect.flip(
+            listProjectIssueDocumentsWith(reads, ids.home, "NAV", {
+              q: "spec",
+              cursor: first.nextCursor!,
+            }),
+          ),
+        ).toMatchObject({ status: 400 });
+        yield* engine.scope();
+        const editor = yield* engine.readsAs(ids.editor);
+        expect(
+          yield* Effect.flip(listProjectIssueDocumentsWith(editor, ids.home, "NAV", {})),
+        ).toMatchObject({ status: 404 });
       }),
     ));
 

@@ -12,7 +12,7 @@ use super::super::Phase;
 use super::super::answer::answer_choices;
 use super::{Job, Mode, Problem};
 use crate::load::Leased;
-use crate::tests::{click, has, label, mount, render};
+use crate::tests::{click, has, label, mount_no_frame, redraw, render};
 use crate::{Decisions, fixtures};
 
 fn option(id: &str, notes: Option<DecisionOptionNotes>) -> DecisionOption {
@@ -110,12 +110,12 @@ pub(super) fn choose(
                 .update(cx, |field, cx| field.set_value(reason, window, cx));
         });
     });
-    render(cx);
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
 fn change_answer_is_offered_only_when_the_api_allows_it(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d2", cx));
     render(cx);
     assert!(
@@ -132,7 +132,7 @@ fn change_answer_is_offered_only_when_the_api_allows_it(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn a_reopen_needs_a_reason_and_a_conflict_keeps_it(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     open_changeable(&board, cx);
     let sent = Arc::new(Mutex::new(Vec::new()));
     let seen = sent.clone();
@@ -186,7 +186,7 @@ fn a_reopen_needs_a_reason_and_a_conflict_keeps_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d2", cx));
     render(cx);
     assert!(
@@ -208,7 +208,7 @@ fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
         .unwrap();
         board.page.as_mut().unwrap().state = crate::page::PageState::Loaded(Box::new(detail));
     });
-    render(cx);
+    redraw(cx);
     assert!(has(cx, "decisions-answer-changes"));
     assert_eq!(
         label(cx, "decisions-answer-change:change-2").as_deref(),
@@ -219,4 +219,31 @@ fn the_page_lists_answer_changes_newest_first(cx: &mut TestAppContext) {
         label(cx, "decisions-answer-change:change-1").as_deref(),
         Some("Accepted → Proposed. The relay test failed.")
     );
+}
+
+#[gpui_kit::test]
+fn the_answer_bar_only_appears_for_an_actionable_current_proposal(cx: &mut TestAppContext) {
+    let (board, cx) = mount_no_frame(cx);
+    board.update(cx, |board, cx| board.open_decision("d1", cx));
+    cx.run_until_parked();
+    board.update(cx, |board, cx| {
+        let mut detail = with_options(fixtures::detail("d1").unwrap(), None);
+        detail.item.version = Some(2);
+        detail.item.has_choices = true;
+        detail.item.can_answer = Some(true);
+        board.page.as_mut().unwrap().state = crate::page::PageState::Loaded(Box::new(detail));
+        cx.notify();
+    });
+    render(cx);
+    assert!(has(cx, "decision-confirm-option"));
+    assert!(has(cx, "decision-custom-answer"));
+    assert!(has(cx, "decision-reject-options"));
+    board.update(cx, |board, cx| {
+        board.page.as_mut().unwrap().state = crate::page::PageState::Loading;
+        cx.notify();
+    });
+    render(cx);
+    assert!(!has(cx, "decision-confirm-option"));
+    assert!(!has(cx, "decision-custom-answer"));
+    assert!(!has(cx, "decision-reject-options"));
 }

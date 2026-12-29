@@ -31,13 +31,22 @@ its own project, so the reference never grants access. The MCP get, read and
 delete tools need only the reference; when a project is named, by a route or
 a tool, it must own the file or the file is not found.
 
+The MCP tool `subspace_import_project_attachment` copies a project file to
+an active issue in that project. It checks read access to the project file,
+checks issue write access and verifies the bytes against the original size
+and SHA-256. Reservation and publication both check the source is ready and
+still belongs to the issue's project. The copy records the importing member
+and optional relayed crew. Its issue audit entry identifies the source file.
+The original file retains its uploader and deletion policy.
+
 The list is newest first by default, with `order=oldest` to reverse it, and
 `uploadedBy` filters by a user UUID or `me`. A cursor is bound to the filters
 it was issued with.
 
 The upload route and `subspace_create_project_attachment` accept files up to
 10,000,000 bytes. The MCP upload request has room for base64 encoding and
-JSON. Other MCP tools still use the standard 256,000-byte request limit.
+JSON. The [issue upload tools](../../../README.md#issue-files-and-images-over-mcp)
+also accept large requests. The rest of the JSON must fit in 256,000 bytes.
 
 An agent's upload through MCP that repeats the same name, type and bytes
 returns the file it already added, so a retry after a lost response makes no

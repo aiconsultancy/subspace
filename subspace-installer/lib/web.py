@@ -1,11 +1,11 @@
 """The fleet's one web server: Caddy serving previews, the officer code view and the operator's sites.
 
-config() checks fleet.json's sites; site_files(), check_files() and check_host() check what they need on this
+config() checks fleet.json's sites; site_files(), check_files() and check_listeners() check what they need on this
 VM before anything changes; render() turns the checked configuration into the files Caddy reads, doing no I/O
 beyond asking Caddy to adapt its Caddyfile; migrate() is the upgrade from the separate servers this one replaced.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import errno
 import grp
@@ -27,8 +27,9 @@ from uuid import UUID
 
 from agent_files import private_directory, private_file, write_private
 import mockups
+import nett_install
 import officer_code
-from toolchains import Invalid
+from fleet_validate import LINUX_USER, Invalid
 
 
 USER = "ss-fleet-web"
@@ -40,7 +41,6 @@ SECRETS = "sites"
 UPSTREAMS = {"stargate": "stargate-api", "dashboard": "dashboard", "agentsview": "agentsview", "cliproxy": "proxy",
              "previews": "previews", "api": "subspace-api"}
 FILE_SERVED = "previews"
-ACCOUNT = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 # The Subspace API's development sign-in, which no site serves. Its router ignores case, decodes escapes, merges
 # slashes, resolves dot segments and ends a path at ';'; Caddy's path matcher ignores case and matches the cleaned,
 # unescaped path, so this prefix (no other API route starts with it) covers every spelling of the route.
@@ -52,8 +52,8 @@ NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?")
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 PATH = re.compile(r"/[A-Za-z0-9._~/-]{0,200}")
 TOKEN = re.compile(r"[A-Za-z0-9._~+/=-]{16,4096}")
-FIELDS = {"name", "hosts", "address", "port", "upstream", "certificate", "key", "allow", "paths", "methods",
-          "readGateway", "fleetRead", "management", "overlayUser"}
+FIELDS = {"name", "hosts", "address", "port", "upstream", "upstreamHost", "certificate", "key", "allow",
+          "paths", "methods", "readGateway", "fleetRead", "management", "overlayUser"}
 REQUIRED = {"name", "hosts", "address", "upstream", "certificate", "key", "allow"}
 # The paired CLIProxyAPI panel: the marker the bootstrap script signs in with, and the template delimiters that
 # keep the panel's own text inert while the page inserts the script.
@@ -114,6 +114,8 @@ class Context:
     previews: str
     static: Path
     panel: str | None
+    nett_hash: str | None = None
+    stargate_cors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,11 @@ class Officer:
     blocks: str
     certificate: str
     key: str
+
+
+def officer_tls(options):
+    """The certificate and private key supplied for the officer code view."""
+    return Path(options["tlsCertificate"]).read_text(), Path(options["tlsPrivateKey"]).read_text()
 
 
 def require(condition, message):
@@ -182,7 +189,59 @@ def egress(cfg, engines):
 
 # Configuration -------------------------------------------------------------------------------------------------
 
-def config(value, ports, reserved, officer_hosts=(), protected={}):
+def loopback_gateway(value, sites, services, members, *, reserved=(), officer_code_enabled=False):
+    """The dedicated account and local fleet services of an operator-supplied gateway."""
+    if value is None:
+        return None
+    required = {"user", "port", "services", "officers"}
+    require(isinstance(value, dict) and required <= value.keys() <= required | {"enginePorts", "httpsEgress"},
+            "loopbackGateway needs user, port, services and officers.")
+    user, port = value["user"], value["port"]
+    require(isinstance(user, str) and LINUX_USER.fullmatch(user) and user != "root" and not user.startswith("ss-"),
+            "loopbackGateway needs a dedicated local service account.")
+    require(type(port) is int and 1 <= port < PRIVILEGED_PORTS
+            and any(site["upstream"] == port and site.get("upstreamHost") for site in sites),
+            "loopbackGateway port must be a privileged numbered site upstream with upstreamHost.")
+    require((port != 443 or not officer_code_enabled) and all(site["port"] != port for site in sites),
+            "loopbackGateway port cannot be a site listener.")
+    officer_ids = {member["id"] for member in members if member["harness"]["type"] == "opencode"}
+    allowed = {"services": {name for name in ("stargate", "agentsview") if services.get(UPSTREAMS[name])},
+               "officers": officer_ids}
+    for key, names in allowed.items():
+        current = value[key]
+        require(isinstance(current, list) and all(isinstance(item, str) and item in names for item in current)
+                and len(set(current)) == len(current), f"loopbackGateway {key} must name enabled targets once each.")
+    require(value["services"] or value["officers"], "loopbackGateway needs at least one target.")
+    aliases = value.get("enginePorts", {})
+    occupied = {port, *(site["port"] for site in sites), *(site["target"] for site in sites), *reserved}
+    require(isinstance(aliases, dict) and aliases.keys() <= set(value["officers"])
+            and all(type(alias) is int and 1024 <= alias <= 65535 and alias not in occupied for alias in aliases.values())
+            and len(set(aliases.values())) == len(aliases),
+            "loopbackGateway enginePorts must map configured officers to distinct unused loopback ports.")
+    egress = value.get("httpsEgress", [])
+    message = "loopbackGateway httpsEgress needs distinct private IP addresses."
+    require(isinstance(egress, list) and all(isinstance(address, str) for address in egress), message)
+    try:
+        addresses = [ip_address(address) for address in egress]
+    except ValueError:
+        raise Invalid(message) from None
+    require(len(addresses) == len(set(addresses)) and all(
+        not getattr(address, "scope_id", None) and any(address in network for network in PRIVATE)
+        for address in addresses), message)
+    return {**value, "services": [UPSTREAMS[name] for name in value["services"]],
+            "enginePorts": aliases, "httpsEgress": addresses}
+
+
+def check_gateway_host(gateway, user):
+    # A local user must never claim the listener while the authenticating gateway is stopped.
+    cutoff = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start").read_text().strip()
+    require(cutoff.isdecimal() and gateway["port"] < int(cutoff),
+            "loopbackGateway port must require a bind capability on this host.")
+    require(user.pw_shell in ("/usr/sbin/nologin", "/sbin/nologin", "/bin/false"),
+            "The loopbackGateway account needs a non-login shell.")
+
+
+def config(value, ports, reserved, officer_hosts=(), protected={}, *, fleet_api=None, officer=None):
     """fleet.json's sites, checked, each with its loopback target port (None for previews). ports maps each fleet
     service the fleet runs, by UPSTREAMS key, to its loopback port. reserved maps the ports no site listens on (the
     fleet's listeners and the engines' allocated ports) to their owners, as refusals name them; protected likewise
@@ -193,7 +252,10 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
-    names, hosts, overlays, sites = set(), {entry: "the officer code view" for entry in officer_hosts}, {}, []
+    fleet_api = fleet_api or {}
+    signing_origin = (fleet_api.get("origin") or "").removesuffix(":443")
+    hosts = {entry: "the officer code view" for entry in officer_hosts}
+    names, overlays, sites, legacy_candidates = set(), {}, [], []
     for entry in value:
         require(isinstance(entry, dict) and isinstance(entry.get("name"), str) and NAME.fullmatch(entry["name"]),
                 "Each site needs a name of up to 32 lowercase letters, digits and hyphens.")
@@ -206,6 +268,11 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
         site.update(listener(entry, label, reserved, overlays))
         site["hosts"] = hostnames(entry["hosts"], site, label, hosts)
         site.update(upstream(entry["upstream"], label, ports, refused))
+        if "upstreamHost" in entry:
+            name = entry["upstreamHost"]
+            require(type(site["upstream"]) is int and name in site["hosts"],
+                    f"{label} upstreamHost requires a numbered upstream and a host listed by the site.")
+            site["upstreamHost"] = name
         for key in ("certificate", "key"):
             site[key] = secret_name(entry[key], f"{label} {key}")
         site["allow"] = networks(entry["allow"], f"{label} allow")
@@ -215,21 +282,81 @@ def config(value, ports, reserved, officer_hosts=(), protected={}):
             site["management"] = management_options(entry["management"], label)
         if "readGateway" in entry:
             site["readGateway"] = read_gateway(entry["readGateway"], site, label)
-        if "fleetRead" in entry:
+        if site["upstream"] == "stargate" and "readGateway" in site:
+            legacy_candidates.append((site, entry))
+        elif "fleetRead" in entry:
             site["fleetRead"] = fleet_read(entry["fleetRead"], site, label)
         sites.append(site)
+    if legacy_candidates:
+        require(sum(site["upstream"] == "stargate" for site in sites) == 1,
+                "Migrate the legacy Stargate sites to one Stargate site with fleetRead.")
+        [(site, entry)] = legacy_candidates
+        migrate_stargate_read(site, entry, managed_identities(sites, officer, site),
+                              signing_origin, fleet_api.get("fleetApiUrl"))
     for site in sites:
         if "fleetRead" in site or site.get("management", {}).get("pairedOnly"):
             require(not any(other is not site and other["upstream"] == site["upstream"] for other in sites),
                     f"Site {site['name']} must be the only site for {site['upstream']} with fleet grant enforcement.")
+        if site["upstream"] == "stargate" and (options := site.get("fleetRead")):
+            peers = managed_identities(sites, officer, site)
+            identity = (options["fleetId"], options["apiOrigin"])
+            if peers:
+                # The session-check origin may be an alias distinct from the officer signing API.
+                require(peers == {identity}, f"Site {site['name']} fleetRead must use the same fleet UUID and "
+                        "HTTPS API origin as the other managed fleet services.")
     return sites
+
+
+def managed_identities(sites, officer, excluded):
+    identities = [options for peer in sites if peer is not excluded
+                  if (options := peer.get("management") or peer.get("fleetRead"))]
+    if officer:
+        identities.append(officer)
+    return {(options["fleetId"], options["apiOrigin"]) for options in identities}
+
+
+def migrate_stargate_read(site, entry, peers, signing_origin, published):
+    """Convert the legacy network-only reader to a fleet grant check on every read."""
+    label = f"Site {site['name']}"
+    legacy = site.pop("readGateway")
+    require(len(site["hosts"]) == 1, f"{label} needs one HTTPS name to migrate to fleetRead.")
+    if "fleetRead" in entry:
+        options = entry["fleetRead"]
+        require(options is not False, f"{label} needs fleetRead. Remove the site to disable remote reads.")
+    else:
+        require(signing_origin and len(peers) == 1 and all(origin == signing_origin for _, origin in peers),
+                f"{label} cannot infer its fleet UUID and HTTPS API origin. Configure fleetRead on this site.")
+        [(fleet_id, api_origin)] = peers
+        [origin] = origins(site)
+        if "overlayUser" in site:
+            require(published, f"{label} needs its published HTTPS origin in api.fleetApiUrl or fleetRead to migrate.")
+            origin = published
+        else:
+            require(not published or published == origin,
+                    f"{label} needs api.fleetApiUrl to match its HTTPS listener origin {origin}, "
+                    "or an explicit fleetRead configuration.")
+        options = {"fleetId": fleet_id, "apiOrigin": api_origin, "origin": origin, "credential": legacy["credential"]}
+    paths = site.get("paths", ["/api/v1/"])
+    require(any("/api/v1/".startswith(path) for path in paths),
+            f"{label} needs GET access to /api/v1/ to migrate to fleetRead.")
+    site["paths"] = ["/api/v1/"]
+    site["fleetRead"] = fleet_read(options, site, label)
+
+
+def persist_stargate_read(entries, sites):
+    """Keep the migrated site's authority and routes on subsequent installs."""
+    legacy = {entry["name"]: entry for entry in entries if "readGateway" in entry}
+    for site in sites:
+        if site["upstream"] == "stargate" and "fleetRead" in site and (entry := legacy.get(site["name"])):
+            del entry["readGateway"]
+            entry.update({key: site[key] for key in ("fleetRead", "paths", "methods") if key in site})
 
 
 def listener(entry, label, reserved, overlays):
     """The site's address, port and overlay account. One loopback listener has one overlay node, which the
     firewall admits to it."""
     overlay = entry.get("overlayUser")
-    require(overlay is None or (isinstance(overlay, str) and ACCOUNT.fullmatch(overlay) and overlay != "root"
+    require(overlay is None or (isinstance(overlay, str) and LINUX_USER.fullmatch(overlay) and overlay != "root"
                                 and not overlay.startswith("ss-")),
             f"{label} overlayUser must name the Linux account of the overlay node that forwards to it.")
     site = {"address": address(entry["address"], label, overlay is not None), "port": entry.get("port", 443)}
@@ -319,9 +446,11 @@ def fleet_read(value, site, label):
         valid = origin == base or (port and int(port[1]) != 443 and int(port[1]) <= 65535)
     require(valid, f"{label} fleetRead origin must be the canonical HTTPS origin of its single host.")
     if site["upstream"] == "stargate":
-        paths = site.setdefault("paths", ["/api/v1/"])
-        require(all(path.startswith("/api/v1/") for path in paths),
-                f"{label} fleetRead serves Stargate paths under /api/v1/ only.")
+        require(site.setdefault("paths", ["/api/v1/"]) == ["/api/v1/"],
+                f"{label} fleetRead needs the /api/v1/ path prefix for Stargate fleet, ship and event reads.")
+        require("GET" in site.get("methods", ["GET"]), f"{label} fleetRead needs GET access to /api/v1/.")
+        if (methods := site.get("methods")) and "OPTIONS" not in methods:
+            methods.append("OPTIONS")
     return {**session_options(value, f"{label} fleetRead"), "origin": origin,
             "credential": secret_name(value["credential"], f"{label} fleetRead credential")}
 
@@ -399,7 +528,8 @@ def plan_lines(sites):
                      f"{endpoint(site)} to {target}, from {', '.join(site['allow'])}."
                      + (" Network-only read gateway for " + ", ".join(site["readGateway"]["sources"]) + "."
                         if "readGateway" in site else "")
-                     + (" Uses Subspace fleet grants for each read request." if "fleetRead" in site else "")
+                     + (f" Requires Subspace fleet read sessions for {site['fleetRead']['origin']}."
+                        if "fleetRead" in site else "")
                      + (" Paired CLIProxyAPI panel." if "management" in site else ""))
     return lines
 
@@ -411,6 +541,8 @@ def files_named(sites):
     for site in sites:
         for kind in ("certificate", "key"):
             named.setdefault(site[kind], (site["name"], kind))
+        if options := site.get("nettAccess"):
+            named.setdefault(options["file"], (site["name"], "password hash"))
         if gateway := site.get("fleetRead") or site.get("readGateway"):
             named.setdefault(gateway["credential"], (site["name"], "credential"))
     return named
@@ -476,6 +608,8 @@ def check_files(sites, files, now=None):
     match it, and a credential that is not a bearer token."""
     now = now or datetime.now(timezone.utc).timestamp()
     for site in sites:
+        if site.get("nettAccess"):
+            nett_install.password_hash(site, files)
         label = f"Site {site['name']}"
         name = f"{label}: certificate {site['certificate']}"
         for kind in ("certificate", "key"):
@@ -527,20 +661,24 @@ def owned(address):
     return True
 
 
-def listening():
+def listening(*, strict=False):
     """TCP listeners as (address, port, process name or None, uid or None), from ss."""
     try:
-        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True).stdout
-    except (OSError, subprocess.CalledProcessError):
-        raise Invalid("Cannot list the listening sockets with ss to check the sites' addresses.") from None
+        output = subprocess.run(["ss", "-H", "-ltnpe"], check=True, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        raise Invalid("Cannot list the listening sockets with ss.") from None
     found = []
     for line in output.splitlines():
         columns = line.split()
-        if len(columns) < 4:
+        if len(columns) < 4 or (strict and columns[0] != "LISTEN"):
+            if strict:
+                raise Invalid("Unrecognised TCP listener output from ss.")
             continue
         host, _, number = columns[3].rpartition(":")
         host = host.strip("[]").split("%", 1)[0]
-        if not number.isdigit():
+        if not number.isdigit() or (strict and not host):
+            if strict:
+                raise Invalid("Unrecognised TCP listener port from ss.")
             continue
         name = re.search(r'users:\(\("([^"]+)"', line)
         uid = re.search(r"\buid:(\d+)", line)
@@ -561,18 +699,12 @@ def web_server(name, uid):
     return account_name(uid) in (USER, *REPLACED_ACCOUNTS) and name in (None, "caddy")
 
 
-def check_host(sites):
-    """Refuse an address this VM does not have, an overlay account it does not have, and a port another process
-    already listens on there."""
+def check_listeners(sites):
+    """Check addresses and port ownership. Overlay accounts are checked by the people resolvers."""
     if not sites:
         return
     for site in sites:
         require(owned(site["address"]), f"Site {site['name']}: this VM does not have the address {site['address']}.")
-        if user := site.get("overlayUser"):
-            try:
-                pwd.getpwnam(user)
-            except KeyError:
-                raise Invalid(f"Site {site['name']}: overlayUser {user} is not a Linux account on this VM.") from None
     sockets = listening()
     for site in sites:
         for host, number, name, uid in sockets:
@@ -779,6 +911,12 @@ def fleet_read_route(site, context, target, host):
         respond 403"""
 
 
+def stargate_cors_matcher(origins):
+    # Match the Fleet API's origin patterns, including its whole-label wildcard.
+    alternatives = "|".join(re.escape(origin).replace(r"\*", "[a-z0-9-]+") for origin in origins)
+    return f'@fleetCors header_regexp Origin "^(?:{alternatives})$"'
+
+
 def site_block(site, context):
     """One operator site's block."""
     hosts = ", ".join("https://" + host + ("" if site["port"] == 443 else f":{site['port']}")
@@ -787,6 +925,8 @@ def site_block(site, context):
     gateway = site.get("readGateway")
     matchers = [f"@outside not remote_ip {' '.join(sources)}"]
     handlers = ["respond @outside 403"]
+    if "nettAccess" in site:
+        handlers.append(nett_install.routes(site, context.nett_hash))
     if paths := site.get("paths"):
         matchers.append("@offPath not path " + " ".join(f"{path}*" for path in paths))
         handlers.append("respond @offPath 404")
@@ -795,8 +935,15 @@ def site_block(site, context):
         handlers.append("respond @offMethod 403")
     upstream = site["upstream"]
     target = f"127.0.0.1:{site['target']}"
-    # The API sees the name its clients used, as its own origin; other upstreams their own loopback name.
-    host = "" if upstream == "api" else "\n            header_up Host {upstream_hostport}"
+    # The API sees the client's origin name. A numbered upstream may need a fixed virtual host.
+    upstream_host = site.get("upstreamHost", "{upstream_hostport}")
+    host = "" if upstream == "api" else f"\n            header_up Host {upstream_host}"
+    if upstream == "dashboard":
+        access_link = "X-Subspace-Nett-Access 1" if "nettAccess" in site else "-X-Subspace-Nett-Access"
+        host += f"\n            header_up {access_link}"
+    if "upstreamHost" in site:
+        matchers.append("@wrongSni expression {http.request.tls.server_name} != {http.request.host}")
+        handlers.append("respond @wrongSni 421")
     if upstream == "api":
         matchers.append(f"@devSignIn path {DEV_SIGN_IN}*")
         handlers.append("respond @devSignIn 404")
@@ -837,7 +984,28 @@ def site_block(site, context):
     if site.get("management", {}).get("pairedOnly"):
         handlers.append("respond 404")
     elif "fleetRead" in site:
-        matchers.extend((f"@fleetWrite not method {READ_METHODS}", "@fleetUpgrade header Upgrade *",
+        methods = READ_METHODS
+        if upstream == "stargate":
+            # The browser checks CORS before sending its session. Stargate answers this without a token.
+            methods = "GET HEAD"
+            matchers.append("""@fleetPreflight {
+        method OPTIONS
+        header Origin *
+        header_regexp Access-Control-Request-Method ^(GET|HEAD)$
+        not header Upgrade *
+    }""")
+            handlers.append(f"""reverse_proxy @fleetPreflight {target} {{{host}
+            header_up -Authorization
+            header_up -Cookie
+            header_up -X-API-Key
+            header_down -Set-Cookie
+        }}""")
+            if context.stargate_cors:
+                matchers.append(stargate_cors_matcher(context.stargate_cors))
+                # Set after proxying so a successful read does not get a duplicate origin header.
+                handlers.append("header @fleetCors >Access-Control-Allow-Origin {http.request.header.Origin}")
+                handlers.append("header +Vary Origin")
+        matchers.extend((f"@fleetWrite not method {methods}", "@fleetUpgrade header Upgrade *",
                          "@fleetAllowed vars fleet_read_allowed yes"))
         handlers.append(fleet_read_route(site, context, target, host))
     elif upstream == FILE_SERVED:
@@ -884,11 +1052,15 @@ def render(cfg, layout, officer, files, tokens, management_key, caddy):
         panel = panel_path(management_key)
     wanted.update((f"{TOKENS_FOLDER}/{name}", token) for name, token in tokens.items())
     handlers = mockups.files(layout.previews)
+    stargate_cors = tuple(((cfg.get("stargate") or {}).get("api") or {}).get("corsOrigins", ()))
     for site in cfg["sites"]:
         copies = {kind: f"tls/site-{site[kind]}" for kind in ("certificate", "key")}
         wanted.update((copy, files[site[kind]].decode("ascii")) for kind, copy in copies.items())
         context = Context(layout.settings / copies["certificate"], layout.settings / copies["key"],
-                          layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel)
+                          layout.settings / TOKENS_FOLDER, layout.settings / MANAGEMENT_KEY, handlers, static, panel,
+                          stargate_cors=stargate_cors)
+        if "nettAccess" in site:
+            context = replace(context, nett_hash=nett_install.password_hash(site, files))
         blocks.append(site_block(site, context))
         endpoints.add((site["address"], site["port"]))
     text = caddyfile(layout.storage, blocks, pairing_listener)

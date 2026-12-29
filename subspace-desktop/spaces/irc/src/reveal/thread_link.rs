@@ -117,6 +117,9 @@ pub(super) fn show_conversation(
         view::reveal_row(board, buffer, cx);
     }
     dock::open(board, buffer, dock::Where::Tab, window, cx);
+    if let Some(view) = board.dock.open.get(buffer) {
+        view.entity.update(cx, |v, cx| v.show_messages(cx));
+    }
 }
 
 pub(super) fn request_thread(hub: &mut crate::hub::Hub, pending: &Pending) {

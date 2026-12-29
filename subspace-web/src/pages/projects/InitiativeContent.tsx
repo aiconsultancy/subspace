@@ -1,62 +1,46 @@
-import { EmptyState } from "@/components/patterns/EmptyState.tsx";
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 
 import { DailyUpdates } from "./components/DailyUpdates.tsx";
 import { InitiativeCrumbs } from "./components/InitiativeCrumbs.tsx";
-import { ProjectsTable } from "./components/ProjectsTable.tsx";
 import { RoleLine } from "./components/RoleLine.tsx";
-import { SubInitiatives } from "./components/SubInitiatives.tsx";
+import { InitiativeProjects } from "./InitiativeProjects.tsx";
+import { OutsideInitiative } from "./OutsideInitiative.tsx";
+import { InitiativeHeader } from "./initiative-settings/InitiativeHeader.tsx";
 
-import type { Initiative } from "@/integrations/initiatives/types.ts";
-import type { Project } from "@/integrations/projects/types.ts";
-import type { RowProgress } from "./components/IssuesCell.tsx";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
+import type { useInitiativePage } from "./use-initiative-page.ts";
 
 export interface InitiativeContentProps {
-  readonly initiative: Initiative;
-  readonly initiatives: readonly Initiative[];
-  /** Every readable project, to count sub-initiatives' projects. */
-  readonly allProjects: readonly Project[];
-  /** This initiative's own projects. */
-  readonly projects: readonly Project[];
-  readonly rowProgress: (projectKey: string) => RowProgress;
-  readonly nameOf: (id: string) => string | undefined;
+  readonly initiative: InitiativeDetail;
+  readonly page: ReturnType<typeof useInitiativePage>;
   /** Administrators see no role line or role suffixes. */
   readonly admin: boolean;
+  readonly canManage: boolean;
 }
 
-/** The initiative page once its initiative and projects have loaded. */
+/** The initiative overview and settings, with independent project and hierarchy reads. */
 export function InitiativeContent({
   initiative,
-  initiatives,
-  allProjects,
-  projects,
-  rowProgress,
-  nameOf,
+  page,
   admin,
+  canManage,
 }: InitiativeContentProps) {
+  const { nameOf } = page;
+
   return (
     <>
-      <PageHeader
-        title={initiative.name}
-        description={`Projects in the ${initiative.name} initiative.`}
+      <RefreshNotice failed={page.refreshFailed} />
+      <InitiativeHeader
+        initiative={initiative}
+        admin={admin}
+        canManage={canManage}
       />
       <InitiativeCrumbs initiative={initiative} nameOf={nameOf} />
+      <OutsideInitiative initiativeId={initiative.id} />
       {admin ? null : <RoleLine initiative={initiative} nameOf={nameOf} />}
-      {projects.length === 0 ? (
-        <EmptyState framed level={3} heading="No projects yet">
-          {`Projects added to ${initiative.name} appear here.`}
-        </EmptyState>
-      ) : (
-        <ProjectsTable
-          projects={projects}
-          initiativeName={(id) => (id === null ? undefined : nameOf(id))}
-          progress={rowProgress}
-        />
-      )}
-      <SubInitiatives
-        parent={initiative}
-        initiatives={initiatives}
-        projects={allProjects}
+      <InitiativeProjects
+        initiative={initiative}
+        page={page}
         showRoles={!admin}
       />
       <DailyUpdates

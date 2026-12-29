@@ -1,7 +1,9 @@
+import { issuePlacement } from "../issue-page/ranks";
 import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
 import type { Member } from "../../identity";
+import { importSource } from "../../issue-provenance";
 import type { NewIssue } from "../../issue-contract";
 import { validatedMentionsWith } from "../../mentions";
 import { problem } from "../../problems";
@@ -9,7 +11,6 @@ import type { issues } from "../../schema";
 import { requireFleetOwnershipWith } from "../fleet-ownership/policy";
 import { frontendDesignApprovalRequired, hasFrontendLabelWith } from "../human-approvals/policy";
 import { replaceIssueRelationsWith } from "../issue-relation-writes/policy";
-import type { ProjectReads } from "../project-access/contract";
 import { readIssueProjectForWriteWith, readProjectForWriteWith } from "../project-access/policy";
 import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
 import type { IssueCreateStore } from "./contract";
@@ -105,25 +106,6 @@ export function validateStateWith(
   });
 }
 
-export function linkParentWith(
-  store: Pick<IssueCreateStore, "issue" | "blockedParent"> & ProjectReads,
-  member: Member,
-  reference: string | null | undefined,
-  movingId?: string,
-) {
-  return Effect.gen(function* () {
-    if (!reference) return reference;
-    const parent = yield* store.issue(reference);
-    if (!parent) return yield* Effect.fail(problem(404, "Issue not found."));
-    yield* readIssueProjectForWriteWith(store, member, parent);
-    if (yield* store.blockedParent(parent.id, movingId)) {
-      const detail = "The parent is archived or would create a cycle.";
-      return yield* Effect.fail({ ...problem(409, detail), errors: { parentId: [detail] } });
-    }
-    return parent.id;
-  });
-}
-
 export function writeLabelsWith(
   store: Pick<IssueCreateStore, "activeLabels" | "replaceLabels">,
   issueId: string,
@@ -140,6 +122,7 @@ export function writeLabelsWith(
         );
     }
     yield* store.replaceLabels(issueId, ids);
+    return ids.map((id) => id.toLowerCase());
   });
 }
 
@@ -156,6 +139,8 @@ export function createIssueWith(
   idempotencyKey?: string,
 ) {
   return Effect.gen(function* () {
+    const { isImport, provenance: source, ...fields } = payload;
+    const provenance = yield* importSource(member, isImport, source);
     if (idempotencyKey !== undefined) {
       const existing = yield* store.creation(member.id, idempotencyKey);
       if (existing) {
@@ -163,7 +148,15 @@ export function createIssueWith(
         return existing.id;
       }
     }
-    const { projectId, labelIds, parentId, relations, ...editable } = payload;
+    const {
+      projectId,
+      labelIds,
+      parentId,
+      projectPosition,
+      subIssuePosition,
+      relations,
+      ...editable
+    } = fields;
     const actor = yield* withCrew(member, payload.relayedCrew);
     const { project } = yield* readProjectForWriteWith(store, member, projectId);
     if (project.archivedAt)
@@ -192,15 +185,21 @@ export function createIssueWith(
       (yield* hasFrontendLabelWith(store.frontend, labelIds ?? []))
     )
       return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
-    yield* activePeopleWith(store, editable, project);
+    const assignsAgent = yield* activePeopleWith(store, editable, project);
     yield* planningRefsWith(store, project.id, editable);
-    const parent = yield* linkParentWith(store, member, parentId);
+    const placement = yield* issuePlacement(store, member, {
+      projectId: project.id,
+      parentId,
+      projectPosition,
+      subIssuePosition,
+    });
     const [counter] = yield* store.takeIssueNumber(project.id);
     if (!counter)
       return yield* Effect.fail(problem(409, "The project changed during issue creation."));
     const number = counter.nextIssueNumber - 1;
     const issue = yield* store.insert({
       ...editable,
+      ...placement,
       ...datesForState(state),
       readyForAgents: ready.readyForAgents,
       organisationId: member.organisationId,
@@ -208,29 +207,38 @@ export function createIssueWith(
       identifier: `${project.key}-${number}`,
       number,
       stateId,
-      parentId: parent,
       cycleJoinedAt: editable.cycleId ? new Date() : null,
       createdById: member.id,
+      provenance,
       idempotencyKey,
     });
     if (!issue) return yield* Effect.fail(problem(500, "The issue could not be created."));
     yield* store.media(issue.id, editable.description);
-    yield* writeLabelsWith(store, issue.id, labelIds);
-    if (relations)
-      yield* replaceIssueRelationsWith(
-        store.relations,
-        member,
-        issue,
-        relations,
-        null,
-        relations.duplicateOf,
-      );
+    const labels = yield* writeLabelsWith(store, issue.id, labelIds);
+    const relationActivity = relations
+      ? yield* replaceIssueRelationsWith(
+          store.relations,
+          member,
+          issue,
+          relations,
+          null,
+          relations.duplicateOf,
+        )
+      : {};
     const mentionUserIds = yield* validatedMentionsWith(
       (ids) => store.mentionPeople(ids),
       editable.description,
     );
+    const worker =
+      assignsAgent && issue.assigneeId && (yield* store.addWorker(issue.id, issue.assigneeId));
     yield* store.recordActivity(actor, issue.id, "issue.created", {
-      mentionUserIds,
+      ...(worker && { workedBy: issue.assigneeId }),
+      ...(provenance && { imported: true }),
+      projectId: project.id,
+      ...(placement.parentId && { parentId: placement.parentId }),
+      ...(labels?.length && { labelIds: labels }),
+      ...relationActivity,
+      mentionUserIds: provenance ? [] : mentionUserIds,
       ...(issue.assigneeId && { previousAssigneeId: null }),
     });
     yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);

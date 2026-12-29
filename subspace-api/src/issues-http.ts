@@ -9,6 +9,8 @@ import {
   AssignFleetOffer,
   Comment,
   CommentInput,
+  CommentListQuery,
+  StatusComment,
   EditIssue,
   FleetOfferRequest,
   FleetOfferResult,
@@ -20,6 +22,7 @@ import {
   IssueQuery,
   NewIssue,
   Relation,
+  RelationQuery,
 } from "./issue-contract";
 import {
   createComment,
@@ -34,6 +37,7 @@ import {
   memberQueue,
   listRelations,
   setIssueArchived,
+  setStatusComment,
 } from "./issues";
 import { MovePreview, MoveQuery, MoveRequest, MoveResult, moveIssue, previewMove } from "./moves";
 import { endpointErrors, problemTypes } from "./problems";
@@ -52,13 +56,18 @@ import {
   ProjectUpdate,
   Label,
   LabelInput,
+  LabelList,
+  CycleQuery,
   listCycles,
   listLabels,
+  MilestoneQuery,
   listMilestones,
   listProjects,
   Milestone,
+  MilestonePage,
   MilestoneInput,
   Project,
+  ProjectDetail,
   ProjectInput,
   ProjectQuery,
   projectStates,
@@ -84,7 +93,7 @@ export const projectGroup = HttpApiGroup.make("projects")
     }),
     HttpApiEndpoint.get("project", "/projects/:reference", {
       params,
-      success: Project,
+      success: ProjectDetail,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("projectEvidence", "/projects/:reference/evidence", {
@@ -144,12 +153,8 @@ export const projectGroup = HttpApiGroup.make("projects")
     }),
     HttpApiEndpoint.get("milestones", "/projects/:reference/milestones", {
       params,
-      query: {
-        ...PageQuery,
-        milestoneId: Schema.optional(Uuid),
-        includeContent: Schema.optional(Schema.Boolean),
-      },
-      success: pageOf(Milestone),
+      query: MilestoneQuery,
+      success: MilestonePage,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createMilestone", "/projects/:reference/milestones", {
@@ -159,8 +164,8 @@ export const projectGroup = HttpApiGroup.make("projects")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("cycles", "/issue-cycles", {
-      query: { ...PageQuery, project: Schema.optional(Ref) },
-      success: pageOf(Cycle),
+      query: CycleQuery,
+      success: Schema.Struct({ ...pageOf(Cycle).fields, total: Schema.Int }),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("users", "/users", {
@@ -169,7 +174,7 @@ export const projectGroup = HttpApiGroup.make("projects")
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("labels", "/labels", {
-      query: { ...PageQuery, includeArchived: Schema.optional(Schema.Boolean) },
+      query: LabelList,
       success: pageOf(Label),
       error: endpointErrors,
     }),
@@ -203,7 +208,10 @@ export const issueGroup = HttpApiGroup.make("issues")
       query: GroupQuery,
       success: IssueGroups,
       error: endpointErrors,
-    }),
+    }).annotate(
+      OpenApi.Description,
+      "Set `parentFor` to an issue key, UUID or `new` for eligible top-level trackers. Continue via /issues with type=tracker, parent=none, the group state and the same filters.",
+    ),
     HttpApiEndpoint.get("humanApprovalStatus", "/issues/:reference/human-approval-status", {
       params,
       success: HumanApprovalStatus,
@@ -265,11 +273,14 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("comments", "/issues/:reference/comments", {
       params,
-      query: Schema.Struct({
-        ...PageQuery,
-        archived: Schema.optional(Schema.Literals(["true", "false"])),
-      }),
+      query: CommentListQuery,
       success: pageOf(Comment),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setStatusComment", "/issues/:reference/comments/status", {
+      params,
+      payload: StatusComment,
+      success: Comment,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("createComment", "/issues/:reference/comments", {
@@ -286,7 +297,7 @@ export const issueGroup = HttpApiGroup.make("issues")
     }),
     HttpApiEndpoint.get("relations", "/issues/:reference/relations", {
       params,
-      query: PageQuery,
+      query: RelationQuery,
       success: pageOf(Relation),
       error: endpointErrors,
     }),
@@ -466,6 +477,13 @@ export const issuesHandlers = (
             ...query,
             archived: query.archived === "true",
           }),
+        ),
+      ),
+    )
+    .handle("setStatusComment", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          setStatusComment(member, params.reference, payload),
         ),
       ),
     )

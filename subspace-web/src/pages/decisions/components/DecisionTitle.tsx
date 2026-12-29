@@ -1,6 +1,9 @@
-import { Callout } from "@/components/patterns/Callout.tsx";
-import { DateText } from "@/components/patterns/DateText.tsx";
 import { RefText } from "@/components/content";
+import { Callout } from "@/components/patterns/Callout.tsx";
+import { DesignScreenshots } from "@/components/patterns/DesignScreenshots.tsx";
+
+import { DecisionDate } from "@/pages/decisions/components/DecisionDate.tsx";
+import { designIssueId } from "@/pages/decisions/lifecycle.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
@@ -12,6 +15,8 @@ export interface DecisionTitleProps {
 
 /** The title, its sub line, and the "Decision logged." flash. */
 export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
+  const design = decision.choices?.designApproval;
+  const issueId = designIssueId(decision);
   const proposed = decision.status === "proposed";
 
   return (
@@ -26,13 +31,21 @@ export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
             ·
           </span>
           {proposed ? "Proposed " : "Decided "}
-          <DateText value={decision.decidedOn} />
+          <DecisionDate decision={decision} />
         </p>
       </div>
       {logged ? (
         <output className="block">
           <Callout tone="info">Decision logged.</Callout>
         </output>
+      ) : null}
+      {issueId ? (
+        <DesignScreenshots
+          key={issueId}
+          issueId={issueId}
+          mode="decision"
+          approval={design ? { target: design, pending: proposed } : undefined}
+        />
       ) : null}
     </>
   );

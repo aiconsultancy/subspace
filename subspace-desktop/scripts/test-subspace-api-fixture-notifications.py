@@ -34,6 +34,26 @@ class NotificationTests(SERVER.FixtureCase):
         decision = next(item for item in items if item['decisionId'])
         self.assertTrue(decision['actionUrl'].startswith('/api/v1/decisions/' + decision['decisionId']))
 
+    def test_mention_has_a_comment_and_a_thread_to_reply_to(self):
+        item = self.get('/notifications?limit=1')['items'][0]
+        issue = '/issues/' + item['issueId']
+        comment = self.get(issue + '/comments/' + item['commentId'])
+        self.assertIn('connection', comment['body'])
+        entries = self.get(issue + '/activity')['items']
+        self.assertTrue(any(event.get('comment') == comment for event in entries))
+        status, reply, _ = self.request(issue + '/comments', dict(body='Ready', parentCommentId=comment['id']),
+                                        method='POST')
+        self.assertEqual(status, 201)
+        self.assertEqual(reply['parentCommentId'], comment['id'])
+
+    def test_decision_notification_points_to_its_comment_and_thread(self):
+        item = next(n for n in self.get('/notifications')['items'] if n['type'] == 'decisionCommentAdded')
+        comments = '/decisions/' + item['decisionId'] + '/comments'
+        root = self.get(comments + '/' + item['commentId'])
+        self.assertIn(root, self.get(comments)['items'])
+        reply = self.get(comments + '/' + root['id'] + '/replies')['items'][0]
+        self.assertEqual(self.get(comments + '/' + reply['id']), reply)
+
     def test_notification_filters_match_the_unread_counts(self):
         counts = self.get('/notifications/unread-counts')
         self.assertEqual(counts['total'], sum(group['count'] for group in counts['groups']))

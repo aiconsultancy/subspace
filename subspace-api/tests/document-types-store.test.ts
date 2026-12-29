@@ -167,6 +167,15 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
   test("reserves names regardless of case within one organisation, even after retirement", () =>
     run(({ admin, editor, foreign, write, list, active }) =>
       Effect.gen(function* () {
+        const catalogue = yield* list(admin, {});
+        expect(catalogue.items).toMatchObject([
+          { name: "Delivery Plan", isActive: true, version: 1 },
+        ]);
+        const plan = catalogue.items[0]!;
+        expect(yield* Effect.flip(active(foreign, plan.id))).toMatchObject({ status: 404 });
+        expect(yield* Effect.flip(write(admin, { name: "delivery plan" }))).toMatchObject({
+          status: 409,
+        });
         const type = yield* write(admin, { name: "Älpha" });
         expect(type).toEqual({
           id: expect.any(String),
@@ -187,8 +196,15 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
         yield* write(admin, { id: type.id.toUpperCase(), input: { version: 1, isActive: false } });
         expect(yield* Effect.flip(write(admin, { name: "älPHA" }))).toMatchObject({ status: 409 });
         expect(yield* Effect.flip(active(admin, type.id))).toMatchObject({ status: 404 });
-        expect(yield* list(admin, {})).toEqual({ items: [], canManage: true, nextCursor: null });
-        expect((yield* list(admin, { includeRetired: true })).items).toMatchObject([
+        expect(yield* list(admin, {})).toEqual({
+          items: [plan],
+          canManage: true,
+          nextCursor: null,
+        });
+        const all = (yield* list(admin, { includeRetired: true })).items;
+        expect(all).toHaveLength(2);
+        expect(all).toContainEqual(plan);
+        expect(all.filter((item) => item.id === type.id)).toMatchObject([
           { id: type.id, isActive: false, version: 2 },
         ]);
       }),

@@ -257,3 +257,31 @@ fn a_scrollbar_drag_leaves_the_bottom_of_the_scrollback(cx: &mut TestAppContext)
     assert!(on_bar, "the press lands on the scrollbar");
     assert!(!followed, "the drag moved the viewport into the scrollback");
 }
+
+#[gpui_kit::test]
+fn overlapping_right_click_during_left_drag_does_not_strand_selection(cx: &mut TestAppContext) {
+    let window = session(b"alpha beta gamma\r\n", cx);
+    let from = point(px(2.), px(2.));
+    let to = point(px(48.), px(2.));
+    let mut right_down = down(to, Modifiers::default());
+    right_down.button = MouseButton::Right;
+    let mut right_up = up(to, Modifiers::default());
+    right_up.button = MouseButton::Right;
+
+    let copied = window
+        .update(cx, |view, _window, _cx| {
+            let handle = handle(view);
+            pointer::press(&handle, &down(from, Modifiers::default()));
+            pointer::moved(&handle, &moved(to, Modifiers::default()));
+            pointer::press(&handle, &right_down);
+            pointer::release(&handle, &right_up);
+            pointer::release(&handle, &up(to, Modifiers::default()));
+            view.pointer.borrow_mut().take_copied()
+        })
+        .expect("overlapping pointer gesture should run");
+
+    assert!(
+        copied.as_deref().is_some_and(|text| text.contains("alpha")),
+        "releasing the right button mid-drag must not drop the left-button selection release: {copied:?}"
+    );
+}

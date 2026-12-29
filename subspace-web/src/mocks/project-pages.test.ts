@@ -127,7 +127,9 @@ describe("the mock project and document pages", () => {
     setPersona("viewer");
 
     expect((await get("/api/v1/documents/MOB-DOC-1")).status).toBe(404);
-    expect((await get("/api/v1/projects/MOB/documents")).status).toBe(404);
+    expect((await get("/api/v1/document-references/project/MOB")).status).toBe(
+      404,
+    );
     expect((await get("/api/v1/documents/PLAT-DOC-4")).status).toBe(200);
   });
 });

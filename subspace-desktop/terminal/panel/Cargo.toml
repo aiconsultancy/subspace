@@ -4,7 +4,7 @@
 [package]
 name = "subspace-terminal-panel"
 description = "The shell-docked terminal panel with local shell sessions"
-version = "0.15.0"
+version = "0.20.1"
 publish = false
 edition = "2024"
 license = "Apache-2.0"
@@ -14,7 +14,7 @@ gpui-base = { path = "../../../subspace-framework/vendor/gpui-base" }
 markdown = { path = "../../../subspace-framework/vendor/markdown" }
 
 [dependencies]
-subspace-framework = { path = "../../../subspace-framework", version = "0.21.0" }
+subspace-framework = { path = "../../../subspace-framework", version = "0.23.0" }
 subspace-ghostty-config = { path = "../ghostty-config" }
 subspace-terminal = { path = "../runtime" }
 gpui-kit = { version = "0.13.0", features = ["gpui-fast"] }

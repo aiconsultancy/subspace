@@ -3,6 +3,7 @@
  * read back in the API's shapes. `resetMockState` puts them back.
  */
 import {
+  activitySeeds,
   commentSeeds,
   todoSeeds,
 } from "@/mocks/fixtures/issues-conversation.ts";
@@ -11,20 +12,23 @@ import {
   issueIdFor,
   issueLabels,
   issueSeeds,
-  workflows,
 } from "@/mocks/fixtures/issues.ts";
 import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
-import { initiativeAccess, readableProjects } from "@/mocks/scope.ts";
+import { canEditProject, readableProjects } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
+import { projects, workflows } from "./project-store.ts";
+
+import type { Comment } from "@/integrations/issues/types.ts";
 import type { RelationSeed } from "@/mocks/fixtures/issues-relations.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 
 export interface IssueRecord {
   id: string;
   number: number;
+  projectRank: number;
+  subIssueRank: number;
   projectKey: string;
   type: "issue" | "tracker";
   title: string;
@@ -40,6 +44,7 @@ export interface IssueRecord {
   dueDate: string | null;
   estimate: number | null;
   milestoneId: string | null;
+  cycleNumber: number | null;
   readyForAgents: boolean;
   createdAt: string;
   updatedAt: string;
@@ -55,6 +60,8 @@ export interface IssueRecord {
 }
 
 export interface CommentRecord {
+  kind: Comment["kind"];
+  needsAttention: boolean;
   id: string;
   issueId: string;
   parentCommentId: string | null;
@@ -63,6 +70,7 @@ export interface CommentRecord {
   version: number;
   createdAt: string;
   editedAt: string | null;
+  archivedAt: string | null;
   deletedAt: string | null;
   resolvedById: string | null;
   resolvedAt: string | null;
@@ -124,9 +132,38 @@ function stateFor(projectKey: string, key: string) {
   return states.find((state) => state.name === names[key]) ?? states[0];
 }
 
-function datesFor(type: StateType | undefined, updated: string) {
+/** When the seeded activity first moved an issue, or a tracker's sub-issue, to a started state. */
+function startedAtFor(key: string) {
+  const started = new Set(
+    (workflows[splitKey(key).projectKey] ?? [])
+      .filter(({ type }) => type === "started")
+      .map(({ id }) => id),
+  );
+
+  const keys = new Set([
+    key,
+    ...issueSeeds
+      .filter(({ parent }) => parent === key)
+      .map((item) => item.key),
+  ]);
+
+  return activitySeeds
+    .filter(({ issue, data }) => {
+      const state = data?.["stateId"];
+
+      return keys.has(issue) && typeof state === "string" && started.has(state);
+    })
+    .map(({ at }) => at)
+    .toSorted()
+    .at(0);
+}
+
+function datesFor(key: string, type: StateType | undefined, updated: string) {
   return {
-    startedAt: type === "started" || type === "completed" ? updated : null,
+    startedAt:
+      type === "started" || type === "completed"
+        ? (startedAtFor(key) ?? updated)
+        : null,
     completedAt: type === "completed" ? updated : null,
     canceledAt: type === "canceled" || type === "duplicate" ? updated : null,
   };
@@ -142,6 +179,8 @@ function seedIssues(): IssueRecord[] {
     return {
       id: issueIdFor(projectKey, number),
       number,
+      projectRank: number,
+      subIssueRank: number,
       projectKey,
       type: seed.type ?? "issue",
       title: seed.title,
@@ -160,10 +199,11 @@ function seedIssues(): IssueRecord[] {
         seed.milestone === undefined
           ? null
           : (milestoneNamed(projectKey, seed.milestone)?.id ?? null),
+      cycleNumber: seed.cycle ?? null,
       readyForAgents: seed.ready ?? false,
       createdAt: seed.created,
       updatedAt: seed.updated,
-      ...datesFor(state?.type, seed.updated),
+      ...datesFor(seed.key, state?.type, seed.updated),
       archivedAt: seed.archived?.at ?? null,
       archivedById: seed.archived ? people[seed.archived.by].id : null,
       version: 1,
@@ -182,10 +222,13 @@ function seedComments(): CommentRecord[] {
       issueId: issueIdFor(projectKey, number),
       parentCommentId: seed.parent ?? null,
       authorId: people[seed.author].id,
+      kind: seed.kind ?? "comment",
+      needsAttention: seed.needsAttention ?? false,
       body: seed.deleted === true ? "" : seed.body,
       version: 1,
       createdAt: seed.at,
       editedAt: seed.editedAt ?? null,
+      archivedAt: null,
       deletedAt: seed.deleted === true ? seed.at : null,
       resolvedById: seed.resolvedBy ? people[seed.resolvedBy].id : null,
       resolvedAt: seed.resolvedBy ? seed.at : null,
@@ -197,6 +240,7 @@ function seedComments(): CommentRecord[] {
 function seedTodos(): TodoRecord[] {
   return todoSeeds.map((seed, position) => {
     const { projectKey, number } = splitKey(seed.issue);
+    const doneAt = seed.done ? (seed.doneAt ?? "2026-11-29T15:40:00Z") : null;
 
     return {
       id: seed.id,
@@ -204,11 +248,11 @@ function seedTodos(): TodoRecord[] {
       position,
       text: seed.text,
       done: seed.done,
-      doneAt: seed.done ? "2026-11-29T15:40:00Z" : null,
+      doneAt,
       createdById: people[seed.by].id,
       doneById: seed.done ? people[seed.by].id : null,
       updatedById: null,
-      updatedAt: seed.done ? "2026-11-29T15:40:00Z" : "2026-11-23T09:00:00Z",
+      updatedAt: doneAt ?? "2026-11-23T09:00:00Z",
       version: 1,
     };
   });
@@ -263,10 +307,7 @@ export function canRead(issue: IssueRecord) {
 export function canEdit(projectKey: string) {
   const project = projects.find((item) => item.key === projectKey);
 
-  if (!project || project.archived || project.initiativeId === null)
-    return false;
-
-  return initiativeAccess(project.initiativeId)?.canEditWork === true;
+  return Boolean(project && !project.archived && canEditProject(project));
 }
 
 /** Finds a readable issue by key or id, ignoring case. */

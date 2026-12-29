@@ -3,6 +3,7 @@ import { useResolvedRef } from "@/integrations/refs/queries.ts";
 import { showsAsTile } from "./ref-card-content.ts";
 import { RefTile } from "./RefTile.tsx";
 
+import type { ReactNode } from "react";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 
 export interface RefMarkProps {
@@ -12,17 +13,32 @@ export interface RefMarkProps {
   /** The text as written, revision included. */
   readonly label: string;
   readonly revision: number | null;
+  /** The text's own link to it, which stays until the key resolves. */
+  readonly link?: ReactNode;
 }
 
 /**
- * A key in text: its tile once it resolves, else the label as plain text.
- * Loading, missing, forbidden and failed keys all look the same.
+ * A key in text: its tile once it resolves, else the text as written.
+ * Loading, missing, forbidden and failed keys all look the same. A pull
+ * request's tile shows its short key, also where the text has its address.
  */
-export function RefMark({ kind, refKey, label, revision }: RefMarkProps) {
+export function RefMark({
+  kind,
+  refKey,
+  label,
+  revision,
+  link = label,
+}: RefMarkProps): ReactNode {
   const target = useResolvedRef({ kind, key: refKey });
 
   if (target === undefined || target === null || !showsAsTile(target, revision))
-    return label;
+    return link;
 
-  return <RefTile target={target} label={label} revision={revision} />;
+  return (
+    <RefTile
+      target={target}
+      label={kind === "pullRequest" ? refKey : label}
+      revision={revision}
+    />
+  );
 }

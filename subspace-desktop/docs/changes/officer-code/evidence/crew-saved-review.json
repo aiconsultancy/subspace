@@ -1,0 +1,9 @@
+{
+  "title": "The My Crew shortcut appears when saved and disappears when cleared",
+  "crop": [8, 39, 650, 182],
+  "layout": "side-by-side",
+  "panels": [
+    {"image": "crew-saved.png"},
+    {"image": "crew-cleared.png"}
+  ]
+}

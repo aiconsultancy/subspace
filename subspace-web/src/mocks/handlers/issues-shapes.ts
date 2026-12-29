@@ -1,5 +1,6 @@
 /** The mock's issue records in the API's response shapes. */
 import { findReadable } from "./decisions-store.ts";
+import { cyclesByProject } from "@/mocks/fixtures/cycles.ts";
 import { sampleAttachment, sampleFiles } from "@/mocks/fixtures/files.ts";
 import { activitySeeds } from "@/mocks/fixtures/issues-conversation.ts";
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
@@ -15,31 +16,39 @@ import {
   keyOf,
   labelsOf,
   personById,
+  projectOf,
   stateOf,
 } from "./issues-store.ts";
 
 import type { CommentRecord, IssueRecord, TodoRecord } from "./issues-store.ts";
 
+/** Like both API snapshot readers, scope progress as well as detail rows. */
 function childrenOf(issue: IssueRecord) {
   return issueStore().issues.filter(
-    (child) => child.parentId === issue.id && child.archivedAt === null,
+    (child) =>
+      child.parentId === issue.id &&
+      child.archivedAt === null &&
+      canRead(child),
   );
 }
 
 function progressOf(issue: IssueRecord) {
   if (issue.type !== "tracker") return null;
 
-  const types = childrenOf(issue).map((child) => stateOf(child).type);
+  const children = childrenOf(issue).filter((child) => child.type === "issue");
+  const types = children.map((child) => stateOf(child).type);
 
   return {
-    total: types.length,
+    total: types.filter((type) => type !== "canceled" && type !== "duplicate")
+      .length,
     done: types.filter((type) => type === "completed").length,
     canceled: types.filter((type) => type === "canceled").length,
     duplicate: types.filter((type) => type === "duplicate").length,
-    sample: childrenOf(issue)
-      .slice(0, 10)
+    sample: children
+      .toSorted((a, b) => a.id.localeCompare(b.id))
+      .slice(0, 40)
       .map((child) => ({ id: child.id, stateType: stateOf(child).type })),
-    hasMore: types.length > 10,
+    hasMore: types.length > 40,
   };
 }
 
@@ -114,14 +123,23 @@ function pullRequestSummaryOf(issue: IssueRecord) {
   };
 }
 
+function cycleOf(issue: IssueRecord) {
+  const cycle = cyclesByProject[issue.projectKey]?.find(
+    ({ number }) => number === issue.cycleNumber,
+  );
+
+  return cycle ? { ...cycle } : null;
+}
+
 /** One row of `GET /issues`. */
 export function summaryOf(issue: IssueRecord) {
   const todos = todosOf(issue);
+  const cycle = cycleOf(issue);
 
   return {
     id: issue.id,
     identifier: keyOf(issue),
-    projectId: projectIdOf(issue),
+    projectId: projectOf(issue)?.id ?? "",
     projectKey: issue.projectKey,
     type: issue.type,
     title: issue.title,
@@ -136,6 +154,8 @@ export function summaryOf(issue: IssueRecord) {
     labels: labelsOf(issue),
     milestoneId: issue.milestoneId,
     parentId: issue.parentId,
+    projectRank: issue.projectRank,
+    subIssueRank: issue.parentId === null ? null : issue.subIssueRank,
     blocked: isBlocked(issue),
     archivedAt: issue.archivedAt,
     createdAt: issue.createdAt,
@@ -150,21 +170,12 @@ export function summaryOf(issue: IssueRecord) {
     lastActivityAt: issue.updatedAt,
     lastActivity: lastActivityOf(issue),
     relayedCrew: null,
+    workedBy: [],
     provenance: null,
-    cycle: null,
-    cycleId: null,
+    cycle,
+    cycleId: cycle?.id ?? null,
     pullRequestSummary: pullRequestSummaryOf(issue),
   };
-}
-
-function projectIdOf(issue: Pick<IssueRecord, "projectKey">) {
-  const ids: Readonly<Record<string, string>> = {
-    PLAT: "00000000-0000-4000-8000-000000000201",
-    MOB: "00000000-0000-4000-8000-000000000202",
-    LEG: "00000000-0000-4000-8000-000000000203",
-  };
-
-  return ids[issue.projectKey] ?? "";
 }
 
 function referenceOf(issue: IssueRecord | undefined) {
@@ -264,7 +275,10 @@ const detailRelations = 20;
  * person's subscription.
  */
 export function detailOf(issue: IssueRecord) {
-  const children = childrenOf(issue).filter((child) => canRead(child));
+  const children = childrenOf(issue).toSorted(
+    (a, b) => a.subIssueRank - b.subIssueRank,
+  );
+
   const firstPage = 50;
   const relations = relationsOf(issue);
   const me = signedInPerson().id;
@@ -310,6 +324,15 @@ export function attachmentOf(id: string) {
   return file === undefined ? [] : [sampleAttachment(file)];
 }
 
+export function threadArchivedAt(comment: CommentRecord) {
+  if (comment.parentCommentId === null) return comment.archivedAt;
+
+  return (
+    issueStore().comments.find((root) => root.id === comment.parentCommentId)
+      ?.archivedAt ?? null
+  );
+}
+
 export function commentOf(comment: CommentRecord) {
   const replies = issueStore().comments.filter(
     (item) => item.parentCommentId === comment.id,
@@ -319,6 +342,8 @@ export function commentOf(comment: CommentRecord) {
 
   return {
     id: comment.id,
+    kind: comment.kind,
+    needsAttention: comment.needsAttention,
     issueId: comment.issueId,
     parentCommentId: comment.parentCommentId,
     body: comment.body,
@@ -327,6 +352,7 @@ export function commentOf(comment: CommentRecord) {
     createdAt: comment.createdAt,
     displayCreatedAt: comment.createdAt,
     editedAt: comment.editedAt,
+    archivedAt: threadArchivedAt(comment),
     deletedAt: comment.deletedAt,
     resolved: comment.resolvedById !== null,
     resolvedBy: personById(comment.resolvedById),
@@ -402,7 +428,10 @@ export function activityOf(issue: IssueRecord) {
       actor: actorOf(entry.actorId),
       data: entry.data,
       displayAt: entry.at,
-      comment: commentOfEntry(entry.data),
+      comment:
+        entry.kind === "comment.archived" || entry.kind === "comment.restored"
+          ? null
+          : commentOfEntry(entry.data),
     }));
 
   const decisions = entries.flatMap((entry) => {

@@ -1,22 +1,26 @@
 //! The **Thread** tab: the chosen thread of the conversation in front, top
-//! to bottom its root message, a request's status timeline as a plain list,
+//! to bottom its root message, a request's expandable status line,
 //! then the replies grouped by author as the transcript groups them, or an
 //! honest line when there are none. With no thread chosen it says how to
 //! open one. Its footer holds the reply editor and its delivery scope. See [`crate::thread`].
 
 mod drafts;
 mod footer;
+mod origin;
+mod session_flow;
 mod steps;
 
+pub(crate) use footer::bind_keys;
+
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
+    AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
+    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
-use subspace_client_irc::{BufferKey, Target};
-use subspace_framework::dashboard::action::{Intent, action_button, icon_button};
-use subspace_framework::dashboard::{Tokens, feedback, truncated, workspace};
+use subspace_client_irc::BufferKey;
+use subspace_framework::dashboard::action::{Intent, action_button};
+use subspace_framework::dashboard::{Tokens, feedback, workspace};
 use subspace_framework::lucide::IconName;
 
 use crate::Irc;
@@ -42,15 +46,19 @@ pub(in crate::view) fn in_inspector(
     {
         inspector = inspector.track_scroll(scroll);
     }
-    let inspector = inspector.child(body(board, cx));
-    match footer::footer(board, cx) {
+    let links = std::sync::Arc::new(crate::text::ThreadLinks {
+        board: cx.weak_entity(),
+        first: Default::default(),
+    });
+    let inspector = inspector.child(body(board, links.clone(), cx));
+    match footer::footer(board, links, cx) {
         Some(footer) => inspector.footer(footer),
         None => inspector,
     }
 }
 
 /// The tab's body for the conversation in front.
-fn body(board: &Irc, cx: &mut Context<Irc>) -> AnyElement {
+fn body(board: &Irc, links: crate::text::ReplyLink, cx: &mut Context<Irc>) -> AnyElement {
     let Some(buffer) = board.dock.focused.as_ref() else {
         return prompt(cx);
     };
@@ -63,7 +71,7 @@ fn body(board: &Irc, cx: &mut Context<Irc>) -> AnyElement {
     let body = match board.threads.shown(buffer) {
         Some(thread) => {
             crate::thread::references::schedule(board, buffer, &thread, cx);
-            content(&thread, (board, buffer), conversation, cx)
+            content(&thread, (board, buffer), conversation, links, cx)
         }
         None => prompt(cx),
     };
@@ -92,10 +100,13 @@ fn content(
     thread: &Thread,
     (board, buffer): (&Irc, &BufferKey),
     conversation: &Entity<crate::conversation::Conversation>,
+    links: crate::text::ReplyLink,
     cx: &App,
 ) -> AnyElement {
+    let timeline = thread.timeline.as_ref();
     let scope = board.threads.selection_scope(buffer).unwrap_or_default();
     let mut context = conversation.read(cx).row_context(cx);
+    context.reply_link = Some(links);
     context.focus = None;
     context.card = None;
     context.target = None;
@@ -110,11 +121,11 @@ fn content(
                 .w_full()
                 .min_w_0()
                 .gap_2()
-                .child(origin(thread, (board, buffer), conversation, cx))
+                .child(origin::bar(thread, (board, buffer), conversation, cx))
                 .child(thread_message(&thread.root, (false, false), &context, cx))
+                .children(timeline.map(|timeline| steps::summary(timeline, board, buffer)))
                 .children(
-                    thread
-                        .timeline
+                    timeline
                         .is_none()
                         .then(|| {
                             let tokens = Tokens::current(cx);
@@ -130,117 +141,13 @@ fn content(
                 ),
         )
         .children(
-            thread
-                .timeline
-                .as_ref()
+            timeline
+                .filter(|_| board.threads.status_expanded(buffer))
                 .map(|timeline| steps::section(timeline, (board, buffer, thread), cx)),
         )
         .child(replies(thread, (board, buffer), &context, cx))
         .text_selection_scope(scope)
         .into_any_element()
-}
-
-fn origin(
-    thread: &Thread,
-    (board, buffer): (&Irc, &BufferKey),
-    conversation: &Entity<crate::conversation::Conversation>,
-    cx: &App,
-) -> impl IntoElement {
-    let tokens = Tokens::current(cx);
-    let channel = match &buffer.target {
-        Target::Channel(channel) => channel.clone(),
-        _ => String::new(),
-    };
-    let link = thread
-        .root
-        .line
-        .id
-        .as_ref()
-        .map(|id| crate::markup::thread_url(channel.clone(), id.clone()));
-    let seq = root_sequence(thread, buffer, conversation, cx);
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .gap_1()
-        .child(
-            truncated::text("irc-thread-channel", channel)
-                .flex_1()
-                .text_size(tokens.caption_size())
-                .text_color(tokens.muted),
-        )
-        .children(board.threads.is_pinned(buffer).then(|| unpin(conversation)))
-        .children(link.map(copy_link))
-        .child(jump_to_message(board, conversation, seq))
-}
-
-fn unpin(conversation: &Entity<crate::conversation::Conversation>) -> impl IntoElement {
-    let conversation = conversation.downgrade();
-    icon_button(
-        "irc-thread-follow",
-        Intent::Quiet,
-        IconName::PinOff,
-        "Unpin thread",
-    )
-    .on_click(move |_, _, cx| {
-        _ = conversation.update(cx, |_, cx| {
-            cx.emit(crate::conversation::ConversationEvent::FollowThreads)
-        });
-    })
-}
-
-fn root_sequence(
-    thread: &Thread,
-    buffer: &BufferKey,
-    conversation: &Entity<crate::conversation::Conversation>,
-    cx: &App,
-) -> i64 {
-    conversation
-        .read(cx)
-        .hub
-        .read(cx)
-        .state
-        .buffer(buffer)
-        .and_then(|held| {
-            held.entries
-                .iter()
-                .find(|entry| entry.line.id.as_deref() == Some(&thread.root_id))
-        })
-        .map_or(thread.root.seq, |entry| entry.seq)
-}
-
-fn copy_link(link: String) -> impl IntoElement {
-    icon_button(
-        "irc-thread-copy-link",
-        Intent::Quiet,
-        IconName::Link,
-        "Copy link",
-    )
-    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone())))
-}
-
-fn jump_to_message(
-    board: &Irc,
-    conversation: &Entity<crate::conversation::Conversation>,
-    seq: i64,
-) -> impl IntoElement {
-    let owner = board.me.clone();
-    let conversation = conversation.downgrade();
-    action_button(
-        "irc-thread-jump",
-        Intent::Quiet,
-        Some(IconName::ArrowUpRight),
-        "Jump to message",
-    )
-    .on_click(move |_, _, cx| {
-        _ = owner.update(cx, |board, cx| {
-            if board.comms.close() {
-                board.find_revision = board.find_revision.wrapping_add(1);
-                crate::view::publish_visible(board, cx);
-                cx.notify();
-            }
-        });
-        _ = conversation.update(cx, |view, cx| view.reveal(seq, cx));
-    })
 }
 
 /// `Replies`, or `Replies in this thread` for a follow-up request made as

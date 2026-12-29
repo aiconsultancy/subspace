@@ -44,6 +44,21 @@ export function milestoneReadsSqlite(tx: SqliteIssueTransaction): MilestoneReads
     ...projectAccessSqlite(tx),
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
+    statusRows: (organisationId, projectId) =>
+      tx
+        .select(queries.status)
+        .from(sqlite.milestones)
+        .where(queries.scope(canonical(organisationId), canonical(projectId)))
+        .orderBy(...queries.order),
+    pageRows: (organisationId, projectId, filter) => {
+      const query = queries.page(canonical(organisationId), canonical(projectId), filter);
+      return tx
+        .select()
+        .from(sqlite.milestones)
+        .where(query.where)
+        .orderBy(query.order, sqlite.milestones.id)
+        .limit(filter.limit + 1);
+    },
     listRows: (organisationId, projectId, milestoneId) =>
       tx
         .select()

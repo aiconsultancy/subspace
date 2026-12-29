@@ -1,12 +1,23 @@
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Entity, ParentElement as _, Styled as _};
+use gpui_kit::{Entity, ParentElement as _, SharedString, Styled as _};
 use subspace_framework::dashboard::action::Intent;
 use subspace_framework::dashboard::{Tokens, feedback};
 use subspace_framework::lucide::IconName;
 use subspace_terminal::TerminalView;
 
 use crate::keys::{NewTab, Restart, Retry};
+
+pub(crate) fn status_line(warnings: &[String], failure: Option<String>) -> Option<SharedString> {
+    let mut items: Vec<String> = warnings
+        .iter()
+        .map(|warning| format!("⚠ {warning}"))
+        .collect();
+    if let Some(failure) = failure {
+        items.push(format!("⚠ {failure}"));
+    }
+    (!items.is_empty()).then(|| items.join(" · ").into())
+}
 
 pub(crate) fn running(view: &Entity<TerminalView>, exited: bool) -> gpui_kit::Div {
     v_flex()
@@ -76,4 +87,25 @@ fn new_tab_tooltip() -> &'static str {
 #[cfg(not(target_os = "macos"))]
 fn new_tab_tooltip() -> &'static str {
     "New terminal tab (Ctrl+Shift+T)"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status_line;
+
+    #[test]
+    fn status_line_combines_warnings_and_session_failure() {
+        assert_eq!(status_line(&[], None), None);
+        assert_eq!(
+            status_line(&[], Some("cat could not receive input: queue full".into())),
+            Some("⚠ cat could not receive input: queue full".into())
+        );
+        assert_eq!(
+            status_line(
+                &["font missing".into()],
+                Some("cat could not receive input: queue full".into()),
+            ),
+            Some("⚠ font missing · ⚠ cat could not receive input: queue full".into())
+        );
+    }
 }

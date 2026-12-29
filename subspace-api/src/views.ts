@@ -1,3 +1,4 @@
+import { OptionalRelay, withCrew } from "./crew";
 import { DateTime, Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { onBackend } from "./db/selected";
@@ -6,7 +7,7 @@ import { waitingForInitiative } from "./initiative-policy";
 import { Version } from "./initiative-contract";
 import { IssueFilter } from "./issue-contract";
 import type { IssueFilter as IssueFilters } from "./issue-filter";
-import { countIssuesPostgres } from "./issues";
+import { countIssuesPostgresInTx } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { byKey, page } from "./paging";
 import { endpointErrors, problem } from "./problems";
@@ -22,7 +23,8 @@ import {
   type ViewRecord,
 } from "./stores/issue-views/contract";
 import type { InitiativePolicy } from "./stores/initiative-access/policy";
-import { countIssuesSqlite } from "./stores/issue-list/sqlite";
+import { sqliteReadSnapshot } from "./db/sqlite";
+import { countIssuesSqliteInTx } from "./stores/issue-list/sqlite";
 import { IssueCountLimit } from "./stores/issue-list/query";
 import { issueViewReadsPostgres, issueViewStorePostgres } from "./stores/issue-views/postgres";
 import { issueViewReadsSqlite, issueViewStoreSqlite } from "./stores/issue-views/sqlite";
@@ -74,11 +76,13 @@ const Definition = Schema.Struct({
   subIssues: Schema.optional(Schema.Literal("nested")),
 });
 export const NewView = Schema.Struct({
+  relayedCrew: OptionalRelay,
   name: Name,
   visibility: Visibility,
   definition: Definition,
 });
 export const EditView = Schema.Struct({
+  relayedCrew: OptionalRelay,
   version: Version,
   name: Schema.optional(Name),
   visibility: Schema.optional(Visibility),
@@ -311,6 +315,76 @@ function viewDto(
   });
 }
 
+function preloadViewReferences(
+  reads: IssueViewReads,
+  member: Member,
+  policy: InitiativePolicy | null,
+  definitions: readonly ViewDefinition[],
+) {
+  return Effect.gen(function* () {
+    const groups = new Map<
+      string,
+      {
+        readonly filter: ReferenceFilter;
+        readonly projectId: string | undefined;
+        readonly ids: Set<string>;
+      }
+    >();
+    const add = (filter: ReferenceFilter, projectId: string | undefined, id: string) => {
+      const key = `${filter}:${projectId ?? ""}`;
+      let group = groups.get(key);
+      if (!group) {
+        group = { filter, projectId, ids: new Set() };
+        groups.set(key, group);
+      }
+      group.ids.add(id);
+    };
+    for (const definition of definitions) {
+      if (definition.projectId) add("projects", undefined, definition.projectId);
+      const filters = definition.filters;
+      if (!filters) continue;
+      for (const filter of referenceFilters) {
+        const values = filters[filter];
+        if (!values) continue;
+        for (const value of values) {
+          if (isUuid(value)) add(filter, definition.projectId, value);
+        }
+      }
+    }
+    const cache = new Map<string, Map<string, ReferenceOption>>();
+    for (const [key, group] of groups) {
+      const rows = yield* reads.references(
+        member,
+        policy,
+        group.filter,
+        [...group.ids],
+        group.projectId,
+      );
+      cache.set(
+        key,
+        new Map(
+          rows.map((row) => [group.filter === "projects" ? row.id.toLowerCase() : row.id, row]),
+        ),
+      );
+    }
+    const cachedReads: IssueViewReads = {
+      ...reads,
+      references: (scope, scopePolicy, filter, ids, projectId) => {
+        const key = `${filter}:${projectId ?? ""}`;
+        const bucket = cache.get(key);
+        if (!bucket) return reads.references(scope, scopePolicy, filter, ids, projectId);
+        return Effect.succeed(
+          ids.flatMap((id) => {
+            const found = bucket.get(filter === "projects" ? id.toLowerCase() : id);
+            return found ? [found] : [];
+          }),
+        );
+      },
+    };
+    return cachedReads;
+  });
+}
+
 export function listViewsWith<E, R>(
   reads: IssueViewReads,
   member: Member,
@@ -329,9 +403,13 @@ export function listViewsWith<E, R>(
       query.limit,
       query.cursor,
     );
+    const definitions = yield* Effect.forEach(result.items, ({ row }) =>
+      Schema.decodeUnknownEffect(Definition)(row.definition),
+    );
+    const batchedReads = yield* preloadViewReferences(reads, member, policy, definitions);
     const items = yield* Effect.forEach(result.items, ({ row, owner }) =>
       Effect.gen(function* () {
-        const view = yield* viewDto(reads, member, policy, row, owner);
+        const view = yield* viewDto(batchedReads, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
         const matches = empty ? 0 : yield* count(member, filters);
@@ -386,14 +464,21 @@ function validateDefinition(
   });
 }
 
+function viewFields<T extends typeof NewView.Type | typeof EditView.Type>(input: T) {
+  const { relayedCrew: _relay, ...fields } = input;
+  return fields;
+}
+
 export type ViewChange =
   | { create: typeof NewView.Type }
   | { id: string; edit: typeof EditView.Type }
-  | { id: string; remove: number };
-export function changeViewWith(store: IssueViewStore, member: Member, change: ViewChange) {
+  | { id: string; remove: number; relayedCrew?: Member["relayedCrew"] };
+export function changeViewWith(store: IssueViewStore, caller: Member, change: ViewChange) {
   return store.transaction(
     (tx) =>
       Effect.gen(function* () {
+        const input = "create" in change ? change.create : "edit" in change ? change.edit : change;
+        const member = yield* withCrew(caller, input.relayedCrew);
         const policy = yield* tx.scope(member);
         if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
         const [old] = "id" in change ? yield* tx.entries(member, policy, change.id) : [];
@@ -430,9 +515,9 @@ export function changeViewWith(store: IssueViewStore, member: Member, change: Vi
           return yield* Effect.fail(problem(409, "You already have a view with that name."));
         const row =
           "create" in change
-            ? yield* tx.insert(member.organisationId, member.id, change.create)
+            ? yield* tx.insert(member.organisationId, member.id, viewFields(change.create))
             : yield* tx.update(member.organisationId, change.id, {
-                ...change.edit,
+                ...viewFields(change.edit),
                 version: old!.row.version + 1,
               });
         if (!row) return yield* Effect.fail(problem(500, "The issue view could not be saved."));
@@ -442,7 +527,7 @@ export function changeViewWith(store: IssueViewStore, member: Member, change: Vi
           displayName: member.displayName,
         });
       }),
-    member.organisationId,
+    caller.organisationId,
   );
 }
 
@@ -459,12 +544,20 @@ function viewAudit(tx: IssueViewEdits, member: Member, row: ViewRecord, action: 
 export const listViews = (member: Member, query: { limit?: number; cursor?: string }) =>
   onBackend({
     postgres: (db) =>
-      listViewsWith(issueViewReadsPostgres(db), member, query, (scope, filters) =>
-        countIssuesPostgres(db, scope, filters),
+      db.transaction(
+        (tx) =>
+          listViewsWith(issueViewReadsPostgres(tx), member, query, (scope, filters) =>
+            countIssuesPostgresInTx(tx, scope, filters),
+          ),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) =>
-      listViewsWith(issueViewReadsSqlite(db), member, query, (scope, filters) =>
-        countIssuesSqlite(db, scope, filters),
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          listViewsWith(issueViewReadsSqlite(tx), member, query, (scope, filters) =>
+            countIssuesSqliteInTx(tx, scope, filters),
+          ),
+        ),
       ),
   });
 
@@ -506,7 +599,7 @@ export const viewGroup = HttpApiGroup.make("views")
     }),
     HttpApiEndpoint.delete("remove", "/issue-views/:id", {
       params,
-      payload: Schema.Struct({ version: Version }),
+      payload: Schema.Struct({ version: Version, relayedCrew: OptionalRelay }),
       success: HttpApiSchema.NoContent,
       error: endpointErrors,
     }),
@@ -538,7 +631,13 @@ export const viewHandlers = (
     .handle("remove", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          Effect.asVoid(changeView(member, { id: params.id, remove: payload.version })),
+          Effect.asVoid(
+            changeView(member, {
+              id: params.id,
+              remove: payload.version,
+              relayedCrew: payload.relayedCrew,
+            }),
+          ),
         ),
       ),
     );

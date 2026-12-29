@@ -269,7 +269,7 @@ mod tests {
     fn every_registered_theme_shows_its_own_palette(cx: &mut gpui_kit::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         cx.update(|cx| {
-            theme::preview_tests::init_app(cx, root.path(), root.path().join("state.json"));
+            theme::preview_tests::init_app_full(cx, root.path(), root.path().join("state.json"));
             theme::initialize(cx);
             let items = theme_items(cx);
             assert!(items.len() > 1);

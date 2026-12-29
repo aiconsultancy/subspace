@@ -10,6 +10,7 @@ import {
 import {
   githubDeploymentStatuses,
   initiativeRepositories,
+  issues,
   projectRepositories,
   projects,
   pullRequestLinks,
@@ -20,21 +21,27 @@ import { lockInitiativeWrites } from "../../organisation-lock";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { projectVersionCas } from "../project-version-cas/query";
+import { pullReview } from "../pull-reviews";
 import type { GithubEdits, GithubReadReads, GithubReadStore } from "./contract";
 import { githubProjectQueries } from "./query";
 import { repositoryEdits } from "./repository-edits";
 
 const versionCas = projectVersionCas(projects, sql`now()`);
 
-const query = githubProjectQueries({
-  projectRepositories,
-  projects,
-  pullRequestLinks,
-  pullRequests,
-  githubDeploymentStatuses,
-});
+const query = githubProjectQueries(
+  {
+    projectRepositories,
+    projects,
+    issues,
+    pullRequestLinks,
+    pullRequests,
+    githubDeploymentStatuses,
+  },
+  sql`date_trunc('milliseconds', ${githubDeploymentStatuses.occurredAt})`,
+  sql.raw('collate "C"'),
+);
 
-function readsPostgres(db: EffectPgDatabase): GithubReadReads {
+export function readsPostgres(db: EffectPgDatabase): GithubReadReads {
   return {
     scope: (member) => scopedInitiativePolicy(db, member),
     project: (organisationId, reference) => lookupProjectPostgres(db, organisationId, reference),
@@ -46,13 +53,22 @@ function readsPostgres(db: EffectPgDatabase): GithubReadReads {
         .from(pullRequestLinks)
         .innerJoin(pullRequests, query.pullJoin(organisationId))
         .where(query.pulls(organisationId, issue, includeInactive, scoped)),
-    deploymentStatuses: (organisationId, projectId) =>
+    pullsByReference: (organisationId, policy, references) =>
       db
+        .select({ pr: pullRequests, review: pullReview })
+        .from(pullRequests)
+        .where(query.pullsByReference(organisationId, policy, references)),
+    deploymentStatuses: (organisationId, projectId, page) => {
+      const base = db
         .select({ status: githubDeploymentStatuses })
         .from(githubDeploymentStatuses)
         .innerJoin(projectRepositories, query.deploymentJoin(organisationId, projectId))
-        .where(eq(githubDeploymentStatuses.organisationId, organisationId))
-        .pipe(Effect.map((rows) => rows.map(({ status }) => status))),
+        .where(query.deploymentWhere(organisationId, page?.after))
+        .orderBy(...query.deploymentOrder);
+      return (page?.limit === undefined ? base : base.limit(page.limit)).pipe(
+        Effect.map((rows) => rows.map(({ status }) => status)),
+      );
+    },
     repositories: (organisationId, projectId) =>
       db
         .select({

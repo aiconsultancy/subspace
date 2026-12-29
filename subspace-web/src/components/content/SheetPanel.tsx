@@ -1,3 +1,5 @@
+import { memo } from "react";
+
 import { SheetGrid } from "./SheetGrid.tsx";
 import { useSheet } from "./use-workbook.ts";
 import { ViewerStatus } from "./ViewerStatus.tsx";
@@ -13,8 +15,7 @@ export interface SheetPanelProps {
   readonly limitNote: string;
 }
 
-/** The selected sheet: loading, its grid, or why it cannot show. */
-export function SheetPanel({
+function SheetPanelContent({
   workbook,
   index,
   tabId,
@@ -53,3 +54,6 @@ export function SheetPanel({
     </div>
   );
 }
+
+/** The selected sheet: loading, its grid, or why it cannot show. */
+export const SheetPanel = memo(SheetPanelContent);

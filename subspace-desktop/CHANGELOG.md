@@ -4,6 +4,250 @@ Release Please adds an entry for each release of the Subspace App, from the
 conventional commits that touch `subspace-desktop/`. See
 [Releases](docs/ways-of-working.md#releases).
 
+## [0.20.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.20.0...subspace-desktop-v0.20.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **copilot-agents:** omit redundant unit binding in cache write ([a57a20a](https://github.com/aiconsultancy/subspace/commit/a57a20a38ebe4cf2c819b3ae10ff1b648ac990f6))
+* **desktop:** address review findings in IRC, Issues media, and API agent pool ([5cbdb8d](https://github.com/aiconsultancy/subspace/commit/5cbdb8d36471e61e92472be59d5cffa776fe26bb))
+* **desktop:** gate web manifest stamp cache to Unix, order releases before tags and atomically stop try_map_bounded ([021bba9](https://github.com/aiconsultancy/subspace/commit/021bba9f13e36c434abe80a3c41d12097e268e0c))
+* **desktop:** harden manifest cache, copilot log persistence, actions polling and diff highlight tokens ([a7d150a](https://github.com/aiconsultancy/subspace/commit/a7d150af0aaa7f15b9eefb4ec25c626d04a8aa78))
+* **desktop:** isolate direct agent pool test and clear full-res failure on viewer switch ([31ede2a](https://github.com/aiconsultancy/subspace/commit/31ede2ad84750de835bf3da97e09f05cd79ae6b7))
+* **desktop:** pin manifest directory across retries, ignore plain folder timestamp churn, and skip tags on releases error ([942adba](https://github.com/aiconsultancy/subspace/commit/942adba34a7302d025d8afdd433bbe3f4fd9a211))
+* **desktop:** preserve fallback banner on cached revision and clear stale cursor glyph ([ce0ad0c](https://github.com/aiconsultancy/subspace/commit/ce0ad0c64e684aa76f1bce9d78bf1bf2fdc1fc52))
+* **desktop:** reject mid-revalidation manifest swaps, keep actions environment reads fail-fast and raise per-view asset queue ([9a2b665](https://github.com/aiconsultancy/subspace/commit/9a2b665186e469a5b2b932d65fa7d278738953d1))
+* **desktop:** restore job-log selection and guard async caches ([4702c6b](https://github.com/aiconsultancy/subspace/commit/4702c6b391399b80d0c873e7c3aa3525536dc886))
+* **desktop:** tie manifest cache to opened fd, isolate asset pools, detach actions definition and skip unchanged diff parsing ([310a151](https://github.com/aiconsultancy/subspace/commit/310a1519140d274a714291b08c2d2b2e75729299))
+* **terminal:** apply drain backpressure for pending replies, close cancelled bracketed pastes at UTF-8 boundaries and track mouse buttons individually ([7d33518](https://github.com/aiconsultancy/subspace/commit/7d33518f5723679be4cb6dc17c983e4c3ea41748))
+* **terminal:** bound writer queue bytes, surface async write errors on drain and spawn writer before child ([71b1de4](https://github.com/aiconsultancy/subspace/commit/71b1de4c7164c0543069917671299cface03a4fc))
+* **terminal:** keep draining output with bounded reply cap, use non-blocking cancellable Unix PTY I/O, and emit only unwritten paste end suffix ([9ece583](https://github.com/aiconsultancy/subspace/commit/9ece583f5021bdb78aa1cc493e612eda6a7e5969))
+* **terminal:** offload PTY writes, trigger OSC 52 on terminator and preserve grid alignment ([7721946](https://github.com/aiconsultancy/subspace/commit/77219469e0b8d7e9814ae6eafc048bc759edf291))
+* **terminal:** preserve paste and async write errors, discard pending input on close, and harden writer tests ([fc52b9a](https://github.com/aiconsultancy/subspace/commit/fc52b9a35c3e584b98227bf41c6fde68fa6eed8f))
+* **terminal:** support OSC 5522 reads, chunked cancellable writes, control reply retry, teardown error retention and banner occlusion ([6bbd09f](https://github.com/aiconsultancy/subspace/commit/6bbd09ff20a3b265ed415f5b8518673ccc5edfa7))
+* **terminal:** use atomic CLOEXEC wake, flush slave input on interrupt, preserve accepted replies, and finish split UTF-8 on cancel ([7ef082e](https://github.com/aiconsultancy/subspace/commit/7ef082e2c1c9d2f3bc00b7672b6ca9a9be324bbf))
+* **web:** pin directory inode across manifest capture/revalidation, retry harmless same-content rewrites and gate asset burst workers ([2413be2](https://github.com/aiconsultancy/subspace/commit/2413be26b425dff67c2b5952e7a22140635f230f))
+
+
+### Performance Improvements
+
+* **actions:** share loaded job logs and parallelise bounded fetches ([56fab69](https://github.com/aiconsultancy/subspace/commit/56fab692c0cd84c2241675b0f4e6c2e7c394ecbf))
+* **copilot-agents:** bound cache serialisation off-thread and cache log markdown ([9ebe27c](https://github.com/aiconsultancy/subspace/commit/9ebe27c63f89e9a669f52a0a2d0df0b92d07652f))
+* **desktop:** eliminate IRC per-frame buffer clones and O(N²) dedupe, fix Issues VRAM leak, and pool API ureq agents ([3b1d7eb](https://github.com/aiconsultancy/subspace/commit/3b1d7eb36a733ca8a5b0021176c6593e65e73ff5))
+* **desktop:** optimise Actions, Copilot Agents, GitHub PRs/Diff, and Web Space hot paths ([fe03132](https://github.com/aiconsultancy/subspace/commit/fe031322074573dff414b364f7e136747349ee8b))
+* **desktop:** pool direct ureq::Agent instances in subspace-api client ([0f69632](https://github.com/aiconsultancy/subspace/commit/0f696321fd86973ffaf91fcaf3e70eb68a0983f7))
+* **github:** offload diff parsing and highlighting, cache comment markdown, and index items ([308cc56](https://github.com/aiconsultancy/subspace/commit/308cc56b4b41872e75310546046f99bf63e14d43))
+* **irc:** borrow buffer counts in navigator accessible labels ([764dcc9](https://github.com/aiconsultancy/subspace/commit/764dcc958699fe7d2c1f37e259eb6b2fe1260898))
+* **irc:** maintain incremental SeenIndex and merge history linearly ([7de980d](https://github.com/aiconsultancy/subspace/commit/7de980dee2030a4873fc0ff36fe1fee9a8b8bee4))
+* **irc:** scope Hub notifications and cache Mentions, MemberList, and refs ([bd6d94a](https://github.com/aiconsultancy/subspace/commit/bd6d94a7b3024b1c79db5f4449a294ccd2755b8f))
+* **issues:** drop evicted GPU images, downscale thumbnails, and pre-parse timeline dates ([a755093](https://github.com/aiconsultancy/subspace/commit/a755093c38269d3e4791de47d92ca9a7b515172e))
+* **session-flow:** index session lookups, bound diff rendering and guard snapshot sync ([892e18b](https://github.com/aiconsultancy/subspace/commit/892e18b3493bc37fdb752eb5bb2775ef299530cc))
+* **terminal:** bound output channel, read clipboard on demand, diff dirty rows and coalesce spaces ([7884620](https://github.com/aiconsultancy/subspace/commit/7884620efe8cb93698926192bb1080816236d666))
+* **web-space:** bound app protocol worker pool and cache verified manifest stat ([1d5c33c](https://github.com/aiconsultancy/subspace/commit/1d5c33c6ad0a0d8449ef62c643cdb7bd09e3624a))
+
+## [0.20.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.1...subspace-desktop-v0.20.0) (2026-12-18)
+
+
+### Features
+
+* **fleet:** add Session Flow client DTOs, crew activity SSE, and navigation contract ([f247210](https://github.com/aiconsultancy/subspace/commit/f2472104d5fa22aaece499079bc8029d0beac1f5))
+* **irc:** add View in Session Flow thread action with Esc return ([42aad3d](https://github.com/aiconsultancy/subspace/commit/42aad3d58d552d74a2e289e9e52a26ba73385e65))
+* **session-flow:** add read-only Session Flow Space and Channels thread link ([4779c39](https://github.com/aiconsultancy/subspace/commit/4779c39904c4a23e82102d4be5fca28646b8e52a))
+* **session-flow:** add read-only Session Flow Space backed by live Stargate fleets ([d5e9c81](https://github.com/aiconsultancy/subspace/commit/d5e9c812f6430091a02ce62515644ea1e4fbb8ce))
+* **SUB-314:** show confirmed briefings and outstanding channel requests ([caf337a](https://github.com/aiconsultancy/subspace/commit/caf337a202a58da994c5bbb8bfb5cb8b3da4ed24))
+* **SUB-314:** show confirmed briefings and outstanding channel requests ([18c82c9](https://github.com/aiconsultancy/subspace/commit/18c82c901c5e08705d6fbfff7cc6e69437119f46))
+* **SUB-323:** filter issues by multiple owners and assignees ([a29c0f1](https://github.com/aiconsultancy/subspace/commit/a29c0f17aaa91834c4e062bd5c5b39b39843f843))
+* **SUB-323:** filter issues by multiple owners and assignees ([5f75a69](https://github.com/aiconsultancy/subspace/commit/5f75a695075a8bcb3032a27b87a1b8d11d35a117))
+* **SUB-324:** search project and issue documents and open pinned revisions ([44ce3ee](https://github.com/aiconsultancy/subspace/commit/44ce3ee626f72e9ed17df6607ef4cfc16e41a073))
+* **SUB-324:** search project and issue documents and open pinned revisions ([ceff9b4](https://github.com/aiconsultancy/subspace/commit/ceff9b4d61af1dd14d4bd0861be4475d806f304b))
+* **SUB-325:** open trackers and return to the previous issue filters ([fdec12d](https://github.com/aiconsultancy/subspace/commit/fdec12d3c7e7648c837af5977f61282270865228))
+* **SUB-325:** open trackers and return to the previous issue filters ([7fd021b](https://github.com/aiconsultancy/subspace/commit/7fd021bd8cbd1937c985609ac73e2ff7a1b0275d))
+* **SUB-326:** accept an alternative answer on choice decisions ([62908f9](https://github.com/aiconsultancy/subspace/commit/62908f993ed9cc3488bc181fb6d72e74f3d46dab))
+* **SUB-326:** accept an alternative answer on choice decisions ([e3354b4](https://github.com/aiconsultancy/subspace/commit/e3354b4bed2d5b82e4e5aafaf956d2fde72c8408))
+
+
+### Bug Fixes
+
+* **session-flow:** clear sub-agent views on auth refusal and keep missing-thread scope strict ([1f4172f](https://github.com/aiconsultancy/subspace/commit/1f4172faf81ecb6db04a443dc708ecb582913a0d))
+* **session-flow:** enforce credential revocation and strict thread turn filtering ([1f42ca9](https://github.com/aiconsultancy/subspace/commit/1f42ca9b974ce77e3ffb6b7415751b63692c820a))
+* **session-flow:** install fleet placeholder before rebuild and purge on diff refusal ([4828882](https://github.com/aiconsultancy/subspace/commit/482888237e6f15ff04b9793eda1b88dfaa328b14))
+* **SUB-314:** count verified requests once and retire covered officer mentions ([7fbac56](https://github.com/aiconsultancy/subspace/commit/7fbac566f2ae80abbcd01d360f3314d4612b913c))
+* **SUB-314:** keep other channels visible when a ship confirms its briefing ([265088b](https://github.com/aiconsultancy/subspace/commit/265088b701d2e9b83740cdf0afb4af9e3dedb5a9))
+* **SUB-323:** dismiss stale people menus and guard saved selections ([aa6ee60](https://github.com/aiconsultancy/subspace/commit/aa6ee60493ae4c0a8b47c05b2af26238ca6b30ac))
+* **SUB-324:** bound catalogue reads and restore the scoped search ([eaf322f](https://github.com/aiconsultancy/subspace/commit/eaf322f153de739cfefabf22c069bd547cda5fb7))
+* **SUB-326:** align alternative answers with provider and recorder access ([4ab0390](https://github.com/aiconsultancy/subspace/commit/4ab03905d2f81ef7afdcb63f9e60e81ed9fae6ef))
+* **SUB-326:** require direct answers and retain superseded responses ([d90ecab](https://github.com/aiconsultancy/subspace/commit/d90ecab1e45c2b8578cf8f4fbd2e737b3350ef28))
+
+## [0.19.1](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.19.0...subspace-desktop-v0.19.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **SUB-318:** recover stale OpenCode installs and explain CLI grants ([d6e89b7](https://github.com/aiconsultancy/subspace/commit/d6e89b7634c346fef150bce482b7815922f7218d))
+
+## [0.19.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.18.0...subspace-desktop-v0.19.0) (2026-12-17)
+
+
+### Features
+
+* **desktop:** remember a crew member in OpenCode ([1fc7259](https://github.com/aiconsultancy/subspace/commit/1fc72596e111e8c7d1b9264e90af20cb1472c1d2))
+* **issues:** preview and reply to comments from the inbox ([59d1e4d](https://github.com/aiconsultancy/subspace/commit/59d1e4db96726e20513125cd30a905990b37411d))
+* **SUB-314:** open managed channels on one current briefing ([005f333](https://github.com/aiconsultancy/subspace/commit/005f333ddc72aacb57c673bdd8a5d7d5d9dc78dc))
+
+
+### Bug Fixes
+
+* **SUB-314:** evict refused briefings before polling the next fleet ([0a3ed9c](https://github.com/aiconsultancy/subspace/commit/0a3ed9c1a05a4256490ec1d006428a6ac9ec032b))
+
+## [0.18.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.17.0...subspace-desktop-v0.18.0) (2026-12-17)
+
+
+### Features
+
+* **channels:** resume channel and thread drafts together ([c447222](https://github.com/aiconsultancy/subspace/commit/c447222e65aac7c5f8146cf5420db890d78f8806))
+* **issues:** add compact lists and saved filters ([052bd5d](https://github.com/aiconsultancy/subspace/commit/052bd5de69da7f8b69d58d85cfbc3266c9231151))
+
+
+### Bug Fixes
+
+* **channels:** group progress for attributed requests ([8960ae3](https://github.com/aiconsultancy/subspace/commit/8960ae33750b61f4cfd5e2df8c73dbf7b15f482f))
+* **SUB-320:** use the installed OpenCode plugin identity for fleet pairing ([f0e23ac](https://github.com/aiconsultancy/subspace/commit/f0e23ac2a599593f370cc15ea65b7a96443e2b07))
+* **SUB-320:** use the installed plugin ID for OpenCode pairing ([2b0d544](https://github.com/aiconsultancy/subspace/commit/2b0d544a50f675bd4a968aa0837ff534676def3e))
+
+## [0.17.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.16.0...subspace-desktop-v0.17.0) (2026-12-17)
+
+
+### Features
+
+* **decisions:** keep proposal context and review actions in view ([f089819](https://github.com/aiconsultancy/subspace/commit/f089819ac523ee0499307ee3d350b621e5fefcbd))
+* **decisions:** keep proposal context and review actions in view ([65022ea](https://github.com/aiconsultancy/subspace/commit/65022eae81c2db83441a9afa390337cc7dc41c55))
+* **github:** label and filter pull request status ([7d7e2ff](https://github.com/aiconsultancy/subspace/commit/7d7e2ffbdc1a379fa39690f9886cd5ff3c338bba))
+* **github:** label and filter pull request status ([de4002f](https://github.com/aiconsultancy/subspace/commit/de4002fded3c63801be8cc62f27d937394fd0e74))
+* **SUB-301:** set up the OpenCode fleet plugin and connect from the CLI ([01deb71](https://github.com/aiconsultancy/subspace/commit/01deb71e81b898e448d17774c9aa61eeec9a2e07))
+* **SUB-301:** set up the OpenCode fleet plugin and connect from the CLI ([dbb57fc](https://github.com/aiconsultancy/subspace/commit/dbb57fcd64113e79b64ce78d1478b183c1a00423))
+
+
+### Bug Fixes
+
+* **channels:** keep focused reply links visible in long threads ([36ca629](https://github.com/aiconsultancy/subspace/commit/36ca6298ff6256892ab9cf808a806d9d5855b725))
+* **channels:** keep focused reply links visible in long threads ([3a37e64](https://github.com/aiconsultancy/subspace/commit/3a37e6484f80bef19a433d9b4b38cad9e3f0e8b8))
+* **channels:** keep issue and pull request previews on hover ([10c36bb](https://github.com/aiconsultancy/subspace/commit/10c36bb3c430e43102d42fc1a5539e9f45f9a7f3))
+* **channels:** keep issue and pull request previews on hover ([eda44cb](https://github.com/aiconsultancy/subspace/commit/eda44cb225269f8a7f386a2283aed3f4b74dd1ad))
+* **channels:** restore keyboard previews for links in thread replies ([d409aa6](https://github.com/aiconsultancy/subspace/commit/d409aa6783b792bf3c6960f824ccbe5dc22dbb8b))
+* **channels:** restore keyboard previews for links in thread replies ([cab5621](https://github.com/aiconsultancy/subspace/commit/cab56215f1e306f0483e389e376528366e3187ce))
+
+## [0.16.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.15.0...subspace-desktop-v0.16.0) (2026-12-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **framework:** Toast has a new public field, `action`, so code that builds a Toast as a struct literal no longer compiles. Build toasts with
+
+### Features
+
+* **agent-skills:** add the Subspace evidence helper and capture preflight ([8c8aaab](https://github.com/aiconsultancy/subspace/commit/8c8aaabb00c6c0c0687cf51000c65744664650f2))
+* **api-client:** read the hub's scope generation apart from its scope epoch ([be0f2fe](https://github.com/aiconsultancy/subspace/commit/be0f2fec4fcfc486b04b68c30d2a823e41673ae2))
+* **dashboard:** set reference cards apart from the page ([212a886](https://github.com/aiconsultancy/subspace/commit/212a8868747616c9797e10f268460b86255d37ee))
+* **desktop:** add decision answer changes, comments and mentions to the client ([07c0aab](https://github.com/aiconsultancy/subspace/commit/07c0aab905c301800b18377052998bde9ca36b81))
+* **desktop:** add, edit and remove issue evidence ([1f4df55](https://github.com/aiconsultancy/subspace/commit/1f4df55bd4ad6e98091bf717d85442a59640496f))
+* **desktop:** add, edit and remove issue evidence ([a181f5e](https://github.com/aiconsultancy/subspace/commit/a181f5e6328566acccb8b4f77cfc5ba09fee58a0))
+* **desktop:** change a decision's answer and show its history ([5176654](https://github.com/aiconsultancy/subspace/commit/517665493c26fd8b448b18ee4997360853cc7e58))
+* **desktop:** change decision answers, comment on decisions and [@mention](https://github.com/mention) people ([5b09a67](https://github.com/aiconsultancy/subspace/commit/5b09a6731fd78b980b25b2ef38e1c28eed9c59b7))
+* **desktop:** comment on decisions with replies and mentions ([70e0664](https://github.com/aiconsultancy/subspace/commit/70e06642ff911e11e241790bef1f314a47f70329))
+* **desktop:** complete [@mentions](https://github.com/mentions) in issue comments ([98821a5](https://github.com/aiconsultancy/subspace/commit/98821a5a881a700155ca3a7f0a2c2862cdc4c470))
+* **desktop:** follow a project's decision changes in the API client ([dfa03a1](https://github.com/aiconsultancy/subspace/commit/dfa03a1798a3062dec12dc17b8a90eef8593b1c1))
+* **desktop:** open the decisions list on Proposed by default ([e312f6a](https://github.com/aiconsultancy/subspace/commit/e312f6aca933ea79031d7ae434223d82d2f6c128))
+* **desktop:** refresh the open decision from live updates ([59f0fe2](https://github.com/aiconsultancy/subspace/commit/59f0fe2d9691fbc070f0d946a0ece645b22e75d0))
+* **desktop:** show issue evidence on the issue page ([4e3fd15](https://github.com/aiconsultancy/subspace/commit/4e3fd15904f9fc642f1a0d668e7f7b7c26ff12db))
+* **desktop:** show issue evidence on the issue page ([f7e14b1](https://github.com/aiconsultancy/subspace/commit/f7e14b15639aacb8711138802eef64b7843cc221))
+* **fleet-console:** inspector sections and crew strips in each board's words ([31ac058](https://github.com/aiconsultancy/subspace/commit/31ac058a1a45e2adfec9cf8930cdd1507156f35f))
+* **fleet-console:** Movies and Business boards from the mock-ups ([128a89b](https://github.com/aiconsultancy/subspace/commit/128a89b0d5608f42d74efd0d56a5147952efd8aa))
+* **fleet-console:** Movies and Business boards in place of the roster ([7fde3db](https://github.com/aiconsultancy/subspace/commit/7fde3dbc0c907bf13d480f8b1c862524877e9aad))
+* **fleet-console:** status words, board terms and outcome selectors per universe ([9b274f9](https://github.com/aiconsultancy/subspace/commit/9b274f9add3631cdc3f7344309998daa934ef083))
+* **fleet-console:** wrapped text, right-aligned pills and tier extents in the draw list ([42c52fd](https://github.com/aiconsultancy/subspace/commit/42c52fd25c6cdd82ad4dddad9910a38ee81a4a90))
+* **framework:** keep toasts Send and Sync when they carry an action ([b0fd254](https://github.com/aiconsultancy/subspace/commit/b0fd25442ff67993f766e56212d1f744238a8a50))
+* **issues:** inbox filters, days, selection and rows ([870ec65](https://github.com/aiconsultancy/subspace/commit/870ec6564a280ae82dde4f1ef22121e504d83351))
+* **issues:** make desktop evidence writes safe to retry ([6fb522f](https://github.com/aiconsultancy/subspace/commit/6fb522f600ddb16f93ff7b2151e39ff456bb900c))
+* **issues:** make desktop evidence writes safe to retry ([fd50d41](https://github.com/aiconsultancy/subspace/commit/fd50d419d3fe5c6aba097c95b082949dc3fbc986))
+* **issues:** notification inbox in the Issues navigator ([6e8bcae](https://github.com/aiconsultancy/subspace/commit/6e8bcae3848508f1cab7a4cc740c4830451ee044))
+* **issues:** notification inbox in the Issues navigator ([ee5545f](https://github.com/aiconsultancy/subspace/commit/ee5545fca75c85f01a6fb50a1086516335996102))
+* pair OpenCode and browse sessions by ship ([c7a1855](https://github.com/aiconsultancy/subspace/commit/c7a18552bdde7a8b1479558fcb8cad46f56eecac))
+* **projects:** add a Project evidence page to the desktop Projects Space ([ab90288](https://github.com/aiconsultancy/subspace/commit/ab90288caae478072d5ceb308d28290e3cd19bda))
+* **projects:** add project evidence page ([477fb89](https://github.com/aiconsultancy/subspace/commit/477fb892cdca9abc8b392f0f0f275d5758c19305))
+* **subspace-api:** notifications, unread counts and issue following ([0282e2a](https://github.com/aiconsultancy/subspace/commit/0282e2a9bf23262be5f0afda8d380ea7bd45a20a))
+
+
+### Bug Fixes
+
+* **api-client:** tell a missing project from a missing evidence endpoint ([85ba5f3](https://github.com/aiconsultancy/subspace/commit/85ba5f31de55a3eea4e76d924e551651fac3a8c3))
+* **build:** respect Cargo target directories and isolate release fixtures ([7898be7](https://github.com/aiconsultancy/subspace/commit/7898be77979c100595abc6fa3193a08b30fd4f29))
+* **build:** respect Cargo targets for Tear and isolate release fixtures ([de8b1c2](https://github.com/aiconsultancy/subspace/commit/de8b1c22faa9c49d0c9a335d48f20d0a85d4714a))
+* **desktop:** align answer notes and keep the link glyph by its address ([025860a](https://github.com/aiconsultancy/subspace/commit/025860a6e6b00240274b307d6003e9db76fb1e94))
+* **desktop:** carry the fleet universe wording across the app ([d317337](https://github.com/aiconsultancy/subspace/commit/d3173373b018b5dac9309b88ebf9c9e689f97ab8))
+* **desktop:** carry the fleet universe wording across the app ([18f2711](https://github.com/aiconsultancy/subspace/commit/18f2711bff21895f5c9ad716acc7b52f85ede008))
+* **desktop:** compile the fleet service words only where their toolbars exist ([1a2a9fa](https://github.com/aiconsultancy/subspace/commit/1a2a9fa3037e9b0d5f4abcd089531d2063809f69))
+* **desktop:** find a fleet's own channels by the title Channels shows ([5e4df08](https://github.com/aiconsultancy/subspace/commit/5e4df083dae156e587df5e33a1062c6cd95226e8))
+* **desktop:** forget the IRC login on the model clock ([59d361b](https://github.com/aiconsultancy/subspace/commit/59d361bc24da7f58d796dde2a3cd1b7dde1f1be3))
+* **desktop:** give issue evidence writes explicit outcomes and one modal check ([ff83ca6](https://github.com/aiconsultancy/subspace/commit/ff83ca60c8ffb4bc0bf100975b03a667572af399))
+* **desktop:** keep a comment refresh apart from Load more ([f0de56d](https://github.com/aiconsultancy/subspace/commit/f0de56d22d8a97806e8b094c68eab99a4008e25d))
+* **desktop:** keep a reference tile's edge while it is hovered ([b1c7c4a](https://github.com/aiconsultancy/subspace/commit/b1c7c4a92173169a7107112ddaa96f9a206a61cb))
+* **desktop:** keep decision comment drafts and refuse writes in archived projects ([feae46b](https://github.com/aiconsultancy/subspace/commit/feae46b475f086563437243d386266d4a39d4e8d))
+* **desktop:** keep evidence writes safe across stale reads and missing routes ([94bd1cc](https://github.com/aiconsultancy/subspace/commit/94bd1cc16a510ef422e2f67b5847e3a450621cbb))
+* **desktop:** keep issue evidence steady across 404s, refreshes and removals ([911732f](https://github.com/aiconsultancy/subspace/commit/911732f5eb375d978dde05950ed68fe59c79b8d7))
+* **desktop:** keep the decision update stream while browsing one project ([e023c44](https://github.com/aiconsultancy/subspace/commit/e023c44341065341958204aff98820e9b3498a4d))
+* **desktop:** keep the shell's dialog state and lay out every evidence entry alike ([defad6a](https://github.com/aiconsultancy/subspace/commit/defad6a30cafa23f1758adede1d7fe29daf9a2f4))
+* **desktop:** land a comment sent just before leaving its decision ([20e695a](https://github.com/aiconsultancy/subspace/commit/20e695ac08f4531eb6681003b87727d2ec95beb4))
+* **desktop:** leave page guards as they were outside the evidence dialog ([eab42e4](https://github.com/aiconsultancy/subspace/commit/eab42e42ce3914d3c5302247592e21b4b8395de9))
+* **desktop:** match issue evidence to the issue the Space asked for ([a582f60](https://github.com/aiconsultancy/subspace/commit/a582f607553d1a8103c5434cf3b871a10a190894))
+* **desktop:** name a crew of one in the singular ([92ecf7b](https://github.com/aiconsultancy/subspace/commit/92ecf7b6590257018d5b9cf46ee695b62622640a))
+* **desktop:** name the fleet in the remaining notes and errors ([e7086ea](https://github.com/aiconsultancy/subspace/commit/e7086ea17745bb7df452bd1225fe934899c7f7ea))
+* **desktop:** offer the people who can see the project for [@mentions](https://github.com/mentions) ([181aeec](https://github.com/aiconsultancy/subspace/commit/181aeec8e5fb7225c4ca79e3ea97d1465f8ee6bf))
+* **desktop:** open tracker links in place only from evidence notes ([c8a1886](https://github.com/aiconsultancy/subspace/commit/c8a1886a5ee8cb0d0145dab3aa8ec9ebfcab5563))
+* **desktop:** read a decision thread's replies again when it reopens ([6cdbbf3](https://github.com/aiconsultancy/subspace/commit/6cdbbf393820e14989c7f7809470221fef476323))
+* **desktop:** read issue evidence only for an issue this Space shows ([e4e70f0](https://github.com/aiconsultancy/subspace/commit/e4e70f01b502997cf3589508c5f47ba5887c52c5))
+* **desktop:** recover evidence edits offline and free uploads for missing issues ([8a61021](https://github.com/aiconsultancy/subspace/commit/8a610210b6cdd90604f5dfd9a3be284b0213deef))
+* **desktop:** redraw the diff header after a universe change ([01a76d1](https://github.com/aiconsultancy/subspace/commit/01a76d1fc58ee9e97c19394ca8870d55625681b1))
+* **desktop:** restore Linux Clippy checks ([417d4f3](https://github.com/aiconsultancy/subspace/commit/417d4f3ba57f731405555b1f92249d30a7851c4c))
+* **desktop:** restore Linux Clippy checks ([310a662](https://github.com/aiconsultancy/subspace/commit/310a66201c5adec2c4727b918ad5f703776650fd))
+* **desktop:** send approval answer changes the API accepts ([35dd05b](https://github.com/aiconsultancy/subspace/commit/35dd05bf5e079817965e2836b0b52b36cb9e658c))
+* **desktop:** use the Issues placeholder for a new decision comment ([209ec7d](https://github.com/aiconsultancy/subspace/commit/209ec7d72fbcd66e27701253f98679e136190f06))
+* **desktop:** wrap a decision's long evidence address ([47dbd84](https://github.com/aiconsultancy/subspace/commit/47dbd842be501ef4427d96f273b8bf42aed4fa3c))
+* **fleet-console:** board input follows what the board shows ([1086579](https://github.com/aiconsultancy/subspace/commit/10865798e48fa7bf8223ce108a3f0307cfcebe0c))
+* **fleet-console:** build every partial total with countText ([4e9f952](https://github.com/aiconsultancy/subspace/commit/4e9f952c44ebfff4db7eb666914212095eac116c))
+* **fleet-console:** claim no work for an unavailable team or set in the charts ([4477605](https://github.com/aiconsultancy/subspace/commit/4477605306ad69a7e23023677a58dbb7a4f5709f))
+* **fleet-console:** count only completed work as done in Business, and mark partial totals ([040fcfb](https://github.com/aiconsultancy/subspace/commit/040fcfbd5375e3871670db76f3130fd46e51e92f))
+* **fleet-console:** draw only the board in view, and redraw it on clock ticks ([dd23298](https://github.com/aiconsultancy/subspace/commit/dd2329857d91df84b8015e5243d1917ed24f8e1e))
+* **fleet-console:** hold the wheel during a transition over a tall tier ([e5d77e6](https://github.com/aiconsultancy/subspace/commit/e5d77e6debc1531ba9a14db9ebf159766c9657fa))
+* **fleet-console:** keep a ship row's crew bar within the inspector ([5503b02](https://github.com/aiconsultancy/subspace/commit/5503b02801e220b49bd1249245a1ca92a770e1f4))
+* **fleet-console:** keep board content clear of the tier stack and hints ([7875bab](https://github.com/aiconsultancy/subspace/commit/7875bab3fedd8ec6037ffa9287bf4b6445d15bd8))
+* **fleet-console:** keep chart marks and finished takes where they belong ([7e03f53](https://github.com/aiconsultancy/subspace/commit/7e03f533b708423bb1b15aba1270bbb9edc214ef))
+* **fleet-console:** keep one frame loop when a board scrolls to a reveal ([70e0fa6](https://github.com/aiconsultancy/subspace/commit/70e0fa6cb632957fb79ca22b2b7682d9d48c713e))
+* **fleet-console:** show an unavailable team's lead and set as unavailable ([15ef130](https://github.com/aiconsultancy/subspace/commit/15ef130b9deda7b683cae6f400b0634521cbedfc))
+* **fleet-console:** show the issue of the work in flight beside it ([2029c33](https://github.com/aiconsultancy/subspace/commit/2029c33d1c75c1218dfce5bfe363959c9cad484e))
+* **issues:** attach the inbox's hub on its own watch and start again on a new scope ([c271e8f](https://github.com/aiconsultancy/subspace/commit/c271e8ff524467ae080f7ce2d65a035a440e5845))
+* **issues:** give the inbox its own palette commands ([f67a54c](https://github.com/aiconsultancy/subspace/commit/f67a54c44f24a0731399b546c295d269855b9a85))
+* **issues:** give the inbox's keys back to the list from a day heading ([80d1a9b](https://github.com/aiconsultancy/subspace/commit/80d1a9bcf5d7a7928b64114f18e84c156e3fefb4))
+* **issues:** group and time inbox rows by each notification's own offset ([2229a04](https://github.com/aiconsultancy/subspace/commit/2229a04f8f0d909643814ff5cad7bac92119e578))
+* **issues:** keep a service without an inbox hidden for its account ([86b8c74](https://github.com/aiconsultancy/subspace/commit/86b8c74136e7b2d37442ecb24edbbd7d8108e2f7))
+* **issues:** keep an inbox mark through a list read that may predate it ([c93f09e](https://github.com/aiconsultancy/subspace/commit/c93f09ea8625ff6edae293d326a11a35cc39b0cc))
+* **issues:** keep nothing of the old filters when the inbox filters change ([9320c72](https://github.com/aiconsultancy/subspace/commit/9320c7280283d21c4bb86a0ba4f657c71c95feb6))
+* **issues:** keep the inbox through a scope epoch that moved alone ([140bcdb](https://github.com/aiconsultancy/subspace/commit/140bcdb19777646d78ccf9188de11dcd6546369d))
+* **issues:** keep the loaded pages and selection when the inbox reopens ([ada2c3d](https://github.com/aiconsultancy/subspace/commit/ada2c3daba76093fd46754b08a600916f3a8aac1))
+* **issues:** keep the service's order and read state for inbox rows ([3f3c680](https://github.com/aiconsultancy/subspace/commit/3f3c680d138a33f986567cb929c345fe393e3a58))
+* **issues:** name inbox senders who joined after the directory was read ([7464d82](https://github.com/aiconsultancy/subspace/commit/7464d82f3a680a8745e43464f53fba0d10e9607c))
+* **issues:** order inbox writes, reconcile them by id and keep Undo to its list ([360a3e2](https://github.com/aiconsultancy/subspace/commit/360a3e27e1e9a5d0b55d94dd805c6e137bc53293))
+* **issues:** read every inbox record again after a gap in the update stream ([087da5d](https://github.com/aiconsultancy/subspace/commit/087da5d77a24505202cc2fdc2e64cb79cab3b094))
+* **issues:** read the inbox on its own only while automatic refresh is on ([4a53975](https://github.com/aiconsultancy/subspace/commit/4a53975582b9808916e28117f5f6fa47ed83c643))
+* **issues:** reread every loaded inbox page and records that may have changed ([6e8841d](https://github.com/aiconsultancy/subspace/commit/6e8841ddf950f9f5945f79374aad7c9823a86879))
+* **issues:** select an inbox row for its menu without reading it ([53cfb30](https://github.com/aiconsultancy/subspace/commit/53cfb3020ac332dae5362dd19f1ab9986354e374))
+* **projects:** bound Back paging, keep the milestone parent page and cap page size ([eb80ca5](https://github.com/aiconsultancy/subspace/commit/eb80ca51d2e57567382b71a74a8cd5a1267b0787))
+* **projects:** keep project evidence paging, return and previews consistent ([e66a7ad](https://github.com/aiconsultancy/subspace/commit/e66a7adadef7f9b4ebebee7411e654e9f405447c))
+* **projects:** rebuild evidence when a continuation drops a kept row's group ([c6ac46d](https://github.com/aiconsultancy/subspace/commit/c6ac46de1e3a7ab9d19d1d587472a2a6d646dc2f))
+* **projects:** rebuild refreshed project evidence pages one request at a time ([ef2ae6e](https://github.com/aiconsultancy/subspace/commit/ef2ae6ee446395eb0c9b6b91f58c0f1f1c131b17))
+* **projects:** restart project evidence on a stale cursor and bound its reads ([ed381d4](https://github.com/aiconsultancy/subspace/commit/ed381d4c1f185ac4024354fc9dfcb4eae40cdb0f))
+* **projects:** restart project evidence paging from a fresh first page ([033af4b](https://github.com/aiconsultancy/subspace/commit/033af4ba706dd001ff92b3e70ff93b3c80d13db3))
+* **subspace-api:** count a hint on ready and read the scope epoch cheaply ([13f106a](https://github.com/aiconsultancy/subspace/commit/13f106a92cc38293ecde91869342b8b1097c0958))
+
 ## [0.15.0](https://github.com/aiconsultancy/subspace/compare/subspace-desktop-v0.14.0...subspace-desktop-v0.15.0) (2026-12-04)
 
 

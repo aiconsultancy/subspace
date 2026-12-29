@@ -50,23 +50,32 @@ function answeredBy(
   decision: DecisionDetail,
   revisions: readonly DecisionRevision[] | undefined,
 ) {
-  const latest = revisions?.findLast((revision) =>
-    revision.changedFields.includes("status"),
+  const latest = revisions?.findLast(
+    (revision) =>
+      revision.changedFields.includes("status") ||
+      revision.changedFields.includes("answerChange"),
   );
 
   const stamp = statusStamp(decision);
 
-  const known = [decision.madeBy, decision.recordedBy].find(
-    (person) => person?.userId === stamp.by,
-  );
+  // A revision can be saved by someone other than the recorded answerer.
+  // Only fall back to its author when there is no recorded user ID.
+  const person = stamp.by
+    ? [
+        decision.answerChanges[0]?.changedBy,
+        decision.madeBy,
+        decision.recordedBy,
+        latest?.savedBy,
+      ].find((candidate) => candidate?.userId === stamp.by)
+    : latest?.savedBy;
 
   return {
-    who: latest?.savedBy.displayName ?? known?.displayName ?? null,
+    who: person?.displayName ?? null,
     at: stamp.at ?? latest?.savedAt ?? null,
   };
 }
 
-/** "Outcome": the status, the chosen option, who and when, and the notes. */
+/** "Outcome": the status, answer, who and when, and the notes. */
 export function OutcomeSection({
   decision,
   revisions,
@@ -78,6 +87,7 @@ export function OutcomeSection({
   const { who, at } = answeredBy(decision, revisions);
   const changes = revisionNotesOf(decision);
   const reason = textOf(decision.withdrawalReason);
+  const custom = textOf(decision.customAnswer);
   const comment = textOf(decision.answerNotes);
   const chat = decision.chatAnswerSource ?? null;
 
@@ -113,6 +123,9 @@ export function OutcomeSection({
         <p className="mt-2 text-[13px] text-muted-foreground">
           {`Answered in ${chatPlaces[chat.kind]}: ${chat.reference}`}
         </p>
+      )}
+      {custom === null ? null : (
+        <OutcomeDetail heading="Custom answer" text={custom} />
       )}
       {changes === null ? null : (
         <OutcomeDetail heading="What should change" text={changes} />

@@ -10,12 +10,17 @@ import { HttpResponse, http } from "msw";
 
 import { compareNames } from "@/integrations/identity/identity.ts";
 import { isRecord } from "@/lib/is-record.ts";
-import { initiativeTree } from "@/mocks/fixtures/initiatives-tree.ts";
+import { initiativeTree as fixtureTree } from "@/mocks/fixtures/initiatives-tree.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { projects } from "@/mocks/fixtures/projects.ts";
 import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
-import { initiativeAccess, signedInPerson } from "@/mocks/scope.ts";
+import {
+  hasProjectAdminTools,
+  initiativeAccess,
+  signedInPerson,
+} from "@/mocks/scope.ts";
 import { emitLive, mockState, onMockReset } from "@/mocks/state.ts";
+
+import { directRoles, projects } from "./project-store.ts";
 
 import type { Initiative, PersonRow } from "@/integrations/admin/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
@@ -24,10 +29,41 @@ import type { FixtureTreeInitiative } from "@/mocks/fixtures/initiatives-tree.ts
 type Role = "viewer" | "contributor";
 
 interface RosterState {
-  readonly ownerId: string;
+  ownerId: string;
   version: number;
   readonly members: Map<string, Role>;
 }
+
+type EditableInitiative = {
+  -readonly [Key in keyof FixtureTreeInitiative]: FixtureTreeInitiative[Key];
+} & {
+  archived: boolean;
+  description: string | null;
+};
+
+export type MockInitiativeEdit = Partial<
+  Pick<
+    EditableInitiative,
+    | "name"
+    | "ownerId"
+    | "description"
+    | "status"
+    | "targetDate"
+    | "parentId"
+    | "archived"
+    | "channels"
+  >
+>;
+
+function initialTree(): EditableInitiative[] {
+  return fixtureTree.map((item) => ({
+    ...item,
+    description: null,
+    archived: false,
+  }));
+}
+
+let initiativeTree = initialTree();
 
 const adminOnly = "Initiative membership requires a human administrator.";
 const maxVersion = 2_147_483_647;
@@ -62,6 +98,7 @@ let rosters = initialRosters();
 
 /** Puts every roster back as the fixtures have it; `resetMockState` calls it. */
 export function resetAdminMock() {
+  initiativeTree = initialTree();
   rosters = initialRosters();
 }
 
@@ -73,7 +110,7 @@ function personById(id: string) {
 
 /** The initiative and those above it, nearest first. */
 function chainOf(id: string) {
-  const chain: FixtureTreeInitiative[] = [];
+  const chain: EditableInitiative[] = [];
   let current = initiativeTree.find((item) => item.id === id);
 
   while (current !== undefined && !chain.includes(current)) {
@@ -138,7 +175,7 @@ function accessTo(
 }
 
 function initiativeDto(
-  item: FixtureTreeInitiative,
+  item: EditableInitiative,
   access: NonNullable<Initiative["access"]> | null,
 ): Initiative {
   const roster = rosters.get(item.id);
@@ -148,7 +185,12 @@ function initiativeDto(
     (project) => project.initiativeId === item.id && !project.archived,
   );
 
-  const path = chainOf(item.id).toReversed().slice(0, -1);
+  const chain = chainOf(item.id);
+  const path = chain.toReversed().slice(0, -1);
+
+  const effective = chain.find((row) => row.fleetIds?.length)?.fleetIds ?? [];
+
+  const ancestorArchived = path.some((above) => above.archived);
 
   const health = (value: (typeof own)[number]["health"]) =>
     own.filter((project) => project.health === value).length;
@@ -157,16 +199,27 @@ function initiativeDto(
     id: item.id,
     name: item.name,
     channels: item.channels,
-    stakeholders: [],
-    access,
+    stakeholders: item.stakeholders,
+    access:
+      access && (item.archived || ancestorArchived)
+        ? {
+            ...access,
+            canEditWork: false,
+            canManageSettings: false,
+            canManageMembers: false,
+            canTransferOwnership: false,
+          }
+        : access,
     fleetId: null,
     fleet: null,
+    fleetIds: [...(item.fleetIds ?? [])],
+    effectiveFleetIds: [...effective],
     parentId: item.parentId,
     level: path.length + 1,
     path: path.map((above) => ({
       id: above.id,
       name: above.name,
-      archived: false,
+      archived: above.archived,
     })),
     childCount: initiativeTree.filter((other) => other.parentId === item.id)
       .length,
@@ -175,8 +228,8 @@ function initiativeDto(
     ownerName: personById(ownerId)?.displayName ?? null,
     ownerAvailable: personById(ownerId) !== undefined,
     targetDate: item.targetDate,
-    archived: false,
-    ancestorArchived: false,
+    archived: item.archived,
+    ancestorArchived,
     rollUp: {
       projectCount: own.length,
       completedCount: own.filter((project) => project.status === "completed")
@@ -192,6 +245,59 @@ function initiativeDto(
     createdAt: "2026-09-01T09:00:00Z",
     updatedAt: "2026-12-01T09:00:00Z",
   };
+}
+
+export function mockInitiativeDetail(id: string) {
+  const item = initiativeTree.find((entry) => entry.id === id);
+  const access = accessTo(id);
+
+  if (!item || access === undefined) return;
+
+  const detail = initiativeDto(item, access);
+
+  return {
+    ...detail,
+    description: item.description,
+    directProjectCount: detail.rollUp.projectCount,
+    today: "2026-12-01",
+  };
+}
+
+export function applyMockInitiativeEdit(
+  id: string,
+  change: MockInitiativeEdit,
+) {
+  const index = initiativeTree.findIndex((entry) => entry.id === id);
+  const item = initiativeTree[index];
+
+  if (!item) return;
+
+  initiativeTree[index] = { ...item, ...change };
+  const roster = rosters.get(id);
+
+  if (roster && change.ownerId) roster.ownerId = change.ownerId;
+  bumpMockInitiativeVersion(id);
+}
+
+export function setMockStakeholders(
+  id: string,
+  stakeholders: EditableInitiative["stakeholders"],
+) {
+  const index = initiativeTree.findIndex((entry) => entry.id === id);
+  const item = initiativeTree[index];
+
+  // The stakeholder endpoints do not increment the initiative version.
+  if (item) initiativeTree[index] = { ...item, stakeholders };
+}
+
+export function bumpMockInitiativeVersion(id: string) {
+  const roster = rosters.get(id);
+
+  if (roster) roster.version += 1;
+}
+
+export function mockInitiativeMemberIds(id: string) {
+  return [...(rosters.get(id)?.members.keys() ?? [])].toSorted();
 }
 
 /** A row of the access view, from the rosters as they are now. */
@@ -216,6 +322,9 @@ function personRow(person: FixturePerson): PersonRow {
     isAdmin: person.isAdmin,
     isAdminForAllSignIns: person.isAdmin,
     initiativeMemberships: memberships,
+    ...(hasProjectAdminTools() && {
+      projectMemberships: directRoles(person.id),
+    }),
     ownedInitiativeIds: owned,
     lastActiveAt: person.lastActiveAt,
   };
@@ -303,9 +412,9 @@ function changeRoster(
 
   roster.version = version + 1;
 
-  // Only scoped access changes with a membership; in organisation mode
-  // everyone reaches every project, so the API sends no event.
-  if (mockState().api === "accessContract")
+  // Only the member's own scoped access changes, and only they are told; in
+  // organisation mode everyone reaches every project, so nobody is.
+  if (mockState().api === "accessContract" && userId === signedInPerson().id)
     emitLive({ event: "accessChanged", data: {} });
 
   return HttpResponse.json({
@@ -351,7 +460,8 @@ export function accessView(url: URL) {
       const waiting =
         !row.isAdminForAllSignIns &&
         row.initiativeMemberships?.length === 0 &&
-        row.ownedInitiativeIds?.length === 0;
+        row.ownedInitiativeIds?.length === 0 &&
+        (row.projectMemberships?.length ?? 0) === 0;
 
       return withoutMembership && !waiting ? [] : [row];
     })
@@ -361,6 +471,71 @@ export function accessView(url: URL) {
 }
 
 export const handlers = [
+  http.post(
+    "*/api/v1/initiatives",
+    mockRoute(async ({ request }) => {
+      const actor = signedInPerson();
+
+      if (!actor.isAdmin || actor.kind !== "human")
+        return problem(403, adminOnly);
+
+      const body: unknown = await request.json();
+
+      if (!isRecord(body)) return problem(400, "Provide a name and owner.");
+
+      const { name, ownerId, parentId } = body;
+
+      const owner =
+        typeof ownerId === "string" ? personById(ownerId) : undefined;
+
+      const scoped = mockState().api === "accessContract";
+
+      if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        name.length > 120 ||
+        typeof ownerId !== "string" ||
+        !owner ||
+        (scoped && owner.kind !== "human") ||
+        !(parentId === null || typeof parentId === "string")
+      )
+        return problem(400, "Provide a name and owner.");
+
+      const parent = readableInitiatives().find((item) => item.id === parentId);
+
+      if (
+        parentId !== null &&
+        (!parent ||
+          parent.archived ||
+          parent.ancestorArchived ||
+          parent.level >= 5 ||
+          !(parent.status === "planned" || parent.status === "active"))
+      )
+        return problem(400, "Choose an available parent initiative.");
+
+      const id = crypto.randomUUID();
+
+      initiativeTree.push({
+        id,
+        name: name.trim(),
+        ownerId,
+        parentId,
+        description: null,
+        channels: "",
+        archived: false,
+        status: "planned",
+        stakeholders: [],
+        targetDate: null,
+        version: 1,
+      });
+      rosters.set(id, { ownerId, version: 1, members: new Map() });
+
+      if (scoped && ownerId === actor.id)
+        emitLive({ event: "accessChanged", data: {} });
+
+      return HttpResponse.json(mockInitiativeDetail(id), { status: 201 });
+    }),
+  ),
   http.get(
     "*/api/v1/initiatives",
     mockRoute(({ request }) => {
@@ -369,8 +544,10 @@ export const handlers = [
 
       const items = readableInitiatives().filter(
         (item) =>
-          rootId === null ||
-          chainOf(item.id).some((above) => above.id === rootId),
+          (url.searchParams.get("includeArchived") === "true" ||
+            (!item.archived && !item.ancestorArchived)) &&
+          (rootId === null ||
+            chainOf(item.id).some((above) => above.id === rootId)),
       );
 
       const page = paginate(items, url);

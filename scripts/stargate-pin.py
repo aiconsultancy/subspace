@@ -44,7 +44,6 @@ import datetime
 import http.client
 import json
 import os
-import re
 import subprocess
 import sys
 import urllib.error
@@ -53,22 +52,17 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-RUNTIME = ROOT / "subspace-installer/lib/runtime.py"
-HOLD = ROOT / "subspace-installer/stargate-hold.json"
+sys.path.insert(0, str(ROOT / "subspace-installer/lib"))
+from stargate_pin import (HOLD as HOLD_PATH, RUNTIME as RUNTIME_PATH, LAPSED, NOT_THE_PIN, SUPERSEDED, Hold, Pin,  # noqa: E402
+                          PinError, hold_lapse, parse_hold, parse_pin, published_tag, valid_commit, version, write_pin)
+
+RUNTIME = ROOT / RUNTIME_PATH
+HOLD = ROOT / HOLD_PATH
 API = "https://api.github.com"
 STARGATE = "aiconsultancy/stargate"
 TIMEOUT = 20
-RELEASE_LINE = re.compile(r'^STARGATE_RELEASE = "(?P<value>[^"]*)"$', re.M)
-REF_LINE = re.compile(r'^STARGATE_REF = "(?P<value>[^"]*)"$', re.M)
-VERSION = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
-SHA = re.compile(r"[0-9a-f]{40}")
-HOLD_KEYS = {"pinned", "holding", "reason", "until"}
 
 OK, BEHIND, INVALID, UNREACHABLE, API_ERROR = 0, 1, 2, 3, 4
-
-
-class Invalid(Exception):
-    """The pin, the hold or an answer from GitHub is not as expected."""
 
 
 class Unreachable(Exception):
@@ -81,11 +75,6 @@ class ApiError(Exception):
     def __init__(self, message: str, status: int):
         super().__init__(message)
         self.status = status
-
-
-def version(tag: str) -> tuple[int, int, int] | None:
-    match = VERSION.fullmatch(tag or "")
-    return tuple(int(part) for part in match.groups()) if match else None
 
 
 class GitHub:
@@ -116,7 +105,7 @@ class GitHub:
             reason = getattr(error, "reason", error)
             raise Unreachable(f"cannot reach GitHub's API at {API}: {reason}") from None
         except ValueError as error:
-            raise Invalid(f"GitHub's API sent something other than JSON for {path}: {error}") from None
+            raise PinError(f"GitHub's API sent something other than JSON for {path}: {error}") from None
 
     def commit_of(self, tag: str) -> str | None:
         """The commit a tag names, following annotated tags; None when there is no such tag."""
@@ -127,25 +116,25 @@ class GitHub:
                 return None
             raise
         for _ in range(5):
-            if target.get("type") == "commit" and SHA.fullmatch(target.get("sha", "")):
+            if target.get("type") == "commit" and valid_commit(target.get("sha")):
                 return target["sha"]
             if target.get("type") != "tag":
-                raise Invalid(f"Stargate's tag {tag} names a {target.get('type')}, not a commit")
+                raise PinError(f"Stargate's tag {tag} names a {target.get('type')}, not a commit")
             target = self.get(f"/repos/{STARGATE}/git/tags/{target['sha']}")["object"]
-        raise Invalid(f"Stargate's tag {tag} is nested too deeply")
+        raise PinError(f"Stargate's tag {tag} is nested too deeply")
 
     def latest(self) -> dict:
         release = self.get(f"/repos/{STARGATE}/releases/latest")
-        tag = release.get("tag_name", "")
+        tag = published_tag(release)
         if version(tag) is None:
-            raise Invalid(f"Stargate's latest release has the tag {tag!r}, not vX.Y.Z")
+            raise PinError(f"Stargate's latest release has the tag {tag!r}, not vX.Y.Z")
         return {"tag": tag, "url": release.get("html_url") or release_url(tag)}
 
     def releases(self) -> list[dict]:
         found = []
         for release in self.get(f"/repos/{STARGATE}/releases?per_page=100"):
-            tag = release.get("tag_name", "")
-            if version(tag) and not release.get("draft") and not release.get("prerelease"):
+            tag = published_tag(release)
+            if version(tag):
                 found.append({"tag": tag, "url": release.get("html_url") or release_url(tag)})
         return found
 
@@ -154,68 +143,21 @@ def release_url(tag: str) -> str:
     return f"https://github.com/{STARGATE}/releases/tag/{urllib.parse.quote(tag)}"
 
 
-def read_pin(text: str) -> dict:
-    """STARGATE_RELEASE and STARGATE_REF from runtime.py's text."""
-    found = {}
-    for key, name, pattern, valid, kind in (("release", "STARGATE_RELEASE", RELEASE_LINE, version, "a vX.Y.Z tag"),
-                                            ("sha", "STARGATE_REF", REF_LINE, SHA.fullmatch, "a full commit")):
-        matches = pattern.findall(text)
-        if len(matches) != 1:
-            raise Invalid(f"runtime.py must assign {name} on exactly one line, not {len(matches)}")
-        if not valid(matches[0]):
-            raise Invalid(f"runtime.py's {name} is not {kind}: {matches[0]!r}")
-        found[key] = matches[0]
-    return found
-
-
-def write_pin(text: str, release: str, sha: str) -> str:
-    """runtime.py's text with the pin moved; nothing else changes."""
-    read_pin(text)
-    if version(release) is None or not SHA.fullmatch(sha):
-        raise Invalid(f"not a release and commit: {release} {sha}")
-    text = RELEASE_LINE.sub(f'STARGATE_RELEASE = "{release}"', text)
-    return REF_LINE.sub(f'STARGATE_REF = "{sha}"', text)
-
-
-def read_hold(text: str | None) -> dict | None:
-    """The hold, checked for shape; None when there is none."""
-    if text is None:
-        return None
-    try:
-        hold = json.loads(text)
-    except ValueError as error:
-        raise Invalid(f"stargate-hold.json is not JSON: {error}") from None
-    if not isinstance(hold, dict) or set(hold) != HOLD_KEYS:
-        raise Invalid(f"stargate-hold.json must have exactly the keys {', '.join(sorted(HOLD_KEYS))}")
-    for key in ("pinned", "holding"):
-        if not isinstance(hold[key], str) or version(hold[key]) is None:
-            raise Invalid(f"stargate-hold.json's {key} must be a vX.Y.Z tag")
-    if version(hold["holding"]) <= version(hold["pinned"]):
-        raise Invalid("stargate-hold.json's holding must be newer than its pinned")
-    if not isinstance(hold["reason"], str) or len(hold["reason"].strip()) < 10:
-        raise Invalid("stargate-hold.json needs a reason a reviewer can read")
-    try:
-        datetime.date.fromisoformat(hold["until"])
-    except (TypeError, ValueError):
-        raise Invalid("stargate-hold.json's until must be a date, YYYY-MM-DD") from None
-    return hold
-
-
-def state(github: GitHub, pin: dict, hold: dict | None, today: datetime.date) -> dict:
+def state(github: GitHub, pin: Pin, hold: Hold | None, today: datetime.date) -> dict:
     """Everything the report, the check and the bump pull request need."""
     latest = github.latest()
     latest["sha"] = github.commit_of(latest["tag"])
     if latest["sha"] is None:
-        raise Invalid(f"Stargate's latest release {latest['tag']} has no tag")
-    labelled = latest["sha"] if pin["release"] == latest["tag"] else github.commit_of(pin["release"])
-    pinned = {"sha": pin["sha"], "release": pin["release"], "labelled": labelled,
-              "tag": pin["release"] if labelled == pin["sha"] else None}
+        raise PinError(f"Stargate's latest release {latest['tag']} has no tag")
+    labelled = latest["sha"] if pin.release == latest["tag"] else github.commit_of(pin.release)
+    pinned = {"sha": pin.ref, "release": pin.release, "labelled": labelled,
+              "tag": pin.release if labelled == pin.ref else None}
     result = {"repository": STARGATE, "pinned": pinned, "latest": latest, "between": [],
-              "hold": hold, "notes": [], "state": "current"}
-    if pin["sha"] == latest["sha"]:
+              "hold": hold.as_json() if hold else None, "notes": [], "state": "current"}
+    if pin.ref == latest["sha"]:
         if pinned["tag"] is None:
-            raise Invalid(f"the pin is {latest['tag']}'s commit but STARGATE_RELEASE says "
-                          f"{pin['release']}; run scripts/stargate-pin.py --update")
+            raise PinError(f"the pin is {latest['tag']}'s commit but STARGATE_RELEASE says "
+                          f"{pin.release}; run scripts/stargate-pin.py --update")
         if hold:
             result["notes"].append("stargate-hold.json is no longer needed: remove it.")
         return result
@@ -229,15 +171,15 @@ def state(github: GitHub, pin: dict, hold: dict | None, today: datetime.date) ->
         result["between"].append({"tag": latest["tag"], "url": latest["url"]})
     result["state"] = "behind"
     if hold:
-        until = datetime.date.fromisoformat(hold["until"])
-        if hold["pinned"] != pinned["tag"]:
-            result["notes"].append(f"stargate-hold.json holds {hold['pinned']}, which is not the pin; "
+        lapse = hold_lapse(hold, pinned["tag"], latest["tag"], today)
+        if lapse == NOT_THE_PIN:
+            result["notes"].append(f"stargate-hold.json holds {hold.pinned}, which is not the pin; "
                                    "it is ignored: remove it.")
-        elif hold["holding"] != latest["tag"]:
-            result["notes"].append(f"stargate-hold.json covers {hold['holding']} only; "
+        elif lapse == SUPERSEDED:
+            result["notes"].append(f"stargate-hold.json covers {hold.holding} only; "
                                    f"{latest['tag']} is newer, so the hold has ended.")
-        elif today > until:
-            result["notes"].append(f"stargate-hold.json lapsed after {hold['until']}.")
+        elif lapse == LAPSED:
+            result["notes"].append(f"stargate-hold.json lapsed after {hold.until.isoformat()}.")
         else:
             result["state"] = "held"
     return result
@@ -384,10 +326,10 @@ def main(argv: list[str] | None = None, github: GitHub | None = None,
     today = today or datetime.date.today()
     try:
         text = RUNTIME.read_text()
-        pin = read_pin(text)
-        hold = read_hold(HOLD.read_text() if HOLD.exists() else None)
+        pin = parse_pin(text)
+        hold = parse_hold(HOLD.read_text() if HOLD.exists() else None)
         result = state(github, pin, hold, today)
-    except Invalid as error:
+    except PinError as error:
         print(f"stargate-pin: {error}", file=sys.stderr)
         return INVALID
     except Unreachable as error:

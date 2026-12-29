@@ -81,6 +81,7 @@ export type AnswerArguments = {
 export const answerChannelLabels: Readonly<Record<AnswerChannel, string>> = {
   decisions: "Decisions",
   slack: "Slack",
+  teams: "Teams",
   irc: "IRC",
   mcpApp: "the MCP app's answer tool",
   mcpAgent: "an MCP client",

@@ -3,8 +3,10 @@
 mod read;
 mod scoped;
 pub(crate) use read::transient_read;
-pub(crate) use scoped::ProjectScope;
+pub(crate) use scoped::{AccountScope, ProjectScope};
 
+#[cfg(test)]
+pub(crate) use scoped::STAND_IN;
 #[cfg(test)]
 mod tests;
 
@@ -146,9 +148,7 @@ impl Projects {
         let previous = self.selected.clone();
         match result {
             Ok(()) => {
-                if self.editor.take().is_some() {
-                    self.focus.focus(window, cx);
-                }
+                self.close_dialog(window, cx);
                 self.blocked_write = true;
                 self.reconcile_selection(cx);
                 if self.selected == previous {

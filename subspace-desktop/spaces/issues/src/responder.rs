@@ -16,6 +16,7 @@ use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration
 pub(crate) const DECLARATIONS: BoardContracts = BoardContracts::new(&[
     Declaration::requests::<subspace_framework::contracts::github::OpenPullRequest>(),
     Declaration::requests::<subspace_framework::contracts::decisions::OpenDecision>(),
+    Declaration::requests::<subspace_framework::contracts::documents::OpenDocument>(),
     Declaration::responds::<CurrentScope>(),
     Declaration::responds::<Resolve>(),
     Declaration::responds::<Refresh>(),
@@ -27,7 +28,7 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub(crate) struct Responder {
     pub(crate) hub: Hub,
-    seen: u64,
+    seen: (u64, u64),
     _poll: Task<()>,
 }
 
@@ -64,7 +65,7 @@ pub(crate) fn announce(cx: &mut App) {
 impl Responder {
     fn new(hub: Hub, cx: &mut Context<Self>) -> Self {
         Self {
-            seen: hub.reference_version(),
+            seen: (hub.reference_version(), hub.hints()),
             hub,
             _poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -91,7 +92,9 @@ impl Responder {
             return;
         }
         self.hub.reconnect_when_account_ready(cx);
-        let version = self.hub.reference_version();
+        // A remote decision can clear a channel request without changing any
+        // reference card. The stream counter also advances on reconnect.
+        let version = (self.hub.reference_version(), self.hub.hints());
         if self.seen != version {
             self.seen = version;
             announce(cx);
@@ -176,23 +179,14 @@ fn base_summary(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSummary {
             snapshot.api_origin().trim_end_matches('/'),
             card.identifier()
         ),
-        IssueState::new(&card.state().name, state_type(&card.state().kind)),
+        IssueState::new(
+            &card.state().name,
+            StateType::parse(&card.state().kind).unwrap_or(StateType::Unstarted),
+        ),
     )
     .with_markers(card.kind() == "tracker", card.archived())
     .with_assignee(card.assignee())
     .with_summary(card.summary())
-}
-
-fn state_type(kind: &str) -> StateType {
-    match kind {
-        "triage" => StateType::Triage,
-        "backlog" => StateType::Backlog,
-        "started" => StateType::Started,
-        "completed" => StateType::Completed,
-        "canceled" => StateType::Canceled,
-        "duplicate" => StateType::Duplicate,
-        _ => StateType::Unstarted,
-    }
 }
 
 #[cfg(test)]

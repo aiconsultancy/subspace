@@ -12,6 +12,7 @@ import type { Label } from "@/integrations/issues/types.ts";
 
 export interface IssueEditorFieldsProps {
   readonly values: EditorValues;
+  readonly fixedType: boolean;
   readonly set: Setter;
   readonly errors: EditorErrors;
   readonly register: Register;
@@ -33,6 +34,7 @@ export interface IssueEditorFieldsProps {
 /** The drawer's fields in order. Choosing Tracker hides Tracker and State. */
 export function IssueEditorFields({
   values,
+  fixedType,
   set,
   errors,
   register,
@@ -85,16 +87,18 @@ export function IssueEditorFields({
           set("description", value);
         }}
       />
-      <TypeField
-        value={values.type}
-        errors={errors}
-        register={register}
-        onChange={(type) => {
-          set("type", type);
+      {fixedType ? null : (
+        <TypeField
+          value={values.type}
+          errors={errors}
+          register={register}
+          onChange={(type) => {
+            set("type", type);
 
-          if (type === "tracker") set("parentId", "");
-        }}
-      />
+            if (type === "tracker") set("parentId", "");
+          }}
+        />
+      )}
       {issue ? (
         <SelectField
           field="parentId"

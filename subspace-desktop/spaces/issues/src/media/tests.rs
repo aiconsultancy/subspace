@@ -135,7 +135,7 @@ fn inline_tiles_decode_private_bytes_and_viewer_pages_with_keyboard_and_returns_
             .iter()
             .any(|r| r.path == "/api/v1/issues/media/a")
     );
-    cx.update(|window, cx| window.click("image-inline-open:a", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "image-inline-open:a", cx));
     render(cx);
     assert!(has(cx, "image-viewer"));
     assert_eq!(
@@ -182,7 +182,7 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
         let expand = window.find(action).bounds();
         assert!(expand.left() > tile.center().x && expand.right() <= tile.right());
         assert!(expand.top() >= tile.top() && expand.bottom() < tile.center().y);
-        window.click(action, cx);
+        crate::tests::click_id(window, action, cx);
     });
     render(cx);
     assert!(has(cx, "image-viewer"));
@@ -194,9 +194,7 @@ fn gallery_expand_overlays_thumbnail_and_restores_focus(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn oversized_previews_do_not_fetch_and_hidden_boards_release_decoded_memory(
-    cx: &mut TestAppContext,
-) {
+fn oversized_previews_do_not_fetch_and_deactivating_keeps_cache_untouched(cx: &mut TestAppContext) {
     use subspace_framework::dashboard::Dashboard as _;
     let (fixture, board, cx) = opened(cx);
     let mut too_large: subspace_api_client::model::IssueMedia =

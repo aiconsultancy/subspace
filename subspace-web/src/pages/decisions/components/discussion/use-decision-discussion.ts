@@ -23,6 +23,7 @@ export function useDecisionDiscussion(decision: DecisionDetail) {
   const [draft, setDraft] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const failure = comments.isError ? toApiError(comments.error) : null;
+  const sent = mutation.isPending ? mutation.variables : undefined;
 
   async function write(change: DecisionCommentWrite) {
     try {
@@ -34,14 +35,15 @@ export function useDecisionDiscussion(decision: DecisionDetail) {
     }
   }
 
-  async function add() {
-    const body = draft;
-    const refusal = await write({ action: "add", body });
+  async function add(onPosted: () => void) {
+    const refusal = await write({ action: "add", body: draft });
 
     setNotice(refusal);
 
-    if (refusal === null)
-      setDraft((current) => (current === body ? "" : current));
+    if (refusal === null) {
+      onPosted();
+      setDraft("");
+    }
   }
 
   function changeOrder(next: CommentOrder) {
@@ -59,6 +61,8 @@ export function useDecisionDiscussion(decision: DecisionDetail) {
     changeOrder,
     draft,
     setDraft,
+    /** Whether the new comment is being posted, and not a reply. */
+    sendingDraft: sent?.action === "add" && sent.parent === undefined,
     notice,
     failure,
     write,

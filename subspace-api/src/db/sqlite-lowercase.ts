@@ -16,6 +16,17 @@ export function sqliteComparisonKey(text: string): string {
 
 const uppercaseVariants = Map.groupBy(lowercase.keys(), (point) => lowercase.get(point)!);
 
+/** Only these non-ASCII characters can fold to a letter in the comparison key. */
+export function nonAsciiVariants(needle: string): string {
+  let variants = "";
+  for (const letter of new Set(needle)) {
+    for (const point of uppercaseVariants.get(letter) ?? []) {
+      if (point > 0x7f) variants += String.fromCodePoint(point);
+    }
+  }
+  return variants;
+}
+
 /** Match a lower-case literal substring in text that has no stored comparison key. */
 export function sqliteComparisonGlob(needle: string): string | null {
   let pattern = "*";

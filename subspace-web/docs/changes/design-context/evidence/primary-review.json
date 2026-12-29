@@ -1,0 +1,12 @@
+{
+  "title": "Browse the primary issue’s designs on a decision",
+  "crop": [218, 120, 1032, 552],
+  "panels": [
+    {
+      "image": "primary-before.png"
+    },
+    {
+      "image": "primary-after.png"
+    }
+  ]
+}

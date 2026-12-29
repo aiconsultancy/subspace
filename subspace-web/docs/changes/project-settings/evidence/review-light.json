@@ -1,0 +1,12 @@
+{
+  "title": "Preview an estimate scale change",
+  "crop": [210, 32, 1360, 930],
+  "panels": [
+    {
+      "image": "light-before.png"
+    },
+    {
+      "image": "light-after.png"
+    }
+  ]
+}

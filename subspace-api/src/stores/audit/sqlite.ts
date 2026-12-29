@@ -31,7 +31,14 @@ export function sqliteAuditStore(db: SqliteDatabase): AuditStore {
       ),
     select: auditSelection(
       auditLogs,
-      (where) => db.select().from(auditLogs).where(where),
+      ({ where, orderBy, limit }) => {
+        const base = db
+          .select()
+          .from(auditLogs)
+          .where(where)
+          .orderBy(...orderBy);
+        return limit === undefined ? base : base.limit(limit);
+      },
       readableProjectIdsSqlite,
     ),
     workReferences: sqliteWorkReferenceStore(db),

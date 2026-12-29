@@ -1,0 +1,5 @@
+{
+  "title": "Open the tracker’s evidence from the group heading",
+  "crop": [217, 132, 1350, 372],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

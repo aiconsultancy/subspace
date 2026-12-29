@@ -2,6 +2,16 @@ import type { ReactNode } from "react";
 
 /* Outline glyphs on a 24px grid, drawn with a 2px round stroke. */
 const glyphs = {
+  inbox: <path d="M3 13l3-7h12l3 7v5H3v-5h6l1 2h4l1-2h6" />,
+  channels: (
+    <path d="M4 5h16v11H9l-5 4zM9.5 8l-1 5M14.5 8l-1 5M7.5 9.5h9M7 11.5h9" />
+  ),
+  captain: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7l4 9-4-2-4 2z" />
+    </>
+  ),
   myIssues: (
     <>
       <circle cx="12" cy="12" r="9" />
@@ -9,12 +19,14 @@ const glyphs = {
     </>
   ),
   issues: <path d="M4 6h16M4 12h16M4 18h10" />,
+  trackers: <path d="M3 5h18M6 5v13h4m-4-7h4m4 0h7m-7 7h7" />,
   projects: (
     <>
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M3 9h18" />
     </>
   ),
+  documents: <path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6" />,
   projectEvidence: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -87,6 +99,17 @@ const glyphs = {
   chevronDown: <path d="M6 9l6 6 6-6" />,
   chevronLeft: <path d="M15 6l-6 6 6 6" />,
   chevronRight: <path d="M9 6l6 6-6 6" />,
+  arrowRight: <path d="M5 12h14M13 6l6 6-6 6" />,
+  mention: (
+    <path d="M8 12a4 4 0 108 0 4 4 0 10-8 0M16 8v5a3 3 0 006 0v-1a10 10 0 10-4 8" />
+  ),
+  reply: <path d="M9 7L4 12l5 5M4 12h11a5 5 0 015 5v2" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
   refresh: (
     <path d="M20 11a8 8 0 00-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0014.5 4.5L20 16M20 20v-4h-4" />
   ),

@@ -25,6 +25,7 @@ function fixture() {
       subject: "admin",
       displayName: "Admin",
       role: "admin" as const,
+      tokenRole: "admin" as const,
     },
     { id: crypto.randomUUID(), organisationId: org, subject: "operator", displayName: "Operator" },
     {
@@ -79,13 +80,20 @@ function verify({ fleet, credential }: ReturnType<typeof fixture>, users: readon
     const error = (effect: ReturnType<typeof set>) => effect.pipe(Effect.flip);
     expect(yield* get(admin)).toMatchObject({
       version: 0,
-      role: null,
+      role: "fleetAdmin",
+      pairing: false,
+      providers: false,
+      officerCode: false,
       canManage: true,
       grants: [],
       people: [
         { id: admin.id, name: admin.displayName },
         { id: operator.id, name: operator.displayName },
       ],
+    });
+    expect(yield* get({ ...admin, roleSource: "token", tokenGrant: "member" })).toMatchObject({
+      role: null,
+      canManage: false,
     });
     expect(yield* get(operator)).toMatchObject({
       role: null,
@@ -104,7 +112,7 @@ function verify({ fleet, credential }: ReturnType<typeof fixture>, users: readon
 
     expect(yield* set(admin, operator.id.toUpperCase(), 0, "fleetAdmin", true)).toMatchObject({
       version: 1,
-      role: null,
+      role: "fleetAdmin",
       grants: [{ subject: operator.id, role: "fleetAdmin", pairing: true, providers: false }],
     });
     expect(yield* check()).toMatchObject({ role: "fleetAdmin", pairing: true, providers: false });
@@ -120,7 +128,7 @@ function verify({ fleet, credential }: ReturnType<typeof fixture>, users: readon
       role: "fleetAdmin",
     });
     expect(yield* get(admin)).toMatchObject({
-      role: "observer",
+      role: "fleetAdmin",
       pairing: false,
       providers: false,
       canManage: true,
@@ -132,7 +140,11 @@ function verify({ fleet, credential }: ReturnType<typeof fixture>, users: readon
     expect(yield* set(admin, operator.id, 2, null)).toMatchObject({ version: 3 });
     expect(yield* check()).toMatchObject({ role: "observer", pairing: false, providers: false });
     expect(yield* error(set(operator, "all", 3, null))).toMatchObject({ status: 403 });
-    expect(yield* set(admin, "all", 3, null)).toMatchObject({ version: 4, role: null, grants: [] });
+    expect(yield* set(admin, "all", 3, null)).toMatchObject({
+      version: 4,
+      role: "fleetAdmin",
+      grants: [],
+    });
     expect(yield* check()).toMatchObject({ role: null, pairing: false, providers: false });
   });
 }

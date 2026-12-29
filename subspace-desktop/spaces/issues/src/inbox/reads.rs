@@ -96,10 +96,26 @@ impl Issues {
         self.inbox.counts_asked += 1;
         let asked = (self.inbox.era(), self.inbox.counts_asked);
         cx.spawn(async move |this, cx| {
-            let read = cx
-                .background_spawn(async move { hub.call(|client| client.notification_counts()) })
+            let (documents, read) = cx
+                .background_spawn(async move {
+                    let read = hub.call(|client| client.notification_counts());
+                    let supported = hub.call(|client| client.supports_document_comments()).ok();
+                    (supported, read)
+                })
                 .await;
-            _ = this.update(cx, |this, cx| this.counts_read(asked, read, cx));
+            _ = this.update(cx, |this, cx| {
+                if this.inbox.current(asked.0)
+                    && asked.1 == this.inbox.counts_asked
+                    && let Some(supported) = documents
+                {
+                    this.inbox.documents = Some(supported);
+                    let chip = subspace_issues_core::inbox::Chip::Documents;
+                    if !supported && this.inbox.filter.chips.contains(&chip) {
+                        this.toggle_inbox_chip(chip, cx);
+                    }
+                }
+                this.counts_read(asked, read, cx);
+            });
         })
         .detach();
     }
@@ -180,6 +196,7 @@ impl Issues {
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
         self.read_inbox_records(&stale, cx);
+        self.preview_selection(read == PageRead::Refresh || !stale.is_empty(), cx);
         self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 

@@ -47,6 +47,8 @@ pub(crate) enum Write {
     },
 }
 
+type Lookup =
+    Arc<dyn Fn(&str, &str, Option<&Lease>) -> Result<DecisionComment, Error> + Send + Sync>;
 type ReadComments =
     Arc<dyn Fn(&Read, Option<&Lease>) -> Result<Page<DecisionComment>, Error> + Send + Sync>;
 type WriteComment = Arc<
@@ -62,6 +64,7 @@ type FollowDecisions = Arc<dyn Fn(&str, Option<&Lease>) -> Option<DecisionUpdate
 #[derive(Clone)]
 pub(crate) struct Service {
     pub(crate) read: ReadComments,
+    pub(crate) lookup: Lookup,
     pub(crate) write: WriteComment,
     pub(crate) people: ReadPeople,
     /// Follows a project's decision hints; none without an update stream.
@@ -72,6 +75,11 @@ impl Service {
     /// The signed-in account's Subspace API.
     pub(crate) fn api() -> Self {
         Self {
+            lookup: Arc::new(|decision, id, lease| {
+                let item = load::bound_client(lease)?.decision_comment(decision, id)?;
+                still_signed_in(lease).map_err(|_| Error::SignInNeeded)?;
+                Ok(item)
+            }),
             read: Arc::new(|read, lease| {
                 let client = load::bound_client(lease)?;
                 let page = match read {

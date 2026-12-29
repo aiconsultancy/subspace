@@ -221,13 +221,16 @@ final class ChannelsViewModel {
 
     private func markSelectedReadIfVisible() {
         guard transcriptAtBottom, followsLatest,
-              let buffer = selectedBuffer, buffer.unread > 0 || buffer.mentions > 0 else { return }
-        Task { await markRead(buffer.id) }
+              let buffer = selectedBuffer,
+              !buffer.lines.isEmpty,
+              buffer.unread > 0 || buffer.mentions > 0 else { return }
+        let throughSeq = buffer.lines.last.flatMap { Int64($0.id) }
+        Task { await markRead(buffer.id, throughSeq: throughSeq) }
     }
 
-    func markRead(_ bufferID: String) async {
+    func markRead(_ bufferID: String, throughSeq: Int64? = nil) async {
         do {
-            try await service.markRead(bufferID)
+            try await service.markRead(bufferID, throughSeq: throughSeq)
         } catch {
             self.error = "Could not mark the conversation as read."
         }

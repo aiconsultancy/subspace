@@ -10,13 +10,15 @@ use subspace_api_client::model::IssueListItem;
 use subspace_framework::dashboard::{ListState, Tokens, prefs, workspace};
 
 use crate::Issues;
-use crate::lines::{self, Folds, Line};
+use crate::lines::{self, Line};
 use crate::model::{ProjectScope, SubIssues, Tab, chosen_project};
 use crate::requests::Request;
 use crate::view;
 use subspace_issues_core::listing::{Listing, More};
 use subspace_issues_core::scope::Access;
 
+mod layout;
+pub(crate) use layout::ListLayout;
 mod search;
 pub(crate) use search::{SearchFallback, group_folded, next_search_page};
 
@@ -57,6 +59,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         initiative_id,
         tab: saved_tab(cx),
         sub_issues: saved_sub_issues(cx),
+        filter_menu_state: Default::default(),
         filters: Default::default(),
         search,
         query: String::new(),
@@ -66,8 +69,7 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         document: None,
         index: HashMap::new(),
         branch_guides: HashMap::new(),
-        folds: saved_folds(cx),
-        search_folds: Default::default(),
+        layout: ListLayout::saved(cx),
         search_pages: Default::default(),
         requests: Vec::new(),
         hub: None,
@@ -83,18 +85,11 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Issues>) -> Issues {
         hub_changes: None,
         menu_anchors: Default::default(),
         menu: None,
-        docks: crate::docks::saved(cx),
+        docks: workspace::Docks::saved(crate::ID, cx),
         width: f32::default(),
         text_edge: workspace::text_edge(&Tokens::current(cx)),
         _search_task: None,
         _subscriptions: vec![typing, initiative_changes],
-    }
-}
-
-fn saved_folds(cx: &gpui_kit::App) -> Folds {
-    Folds {
-        folded: prefs::get_list(cx, FOLDED_PREF),
-        unfolded: prefs::get_list(cx, UNFOLDED_PREF),
     }
 }
 
@@ -185,7 +180,8 @@ impl Issues {
         }
         self.filters.clear_status();
         if self.tab == Tab::MyIssues || tab == Tab::MyIssues {
-            self.filters.assignee = None;
+            self.filters.assignees.clear();
+            self.filters.owners.clear();
         }
         self.tab = tab;
         prefs::set(cx, TAB_PREF, tab.key());
@@ -237,7 +233,7 @@ impl Issues {
             .iter()
             .map(|group| self.group_folded(group))
             .collect();
-        let projection = lines::list_groups(groups, self.sub_issues, &folded);
+        let projection = lines::list_groups(groups, self.sub_issues, &folded, self.layout.compact);
         self.branch_guides = projection.guides;
         self.list.set_groups(projection.groups);
         for (group, folded) in groups.iter().zip(folded) {

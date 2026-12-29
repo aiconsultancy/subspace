@@ -1,0 +1,12 @@
+{
+  "title": "Expand a tracker in the Issues list \u00b7 light theme",
+  "crop": [0, 0, 1440, 470],
+  "panels": [
+    {
+      "image": "before-light.png"
+    },
+    {
+      "image": "after-light.png"
+    }
+  ]
+}

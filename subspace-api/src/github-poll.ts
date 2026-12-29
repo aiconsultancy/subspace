@@ -1,6 +1,7 @@
 import { Context, Effect, Option, Schedule } from "effect";
 import { onBackend } from "./db/selected";
-import { decodePull, GithubIntegration } from "./github";
+import { watchedPulls, expireMissingReviews, recordReview } from "./stores/pull-reviews";
+import { decodePull, decodeReviewObservation, GithubIntegration } from "./github";
 import { type createGitHubClient, type githubConfig } from "./github-app";
 import { sqlitePullRecorder } from "./stores/github-event-writes/sqlite";
 import type { GithubPollStore, GithubPullRecorder } from "./stores/github-poll/contract";
@@ -10,7 +11,8 @@ import { type InitiativeCaller, waitingForInitiative } from "./stores/initiative
 import { dateTimeOrNull } from "./validation";
 
 type Settings = ReturnType<typeof githubConfig>;
-type Client = Pick<ReturnType<typeof createGitHubClient>, "pulls">;
+type App = ReturnType<typeof createGitHubClient>;
+type Client = Pick<App, "pulls"> & Partial<Pick<App, "requestEvidence">>;
 
 export class GithubPollState extends Context.Service<
   GithubPollState,
@@ -67,6 +69,41 @@ export function githubStatus(member: InitiativeCaller) {
   );
 }
 
+const failure = (error: unknown) =>
+  error instanceof Error && /^githubHttp(401|403|404|410|451)$/u.test(error.message)
+    ? ("denied" as const)
+    : ("offline" as const);
+
+function verifyRequests<E, R>(
+  org: string,
+  repository: string,
+  fetch: App["requestEvidence"],
+  recordPull: GithubPullRecorder<E, R>,
+) {
+  return Effect.gen(function* () {
+    for (const target of yield* watchedPulls(org, repository)) {
+      const started = Date.now();
+      const evidence = yield* Effect.tryPromise({
+        try: (signal) => fetch(repository, target.number, !!target.reviews, signal),
+        catch: failure,
+      });
+      const observed = decodePull(evidence.pull);
+      if (Option.isNone(observed) || observed.value.number !== target.number)
+        return yield* Effect.fail("offline" as const);
+      const pull = observed.value;
+      yield* recordPull(org, { repository, pull, polledAt: started });
+      if (!target.reviews || pull.state !== "open" || !pull.head.sha) continue;
+      for (const raw of evidence.reviews) {
+        const review = decodeReviewObservation(raw);
+        if (Option.isNone(review)) return yield* Effect.fail("offline" as const);
+        if (review.value.commit_id === pull.head.sha)
+          yield* recordReview(org, repository, pull.number, review.value, started);
+      }
+      yield* expireMissingReviews(org, repository, pull.number, pull.head.sha, started);
+    }
+  });
+}
+
 function pollRepository<E, R>(
   organisationId: string,
   client: Client,
@@ -81,7 +118,10 @@ function pollRepository<E, R>(
     let highest = cutoff;
     let finished = false;
     for (let page = 1; page <= 100 && !finished; page++) {
-      const result = yield* Effect.tryPromise((signal) => client.pulls(repository, page, signal));
+      const result = yield* Effect.tryPromise({
+        try: (signal) => client.pulls(repository, page, signal),
+        catch: failure,
+      });
       for (const item of result.rows) {
         const pr = decodePull(item);
         if (Option.isNone(pr)) continue;
@@ -90,12 +130,14 @@ function pollRepository<E, R>(
           finished = true;
           break;
         }
-        yield* recordPull(organisationId, { repository, pull: pr.value });
+        yield* recordPull(organisationId, { repository, pull: pr.value, polledAt: started });
         highest = Math.max(highest, Math.min(updated, started));
       }
       if (!result.next) finished = true;
     }
     if (!finished) return yield* Effect.fail(new Error("GitHub pull pagination limit"));
+    if (client.requestEvidence)
+      yield* verifyRequests(organisationId, repository, client.requestEvidence, recordPull);
     yield* store.advanceCheckpoint(organisationId, repository, new Date(highest));
   });
 }
@@ -114,6 +156,14 @@ function pollGitHubOnce<E, R>(
     const repositories = yield* store.mappedRepositories(organisationId);
     for (const repository of repositories) {
       yield* pollRepository(organisationId, client, store, recordPull, repository).pipe(
+        Effect.tap(() => store.recordCoverage(organisationId, repository, "ok")),
+        Effect.tapError((error) =>
+          store.recordCoverage(
+            organisationId,
+            repository,
+            error === "denied" ? "denied" : "offline",
+          ),
+        ),
         Effect.catch(() =>
           Effect.sync(() => {
             state.lastErrors.set(organisationId, (state.lastErrors.get(organisationId) ?? 0) + 1);

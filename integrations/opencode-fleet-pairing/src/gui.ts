@@ -10,8 +10,9 @@ const Inventory = Schema.Struct({ sealed: Schema.String, officers: Officers });
 
 const officerId = (fleet: Fleet, officer: string) => `${fleet.key}:${officer}`;
 
-const FleetPairing = Ipc.define({
-  id: "subspace-fleet-opencode-pairing",
+// OpenCode only lets a plugin provide IPC under its installed identity.
+const fleetPairing = (id: string) => Ipc.define({
+  id,
   state: Schema.Struct({ officers: Officers, fleets: Schema.NullOr(Fleets) }),
   methods: {
     pair: { input: Schema.String, output: Schema.Int },
@@ -64,7 +65,7 @@ export default Plugin.define({
       provider.changed();
     }
 
-    const provider = ctx.provide(FleetPairing, {
+    const provider = ctx.provide(fleetPairing(ctx.id), {
       state: () => ({ officers: saved.value.officers, fleets: load() ?? null }),
       pair: async (link) => {
         unlockedFleets();
@@ -82,7 +83,7 @@ export default Plugin.define({
   },
   setup(ctx) {
     if (ctx.app.platform !== "desktop") return;
-    const ipc = ctx.use(FleetPairing);
+    const ipc = ctx.use(fleetPairing(ctx.id));
     const client = () => {
       const current = ipc();
       return current.status === "active" ? current.value : undefined;

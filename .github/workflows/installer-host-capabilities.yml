@@ -1,0 +1,98 @@
+name: Installer host capabilities
+
+# The installer tests that the fleet VM skips because it refuses the test
+# account a permission (their skip reasons start "host capability: "): setgid
+# directories and loopback in a new network namespace. This runner must grant
+# both. SUBSPACE_HOST_CAPABILITIES_REQUIRED=1 turns a refusal into an error, so
+# the job fails instead of skipping them. See tests/host_capabilities.py.
+on:
+  pull_request:
+    paths:
+      - "subspace-installer/**"
+      - ".github/workflows/installer-host-capabilities.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-host-capabilities-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Installer host capability tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SUBSPACE_HOST_CAPABILITIES_REQUIRED: "1"
+    defaults:
+      run:
+        working-directory: subspace-installer
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+      - name: Allow unprivileged user namespaces on this runner
+        # Ubuntu 24.04 restricts unprivileged user namespaces through AppArmor
+        # by default (actions/runner-images#10443), so bubblewrap cannot bring
+        # up loopback in a new network namespace. This changes only this
+        # disposable runner's kernel setting, for this job.
+        # With the restriction lifted, the runner is a host with no
+        # user-namespace restriction: engineer_pair.py uses the AppArmor pair
+        # profile (#623) only where it is installed, so that path is not
+        # exercised here. It stays covered by the Ubuntu 24.04 guest run.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Probe the host capabilities
+        run: >-
+          /usr/bin/python3 -B -c "import sys; sys.path.insert(0, 'tests');
+          import host_capabilities as h; h.setgid_directories(); h.namespace_loopback();
+          print('setgid directories and namespace loopback granted')"
+      - name: Stage the pinned Bun
+        # The installer's own pin (lib/releases.tsv) and checksum-verified download.
+        run: |
+          stage="$RUNNER_TEMP/bun"
+          mkdir -p "$stage"
+          /usr/bin/python3 -B -c "import sys; sys.path.insert(0, 'lib'); from pathlib import Path
+          import stargate_source as s
+          s.acquire_bun(s.release_row('bun'), Path(sys.argv[1]) / 'cache', Path(sys.argv[1]))" "$stage"
+          echo "ENGINEER_PAIR_TEST_BUN=$stage/bun" >> "$GITHUB_ENV"
+          echo "ENGINEER_PAIR_TEST_BUN_SHA256=$(sha256sum "$stage/bun" | cut -d ' ' -f 1)" >> "$GITHUB_ENV"
+      - name: Flush the setup's writes to disk
+        # The uninstall tests call sync -f (syncfs) on the filesystem under /tmp, which here also holds the
+        # checkout, apt's work and the staged Bun. Flushing those once now keeps a test's syncfs to its own writes,
+        # within its timeout.
+        run: sync
+      - name: Run the tests
+        # Every file runs, so one failure does not hide another; the step fails at the end if any did.
+        run: |
+          failed=()
+          for suite in host_capabilities_test engineer_install_test engineer_status_publish_test engineer_pair_runner_test; do
+            /usr/bin/python3 -B "tests/$suite.py" || failed+=("$suite")
+          done
+          /usr/bin/python3 -B tests/web_test.py MigrationTests.test_activation_shares_earlier_previews_once ||
+            failed+=(web_test)
+          if (( ${#failed[@]} )); then
+            echo "::error::failed: ${failed[*]}"
+            exit 1
+          fi
+      - name: Require that every target test ran
+        if: ${{ !cancelled() }}
+        # A skip for any other reason (no bubblewrap, no staged Bun) would let the job pass without them.
+        working-directory: subspace-installer/tests
+        run: >-
+          /usr/bin/python3 -B -c "import sys, unittest;
+          ids = sys.argv[1:];
+          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(ids));
+          ok = result.wasSuccessful() and not result.skipped and result.testsRun == len(ids);
+          print(f'{result.testsRun} of {len(ids)} target tests ran, {len(result.skipped)} skipped');
+          sys.exit(0 if ok else 1)"
+          engineer_install_test.SettingsTests.test_status_needs_an_enabled_build_and_a_capable_shared_operator_gateway
+          engineer_status_publish_test.Gathered.test_only_the_redacted_snapshot_crosses_the_group_boundary
+          engineer_pair_runner_test.PairTests.test_real_engineer_enabled_plan_in_namespace
+          engineer_pair_runner_test.PairTests.test_guest_pair_build_writes_only_in_private_projection
+          web_test.MigrationTests.test_activation_shares_earlier_previews_once

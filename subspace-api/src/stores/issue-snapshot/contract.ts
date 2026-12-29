@@ -2,6 +2,7 @@ import type { Member } from "../../identity";
 import { markdownMentions } from "../../mentions";
 import type {
   issueActivity,
+  issueWorkedBy,
   labels,
   pullRequestLinks,
   pullRequests,
@@ -47,6 +48,7 @@ export type SnapshotProgress = {
 
 /** The per-issue facts a backend reads for a snapshot, before people and DTO mapping. */
 export type IssueSnapshotFacts = {
+  readonly workers: readonly (typeof issueWorkedBy.$inferSelect)[];
   readonly labels: readonly { readonly issueId: string; readonly label: SnapshotLabel }[];
   readonly comments: readonly { readonly issueId: string; readonly count: number }[];
   readonly todos: readonly {
@@ -61,6 +63,7 @@ export type IssueSnapshotFacts = {
 };
 
 export const emptySnapshotFacts: IssueSnapshotFacts = {
+  workers: [],
   labels: [],
   comments: [],
   todos: [],
@@ -81,15 +84,16 @@ export function snapshotParentIds(rows: readonly SnapshotRow[]) {
 }
 
 /**
- * The people the rows' DTOs name: the assignees, owners and latest actors, and a detail's creator,
+ * The people the rows name include current and former assignees, owners, latest actors, the creator,
  * archiver and mentions. Both backends gather them here before reading their member placement.
  */
 export function snapshotPeopleIds(
   rows: readonly SnapshotRow[],
   heads: readonly SnapshotActivity[],
   detail?: SnapshotRow,
+  workers: IssueSnapshotFacts["workers"] = [],
 ) {
-  const people = new Set<string>();
+  const people = new Set(workers.map(({ userId }) => userId));
   for (const { issue } of rows) {
     if (issue.assigneeId) people.add(issue.assigneeId);
     if (issue.ownerId) people.add(issue.ownerId);
@@ -111,6 +115,7 @@ export function assembleIssueSnapshot(
   return {
     visibleParents: new Set(facts.visibleParents),
     membersById: new Map(members.map((user) => [user.id, user])),
+    workersByIssue: Map.groupBy(facts.workers, ({ issueId }) => issueId),
     labelsByIssue: Map.groupBy(facts.labels, ({ issueId }) => issueId),
     commentsByIssue: new Map(facts.comments.map(({ issueId, count }) => [issueId, count])),
     headByIssue: new Map(facts.heads.map((event) => [event.issueId, event])),

@@ -17,19 +17,11 @@ import type { Persona } from "@/mocks/state.ts";
 
 const layoutKey = "subspace.issues.layout";
 
-/** The board's code loads the first time it opens, which can be slow while the whole suite runs. */
-const boardLoad = { timeout: 4000 };
-
 async function projectIssues(path: string, persona: Persona = "admin") {
   const rendered = await renderApp(path, { persona });
 
   await screen.findByRole("heading", { level: 1, name: "Issues" });
-  // The first load can be slow while the whole suite runs.
-  await screen.findByText(
-    "Live updates for the web app",
-    {},
-    { timeout: 4000 },
-  );
+  await screen.findByText("Live updates for the web app");
 
   return rendered;
 }
@@ -41,7 +33,7 @@ async function board(query = "", persona: Persona = "admin") {
     persona,
   );
 
-  await screen.findByRole("region", { name: "In progress" }, boardLoad);
+  await screen.findByRole("region", { name: "In progress" });
 
   return rendered;
 }
@@ -132,10 +124,37 @@ describe("list or board", () => {
     await user.click(screen.getByRole("button", { name: "Board" }));
 
     await expect(
-      screen.findByRole("region", { name: "Triage" }, boardLoad),
+      screen.findByRole("region", { name: "Triage" }),
     ).resolves.toBeInTheDocument();
     expect(globalThis.localStorage.getItem(layoutKey)).toBe("board");
     expect(router.state.location.search).not.toHaveProperty("layout");
+  });
+
+  it("follows a layout choice and a storage clear from another tab", async () => {
+    await projectIssues("/issues?project=PLAT");
+    globalThis.localStorage.setItem(layoutKey, "board");
+    fireEvent(
+      globalThis.window,
+      new StorageEvent("storage", { key: layoutKey }),
+    );
+    await screen.findByRole("region", { name: "Triage" });
+    globalThis.localStorage.clear();
+    fireEvent(globalThis.window, new StorageEvent("storage", { key: null }));
+    expect(
+      screen.getByRole("button", { name: "List", pressed: true }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps an explicit layout when another tab chooses a board", async () => {
+    await projectIssues("/issues?project=PLAT&layout=list");
+    globalThis.localStorage.setItem(layoutKey, "board");
+    fireEvent(
+      globalThis.window,
+      new StorageEvent("storage", { key: layoutKey }),
+    );
+    expect(
+      screen.getByRole("button", { name: "List", pressed: true }),
+    ).toBeInTheDocument();
   });
 
   it("opens the board this browser saved", async () => {
@@ -144,7 +163,7 @@ describe("list or board", () => {
     await projectIssues("/issues?project=PLAT");
 
     await expect(
-      screen.findByRole("region", { name: "Backlog" }, boardLoad),
+      screen.findByRole("region", { name: "Backlog" }),
     ).resolves.toBeInTheDocument();
   });
 
@@ -169,7 +188,7 @@ describe("list or board", () => {
   it("keeps the address's layout when switching project", async () => {
     const { router } = await projectIssues("/issues?project=PLAT&layout=board");
 
-    await screen.findByRole("region", { name: "In progress" }, boardLoad);
+    await screen.findByRole("region", { name: "In progress" });
     await userEvent
       .setup()
       .selectOptions(screen.getByRole("combobox", { name: "Project" }), "MOB");
@@ -277,7 +296,7 @@ describe("the issue board", () => {
       screen.queryAllByRole("button", { name: /^New issue in / }),
     ).toStrictEqual([]);
     await expect(
-      screen.findByRole("link", { name: /^MOB-1:/u }, boardLoad),
+      screen.findByRole("link", { name: /^MOB-1:/u }),
     ).resolves.toBeInTheDocument();
   });
 
@@ -299,7 +318,7 @@ describe("the issue board", () => {
 
     expect(screen.queryByText(/No issues match/u)).toBeNull();
     await expect(
-      screen.findByRole("link", { name: /^MOB-1:/u }, boardLoad),
+      screen.findByRole("link", { name: /^MOB-1:/u }),
     ).resolves.toBeInTheDocument();
   });
 

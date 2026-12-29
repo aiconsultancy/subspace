@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 
 use super::{Limits, RunDayLog, clear, generation, retention};
 
+mod buffered;
 mod collisions;
 mod concurrency;
 mod generation;

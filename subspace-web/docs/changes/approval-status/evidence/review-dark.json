@@ -1,0 +1,5 @@
+{
+  "title": "Current human approval requirements",
+  "crop": [196, 60, 1360, 790],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

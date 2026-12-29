@@ -17,7 +17,7 @@ export const notesLimit = 2000;
  * message picks `irc` over `decisions`. A host offered the card's tool can let its model call it,
  * so `mcpApp` is as the host reported it.
  */
-export const answerChannels = ["decisions", "slack", "irc", "mcpApp", "mcpAgent"] as const;
+export const answerChannels = ["decisions", "slack", "teams", "irc", "mcpApp", "mcpAgent"] as const;
 export type AnswerChannel = (typeof answerChannels)[number];
 
 /** Whether a channel is one of these, rather than one a later API added. */

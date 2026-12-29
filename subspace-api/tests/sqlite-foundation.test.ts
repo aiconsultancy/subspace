@@ -284,7 +284,7 @@ describe("SQLite file lifecycle", () => {
       expect(
         inspect<{ name: string }>(path, "SELECT name FROM sqlite_master WHERE type = 'table'"),
       ).toEqual([]);
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], broken[0]], unknown: 0 });
     });
   }, 20000);
 
@@ -332,9 +332,9 @@ describe("SQLite file lifecycle", () => {
       }
       expect(migration.child.signalCode).toBe("SIGKILL");
 
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], slow[0]], unknown: 0 });
       await migrate(path, folder);
-      expect(await status(path, folder)).toEqual({ pending: 0, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [], unknown: 0 });
       expect(inspect<{ n: number }>(path, "SELECT count(*) AS n FROM bulk")[0]?.n).toBe(12000000);
     });
   }, 60000);
@@ -393,7 +393,7 @@ describe("SQLite file lifecycle", () => {
         holder.close();
       }
       expect(reason).toBe("Locked");
-      expect(await status(path, folder)).toEqual({ pending: 1, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0]], unknown: 0 });
     });
   }, 30000);
 
@@ -427,7 +427,7 @@ describe("SQLite file lifecycle", () => {
       expect(existsSync(path)).toBe(false);
 
       await writeFile(path, "");
-      expect(await status(path, folder)).toEqual({ pending: 2, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [items[0], notes[0]], unknown: 0 });
       expect((await readFile(path)).length).toBe(0);
     });
   });
@@ -438,14 +438,14 @@ describe("SQLite file lifecycle", () => {
       const folder = join(dir, "migrations");
       await writeMigrations(folder, [items, notes]);
       await migrate(path, folder);
-      expect(await status(path, folder)).toEqual({ pending: 0, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [], unknown: 0 });
 
       await writeMigrations(folder, [colours]);
-      expect(await status(path, folder)).toEqual({ pending: 1, unknown: 0 });
+      expect(await status(path, folder)).toEqual({ pending: [colours[0]], unknown: 0 });
 
       const older = join(dir, "older");
       await writeMigrations(older, [items]);
-      expect(await status(path, older)).toEqual({ pending: 0, unknown: 1 });
+      expect(await status(path, older)).toEqual({ pending: [], unknown: 1 });
     });
   });
 
@@ -505,6 +505,33 @@ describe("SQLite file lifecycle", () => {
       );
       expect(result).toEqual({ foreign_keys: 1, rejected: true });
       expect(inspect<{ n: number }>(path, "SELECT count(*) AS n FROM notes")[0]?.n).toBe(0);
+    });
+  });
+
+  test("an ordinary open applies WAL memory PRAGMAs without changing durability", async () => {
+    await withDirectory(async (dir) => {
+      const path = join(dir, "subspace.db");
+      const folder = join(dir, "migrations");
+      await writeMigrations(folder, [items]);
+      await migrate(path, folder);
+      const pragmas = await runScoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(path);
+          const [journal] = yield* db.all<{ journal_mode: string }>(sql`PRAGMA journal_mode`);
+          const [cacheSize] = yield* db.all<{ cache_size: number }>(sql`PRAGMA cache_size`);
+          const [tempStore] = yield* db.all<{ temp_store: number }>(sql`PRAGMA temp_store`);
+          return {
+            journalMode: journal?.journal_mode,
+            cacheSize: cacheSize?.cache_size,
+            tempStore: tempStore?.temp_store,
+          };
+        }),
+      );
+      expect(pragmas).toEqual({
+        journalMode: "wal",
+        cacheSize: -65536,
+        tempStore: 2,
+      });
     });
   });
 

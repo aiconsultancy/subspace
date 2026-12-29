@@ -28,7 +28,12 @@ function headersOf(request: XMLHttpRequest) {
 /** A `fetch` that tells `onProgress` how much of the body has gone. */
 export function progressFetch(onProgress?: UploadProgress) {
   return async (input: Request): Promise<Response> => {
+    // The demo answers `fetch` in the page; this must not reach its host.
+    if (import.meta.env.DEMO) return globalThis.fetch(input);
+
+    input.signal.throwIfAborted();
     const body = await input.blob();
+    input.signal.throwIfAborted();
     const { promise, resolve, reject } = Promise.withResolvers<Response>();
     const request = new XMLHttpRequest();
 
@@ -56,8 +61,20 @@ export function progressFetch(onProgress?: UploadProgress) {
     request.addEventListener("abort", () => {
       reject(new TypeError("The request was stopped."));
     });
-    request.send(body);
 
-    return promise;
+    const stop = () => {
+      reject(input.signal.reason);
+      request.abort();
+    };
+
+    input.signal.addEventListener("abort", stop, { once: true });
+
+    try {
+      request.send(body);
+
+      return await promise;
+    } finally {
+      input.signal.removeEventListener("abort", stop);
+    }
   };
 }

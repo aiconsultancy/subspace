@@ -26,6 +26,7 @@ pub(crate) fn attach(hub: &Entity<Hub>, cx: &mut App) {
 }
 
 fn changed(hub: &mut Hub, cx: &mut Context<Hub>) {
+    hub.briefings.source_changed();
     hub.issues.start_round();
     refresh_scope(hub, cx);
     cx.notify();
@@ -69,7 +70,7 @@ fn resolve_wanted(hub: &mut Hub, cx: &mut Context<Hub>) {
 }
 
 /// Open the issue in its board, even if the hover summary has not loaded.
-pub(crate) fn open(identifier: &str, from: &BufferKey, cx: &mut Context<Irc>) {
+pub(crate) fn open(identifier: &str, from: Option<&BufferKey>, cx: &mut Context<Irc>) {
     let Some(hub) = hub::entity(cx) else {
         return;
     };
@@ -78,7 +79,7 @@ pub(crate) fn open(identifier: &str, from: &BufferKey, cx: &mut Context<Irc>) {
             responder: contracts::MessageKey::request::<CurrentScope>(),
             url: url.into(),
             // The conversation clicked, not the one last focused.
-            origin: back::place(from),
+            origin: from.and_then(back::place),
         }));
     }
 }

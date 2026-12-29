@@ -141,7 +141,7 @@ describe("live project evidence", () => {
     );
 
     act(() => {
-      live.change("PLAT", second.id, second.identifier, "evidence.added");
+      live.change("PLAT", second.id, second.identifier, "issueUpdated");
     });
     await waitFor(() => {
       expect(cursors).toStrictEqual([null]);
@@ -177,7 +177,7 @@ describe("live project evidence", () => {
 
     server.use(http.get(pageEndpoint, () => problem(400, "Could not reload.")));
     act(() => {
-      live.change("PLAT", first.id, first.identifier, "evidence.added");
+      live.change("PLAT", first.id, first.identifier, "issueUpdated");
     });
 
     const retry = await content().findByRole("button", { name: "Retry" });
@@ -236,11 +236,11 @@ describe("live project evidence", () => {
     const cursors = serveTwoPages(full, [second, first], "new-cursor");
 
     await user.click(content().getByRole("button", { name: "Done" }));
-    await content().findByRole("link", { name: /^PLAT-2 /u });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
     expect(signal.aborted).toBe(true);
 
     await user.click(content().getByRole("button", { name: "All" }));
-    await content().findByRole("link", { name: /^PLAT-2 /u });
+    await content().findByRole("link", { name: /^PLAT-3 /u });
     expect(content().getByRole("button", { name: "Show more" })).toBeEnabled();
     expect(content().queryByRole("link", { name: streamIssue })).toBeNull();
     expect(cursors).toStrictEqual([null, null]);

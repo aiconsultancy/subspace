@@ -1,3 +1,4 @@
+import { NoRelay, OptionalRelay } from "./crew";
 import { Schema } from "effect";
 import { Fleet } from "./fleets";
 import {
@@ -150,7 +151,13 @@ export const InitiativeQuery = Schema.Struct({
   assignable: Schema.optional(Schema.Boolean),
 });
 
+export const InitiativeProjectsQuery = Schema.Struct({
+  ...PageQuery,
+  scope: Schema.optional(Schema.Literals(["all", "direct"])),
+});
+
 export const CreateInitiative = Schema.Struct({
+  relayedCrew: NoRelay,
   name: Name,
   ownerId: Uuid,
   description: Schema.optional(Schema.NullOr(Description)),
@@ -165,15 +172,19 @@ export const CreateInitiative = Schema.Struct({
   ),
 });
 
+export const InitiativeVersion = Schema.Struct({ version: Version, relayedCrew: OptionalRelay });
 export const UpdateInitiative = Schema.Struct({
+  ...InitiativeVersion.fields,
   name: Schema.optional(Name),
   ownerId: Schema.optional(Uuid),
   description: Schema.optional(Schema.NullOr(Description)),
   status: Schema.optional(Status),
   targetDate: Schema.optional(Schema.NullOr(DateOnly)),
   parentId: Schema.optional(Schema.NullOr(Uuid)),
-  version: Version,
 });
+export type InitiativeEdit =
+  | typeof UpdateInitiative.Type
+  | (typeof InitiativeVersion.Type & { archived: boolean });
 
 export const ChannelChanges = Schema.Struct({
   version: Version,

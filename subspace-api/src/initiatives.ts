@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
@@ -7,7 +7,7 @@ import {
   type ChannelChanges,
   type CreateInitiative,
   type InitiativeQuery,
-  type UpdateInitiative,
+  type InitiativeEdit,
 } from "./initiative-contract";
 import { initiativeFleets, initiatives } from "./schema";
 import {
@@ -68,11 +68,7 @@ export const createInitiative = (member: Member, payload: typeof CreateInitiativ
     sqlite: (activity) => createInitiativeWith(initiativeWritesSqlite(activity), member, payload),
   });
 
-export const updateInitiative = (
-  member: Member,
-  id: string,
-  payload: typeof UpdateInitiative.Type | { version: number; archived: boolean },
-) =>
+export const updateInitiative = (member: Member, id: string, payload: InitiativeEdit) =>
   onBackend({
     postgres: (db) => updateInitiativeWith(initiativeWritesPostgres(db), member, id, payload),
     sqlite: (activity) =>
@@ -101,19 +97,26 @@ export const updateChannels = (member: Member, id: string, payload: typeof Chann
 export function initiativePlacements(
   db: Db,
   organisationId: string,
-  selector: { name: string } | { id: string } | { fleetId: string },
+  selector: { name: string } | { id: string } | { ids: readonly string[] } | { fleetId: string },
 ) {
+  if ("ids" in selector && !selector.ids.length) {
+    return Effect.succeed<
+      { id: string; archived: boolean; fleetId: string | null; ancestorIds: string[] }[]
+    >([]);
+  }
   const match =
     "id" in selector
       ? eq(initiatives.id, selector.id)
-      : "fleetId" in selector
-        ? sql`(${initiatives.fleetId} = ${selector.fleetId} or exists (
-          select 1 from ${initiativeFleets}
-          where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
-            and ${initiativeFleets.initiativeId} = ${initiatives.id}
-            and ${initiativeFleets.fleetId} = ${selector.fleetId}
-        ))`
-        : eq(initiatives.name, selector.name);
+      : "ids" in selector
+        ? inArray(initiatives.id, [...selector.ids])
+        : "fleetId" in selector
+          ? sql`(${initiatives.fleetId} = ${selector.fleetId} or exists (
+            select 1 from ${initiativeFleets}
+            where ${initiativeFleets.organisationId} = ${initiatives.organisationId}
+              and ${initiativeFleets.initiativeId} = ${initiatives.id}
+              and ${initiativeFleets.fleetId} = ${selector.fleetId}
+          ))`
+          : eq(initiatives.name, selector.name);
   return db
     .execute<{ id: string; archived: boolean; fleetId: string | null; ancestorIds: string[] }>(sql`
     with recursive lineage(candidate_id, id, parent_id, fleet_id, archived, depth) as (

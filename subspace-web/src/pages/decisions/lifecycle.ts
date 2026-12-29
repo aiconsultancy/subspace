@@ -39,6 +39,14 @@ export function linkedPrimaryIssue(
   return decision.issues.items.find((issue) => issue.id === id) ?? null;
 }
 
+/** The issue whose screenshots the decision shows and keeps up to date. */
+export function designIssueId(decision: DecisionDetail) {
+  return (
+    decision.choices?.designApproval?.issueId ??
+    linkedPrimaryIssue(decision)?.id
+  );
+}
+
 /** A proposed, ordinary proposal without a linked primary issue. */
 export function primaryIssueMissing(
   decision: PrimaryFields & Pick<DecisionDetail, "choices">,

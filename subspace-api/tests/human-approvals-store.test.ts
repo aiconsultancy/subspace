@@ -1,4 +1,5 @@
-import { changeDecision, type StatusChange } from "../src/decisions";
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
+import { getDecision, changeDecision, type StatusChange } from "../src/decisions";
 import { editProjectWith } from "../src/stores/project-writes/policy";
 import { projectWritesPostgres } from "../src/stores/project-writes/postgres";
 import { editProjectSqlite } from "../src/stores/project-writes/sqlite";
@@ -89,16 +90,22 @@ type Backend = {
   readonly upload: (row: Upload) => Effect.Effect<void, unknown>;
   readonly decide: (row: Decision) => Effect.Effect<void, unknown>;
   readonly changeRule: (
-    mode: "any" | "all",
+    mode: "any" | "all" | "disable",
     version: number,
     documentType?: "design" | "spec",
     approvers?: readonly string[],
+    frontendOnly?: boolean,
   ) => Effect.Effect<
     {
+      readonly humanApprovalRuleModes: readonly string[];
       readonly humanApprovalRules: import("../src/human-approval-rules").HumanApprovalRules;
     },
     unknown
   >;
+  readonly read: (
+    id: string,
+    voter: string,
+  ) => Effect.Effect<import("../src/stores/decision-reads/contract").DecisionDto, unknown>;
   readonly answer: (
     id: string,
     voter: string,
@@ -741,6 +748,69 @@ function cases(run: Harness) {
       }),
     ));
 
+  test("turning off the frontend rule clears the group when the update omits reviewer maps", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* b.setup();
+        yield* b.changeRule("any", 1, "design", [ids.owner, ids.editor], true);
+        const disabled = yield* b.changeRule("disable", 2);
+        expect(disabled.humanApprovalRules).toEqual({});
+        expect(disabled.humanApprovalRuleModes).toEqual(["any", "all"]);
+      }),
+    ));
+
+  for (const voter of [ids.owner, ids.editor]) {
+    test(`either selected reviewer can approve an open frontend design as ${voter}`, () =>
+      run((b) =>
+        Effect.gen(function* () {
+          yield* b.setup();
+          yield* b.setContent(ids.designDoc, 1, picture(ids.validImage));
+          yield* b.upload({
+            id: ids.validImage,
+            issueId: ids.issue,
+            kind: "image",
+            state: "ready",
+          });
+          yield* b.decide({
+            n: 17,
+            status: "proposed",
+            kind: "design",
+            documentId: ids.designDoc,
+            revision: 1,
+          });
+          const project = yield* b.changeRule("any", 1, "design", [ids.owner, ids.editor], true);
+          const decision = yield* b.read(decisionId(17), voter);
+          expect(decision.canAnswer).toBe(true);
+          expect(decision.requiredApprovers.map((member) => member.userId)).toEqual([
+            ids.owner,
+            ids.editor,
+          ]);
+          expect(decision.requiredApprover).toBeNull();
+          expect((yield* b.status(ids.plain)).items).toEqual([]);
+          const vote = {
+            version: decision.version,
+            status: "accepted",
+            selectedOptionId: approveDesign,
+            approvalRuleVersion: project.humanApprovalRules.design!.ruleVersion!,
+          } as const;
+          const result = yield* b.answer(decision.id, voter, vote);
+          expect(result).toMatchObject({
+            status: "accepted",
+            approvalProgress: { approvedBy: [voter] },
+          });
+          expect(yield* b.status(ids.issue)).toMatchObject({
+            allMet: true,
+            frontendDesignRequired: true,
+          });
+          expect(
+            yield* Effect.flip(
+              b.answer(decision.id, voter === ids.owner ? ids.editor : ids.owner, vote),
+            ),
+          ).toMatchObject({ status: 409 });
+        }),
+      ));
+  }
+
   test("a named Design reviewer can request changes before a screenshot is ready", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -927,7 +997,7 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           ...workflowStateNameValues({ name: "Runbook" }),
         });
         for (const document of documents) {
-          yield* db.insert(sqlite.issueDocuments).values({
+          yield* insertIssueDocumentsSqlite(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -968,13 +1038,10 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(sqlite.issueDocuments)
-          .set({ currentRevision: number })
+          .update(sqlite.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
-            and(
-              eq(sqlite.issueDocuments.organisationId, ids.org),
-              eq(sqlite.issueDocuments.id, documentId),
-            ),
+            and(eq(sqlite.documents.organisationId, ids.org), eq(sqlite.documents.id, documentId)),
           );
       }),
     setContent: (documentId, number, content) =>
@@ -1026,15 +1093,24 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           issueId: ids.issue,
         });
       }),
-    changeRule: (mode, version, documentType = "spec", approvers = [ids.owner, ids.editor]) =>
+    changeRule: (
+      mode,
+      version,
+      documentType = "spec",
+      approvers = [ids.owner, ids.editor],
+      frontendOnly = false,
+    ) =>
       Effect.gen(function* () {
         const [owner] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.owner));
         const edit = {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: [documentType],
-            humanApprovalRules: { [documentType]: { mode, approvers } },
+            requiredHumanApprovalTypes: frontendOnly || mode === "disable" ? [] : [documentType],
+            requireFrontendDesignApproval: frontendOnly,
+            ...(mode === "disable"
+              ? {}
+              : { humanApprovalRules: { [documentType]: { mode, approvers } } }),
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
@@ -1043,6 +1119,16 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
           actor,
           ids.project,
           edit,
+        );
+      }),
+    read: (id, voter) =>
+      Effect.gen(function* () {
+        const [person] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, voter));
+        return yield* getDecision({ ...person!, source: "rest" }, id).pipe(
+          Effect.provideService(SelectedDatabase, {
+            backend: "sqlite",
+            ...sqliteIssueActivity(db, () => Effect.void),
+          }),
         );
       }),
     answer: (id, voter, answer) =>
@@ -1240,7 +1326,7 @@ function postgresBackend(db: PgDb): Backend {
           name: "Runbook",
         });
         for (const document of documents) {
-          yield* db.insert(postgres.issueDocuments).values({
+          yield* insertIssueDocumentsPostgres(db, {
             id: document.id,
             organisationId: ids.org,
             issueId: ids.issue,
@@ -1281,12 +1367,12 @@ function postgresBackend(db: PgDb): Backend {
           authorId: ids.owner,
         });
         yield* db
-          .update(postgres.issueDocuments)
-          .set({ currentRevision: number })
+          .update(postgres.documents)
+          .set({ revisionNumber: number, version: number })
           .where(
             and(
-              eq(postgres.issueDocuments.organisationId, ids.org),
-              eq(postgres.issueDocuments.id, documentId),
+              eq(postgres.documents.organisationId, ids.org),
+              eq(postgres.documents.id, documentId),
             ),
           );
       }),
@@ -1337,7 +1423,13 @@ function postgresBackend(db: PgDb): Backend {
           issueId: ids.issue,
         });
       }),
-    changeRule: (mode, version, documentType = "spec", approvers = [ids.owner, ids.editor]) =>
+    changeRule: (
+      mode,
+      version,
+      documentType = "spec",
+      approvers = [ids.owner, ids.editor],
+      frontendOnly = false,
+    ) =>
       Effect.gen(function* () {
         const [owner] = yield* db
           .select()
@@ -1347,13 +1439,26 @@ function postgresBackend(db: PgDb): Backend {
           fields: {
             name: "Web",
             version,
-            requiredHumanApprovalTypes: [documentType],
-            humanApprovalRules: { [documentType]: { mode, approvers } },
+            requiredHumanApprovalTypes: frontendOnly || mode === "disable" ? [] : [documentType],
+            requireFrontendDesignApproval: frontendOnly,
+            ...(mode === "disable"
+              ? {}
+              : { humanApprovalRules: { [documentType]: { mode, approvers } } }),
           },
         } as const;
         const actor = { ...owner!, source: "rest" as const };
         return yield* db.transaction((tx) =>
           editProjectWith(projectWritesPostgres(tx), actor, ids.project, edit),
+        );
+      }),
+    read: (id, voter) =>
+      Effect.gen(function* () {
+        const [person] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, voter));
+        return yield* getDecision({ ...person!, source: "rest" }, id).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
         );
       }),
     answer: (id, voter, answer) =>

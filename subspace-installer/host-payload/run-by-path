@@ -1,0 +1,10 @@
+# What the VM runs by path from the payload, so needs its execute bit: the launcher's entry, setup's helpers and
+# the fleet installer. The receiver requires each one executable, and a Windows host's archive marks each one so.
+subspace-installer/install.sh
+subspace-installer/vm/setup.sh
+subspace-installer/vm/setup-launcher.sh
+subspace-installer/vm/lockdown.sh
+subspace-installer/vm/audit.sh
+subspace-installer/vm/docker.sh
+subspace-installer/vm/local-demo-network.sh
+subspace-installer/vm/providers.sh

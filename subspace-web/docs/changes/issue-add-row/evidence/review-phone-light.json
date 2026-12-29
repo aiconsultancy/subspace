@@ -1,0 +1,12 @@
+{
+  "title": "An empty issue on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "phone-light-before.png"
+    },
+    {
+      "image": "phone-light-after.png"
+    }
+  ]
+}

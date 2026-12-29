@@ -9,8 +9,10 @@ from pathlib import Path
 import shutil
 import stat
 
-# Whether this process holds the lock: a run inside another (rename-officers' switch) takes it again freely.
-LOCKED = False
+# A run inside another (rename-officers' switch) can re-enter locks it already holds.
+HELD = set()
+# The verified launcher's descriptor, counted in HELD for its path only, stays held until process exit.
+INHERITED_LOCK = None
 
 
 class Refused(Exception):
@@ -31,61 +33,118 @@ def area(live):
     return live.with_name(f".{live.name}.setup")
 
 
+def protected_parents(path):
+    """Whether every directory above path is a real directory owned by root (or this account: setup runs as root)
+    that nobody else may write, or is sticky so another account cannot rename or remove its root-owned entry. The
+    setup and installer locks' cooperating writers lock one file at one path for the boot and never replace it; this
+    and is_path_file() catch a lock that is not that file, not a privileged writer replacing it out of band."""
+    parent = Path(os.path.abspath(path)).parent
+    for folder in (parent, *parent.parents):
+        info = os.lstat(folder)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or info.st_mode & 0o022 and not info.st_mode & stat.S_ISVTX):
+            return False
+    return True
+
+
+def is_path_file(descriptor, path):
+    """Whether descriptor holds path's own file now: a regular file of this account's that only it may use (0600, as
+    the launcher and receiver leave it), path no symbolic link."""
+    opened, current = os.fstat(descriptor), os.stat(path, follow_symlinks=False)
+    return (stat.S_ISREG(current.st_mode) and os.path.samestat(opened, current) and opened.st_uid == os.getuid()
+            and not opened.st_mode & 0o077)
+
+
+def adopt_inherited_lock(path):
+    """Verify the launcher's descriptor once and retain the lock for this process's life."""
+    try:
+        descriptor = int(os.environ.pop("SUBSPACE_SETUP_LOCK_FD"))
+        if not protected_parents(path) or not is_path_file(descriptor, path):
+            raise ValueError("the inherited descriptor is not this account's setup lock")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not is_path_file(descriptor, path):
+            raise ValueError("the setup lock was replaced while it was adopted")
+        os.set_inheritable(descriptor, False)
+    except (OSError, ValueError, OverflowError) as error:
+        raise Refused(f"Could not use the inherited subspace-setup lock {path} ({error}).") from None
+    return descriptor
+
+
 @contextlib.contextmanager
 def lock(path, waiting):
-    """Hold path's exclusive lock for the block, calling waiting() first if another process holds it."""
-    global LOCKED
-    if LOCKED:
+    """Hold path's lock, calling waiting() on contention; a launcher lock only covers its own path."""
+    global INHERITED_LOCK
+    path = Path(path)
+    if path not in HELD and INHERITED_LOCK is None and "SUBSPACE_SETUP_LOCK_FD" in os.environ:
+        INHERITED_LOCK = adopt_inherited_lock(path)
+        HELD.add(path)
+    if path in HELD:
         yield
         return
     # The running account's alone (root's, in a folder only root writes): another account could hold it forever.
+    if not protected_parents(path):
+        raise Refused(f"The lock {path} is not in a folder protected by root.")
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     except OSError as error:
-        raise Refused(f"Could not take subspace-setup's lock {path} ({error.strerror}): run it as root (sudo).") \
+        raise Refused(f"Could not take lock {path} ({error.strerror}): run as root (sudo).") \
             from None
     try:
         if os.fstat(descriptor).st_uid != os.getuid():
-            raise Refused(f"subspace-setup's lock {path} belongs to another account: remove it, then run setup again.")
+            raise Refused(f"The lock {path} belongs to another account: remove it, then run setup again.")
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise Refused(f"The lock {path} is not a regular file.")
         os.fchmod(descriptor, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             waiting()
             fcntl.flock(descriptor, fcntl.LOCK_EX)
-        LOCKED = True
+        if not is_path_file(descriptor, path):  # After any wait, before any work: still the path's own file.
+            raise Refused(f"The lock {path} was replaced while it was being taken; run setup again.")
+        HELD.add(path)
         try:
             yield
         finally:
-            LOCKED = False
+            HELD.remove(path)
     finally:
         os.close(descriptor)
 
 
 def tree(root):
-    """The inputs under root as ({file: (SHA-256, mode)}, {folder: mode}), relative to root; links are neither read
-    nor followed."""
+    """The inputs under root as ({file: (SHA-256, mode)}, {folder: mode}), relative to root: the one scanner every
+    snapshot and check uses. Setup keeps the inputs as plain files and folders, so anything else, a symbolic link
+    (root itself included), a socket, pipe or device, is refused (Refused) and never read or followed."""
     files, folders = {}, {}
-    if not root.is_dir():
-        return files, folders
+    try:
+        info = root.lstat()
+    except FileNotFoundError:
+        return files, folders  # Only an absent root is absent inputs.
+    if not stat.S_ISDIR(unsupported(root, info).st_mode):
+        raise Refused(f"{root} is not a folder: setup keeps the fleet's inputs there as plain files and folders. "
+                      "Move it away, then run setup again.")
     for top, names, entries in os.walk(root):
         base = Path(top)
         folders[str(base.relative_to(root))] = stat.S_IMODE(base.lstat().st_mode)
-        names[:] = [name for name in names if not (base / name).is_symlink()]
-        for name in entries:
-            info = (base / name).lstat()
+        for name in (*names, *entries):
+            info = unsupported(root, (base / name).lstat(), base / name)
             if stat.S_ISREG(info.st_mode):
                 files[str((base / name).relative_to(root))] = (
                     hashlib.sha256((base / name).read_bytes()).hexdigest(), stat.S_IMODE(info.st_mode))
     return files, folders
 
 
-def links(root):
-    """The symbolic links under root."""
-    found = []
-    for top, names, entries in os.walk(root):
-        found += [Path(top) / name for name in (*names, *entries) if (Path(top) / name).is_symlink()]
-    return found
+def unsupported(root, info, path=None):
+    """info, the lstat of path (root unless given) under the inputs in root, unless it is not a plain file or
+    folder, which is refused."""
+    path = root if path is None else path
+    if stat.S_ISLNK(info.st_mode):
+        raise Refused(f"{path} is a symbolic link: setup keeps the fleet's inputs in {root} as plain files and "
+                      "folders. Replace it with what it points to, then run setup again.")
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+        raise Refused(f"{path} is not a plain file or folder: setup keeps the fleet's inputs in {root} as plain files "
+                      "and folders. Move it away, then run setup again.")
+    return info
 
 
 def inside(relative, folder):
@@ -119,18 +178,18 @@ class Staging:
     installer's check has passed and then publishes. A run refused, failed or killed before that leaves the live
     inputs as they were."""
 
-    def __init__(self, live, scratch, publishing):
-        """publishing: a real run's, which may publish (and so clears what an interrupted publish left)."""
+    def __init__(self, live, scratch, publishing, before=None):
+        """publishing: a real run's, which may publish (and so clears what an interrupted publish left). before: the
+        inputs as an earlier step of the same run read and wrote them (tree()), which live must still be."""
         self.live, self.scratch, self.area = live, scratch, area(live)
-        if found := [live] if live.is_symlink() else links(live) if live.is_dir() else []:
-            raise Refused(f"{found[0]} is a symbolic link: setup keeps the fleet's inputs in {live} as plain files and "
-                          "folders. Replace it with what it points to, then run setup again.")
+        found = tree(live)  # Refuses anything but plain files and folders before anything is copied.
         if publishing and self.area.exists():
             if not (self.area / AREA_MARKER).is_file() or self.area.is_symlink():
                 raise Refused(f"{self.area} is not subspace-setup's: move it away, then run setup again.")
             # What an interrupted publish left.
             shutil.rmtree(self.area)
-        self.before = tree(live)
+        self.before = found if before is None else before
+        self.require_unchanged()
         if live.is_dir():
             shutil.copytree(live, scratch)
 
@@ -139,8 +198,6 @@ class Staging:
         in setup's area, then make sure the live inputs are still as the run read them, and only then replace and
         rename. A change found (an operator's edit) stops it with Changed before anything is replaced."""
         self.require_unchanged()
-        if found := links(self.scratch):
-            raise Refused(f"Setup made a symbolic link in its copy of the inputs, {found[0]}, so it publishes none.")
         files, folders = tree(self.scratch)
         # What the installer checked: the inputs the install must still be built from (Guard).
         self.published = files, folders
@@ -234,15 +291,11 @@ class Guard:
                 if self.watched(str(folder)):
                     self.expected[f"{folder}/"] = stat.S_IMODE((self.root / folder).stat().st_mode)
 
-    def verify_copy(self, folder, names):
-        """The copy in folder of the watched inputs names is exactly what the guard holds (contents, modes and
-        entries); then the live inputs once more."""
-        found = self.watching(tree(folder), names)
-        expected = {relative: value for relative, value in self.expected.items()
-                    if covered(relative.rstrip("/"), names)}
-        if found != expected:
-            raise Changed(self.changed(sorted(set(found.items()) ^ set(expected.items()))[0][0]))
-        self.check()
+    def snapshot(self):
+        """The record as tree() gives it: what the inputs must be now."""
+        files = {relative: value for relative, value in self.expected.items()
+                 if not relative.endswith("/") and value is not None}
+        return files, {relative[:-1]: mode for relative, mode in self.expected.items() if relative.endswith("/")}
 
     def check(self):
         found = self.watching(tree(self.root))

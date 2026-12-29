@@ -176,6 +176,7 @@ pub struct SubspaceApp {
     /// (`Dashboard::covered`).
     cover: cover::BoardCover,
     chat: Entity<ChatPanel>,
+    chat_shell_snapshot: chat::ChatShellSnapshot,
     chat_open: bool,
     /// The product's docked terminal, when it has one.
     terminal: Option<terminal_dock::TerminalDock>,
@@ -295,6 +296,7 @@ impl SubspaceApp {
             #[cfg(feature = "report-issue")]
             report_issue: None,
             cover: cover::BoardCover::default(),
+            chat_shell_snapshot: chat::ChatShellSnapshot::capture(chat.read(cx)),
             chat,
             chat_open,
             terminal: terminal_dock::TerminalDock::create(window, cx),
@@ -455,7 +457,13 @@ impl SubspaceApp {
                     cx.notify();
                 },
             ),
-            cx.observe(&self.chat, |_, _, cx| cx.notify()),
+            cx.observe(&self.chat, |app, chat, cx| {
+                let next = chat::ChatShellSnapshot::capture(chat.read(cx));
+                if app.chat_shell_snapshot != next || next.has_canvas {
+                    app.chat_shell_snapshot = next;
+                    cx.notify();
+                }
+            }),
             cx.observe_global::<crate::mcp::McpService>(|app, cx| app.show_mcp_toasts(cx)),
             cx.subscribe_in(
                 &self.chat,

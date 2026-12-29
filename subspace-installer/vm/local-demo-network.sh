@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run on a single local Lima guest, after the fleet has been installed.
+# Run on a single local Lima guest by subspace-setup, once its run has installed the fleet's API and TLS IRC and
+# before the lockdown: it needs only the files and services it uses below, never the run's summary.
 set -euo pipefail
 umask 077
 
@@ -8,22 +9,26 @@ case ${1:-} in
     *) exit 2 ;;
 esac
 port=${2:-}
-[[ $EUID == 0 && $port =~ ^[0-9]{5}$ && $port -ge 20000 && $port -le 59999 ]] || exit 2
+# How long a command inside the API container may run (fleet_setup.inner_deadline): killing the Compose client from
+# outside cannot stop an exec already running there.
+deadline=${3:-}
+[[ $EUID == 0 && $port =~ ^[0-9]{5}$ && $port -ge 20000 && $port -le 59999 && $deadline =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
 
+fleet=/root/fleet api=/opt/subspace/api  # The fleet's inputs and its API's checkout; tests rewrite them.
 dir=/etc/subspace-local-network
 state=/var/lib/subspace-local-network
 binary=/opt/subspace-local-network
 socket=/run/subspace-local-network/tailscaled.sock
 control_url=https://127.0.0.1:$port
-compose=(docker compose --project-name subspace-api --project-directory /opt/subspace/api
-    --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml -f /root/fleet/api.override.yaml)
+compose=(docker compose --project-name subspace-api --project-directory "$api"
+    --env-file "$fleet/api.env" -f "$api/compose.yaml" -f "$fleet/api.override.yaml")
 headscale() { "$binary/headscale" --config "$dir/headscale.yaml" "$@"; }
 tailscale() { "$binary/tailscale" --socket "$socket" "$@"; }
 owner_invite() {
     local organisation admin_email
-    organisation=$(jq -er '.organisation' /root/fleet/answers.json)
-    admin_email=$(jq -er '.adminEmail' /root/fleet/answers.json)
-    "${compose[@]}" exec -u 0 -T api bun run --silent auth:owner "$organisation" \
+    organisation=$(jq -er '.organisation' "$fleet/answers.json")
+    admin_email=$(jq -er '.adminEmail' "$fleet/answers.json")
+    "${compose[@]}" exec -u 0 -T api timeout -k 1 "$deadline" bun run --silent auth:owner "$organisation" \
         --name 'Local demo owner' --email "$admin_email" | grep -E '^spair1\.[a-zA-Z0-9_-]{64}$'
 }
 
@@ -40,12 +45,14 @@ case $action in
         exit ;;
 esac
 
-[[ -f /root/fleet/summary.env && -f /root/fleet/irc-tls/cert.pem ]] ||
-    { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
+for file in "$fleet/answers.json" "$fleet/api.env" "$fleet/api.override.yaml" "$api/compose.yaml" \
+    "$fleet/irc-tls/cert.pem"; do
+    [[ -f $file ]] || { echo "The local demo requires an installed fleet with its own API and TLS IRC." >&2; exit 1; }
+done
 # The fleet's web server serves the demo API's name on 127.0.0.1:18444 (subspace-setup's local-demo-api site).
-api_cert=/root/fleet/fleet.secrets/sites/local-demo-api.crt
+api_cert=$fleet/fleet.secrets/sites/local-demo-api.crt
 # The local demo CA issues the API's certificate, so the health check trusts the CA itself.
-local_demo_ca=/root/fleet/fleet.secrets/local-demo-ca.crt
+local_demo_ca=$fleet/fleet.secrets/local-demo-ca.crt
 # subspace-setup creates the overlay node's account, which that site names.
 if [[ ! -f $api_cert ]] || ! systemctl is-enabled --quiet subspace-fleet-web.service ||
     ! getent passwd subspace-local-network >/dev/null; then
@@ -241,6 +248,6 @@ tailscale serve --bg --tcp=6697 tcp://127.0.0.1:6697 >/dev/null
 
 if [[ ! -f $dir/seeded ]]; then
     owner_invite | "${compose[@]}" exec -T -e SEED_IRC_HOST=127.0.0.1 -e SEED_IRC_TLS_PORT=6697 \
-        api bun run --silent seed:demo --paired-owner-stdin
+        api timeout -k 1 "$deadline" bun run --silent seed:demo --paired-owner-stdin
     touch "$dir/seeded"
 fi

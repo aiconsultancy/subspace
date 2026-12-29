@@ -221,11 +221,14 @@ const item = (readyForAgents: boolean) => ({
   identifier: "EXA-1",
   projectId: "00000000-0000-4000-8000-000000000011",
   projectKey: "EXA",
+  projectRank: 1024,
+  subIssueRank: null,
   type: "issue",
   title: "Example issue",
   summary: null,
   state: { id: "00000000-0000-4000-8000-000000000012", type: "unstarted", name: "Todo" },
   assignee: null,
+  workedBy: [],
   readyForAgents,
   owner: null,
   priority: 0,
@@ -257,7 +260,7 @@ test("list items carry readyForAgents and the filter accepts true and false", as
     const response = await send(`/issues?${query}`);
     expect([query, response.status]).toEqual([query, 200]);
     const body = (await response.json()) as { items: Record<string, unknown>[] };
-    expect(body.items[0]).toMatchObject({ readyForAgents: true, assignee: null });
+    expect(body.items[0]).toMatchObject({ readyForAgents: true, assignee: null, workedBy: [] });
   }
   reply = { groupBy: "stateType", groups: [] };
   expect((await send("/issues/groups?groupBy=stateType&readyForAgents=true")).status).toBe(200);

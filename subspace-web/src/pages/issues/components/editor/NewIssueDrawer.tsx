@@ -4,6 +4,8 @@ import { useServices } from "@/app/services-context.ts";
 import { useCreateIssue } from "@/integrations/issues/mutations.ts";
 import { useIssueUploads } from "@/integrations/issues/uploads.ts";
 
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
+
 import { createBody } from "./editor-model.ts";
 import { IssueEditorDrawer } from "./IssueEditorDrawer.tsx";
 
@@ -18,6 +20,11 @@ export interface NewIssueDrawerProps {
   readonly projectKey: string | null;
   /** The state to start in, else the project's default. */
   readonly stateId?: string | undefined;
+  readonly tracker?: boolean | undefined;
+  /** Takes the new issue's key instead of opening it. */
+  readonly onCreated?: (issueKey: string) => void;
+  /** Runs as the drawer closes; see `Drawer`. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
 /**
@@ -31,17 +38,23 @@ export function NewIssueDrawer({
   projects,
   projectKey,
   stateId,
+  tracker,
+  onCreated,
+  onCloseAutoFocus,
 }: NewIssueDrawerProps) {
   const create = useCreateIssue();
   const { sessionResets } = useServices();
   const uploads = useIssueUploads();
   const navigate = useNavigate();
 
+  const search = useIssueReturnSearch();
+
   return (
     <IssueEditorDrawer
       open={open}
       onOpenChange={onOpenChange}
-      mode={{ kind: "create", projects, projectKey, stateId }}
+      onCloseAutoFocus={onCloseAutoFocus}
+      mode={{ kind: "create", projects, projectKey, stateId, tracker }}
       onSubmit={async (values, effective, _start, files) => {
         const scope = sessionResets.scope();
 
@@ -52,11 +65,16 @@ export function NewIssueDrawer({
         if (!scope.current) return;
 
         uploads.send({ key: issue.identifier, kind: "attachment" }, files);
+        // Before it closes, to tell this from a drawer closed while it saved.
+        onCreated?.(issue.identifier);
         onOpenChange(false);
-        await navigate({
-          to: "/issues/$issueKey",
-          params: { issueKey: issue.identifier },
-        });
+
+        if (!onCreated)
+          await navigate({
+            to: "/issues/$issueKey",
+            params: { issueKey: issue.identifier },
+            search,
+          });
       }}
     />
   );

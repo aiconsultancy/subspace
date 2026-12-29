@@ -3,9 +3,17 @@ import { describe, expect, it } from "vitest";
 import { get } from "@/test/mock-requests.ts";
 
 import { people } from "./fixtures/people.ts";
+import { handlers } from "./handlers.ts";
 import { applyMockParams, failNext, mockState, setPersona } from "./state.ts";
 
 describe("the mock API", () => {
+  it("answers on any origin, as it is also served over HTTP", () => {
+    const paths = handlers.map(({ info }) => info.header);
+
+    // Without the `*`, a path is only on the origin of the page.
+    expect(paths.filter((path) => !path.includes(" */"))).toStrictEqual([]);
+  });
+
   it("refuses a request without a token as the API does", async () => {
     const response = await get("/api/v1/me", null);
 
@@ -35,6 +43,7 @@ describe("the mock API", () => {
     expect(body.items.map((project) => project.key).toSorted()).toStrictEqual([
       "LEG",
       "PLAT",
+      "WEB",
     ]);
   });
 

@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { useEffect, useId, useRef } from "react";
 
 import { REF_CARD_ID, refCards } from "./ref-card-store.ts";
@@ -20,7 +21,19 @@ export interface RefTileProps {
 }
 
 const TILE_CLASSES =
-  "ref-tile mx-px inline-flex items-center gap-1 rounded-[5px] bg-link/8 px-[5px] align-baseline leading-[inherit] font-semibold whitespace-nowrap text-link no-underline hover:bg-link/14 hover:text-link-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
+  "ref-tile mx-px inline-flex gap-1 rounded-[5px] bg-link/8 px-[5px] align-baseline leading-[inherit] font-semibold text-link no-underline hover:bg-link/14 hover:text-link-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring";
+
+/**
+ * A name can be wider than a phone, above all with larger text: it breaks, and
+ * its mark stays on the first line. In a table, which scrolls inside itself, it
+ * stays whole, or its column would shrink to a few letters.
+ */
+const WRAPPING =
+  "items-start wrap-anywhere whitespace-normal *:first:h-lh in-[.markdown-table-scroll]:whitespace-nowrap";
+
+/** The rest of the line is for the punctuation that stays beside it (`RefText`). */
+const GROUPED = "max-w-[calc(100%-2em)]";
+const ALONE = "max-w-[calc(100%-2px)]";
 
 /**
  * A resolved key: a link with its mark and label. Hovering it with a
@@ -107,7 +120,11 @@ export function RefTile({ target, label, revision }: RefTileProps) {
         describedBy={
           mode === "focus" || mode === "hover" ? REF_CARD_ID : undefined
         }
-        className={TILE_CLASSES}
+        className={cn(
+          TILE_CLASSES,
+          WRAPPING,
+          target.kind === "pullRequest" ? ALONE : GROUPED,
+        )}
       >
         <RefKindMark target={target} />
         {label}

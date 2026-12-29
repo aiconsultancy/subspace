@@ -128,12 +128,14 @@ count followed by `…`, or `…` alone, means it is loading.
 
 - Pull requests are grouped by repository, with a count. The icon of a
   repository that belongs to your own account is muted.
-- Each row shows a state mark, `#<number>`, the title, a review mark, a CI mark,
+- Each row shows a state mark, `#<number>`, the title, a review label, a CI label,
   `+<additions>` and `−<deletions>`, the author's initials and the age.
 - State marks: open (green), draft (muted, and the row is dimmed), merged
   (magenta) and closed (red).
-- Review marks: `✓` approved, `±` changes requested, `•` review required.
-- CI marks: `✓` success, `✕` failure, `◌` pending.
+- **Approved**, **Changes requested** and **Needs review** describe the
+  review decision. **Review —** means no decision was reported. Drafts show
+  **Draft**. **CI passed**, **CI failed**, **CI pending** and **No checks**
+  separately describe the checks.
 - Click a repository header, or select it and press Enter, to fold or unfold
   it. Subspace remembers folded repositories.
 - An empty section shows a message, such as **Nothing waiting for your
@@ -160,6 +162,7 @@ has no synthetic fixture mode.
 | --- | --- |
 | Navigator switch (first) | Hides or shows the navigator. Subspace remembers the choice. |
 | Section menu | Only while the navigator is hidden: names the current section and opens the menu **View**, which lists each section with its count, as `<section> · <n> items`, then each repository of the section, as `Only <owner/name> · <n> items`. Same as `1` to `4`. |
+| **All statuses** | Filter loaded pull requests by **Failing checks**, **Changes requested** or **Drafts**. **Needs my review** opens GitHub's **Review requested** view. |
 | **Repositories** (star icon) | Opens the repository search with stars and **Favourites only**. Same as `Shift+F`. Shown pressed while Favourites only is on. |
 | **&lt;owner/name&gt; only** (cross icon) | Only while a repository is filtered: shows every repository again. |
 | Account (user icon and short login) | Only while the navigator is hidden and more than one account is available: opens the account menu. Same as `u`. With the navigator shown, the picker is in its footer. |
@@ -545,8 +548,9 @@ A successful local check does not prove that GitHub will accept a write.
   An image is limited to 10 MB.
 - Activity shows at most the latest 50 comments and 50 reviews. Checks list at
   most 100.
-- The board has no issue sections, no merge action and no filters other than
-  search, **Favourites only** and the repository filter.
+- Status filters apply to the loaded list within the repository filter. View
+  counts cover the full view. Choosing another view or account clears the
+  status filter. Choose **All statuses** to clear it yourself.
 - Saved lists are older data. They refresh from GitHub when the board loads.
 - Isolated fixture screenshots for closing pull requests are in the
   [close action change record](../../docs/changes/subspace-api-accounts/README.md).

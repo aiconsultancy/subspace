@@ -207,8 +207,9 @@ else
     ruleset=
     fail 'Lockdown firewall is not loaded. Run: sudo subspace-setup lockdown apply --operator <your-login>'
 fi
-if [[ -f /etc/subspace-lockdown/pending.nft ]]; then
-    warn "Lockdown change $(cat /etc/subspace-lockdown/pending.id 2>/dev/null) is pending. Confirm it from a new SSH session: sudo subspace-setup lockdown confirm"
+if pending_id=$("$here/lockdown.sh" pending-id) && [[ -n $pending_id ]]; then
+    warn "Lockdown change $pending_id is pending." \
+        'Confirm it from a new SSH session: sudo subspace-setup lockdown confirm'
 fi
 if [[ ! -f /etc/subspace-lockdown/rules.nft ]] || ! systemctl is-enabled --quiet subspace-lockdown.service 2>/dev/null; then
     warn 'Lockdown is not confirmed, so the firewall is not loaded at boot.'
@@ -352,9 +353,10 @@ check_private() {
     local path=$1 mode owner
     [[ -e $path ]] || return 0
     mode=$(stat -c %a -- "$path")
-    owner=$(stat -c %U -- "$path")
-    if [[ $owner != root ]] || (( 8#$mode & 8#077 )); then
-        fail "$path is $owner mode $mode; it must be root-owned and private."
+    # By UID, not name: a UID with no passwd entry has no name to compare.
+    owner=$(stat -c %u -- "$path")
+    if [[ $owner != 0 ]] || (( 8#$mode & 8#077 )); then
+        fail "$path is owned by UID $owner with mode $mode; it must be root-owned and private."
         secrets_ok=false
     fi
 }
@@ -422,6 +424,47 @@ if systemctl is-enabled --quiet unattended-upgrades.service 2>/dev/null; then
 else
     warn 'Unattended security upgrades are off. Enable them: sudo apt-get install unattended-upgrades'
 fi
+
+# 9. The Chief Engineer's passwordless sudo: its own drop-in, exactly as the installer writes it, and only while
+# it is enabled in the installed definition and its service is installed; then, separately, whether the Engineer
+# can run one harmless command through sudo without a password. The AUDIT_SUDOERS variables are for tests.
+sudoers=${AUDIT_SUDOERS:-/etc/sudoers}
+sudoers_d=${AUDIT_SUDOERS_D:-/etc/sudoers.d}
+engineer_sudoers=$sudoers_d/ss-fleet-engineer
+engineer_installed=false
+if jq -e '.engineer.enabled == true' /etc/subspace-fleet/fleet.json >/dev/null 2>&1; then
+    if unit_file=$(systemctl show --property=FragmentPath --value subspace-fleet-engineer.service) && [[ -f $unit_file ]]; then
+        engineer_installed=true
+    else
+        fail 'The Chief Engineer systemd service file is missing.'
+    fi
+fi
+if "$engineer_installed"; then
+    pass 'The Chief Engineer has an installed systemd service file.'
+    # engineer_install.py prefixes its errors as the installer's; a FAIL line says it without the prefix.
+    if identity_result=$(python3 -B "$here/../lib/engineer_install.py" identity 2>&1); then
+        pass "$identity_result"
+    else
+        fail "${identity_result#subspace-fleet: }"
+    fi
+    if rule_result=$(python3 -B "$here/../lib/engineer_install.py" inspect "$sudoers" "$sudoers_d" 2>&1); then
+        pass "$rule_result"
+    else
+        fail "${rule_result#subspace-fleet: }"
+    fi
+    if probe_result=$(python3 -B "$here/../lib/engineer_install.py" probe 2>&1); then
+        pass "$probe_result"
+    else
+        fail "${probe_result#subspace-fleet: }"
+    fi
+elif [[ -e $engineer_sudoers || -L $engineer_sudoers ]]; then
+    fail "$engineer_sudoers grants passwordless sudo, but the Chief Engineer is off or uninstalled. Remove it or re-run the installer."
+fi
+# The rule's own temporary name, and the inclusion probe's staged and published names (engineer_install.py
+# INCLUSION_PROBE).
+for leftover in "$sudoers_d"/.ss-fleet-engineer.* "$sudoers_d"/.subspace-engineer-check-* "$sudoers_d"/subspace-engineer-check-*; do
+    [[ -e $leftover ]] && warn "$leftover is left over from an interrupted install. Remove it."
+done
 
 if (( failures )); then
     printf '\n%d check(s) FAILED. Fix them before using this VM.\n' "$failures"

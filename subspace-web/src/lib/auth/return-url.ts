@@ -1,6 +1,3 @@
-/** Where a signed-in person lands by default. */
-export const homePath = "/issues/mine";
-
 /* Pages that must never be a destination after sign-in. */
 const excluded = /^\/(?:sign-in|auth|awaiting-access|problem)(?:[/?#]|$)/u;
 

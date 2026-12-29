@@ -22,7 +22,7 @@ description: Plan a change, delegate bounded parts to your crew through Stargate
    Retain the task ID. A dispatch receipt proves submission only. Check
    history or a worker's report for the actual command, head and start time.
    Until verified, say queued or dispatched. Investigate a missing start
-   within five minutes and release any unused shared slot.
+   within five minutes $build_missing_start
    For an isolated review follow **Fresh independent reviews** below.
    Launch it yourself where permitted or ask authorised crew or another
    captain to launch it and return the evidence.
@@ -50,8 +50,7 @@ $completion
   earliest outstanding deadline. Round down and handle sub-minute waits
   now. Omit notes. Verify the returned deadline. One timer covers the ship.
   Check `op: "status"` first so a later job never postpones an earlier one.
-- When it fires, inspect live work and collect hand-backs. Report progress
-  or a blocker in command without private details. Set the next deadline
+- When it fires, inspect live work and collect hand-backs. $check_in Set the next deadline
   or use `op: "cancel"` when all work is accounted for. A missed response
   escalates once to the rear admiral after ten minutes. Never replay a job.
 - A local completion wake can collect results but cannot use fleet tools.

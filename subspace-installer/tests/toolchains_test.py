@@ -27,14 +27,17 @@ import runtime  # noqa: E402
 import screenshots  # noqa: E402
 import toolchains  # noqa: E402
 import workspaces  # noqa: E402
-from toolchains import Invalid  # noqa: E402
+from fleet_validate import Invalid  # noqa: E402
 
 import setup_stubs  # noqa: E402
 
 
 def setUpModule():
-    # Setup never fetches a pinned Stargate commit here: none has a Fleet API.
-    setup_stubs.install(fleet_setup, "stargate_files")
+    # The tag lookup happens before staging a pinned checkout, even without the Fleet API.
+    release = patch.object(fleet_setup.stargate_source, "lookup_release", return_value="")
+    release.start()
+    unittest.addModuleCleanup(release.stop)
+    setup_stubs.install(fleet_setup, "latest_stargate")
     # Setup without private ingress removes the proxy and retires the account its receipt records: never the
     # host's. remove() runs systemctl and unlinks the proxy's files itself, so it is a stub here, and nothing may
     # reach the private network module's own command runner.
@@ -793,6 +796,64 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(calls[3].args[0], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "node", "pnpm"])
         self.assertEqual(calls[5].args[0][-4:], ["/opt/subspace-fleet/bin/mise", "upgrade", "--no-prune", "rust"])
 
+    def test_restore_warns_once_per_failure_and_tries_the_later_officers(self):
+        cfg = {"toolchains": toolchains.toolchain_config({"rust": "1.99.0"}),
+               "members": [{"id": "ouzel", "role": "captain"}, {"id": "vireo", "role": "captain"}]}
+        homes = {person["id"]: Path("/fixture") / person["id"] for person in cfg["members"]}
+        failure = subprocess.CalledProcessError(1, "mise", stderr="fixture private diagnostic")
+        timeout = ["/usr/bin/timeout", "--kill-after=10s", f"{runtime.RESTORE_STEP_SECONDS}s"]
+        with patch.object(runtime, "directory"), patch.object(runtime.subprocess, "run", side_effect=[failure, failure, None]) as run, \
+                contextlib.redirect_stderr(io.StringIO()) as errors:
+            runtime.install_toolchains(cfg, homes, restore=True)
+        shared, first, later = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(shared, [*timeout, str(toolchains.MISE), "install", "node@24"])
+        for argv, officer in ((first, "ouzel"), (later, "vireo")):
+            self.assertEqual(argv[:6], ["runuser", "-u", f"ss-{officer}", "--", "/usr/bin/env", "-i"])
+            self.assertEqual(argv[-6:], [*timeout, str(toolchains.MISE), "install", "rust@1.99.0"])
+        self.assertEqual(errors.getvalue().splitlines(), [
+            "subspace-fleet: warning: restore could not install shared tools (node@24); what is on disk stays until the next upgrade.",
+            "subspace-fleet: warning: restore could not install tools for ss-ouzel (rust@1.99.0); what is on disk stays until the next upgrade.",
+        ])
+        self.assertTrue(all(call.kwargs["stderr"] == subprocess.DEVNULL for call in run.call_args_list))
+
+        for outcomes, calls, error in (([failure], 1, Invalid), ([None, failure], 2, subprocess.CalledProcessError)):
+            with self.subTest(calls=calls), patch.object(runtime, "directory"), \
+                    patch.object(runtime.subprocess, "run", side_effect=outcomes) as run, self.assertRaises(error):
+                runtime.install_toolchains(cfg, homes)
+            self.assertEqual(run.call_count, calls)
+            self.assertEqual(run.call_args_list[0].args[0], [str(toolchains.MISE), "install", "node@24"])
+            self.assertTrue(all("/usr/bin/timeout" not in call.args[0] for call in run.call_args_list))
+
+    def test_restore_timeout_stops_mise_and_its_child(self):
+        cfg = {"toolchains": toolchains.toolchain_config({}), "members": []}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            mise = root / "mise"
+            mise.write_text(f"#!{sys.executable}\n" + '''
+import os, signal
+from pathlib import Path
+if os.fork() == 0:
+    def stop(*_):
+        Path("child-stopped").touch()
+        os._exit(0)
+    signal.signal(signal.SIGTERM, stop)
+    signal.alarm(4)  # Bound the regression even if the outer timeout is accidentally removed.
+    Path("child-started").touch()
+    signal.pause()
+else:
+    signal.signal(signal.SIGTERM, lambda *_: None)
+    os.wait()
+''')
+            mise.chmod(0o700)
+            with patch.object(runtime, "directory"), patch.object(runtime, "APP", root), \
+                    patch.object(runtime, "RESTORE_STEP_SECONDS", 1), patch.object(toolchains, "MISE", mise), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                runtime.install_toolchains(cfg, {}, restore=True)
+            self.assertTrue((root / "child-started").is_file())
+            self.assertTrue((root / "child-stopped").is_file())
+            self.assertEqual(len(errors.getvalue().splitlines()), 1)
+            self.assertIn("restore could not install shared tools (node@24)", errors.getvalue())
+
 
 class EngineTests(unittest.TestCase):
     """The engine and a Claude Agent SDK officer's gateway start with the officer's tool environment from their
@@ -828,11 +889,17 @@ class EngineTests(unittest.TestCase):
                 runtime.gateway(path, ["start"])
                 self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
                 self.assertTrue(tmp.is_dir())
-            # Settings rendered by an earlier installer still start with the shared store as before.
+            # Older settings keep the shared store and leave an inherited TMPDIR alone.
+            tmp.chmod(0o750)
             old = self.settings(directory, {"OPENCODE_PASSWORD": "x"})
             with patch.object(runtime.os, "execve") as execve, patch.object(runtime.os, "umask"), \
-                    patch.object(runtime.os, "chdir"):
+                    patch.object(runtime.os, "chdir"), patch.dict(os.environ, {"TMPDIR": str(tmp)}):
                 runtime.engine(old)
+                self.assertEqual(tmp.stat().st_mode & 0o777, 0o750)
+                tmp.rmdir()
+                runtime.engine(old)
+                self.assertFalse(tmp.exists())
+            self.assertEqual(execve.call_args.args[2]["TMPDIR"], str(tmp))
             self.assertEqual(execve.call_args.args[2]["MISE_DATA_DIR"], "/opt/subspace-fleet/toolchains")
 
 
@@ -882,7 +949,7 @@ class BuildHealthTests(unittest.TestCase):
                 (package / ".gitignore").write_text("target\n")
                 build_health.checkpoint(link)
                 self.assertFalse(link.is_symlink())
-                self.assertEqual(next(self.home.glob(".git/saved-link-*/target")).readlink(), Path("missing"))
+                self.assertEqual((next(self.home.glob(".git/saved-link-*")) / "target").readlink(), Path("missing"))
                 link.mkdir()
                 with self.assertRaises(ValueError):
                     build_health.checkpoint(link)
@@ -1156,13 +1223,17 @@ class ScreenshotTests(unittest.TestCase):
         (work / "fleet.secrets.json").chmod(0o600)
         for value, expected in ((True, screenshots.packages(self.pins, "ubuntu:24.04")), (False, [])):
             (work / "fleet.json").write_text(json.dumps({**config, "screenshots": value}))
+            (work / "fleet.json").chmod(0o600)
             stage = work / f"stage-{value}"
             stage.mkdir()
-            with patch.object(runtime, "ETC", work / "etc"), patch.object(runtime, "STATE", work / "state"), \
+            with setup_stubs.empty_host(work), \
                     patch.object(screenshots, "release", return_value="ubuntu:24.04"), \
+                    patch.object(runtime, "require_stargate_capabilities"), \
+                    patch.object(runtime, "prepare_stargate_install"), \
+                    patch.object(runtime.stargate_source_tools, "acquire_bun", return_value="a" * 64), \
                     contextlib.redirect_stdout(io.StringIO()):
-                runtime.main(["prepare", str(work / "fleet.json"), str(work / "fleet.secrets.json"), str(stage), "",
-                              "false"])
+                runtime.main(["prepare", "--stage", str(stage), str(work / "fleet.json"),
+                              str(work / "fleet.secrets.json"), "false"])
             self.assertEqual((stage / "screenshot-packages").read_text().split(), expected)
 
     def test_the_dry_run_says_what_an_existing_fleet_gains(self):
@@ -1587,7 +1658,7 @@ class SetupRecordTests(unittest.TestCase):
         self.assertIn("  go@1.26: shared (/opt/subspace-fleet/toolchains); confirmed", output.getvalue())
         self.assertIn("Repositories examined: none", output.getvalue())
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(fleet_setup.os, "geteuid", return_value=0):
+        with contextlib.redirect_stdout(output), setup_stubs.effective_uid(fleet_setup, 0):
             fleet_setup.toolchains_command(["detect", "--json"])
         proposal = json.loads(output.getvalue())
         self.assertEqual(proposal["repositories"], ["harbour-api"])
@@ -1596,7 +1667,7 @@ class SetupRecordTests(unittest.TestCase):
         with patch.object(fleet_setup.os, "geteuid", return_value=1000), self.assertRaises(fleet_setup.SetupError):
             fleet_setup.toolchains_command(["detect"])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_setups_dry_run_shows_the_proposal_and_records_nothing(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
@@ -1607,13 +1678,14 @@ class SetupRecordTests(unittest.TestCase):
                 "--system-packages", "zsh", "--dry-run"]
         planned, said = [], []
 
-        def installer(config_path, dry_run=False, secrets_dir=None):
+        def installer(config_path, dry_run=False, secrets_dir=None, **_):
             self.assertTrue(dry_run)
             planned.append(json.loads(Path(config_path).read_text()))
+            setup_stubs.write_empty_plan(**_)
 
         output = io.StringIO()
         with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=installer), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 contextlib.redirect_stdout(output):
             fleet_setup.setup(fleet_setup.parse_args(argv))
@@ -1626,7 +1698,7 @@ class SetupRecordTests(unittest.TestCase):
         # Nothing the dry run did is kept.
         self.assertEqual(sorted(path.name for path in self.inputs.iterdir()), [])
 
-    @patch.object(fleet_setup, "check_officer_tool_source")
+    @patch.object(runtime, "require_stargate_capabilities")
     def test_a_detection_failure_never_stops_setup_before_its_lockdown(self, _source_check):
         self.clone("harbour-api")
         (self.inputs / "fleet.json").unlink()
@@ -1638,17 +1710,30 @@ class SetupRecordTests(unittest.TestCase):
 
         def run(*command, **_options):
             order.append(" ".join(str(part).rsplit("/", 1)[-1] for part in command[:2]))
+            if order[-1] == "lockdown.sh apply":
+                raise fleet_setup.SetupError("stop here")
             return ""
-        with patch.object(fleet_setup.pwd, "getpwnam"), patch.object(fleet_setup.os, "geteuid", return_value=0), \
-                patch.object(fleet_setup, "say", side_effect=said.append), \
-                patch.object(fleet_setup, "installer", side_effect=lambda *a, dry_run=False, **k: order.append(
-                    "check" if dry_run else "install")), \
-                patch.object(fleet_setup, "run", side_effect=run), patch.object(fleet_setup, "api_down"), \
+
+        installed = self.inputs.parent / "installed"
+
+        def installer(*args, result=None, prepare=None, **kwargs):
+            order.append("check" if result or prepare else "install")
+            setup_stubs.write_empty_plan(*args, result=result, **kwargs)
+            if not (result or prepare):  # As the install installs its prepared fleet.json.
+                installed.mkdir(exist_ok=True)
+                shutil.copyfile(args[0], installed / "fleet.json")
+
+        with patch.object(fleet_setup.pwd, "getpwnam"), setup_stubs.effective_uid(fleet_setup, 0), \
+                patch.object(fleet_setup, "say", side_effect=said.append), patch.object(fleet_setup, "FLEET_ETC", installed), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
+                setup_stubs.host_commands(fleet_setup, side_effect=run), patch.object(fleet_setup, "api_down"), \
                 patch.object(fleet_setup, "check_outbound"), patch.object(fleet_setup, "ownership_check"), \
                 patch.object(fleet_setup, "irc_source", return_value="a" * 40), \
-                patch.object(fleet_setup, "installed_stargate_source"), \
-                patch.object(fleet_setup, "summary", side_effect=fleet_setup.SetupError("stop here")), \
-                patch.object(runtime, "provision_accounts"), \
+                patch.object(fleet_setup, "installed_features"), \
+                patch.object(fleet_setup, "summary", return_value={"SUBSPACE_CHANNELS": "#base #command",
+                                                                   "SUBSPACE_FLEET_NAME": "Example Fleet",
+                                                                   "SUBSPACE_FLEET_SLUG": "example", "SUBSPACE_PORTS": ""}), \
+                patch.object(runtime, "provision_selected_accounts"), \
                 patch.object(toolchains, "detect", side_effect=RuntimeError("a repository's file")), \
                 self.assertRaisesRegex(fleet_setup.SetupError, "stop here"):
             fleet_setup.setup(fleet_setup.parse_args(argv))

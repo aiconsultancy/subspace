@@ -41,6 +41,7 @@ export type NewUpload = {
   readonly organisationId: string;
   readonly kind: StoredKind;
   readonly uploadedById: string;
+  readonly relayedCrew: UploadRow["relayedCrew"];
   readonly issueId: string | null;
   readonly projectId: string | null;
   readonly fileName: string;
@@ -100,6 +101,7 @@ export type MediaWriteStore = {
     kind: MediaKind,
     file: ReservedFile,
     reuseOriginal?: boolean,
+    projectAttachmentId?: string,
   ) => Effect.Effect<UploadReservation<UploadRow>, StoreError | Problem>;
   /**
    * Reserves a project's file. Only a member who may write the project can reserve one. With
@@ -118,6 +120,7 @@ export type MediaWriteStore = {
   readonly publish: (
     member: Member,
     row: UploadRow,
+    projectAttachmentId?: string,
   ) => Effect.Effect<UploadRow | undefined, StoreError | Problem>;
   /** Makes a reserved project file ready, with the project's checks in the same transaction. */
   readonly publishProject: (

@@ -13,26 +13,27 @@ use serde_json::Value;
 use subspace_api_client::Error;
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::{CACHE_ITEMS, Key, start_evidence_thumbnail};
+use super::{CACHE_ITEMS, DecodeLimits, Key, decode_thumbnail, start_evidence_thumbnail};
+use crate::view::tests::narrow_no_frame;
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
     evidence::{
         Filters,
         tests::{group, page, row},
     },
     requests::ProjectScope,
-    view::tests::{Page, narrow},
+    view::tests::Page,
 };
 
 #[gpui_kit::test]
 fn a_blocked_fetch_keeps_its_slot_across_a_filter_change(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (report, keys) = thumbnails(2);
     let (new_report, new_keys) = thumbnails(3);
     let fetches = Arc::new(BlockedFetches::default());
 
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         // Keep the viewport from starting its own fetches during the test.
         board.record = None;
         board.evidence.seed_for_test(report);
@@ -72,11 +73,11 @@ fn a_blocked_fetch_keeps_its_slot_across_a_filter_change(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_filter_change_skips_queued_fetches(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (report, keys) = thumbnails(2);
     let fetches = Arc::new(BlockedFetches::default());
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.record = None;
         board.evidence.seed_for_test(report);
         start_fetch(board, &keys[0], &fetches, cx);
@@ -103,7 +104,7 @@ fn start_fetch(
 
 #[gpui_kit::test]
 fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     view.simulate_resize(size(px(1800.), px(4000.)));
     let report = page(
         group("all", Value::Null),
@@ -117,7 +118,7 @@ fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppCo
         .collect();
     let excess_key = &keys[CACHE_ITEMS];
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(report);
         // The last selected tile must evict the excess tile, even though it
         // is the most recently cached entry.
@@ -156,6 +157,42 @@ fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppCo
         });
     }
 }
+
+#[gpui_kit::test]
+fn a_loaded_thumbnail_keeps_its_image(cx: &mut TestAppContext) {
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
+    let (report, keys) = thumbnails(2);
+    let limits = DecodeLimits {
+        encoded_bytes: PIXEL.len(),
+        dimension: 1,
+        pixels: 1,
+    };
+    let image = decode_thumbnail(PIXEL, "image/gif", limits, 1).unwrap();
+    board.update(view, |board, cx| {
+        board.section = ProjectSection::Evidence;
+        board.evidence.seed_for_test(report);
+        let thumbnails = &mut board.evidence.thumbnails;
+        thumbnails.cache = keys
+            .into_iter()
+            .map(|key| (key, Some(image.clone())))
+            .collect();
+        cx.notify();
+    });
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        board.update(view, |_, cx| cx.notify());
+        view.update(|window, cx| window.render_frame(cx));
+        view.run_until_parked();
+        shown.push(board.read_with(view, |board, _| board.evidence.thumbnails.selected.len()));
+    }
+    // This window has room for two of the four tiles. They must still count
+    // as visible once they show their images.
+    assert_eq!(shown, [2; 6]);
+}
+
+/// A white GIF of one pixel.
+const PIXEL: &[u8] =
+    b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
 
 struct BlockedFetches {
     started: AtomicUsize,

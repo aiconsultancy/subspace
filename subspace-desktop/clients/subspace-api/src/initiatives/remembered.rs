@@ -16,7 +16,7 @@ const PLACE_BYTES: usize = 16;
 
 /// Names the API at `origin`, its verified `user` and, for NETT, the
 /// `organisation`, without keeping any of them.
-pub(super) fn place(origin: &str, user: &str, organisation: Option<&str>) -> String {
+pub(crate) fn place(origin: &str, user: &str, organisation: Option<&str>) -> String {
     use sha2::Digest as _;
     let mut digest = sha2::Sha256::new();
     for part in [origin, user, organisation.unwrap_or_default()] {

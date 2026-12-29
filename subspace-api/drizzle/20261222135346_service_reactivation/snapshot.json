@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "0fd8c416-1865-4420-a9b2-39e059d3e0b2",
+  "prevIds": [
+    "6e2c5b06-4a4d-434b-b7db-76505d579663"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "agent_credentials",
+        "restore_service"
+      ],
+      "writes": [
+        "s|col|public.agent_credentials.restore_service",
+        "n|col|public.agent_credentials.restore_service",
+        "e|col|public.agent_credentials.restore_service"
+      ],
+      "reads": [
+        "n|tbl|public.agent_credentials",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "agent_credentials",
+        "name": "restore_service",
+        "type": "boolean",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "false",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

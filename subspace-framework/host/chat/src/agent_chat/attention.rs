@@ -51,7 +51,10 @@ fn apply_tab_event(tab: &mut Tab, event: ChatEvent) -> TabUpdate {
             tab.ready();
             tab.session = Some(session_id);
         }
-        ChatEvent::History(entries) => tab.entries = entries,
+        ChatEvent::History(entries) => {
+            tab.entries = entries;
+            super::markdown_cache::prune(&tab.markdown_cache, &tab.entries);
+        }
         entry @ ChatEvent::Entry(_) => {
             recovered(tab);
             update.transcript = Some(entry);

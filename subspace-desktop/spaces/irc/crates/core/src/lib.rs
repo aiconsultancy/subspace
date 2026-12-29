@@ -16,5 +16,7 @@ pub mod state;
 pub mod styled;
 pub mod thread_status;
 
+#[cfg(test)]
+mod conversations;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

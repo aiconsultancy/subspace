@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { getTableConfig as getSqliteTableConfig, SQLiteTable } from "drizzle-orm
 import { Effect } from "effect";
 import * as postgres from "../src/schema";
 import { openSqlite } from "../src/db/sqlite";
+import { migrateSqlite } from "../src/db/sqlite-migrations";
 import * as sqlite from "../src/db/sqlite-schema";
 import {
   type DecisionText,
@@ -158,6 +159,72 @@ function seedProject(client: Database, organisationId: string, userId: string) {
   });
   return { projectId, stateId };
 }
+
+test("the SQLite draft migration preserves published project revisions", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "subspace-draft-upgrade-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const previous = join(directory, "migrations");
+  await mkdir(previous);
+  const draftMigration = "20261222150357_document_drafts";
+  for (const name of await readdir(migrationsFolder)) {
+    if (name < draftMigration || name === "legacy")
+      await symlink(join(migrationsFolder, name), join(previous, name), "dir");
+  }
+  const path = join(directory, "subspace.sqlite");
+  await Effect.runPromise(migrateSqlite(path, previous));
+  using client = new Database(path);
+  client.run("PRAGMA foreign_keys = ON");
+  const org = seedOrganisation(client);
+  const author = seedUser(client, org);
+  const { projectId } = seedProject(client, org, author);
+  const document = id();
+  const revisions = [1, 2].map((number) => ({
+    organisation_id: org,
+    document_id: document,
+    number,
+    title: `Title ${number}`,
+    content: `Body ${number}`,
+    created_at: 1700000000000 + number,
+  }));
+  const link = { organisation_id: org, document_id: document, project_id: projectId };
+  insert(client, "project_documents", {
+    id: document,
+    organisation_id: org,
+    source_project_ids: JSON.stringify([projectId]),
+    author_id: author,
+    version: 2,
+    revision_number: 2,
+  });
+  insert(client, "project_document_references", link);
+  for (const row of revisions) insert(client, "project_document_revisions", row);
+  const indexes = client.query("pragma index_list('project_document_revisions')");
+  const before = indexes.all();
+  expect(before).toMatchObject([{ origin: "pk", unique: 1 }]);
+  expect(
+    client
+      .query(`
+    select t.name from sqlite_schema as t, pragma_foreign_key_list(t.name) as f
+    where t.type = 'table' and f."table" = 'project_document_revisions'
+  `)
+      .all(),
+  ).toEqual([]);
+
+  await symlink(join(migrationsFolder, draftMigration), join(previous, draftMigration), "dir");
+  await Effect.runPromise(migrateSqlite(path, previous));
+  expect(client.query("select * from project_document_revisions order by number").all()).toEqual(
+    revisions.map((row) => ({ ...row, author_id: null })),
+  );
+  expect(client.query("select * from project_document_references").all()).toEqual([link]);
+  expect(indexes.all()).toEqual(before);
+  expect(client.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  expect(() =>
+    insert(client, "project_document_revisions", {
+      ...revisions[0]!,
+      number: 3,
+      author_id: seedUser(client, seedOrganisation(client)),
+    }),
+  ).toThrow(/FOREIGN KEY/);
+});
 
 function seedIssue(
   client: Database,
@@ -335,16 +402,20 @@ describe("foreign keys and cascades", () => {
     const project = seedProject(client, organisationId, userId);
     const issueId = seedIssue(client, organisationId, project, userId);
     const documentId = id();
+    insert(client, "project_documents", {
+      id: documentId,
+      organisation_id: organisationId,
+      home_issue_id: issueId,
+      author_id: userId,
+    });
     insert(client, "issue_documents", {
       id: documentId,
       organisation_id: organisationId,
-      issue_id: issueId,
       original_project_id: project.projectId,
       reference: "SPEC-1",
       type: "spec",
-      author_id: userId,
     });
-    insert(client, "issue_document_revisions", {
+    insert(client, "project_document_revisions", {
       organisation_id: organisationId,
       document_id: documentId,
       number: 1,
@@ -1199,6 +1270,15 @@ describe("PostgreSQL schema conformance", () => {
           .sort();
       }
       if (name === "issues") {
+        // SQLite already stores created_at in milliseconds. PostgreSQL extracts that
+        // sort key in the priority index so cursors have the same precision.
+        layout.indexes = layout.indexes
+          .map((index) =>
+            index === "index:full:organisation_id,expression,expression,expression,id"
+              ? "index:full:organisation_id,expression,expression,created_at,id"
+              : index,
+          )
+          .sort();
         layout.columns = [
           ...layout.columns,
           "description_key:false:",

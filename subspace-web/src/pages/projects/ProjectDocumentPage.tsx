@@ -1,9 +1,10 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, useLocation } from "@tanstack/react-router";
 
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { toApiError } from "@/lib/api/errors.ts";
+import { revisionSearch } from "@/lib/document-search.ts";
+import { DocumentActions } from "@/pages/documents/DocumentActions.tsx";
+import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
+import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
+import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
@@ -14,50 +15,78 @@ const routeId = "/_shell/projects/$projectKey/documents/$documentId";
 const route = getRouteApi(routeId);
 
 /**
- * `/projects/<key>/documents/<id>`: one project document at its current
- * revision. Read only: project documents are written in Subspace Desktop.
+ * `/projects/<key>/documents/<id>`: a published project document and its revision history.
  */
 export function ProjectDocumentPage() {
   const params = route.useParams();
   const key = params.projectKey.trim().toUpperCase();
   const { title } = route.useLoaderData();
-  const page = useProjectDocumentPage(key, params.documentId);
-  const document = page.record;
+  const navigate = route.useNavigate();
+  const search = route.useSearch();
+  const page = useProjectDocumentPage(key, params.documentId, search.revision);
+  const document = page.kept;
 
-  useTabTitle(routeId, title, document?.title ?? "Document");
+  const created = useLocation({
+    select: (location) => location.state.documentCreated === true,
+  });
 
-  if (document === undefined)
-    return (
-      <>
-        <PageHeader title="Document" width="narrow" />
-        {page.document.error ? (
-          <ProblemState
-            error={toApiError(page.document.error)}
-            what="document"
-            onRetry={page.handleRetry}
-          />
-        ) : (
-          <Skeleton variant="block" height={320} label="Loading the document" />
-        )}
-      </>
-    );
+  useTabTitle(
+    routeId,
+    title,
+    page.snapshot?.title ?? page.record?.title ?? "Document",
+  );
+
+  const hidden = page.record === undefined;
 
   return (
     <>
-      <PageHeader
-        title={document.title}
-        description={projectDocumentDescription(
-          page.project?.name ?? key,
-          document,
-        )}
-        width="narrow"
-      />
-      <ProjectDocumentContent
-        projectKey={key}
-        project={page.project}
-        document={document}
-        readOnly={page.readOnly}
-      />
+      {hidden ? (
+        <DocumentPending
+          kind="project"
+          search={search}
+          error={page.document.error}
+          onRetry={page.handleRetry}
+        />
+      ) : null}
+      {document === undefined ? null : (
+        <EditableDocument
+          key={JSON.stringify([key, document.id, search.revision])}
+          kind="project"
+          hidden={hidden}
+          startEditing={created && document.revisionNumber === 1}
+          documentId={document.id}
+          project={page.project}
+          latest={document}
+          revision={document.revisionNumber}
+          older={page.snapshot}
+          archived={document.archivedAt !== null}
+          available={page.requested.kind !== "invalid"}
+          ready={page.older === null || page.snapshot?.number === page.older}
+          action={<DocumentActions document={document} />}
+          sidebar
+          renderEditor={(editor) => (
+            <BesideDraft document={document} hidden={hidden}>
+              {editor}
+            </BesideDraft>
+          )}
+          onRefresh={page.handleRetry}
+          onPublished={() => {
+            void navigate({ search: revisionSearch(search), replace: true });
+          }}
+          title={page.snapshot?.title ?? document.title}
+          description={projectDocumentDescription(
+            page.project?.name ?? key,
+            document,
+          )}
+        >
+          <ProjectDocumentContent
+            projectKey={key}
+            page={page}
+            document={document}
+            search={search}
+          />
+        </EditableDocument>
+      )}
     </>
   );
 }

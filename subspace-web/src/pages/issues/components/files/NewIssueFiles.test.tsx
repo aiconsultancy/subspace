@@ -1,10 +1,16 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
-import { loaded } from "@/test/issues.ts";
+import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -81,7 +87,7 @@ async function openDrawer() {
   const user = userEvent.setup();
   const rendered = await renderApp("/issues?project=PLAT");
 
-  await loaded("Live updates for the web app");
+  await screen.findByText("Live updates for the web app");
   await user.click(screen.getByRole("button", { name: "New issue" }));
 
   const drawer = await screen.findByRole("dialog", { name: "New issue" });
@@ -150,11 +156,7 @@ function countCreates() {
 async function attachmentsPanel() {
   await screen.findByRole("heading", { level: 1, name: newKey });
 
-  return screen.findByRole(
-    "region",
-    { name: /^Attachments/u },
-    { timeout: 4000 },
-  );
+  return screen.findByRole("region", { name: /^Attachments/u });
 }
 
 describe("files on a new issue", () => {
@@ -285,6 +287,36 @@ describe("files on a new issue", () => {
     expect(form.getByRole("list", { name: "Files to add" })).toHaveTextContent(
       "dialog-paste.png",
     );
+  });
+
+  it("does not take a paste meant for a confirmation above the drawer", async () => {
+    const { drawer } = await openDrawer();
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    const { unmount } = render(
+      <ConfirmDialog
+        open
+        question="Leave this page?"
+        description="What you entered is lost."
+        cancel="Keep editing"
+        confirm="Leave"
+        onCancel={vi.fn<() => void>()}
+        onConfirm={vi.fn<() => void>()}
+      />,
+    );
+
+    fireEvent.paste(screen.getByRole("alertdialog"), paste);
+    fireEvent.paste(
+      within(drawer).getByRole("heading", { name: "Files", hidden: true }),
+      paste,
+    );
+    unmount();
+    expect(
+      within(drawer).queryByRole("list", { name: "Files to add" }),
+    ).not.toBeInTheDocument();
   });
 
   it("does not create the issue when Add files or Remove is pressed", async () => {

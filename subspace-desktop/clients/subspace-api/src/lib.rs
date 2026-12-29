@@ -3,6 +3,7 @@
 mod activity;
 pub mod agent_tools;
 pub mod backend;
+pub mod channel_status;
 pub mod chat_uploads;
 mod connection_policy;
 pub mod decision_comments;
@@ -72,12 +73,12 @@ pub use native::{
     api_base, configure_api_origin, configure_nett_origin, configured_api_origin,
     signed_in_generation, use_native_account_credentials, use_token_renewal,
 };
-pub use opencode_pairing::{OpenCodePairingOffer, OpenCodePairingShip};
+pub use opencode_pairing::{CrewPreference, OpenCodePairingOffer, OpenCodePairingShip};
 pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
 use subspace_client_route::Route;
 use subspace_framework::core::Secret;
-pub use transport::Error;
+pub use transport::{Error, collect_pages};
 use url::Url;
 pub use writing::{CommentIntent, CommentPost, WriteError};
 

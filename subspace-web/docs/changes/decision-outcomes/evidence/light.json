@@ -1,0 +1,6 @@
+{
+  "title": "Answer changes on a narrow screen",
+  "layout": "side-by-side",
+  "crop": [0, 225, 410, 858],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

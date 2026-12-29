@@ -3,8 +3,12 @@ import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { issueKeys } from "@/integrations/issues/keys.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
+import {
+  listRoute,
+  queryKey,
+  refuseStrayFiles,
+} from "@/test/issue-evidence-writes.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 import { createTestServices, signInAs } from "@/test/services.ts";
@@ -12,7 +16,6 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 import { IssueEvidenceForm } from "./IssueEvidenceForm.tsx";
 
 const issue = { identifier: "PLAT-31", id: issueEvidenceEntry.issueId };
-const listRoute = `*/api/v1/issues/${issueEvidenceEntry.issueId}/evidence`;
 
 describe("the evidence form", () => {
   it.each(["https:example.com/pull/1", "https:/example.com/pull/1"])(
@@ -49,10 +52,11 @@ describe("the evidence form", () => {
     },
   );
 
-  it("prevents a native file drop during a save and leaves the file unstaged", async () => {
+  it("leaves a file dropped during a save to the app, which refuses it", async () => {
     const response = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
 
+    onTestFinished(refuseStrayFiles(document));
     onTestFinished(() => {
       response.resolve();
     });
@@ -89,10 +93,12 @@ describe("the evidence form", () => {
       dataTransfer: {
         files: [new File(["sample"], "during-save.png", { type: "image/png" })],
         types: ["Files"],
+        dropEffect: "copy",
       },
     };
 
     expect(fireEvent.dragOver(form, drop)).toBe(false);
+    expect(drop.dataTransfer.dropEffect).toBe("none");
     expect(fireEvent.drop(form, drop)).toBe(false);
     response.resolve();
 
@@ -160,21 +166,14 @@ describe("the evidence form", () => {
     await act(async () => {
       await services.auth.signOut();
       await signInAs(services, "contributor");
-      queryClient.setQueryData(
-        issueKeys.issueEvidence(issueEvidenceEntry.issueId),
-        newSessionEntries,
-      );
+      queryClient.setQueryData(queryKey, newSessionEntries);
       response.resolve();
     });
 
     await waitFor(() => {
       expect(save?.state.status).toBe("success");
     });
-    expect(
-      queryClient.getQueryData(
-        issueKeys.issueEvidence(issueEvidenceEntry.issueId),
-      ),
-    ).toBe(newSessionEntries);
+    expect(queryClient.getQueryData(queryKey)).toBe(newSessionEntries);
     expect(upload).not.toHaveBeenCalled();
     expect(close).not.toHaveBeenCalled();
   });

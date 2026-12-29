@@ -1,0 +1,9 @@
+{
+  "title": "Install the OpenCode plugin and pair a fleet",
+  "crop": [8, 39, 394, 286],
+  "layout": "side-by-side",
+  "panels": [
+    {"image": "opencode-plugin-offer.png"},
+    {"image": "opencode-plugin-ready.png"}
+  ]
+}

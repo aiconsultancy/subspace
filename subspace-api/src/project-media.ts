@@ -1,17 +1,18 @@
 import { Effect } from "effect";
-import { imageTypes, issueFileTypes } from "./file-validation";
+import { imageTypes, issueFileTypes, maxIssueBytes } from "./file-validation";
 import { type Member } from "./identity";
+import { mediaDescriptor } from "./issue-media";
 import {
   canonicalBase64,
-  maxIssueBytes,
   readBytes,
   storeReservedFile,
   type UploadedFile,
   uploadedBytes,
+  verifiedBytes,
   viewableImage,
   withStores,
 } from "./media";
-import type { ProjectAttachmentInput, ProjectAttachmentQuery } from "./media-contract";
+import type { AttachmentInput, ProjectAttachmentQuery } from "./media-contract";
 import { ascendingTimeKey, byKey, descendingTimeKey, page } from "./paging";
 import { problem } from "./problems";
 import { person } from "./projects";
@@ -56,6 +57,7 @@ function projectAttachmentDto(row: Row, uploader: Member, removal: Removal) {
     sha256: row.sha256,
     url: `/api/v1/projects/${row.projectId}/attachments/${row.id}/content`,
     uploadedBy: person(uploader)!,
+    ...(row.relayedCrew && { relayedCrew: row.relayedCrew }),
     createdAt: dateTime(row.createdAt),
     removal,
   };
@@ -136,6 +138,35 @@ export const projectAttachmentWith = (
 
 export const projectAttachment = (member: Member, attachment: string, reference?: string) =>
   withStores(({ reads }) => projectAttachmentWith(reads, member, attachment, reference));
+
+/** Copy a readable project file to an issue without exposing the source bytes to the client. */
+export const importProjectAttachment = (member: Member, issue: string, attachment: string) =>
+  withStores(({ reads, writes }) =>
+    Effect.gen(function* () {
+      const target = yield* reads.readableIssue(member, issue);
+      if (!target) return yield* Effect.fail(problem(404, "Issue not found."));
+      const { upload } = yield* readProjectFile(reads, member, attachment, target.projectId);
+      if (
+        upload.sizeBytes > maxIssueBytes ||
+        !issueFileTypes.some((type) => type === upload.contentType)
+      )
+        return yield* Effect.fail(
+          problem(400, "This file type or size cannot be attached to an issue."),
+        );
+      const bytes = Buffer.from(yield* verifiedBytes(upload, true));
+      const row = yield* storeReservedFile(
+        {
+          reserve: (file) => writes.reserve(member, target.id, "file", file, true, upload.id),
+          publish: (pending) => writes.publish(member, pending, upload.id),
+          cleanup: writes.cleanup,
+        },
+        { name: upload.fileName, contentType: upload.contentType },
+        bytes,
+        { finishOnDisconnect: true },
+      );
+      return mediaDescriptor(row);
+    }),
+  );
 
 export const projectAttachmentBytes = (member: Member, attachment: string, reference?: string) =>
   withStores(({ reads }) =>
@@ -237,7 +268,7 @@ export const createProjectAttachmentWith = (
   writes: MediaWriteStore,
   member: Member,
   reference: string,
-  input: typeof ProjectAttachmentInput.Type,
+  input: AttachmentInput,
 ) =>
   Effect.gen(function* () {
     const bytes = yield* canonicalBase64(input.base64);
@@ -252,7 +283,7 @@ export const createProjectAttachmentWith = (
 export const createProjectAttachment = (
   member: Member,
   reference: string,
-  input: typeof ProjectAttachmentInput.Type,
+  input: AttachmentInput,
 ) => withStores(({ writes }) => createProjectAttachmentWith(writes, member, reference, input));
 
 export const deleteProjectAttachmentWith = (

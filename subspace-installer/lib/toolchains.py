@@ -26,6 +26,8 @@ import stat
 import subprocess
 import sys
 
+from fleet_validate import Invalid, require
+
 
 APP = Path("/opt/subspace-fleet")
 ETC = Path("/etc/subspace-fleet")
@@ -110,15 +112,6 @@ PACKAGE = r"[a-z0-9][a-z0-9+.-]{0,98}[a-z0-9+.]"
 MAX_VERSIONS = 8
 MAX_PACKAGES = 200
 MAX_TOOLS = 100
-
-
-class Invalid(ValueError):
-    pass
-
-
-def require(condition, message):
-    if not condition:
-        raise Invalid(message)
 
 
 # Configuration -------------------------------------------------------------------------------------------------

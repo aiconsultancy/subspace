@@ -1,0 +1,5 @@
+{
+  "title": "Filter decisions and counts by assignee",
+  "crop": [216, 91, 1375, 256],
+  "panels": [{ "image": "filter-before.png" }, { "image": "filter-after.png" }]
+}

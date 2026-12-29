@@ -82,7 +82,7 @@ fn project_and_date(draft: &Draft, sending: bool) -> gpui_kit::Div {
         .gap_3()
         .items_end()
         .child(project.flex_1())
-        .child(line(&draft.date, "Decided on", sending).w_40())
+        .child(line(&draft.date, "Decision date", sending).w_40())
 }
 
 #[derive(Clone, Copy)]

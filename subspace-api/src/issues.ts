@@ -11,7 +11,10 @@ import {
   visibleProjectFilter,
 } from "./initiative-policy";
 import {
+  type ActivityQuery,
+  type RelationQuery,
   type CommentInput,
+  type StatusComment,
   type EditIssue,
   type FleetOfferRequest,
   type GroupQuery,
@@ -19,7 +22,7 @@ import {
   type NewIssue,
 } from "./issue-contract";
 import { issueConditions, type IssueFilter } from "./issue-filter";
-import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import { issueDueOrder, issueOldestOrder, issueTimeOrder } from "./issue-order";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { byKey, cursorAnchor } from "./paging";
 import { problem } from "./problems";
@@ -33,11 +36,13 @@ import {
   states,
   stateTypes,
 } from "./schema";
-import { boundedIssueCount, issueJoins } from "./stores/issue-list/query";
+import { groupFilters, boundedIssueCount, issueJoins } from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
   commentDtoWith,
+  type CommentQuery,
+  setStatusCommentWith,
   createCommentWith,
   issueTimelineWith,
   listCommentsWith,
@@ -46,6 +51,7 @@ import { postgresIssueCommentStore } from "./stores/issue-comments/postgres";
 import {
   createCommentSqlite,
   issueCommentsSqlite,
+  setStatusCommentSqlite,
   issueTimelineSqlite,
 } from "./stores/issue-comments/sqlite";
 import {
@@ -74,6 +80,8 @@ import {
   issueCursorScope,
   issuePagePosition,
   issueSortFields,
+  issueOrderKeys,
+  type IssueScope,
 } from "./stores/issue-page/cursor";
 import { invalidParentPostgres } from "./stores/issue-parent/postgres";
 import {
@@ -85,6 +93,7 @@ import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
 import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
+import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
@@ -143,10 +152,9 @@ export function detailFrom(db: Db, member: Member, id: string) {
       : [];
     const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
-      joinedIssues(db, org),
+      db,
       and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
-      filters.order,
     );
     const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
     const [subscription] = yield* db
@@ -215,35 +223,30 @@ export const getIssue = (member: Member, reference: string) =>
     sqlite: ({ db }) => getIssueSqlite(db, member, reference),
   });
 
-const issueOrderKeys = {
-  number: issues.number,
-  priority: issuePriorityOrder(issues.priority),
-  createdAt: issueTimeOrder(issues.createdAt),
-  lastActivityAt: issueTimeOrder(issues.lastActivityAt),
-};
+const orderKeys = issueOrderKeys(
+  issues,
+  issueDueOrder(issues.dueDate),
+  issueOldestOrder(issues.createdAt),
+  issueTimeOrder,
+);
 
-function issuePage(
-  query: ReturnType<typeof joinedIssues>,
-  where: SQL | undefined,
-  scope: object,
-  order: IssueFilter["order"] = "created",
-  limit = 50,
-  cursor?: string,
-) {
+function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50, cursor?: string) {
   return Effect.gen(function* () {
-    const position = yield* issuePagePosition(scope, order, cursor);
-    const keys = [...issueSortFields(order).map((field) => issueOrderKeys[field]), issues.id];
+    const position = yield* issuePagePosition(scope, cursor, (id) =>
+      joinedIssues(db, scope.org).where(and(where, eq(issues.id, id))),
+    );
+    const keys = [...issueSortFields(scope).map((field) => orderKeys[field]), issues.id];
     const after = position
       ? sql`(${sql.join(keys, sql`, `)}) > (${sql.join(
           [...position.numbers.map((value) => sql`${value}::bigint`), sql`${position.id}::uuid`],
           sql`, `,
         )})`
       : undefined;
-    const selected = yield* query
+    const selected = yield* joinedIssues(db, scope.org)
       .where(and(where, after))
       .orderBy(...keys)
       .limit(limit + 1);
-    return finishIssuePage(selected, scope, order, limit);
+    return finishIssuePage(selected, scope, limit);
   });
 }
 
@@ -252,28 +255,38 @@ const resolveParent = (db: Db, member: Member, parent?: string) =>
     ? Effect.map(readIssue(db, member, parent), (row) => row.id)
     : Effect.succeed(parent);
 
+function listConditions(tx: Db, member: Member, filters: IssueFilter, parentFor?: string) {
+  return Effect.gen(function* () {
+    const parent = yield* resolveParent(tx, member, filters.parent);
+    const { where, project } = yield* issueConditions(
+      tx,
+      member,
+      parentFor ? { ...filters, includeArchived: false } : filters,
+      parent,
+    );
+    if (!parentFor) return { where, project };
+    const movingId = parentFor === "new" ? undefined : (yield* readIssue(tx, member, parentFor)).id;
+    return {
+      project,
+      where: and(
+        where,
+        sql`not ${invalidParentPostgres(member.organisationId, issues.id, movingId)}`,
+      ),
+    };
+  });
+}
+
 export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQuery.Type) =>
   Effect.gen(function* () {
     const { cursor, limit, parentFor, ...filters } = query;
     return yield* db.transaction(
       (tx) =>
         Effect.gen(function* () {
-          const parent = yield* resolveParent(tx, member, filters.parent);
-          const { where } = yield* issueConditions(tx, member, filters, parent);
-          const movingId =
-            parentFor && parentFor !== "new"
-              ? (yield* readIssue(tx, member, parentFor)).id
-              : undefined;
+          const { where } = yield* listConditions(tx, member, filters, parentFor);
           const result = yield* issuePage(
-            joinedIssues(tx, member.organisationId),
-            and(
-              where,
-              parentFor
-                ? sql`not ${invalidParentPostgres(member.organisationId, issues.id, movingId)}`
-                : undefined,
-            ),
+            tx,
+            where,
             issueCursorScope(member, filters, parentFor),
-            filters.order,
             limit,
             cursor,
           );
@@ -284,20 +297,22 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
     );
   });
 
+export const countIssuesPostgresInTx = (tx: Db, member: Member, filters: IssueFilter) =>
+  Effect.gen(function* () {
+    const parent = yield* resolveParent(tx, member, filters.parent);
+    const { where } = yield* issueConditions(tx, member, filters, parent);
+    const [row] = yield* tx.execute<{ count: number }>(
+      boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
+      "objects",
+    );
+    return row!.count;
+  });
+
 export const countIssuesPostgres = (db: Db, member: Member, filters: IssueFilter) =>
-  db.transaction(
-    (tx) =>
-      Effect.gen(function* () {
-        const parent = yield* resolveParent(tx, member, filters.parent);
-        const { where } = yield* issueConditions(tx, member, filters, parent);
-        const [row] = yield* tx.execute<{ count: number }>(
-          boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
-          "objects",
-        );
-        return row!.count;
-      }),
-    { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
+  db.transaction((tx) => countIssuesPostgresInTx(tx, member, filters), {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
 
 export const listIssues = (member: Member, query: typeof IssueQuery.Type) =>
   onBackend({
@@ -315,15 +330,13 @@ export const memberQueue = (member: Member, query: { limit?: number; cursor?: st
 
 const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Type) =>
   Effect.gen(function* () {
-    const { groupBy, limitPerGroup, ...filters } = query;
-    if (groupBy === "state" && !filters.project)
-      return yield* Effect.fail(problem(400, "State groups require a project."));
+    const { groupBy, limitPerGroup, parentFor } = query;
+    const filters = yield* groupFilters(query);
     return yield* db.transaction(
       (tx) =>
         Effect.gen(function* () {
           const org = member.organisationId;
-          const parent = yield* resolveParent(tx, member, filters.parent);
-          const { where, project } = yield* issueConditions(tx, member, filters, parent);
+          const { where, project } = yield* listConditions(tx, member, filters, parentFor);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? states.id : states.type;
           const joins = issueJoins({ issues, projects, states, cycles }, org);
@@ -369,10 +382,9 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
                 ? { ...filters, state: undefined, stateId }
                 : { ...filters, stateType: [stateType] };
               const result = yield* issuePage(
-                joinedIssues(tx, org),
+                tx,
                 and(where, stateId ? eq(states.id, stateId) : eq(states.type, stateType)),
-                issueCursorScope(member, continuation),
-                filters.order,
+                issueCursorScope(member, continuation, parentFor),
                 limitPerGroup ?? 25,
               );
               return { stateId, stateType, count, ...result };
@@ -490,7 +502,7 @@ export function commentDto(
 export const issueComments = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string; archived?: boolean },
+  query: CommentQuery,
   root?: string,
 ) =>
   onBackend({
@@ -501,6 +513,19 @@ export const issueComments = (
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) => issueCommentsSqlite(db, member, reference, query, root),
+  });
+
+export const setStatusComment = (
+  member: Member,
+  reference: string,
+  payload: typeof StatusComment.Type,
+) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        setStatusCommentWith(postgresIssueCommentStore(tx, member), member, reference, payload),
+      ),
+    sqlite: (activity) => setStatusCommentSqlite(activity, member, reference, payload),
   });
 
 export const createComment = (
@@ -519,11 +544,14 @@ export const createComment = (
 export const issueTimeline = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  query: typeof ActivityQuery.Type,
 ) =>
   onBackend({
     postgres: (db) =>
-      issueTimelineWith(postgresIssueCommentStore(db, member), member, reference, query),
+      db.transaction(
+        (tx) => issueTimelineWith(postgresIssueCommentStore(tx, member), member, reference, query),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     sqlite: ({ db }) => issueTimelineSqlite(db, member, reference, query),
   });
 
@@ -535,14 +563,16 @@ function relationPagePostgres(
   member: Member,
   policy: InitiativePolicy | null,
   issueId: string,
-  query: { readonly limit?: number; readonly cursor?: string },
+  query: typeof RelationQuery.Type,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
-    const scope = { org, relations: issueId };
+    const filters = relationFilters(query);
+    const scope = { org, relations: issueId, ...filters };
     const anchor = yield* cursorAnchor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const linked = yield* selectLinkedRelationsPostgres(db, {
+      ...filters,
       organisationId: org,
       issueId,
       anchor,
@@ -558,7 +588,7 @@ function relationPagePostgres(
 export const listRelations = (
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  query: typeof RelationQuery.Type,
 ) =>
   onBackend({
     postgres: (db) =>

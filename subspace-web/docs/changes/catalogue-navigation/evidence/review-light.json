@@ -1,0 +1,5 @@
+{
+  "title": "Return to the previous document page",
+  "crop": [218, 28, 1352, 255],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

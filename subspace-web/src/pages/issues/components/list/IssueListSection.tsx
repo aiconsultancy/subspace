@@ -1,10 +1,12 @@
+import { useCallback } from "react";
+
 import { useLabels } from "@/integrations/issues/queries.ts";
 import { activeFilterCount, noFilters } from "@/pages/issues/query.ts";
 
 import { FiltersPanel } from "./FiltersPanel.tsx";
 import { IssueList } from "./IssueList.tsx";
 import { IssueToolbar } from "./IssueToolbar.tsx";
-import { useOwnerFilterOptions } from "./use-owner-filter-options.ts";
+import { usePeopleFilterOptions } from "./use-people-filter-options.ts";
 
 import type { ReactNode } from "react";
 import type { SearchDraft } from "@/components/patterns/use-search-draft.ts";
@@ -14,9 +16,10 @@ import type { useIssueListView } from "@/pages/issues/use-issue-list.ts";
 
 export interface IssueListSectionProps extends Pick<
   FiltersPanelProps,
-  "fields" | "filters" | "onChange"
+  "fields" | "filters" | "onChange" | "trackersOnly"
 > {
   readonly controls: ListControls;
+  readonly hideSubIssuesToggle?: boolean | undefined;
   readonly list: ReturnType<typeof useIssueListView>;
   readonly tabs: ReactNode;
   /** A control before the search (the project select). */
@@ -24,8 +27,8 @@ export interface IssueListSectionProps extends Pick<
   readonly search: SearchDraft;
   readonly searchPlaceholder: string;
   readonly filtered: boolean;
-  /** The projects whose people the Owner filter offers. */
-  readonly ownerProjects: readonly string[];
+  /** The projects whose people the filters offer. */
+  readonly peopleProjects: readonly string[];
   /** Replaces the list (no projects, project not found). */
   readonly instead?: ReactNode;
   /** What failed, for the problem state. */
@@ -39,16 +42,18 @@ export interface IssueListSectionProps extends Pick<
 /** The toolbar, the Filters panel and the list, as both list pages lay them out. */
 export function IssueListSection({
   controls,
+  hideSubIssuesToggle,
   list,
   tabs,
   before,
   search,
   searchPlaceholder,
   fields,
+  trackersOnly,
   filters,
   onChange,
   filtered,
-  ownerProjects,
+  peopleProjects,
   instead,
   what,
   loadingLabel,
@@ -58,13 +63,24 @@ export function IssueListSection({
 }: IssueListSectionProps) {
   const labels = useLabels(controls.filtersOpen);
 
-  const owners = useOwnerFilterOptions(
-    ownerProjects,
-    controls.filtersOpen && fields.owner,
-    filters.owner ?? "",
+  const people = usePeopleFilterOptions(
+    peopleProjects,
+    controls.filtersOpen && (fields.owner || fields.assignee),
+    filters.assignee,
+    filters.owner,
   );
 
   const activeCount = activeFilterCount(filters);
+  const { setSubIssues } = controls;
+
+  const handleShowSubIssues = useCallback(() => {
+    setSubIssues(true);
+  }, [setSubIssues]);
+
+  function handleClearFilters() {
+    search.clear();
+    onChange(noFilters);
+  }
 
   return (
     <>
@@ -73,31 +89,39 @@ export function IssueListSection({
         before={before}
         searchPlaceholder={searchPlaceholder}
         search={search}
+        searchLabel={trackersOnly ? "Search trackers" : "Search issues"}
         filtersOpen={controls.filtersOpen}
         onToggleFilters={controls.handleToggleFilters}
+        onClearFilters={handleClearFilters}
         filterCount={activeCount}
         subIssuesShown={controls.subIssues}
-        onToggleSubIssues={() => {
-          controls.setSubIssues(!controls.subIssues);
-        }}
+        onToggleSubIssues={
+          hideSubIssuesToggle
+            ? undefined
+            : () => {
+                controls.setSubIssues(!controls.subIssues);
+              }
+        }
       />
       {controls.filtersOpen ? (
         <FiltersPanel
           filters={filters}
           onChange={onChange}
-          onClear={() => {
-            search.clear();
-            onChange(noFilters);
-          }}
+          onClear={handleClearFilters}
           labels={labels.data ?? []}
-          owners={owners}
+          assignees={people.assignees}
+          owners={people.owners}
           fields={fields}
+          trackersOnly={trackersOnly}
           activeCount={activeCount}
         />
       ) : null}
+      {/* Reset pending move notices when the manual ordering scope changes. */}
       {instead ?? (
         <IssueList
+          key={list.manualProject ?? "automatic"}
           model={list.model}
+          manualProject={list.manualProject}
           error={list.error}
           refreshFailed={list.refreshFailed}
           what={what}
@@ -105,9 +129,9 @@ export function IssueListSection({
           skeletonRows={skeletonRows}
           emptyText={emptyText}
           filtered={filtered}
-          onShowSubIssues={() => {
-            controls.setSubIssues(true);
-          }}
+          onShowSubIssues={handleShowSubIssues}
+          onToggleTracker={controls.handleToggleTracker}
+          trackersOnly={trackersOnly}
           onRetry={onRetry}
         />
       )}

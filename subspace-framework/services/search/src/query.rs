@@ -2,16 +2,20 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::{
-    Document, Hit, Query, Scope, SearchResponse, Service, Target, database, limits, service::store,
-    storage_error,
+    Document, Hit, Query, Scope, SearchResponse, Service, Target, database, limits,
+    service::require_board, storage_error,
 };
 
 mod filters;
+mod revalidate;
 
 pub(crate) use filters::{push_facets, validate as validate_filters};
+use revalidate::{BoardSnapshot, revalidate};
 
 const CANDIDATES: usize = 101;
 const RESPONSE_BYTES: usize = 1024 * 1024;
+const SECONDS_PER_DAY: i64 = 86_400;
+const REFRESHED_COLUMN: usize = 3;
 
 pub(crate) fn search(
     service: &Service,
@@ -55,66 +59,47 @@ fn candidates(
     query: &Query,
     filters: &crate::Filters,
     expression: &str,
-) -> Result<(Vec<Hit>, BTreeMap<String, i64>), String> {
-    let mut stores = service.stores()?;
+) -> Result<(Vec<Hit>, BTreeMap<String, BoardSnapshot>), String> {
     let rules = service.rules()?;
     for board in &query.boards {
-        store(&stores, board)?;
+        require_board(&service.inner.stores, board)?;
     }
     let mut hits = Vec::new();
-    let mut generations = BTreeMap::new();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    for (board, store) in stores.iter_mut().filter(|(board, _)| {
+    let mut snapshots = BTreeMap::new();
+    let mut remaining = Duration::from_secs(2);
+    for (board, store_lock) in service.inner.stores.iter().filter(|(board, _)| {
         rules.includes(board) && (query.boards.is_empty() || query.boards.contains(board))
     }) {
-        let deadline = crate::deadline::Deadline::install(store, deadline)?;
+        let mut store = store_lock.lock().map_err(storage_error)?;
+        let observed = store.revision.observed();
+        let sql_started = Instant::now();
+        let deadline = crate::deadline::Deadline::install(&mut store, sql_started + remaining)?;
         let snapshot = deadline
             .store()
             .connection
             .unchecked_transaction()
             .map_err(storage_error)?;
-        generations.insert(board.clone(), database::selected(&snapshot)?.1);
+        let generation = database::selected(&snapshot)?.1;
         let hidden = rules.hidden.get(board.as_str());
-        hits.extend(find(&snapshot, expression, filters, hidden)?);
+        let (board_hits, earliest_expiry, latest_refreshed) =
+            find(&snapshot, expression, filters, hidden)?;
+        remaining = remaining.saturating_sub(sql_started.elapsed());
+        snapshots.insert(
+            board.clone(),
+            BoardSnapshot {
+                generation,
+                observed,
+                earliest_expiry,
+                latest_refreshed,
+            },
+        );
+        hits.extend(board_hits);
         hits.sort_by(|left, right| left.score.total_cmp(&right.score));
         hits.truncate(CANDIDATES);
     }
-    Ok((hits, generations))
+    Ok((hits, snapshots))
 }
 
-fn revalidate(
-    service: &Service,
-    hits: &[Hit],
-    generations: &BTreeMap<String, i64>,
-) -> Result<Vec<Hit>, String> {
-    let stores = service.stores()?;
-    let snapshots: BTreeMap<_, _> = stores
-        .iter()
-        .filter(|(board, _)| generations.contains_key(*board))
-        .map(|(board, store)| {
-            store
-                .connection
-                .unchecked_transaction()
-                .map(|snapshot| (board.as_str(), snapshot))
-                .map_err(storage_error)
-        })
-        .collect::<Result<_, _>>()?;
-    let mut valid = Vec::new();
-    for hit in hits {
-        let snapshot = snapshots
-            .get(hit.target.scope.board.as_str())
-            .ok_or("Search scope is unavailable")?;
-        if generations.get(&hit.target.scope.board) != Some(&database::selected(snapshot)?.1) {
-            continue;
-        }
-        if database::read(snapshot, &hit.target.scope, &hit.target.id)?.as_ref()
-            == Some(&hit.document)
-        {
-            valid.push(hit.clone());
-        }
-    }
-    Ok(valid)
-}
 fn literal(query: &Query) -> Result<String, String> {
     if query.text.len() > limits::MAX_QUERY
         || query.limit == 0
@@ -150,14 +135,14 @@ fn find(
     expression: &str,
     filters: &crate::Filters,
     hidden: Option<&crate::service::Hidden>,
-) -> Result<Vec<Hit>, String> {
+) -> Result<(Vec<Hit>, i64, i64), String> {
     if expression.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), i64::MAX, i64::MIN));
     }
     let policy = database::policy(connection)?;
     let (active, _) = database::selected(connection)?;
     let Some(active) = active.filter(|_| policy.enabled) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), i64::MAX, i64::MIN));
     };
     let scope: Scope = serde_json::from_str(&active).map_err(storage_error)?;
     let (mut sql, values) = filters::sql(expression, &active, &policy, filters);
@@ -171,17 +156,28 @@ fn find(
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, f64>(2)?,
+                row.get::<_, i64>(REFRESHED_COLUMN)?,
             ))
         })
         .map_err(storage_error)?;
-    rows.map(|row| decode(row.map_err(storage_error)?, &scope))
-        .filter(|hit| {
-            hit.as_ref().map_or(true, |hit| {
-                !hidden.is_some_and(|hidden| hidden(&scope, &hit.document))
-            })
-        })
-        .take(CANDIDATES)
-        .collect()
+    let retention_secs = i64::from(policy.retention_days).saturating_mul(SECONDS_PER_DAY);
+    let mut earliest_expiry = i64::MAX;
+    let mut latest_refreshed = i64::MIN;
+    let mut found = Vec::new();
+    for row in rows {
+        let (json, excerpt, score, refreshed) = row.map_err(storage_error)?;
+        let hit = decode((json, excerpt, score), &scope)?;
+        if hidden.is_some_and(|hidden| hidden(&scope, &hit.document)) {
+            continue;
+        }
+        earliest_expiry = earliest_expiry.min(refreshed.saturating_add(retention_secs));
+        latest_refreshed = latest_refreshed.max(refreshed);
+        found.push(hit);
+        if found.len() >= CANDIDATES {
+            break;
+        }
+    }
+    Ok((found, earliest_expiry, latest_refreshed))
 }
 
 fn decode(row: (String, String, f64), scope: &Scope) -> Result<Hit, String> {
@@ -223,3 +219,8 @@ fn prefix(text: &str, bytes: usize) -> String {
     }
     text[..end].into()
 }
+
+#[cfg(test)]
+mod revalidate_tests;
+#[cfg(test)]
+mod tests;

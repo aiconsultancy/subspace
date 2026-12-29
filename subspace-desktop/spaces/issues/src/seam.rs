@@ -42,17 +42,20 @@ impl Issues {
     fn attach(&mut self, link: Option<Link>, cx: &mut Context<Self>) {
         self.cancel_search_fallback();
         self.peek = None;
-        self.document = None;
+        self.clear_document(cx);
         self.editor = None;
         self.issue_view = Default::default();
         self.reset_issue_evidence(cx);
-        self.media.clear();
+        self.media.clear(cx);
         // The page goes, and with it where its Back went: after an account
         // change that may be a view, such as a decision, of the old account.
         // The arrival stays, as a link opening now polls the hub first and
         // the shell has just named the view it came from.
         self.back.closed();
         self.activity.clear();
+        self.filter_menu_state.people = None;
+        self.filters.assignees.clear();
+        self.filters.owners.clear();
         self.attach_inbox(link.clone(), cx);
         self.hub_id = link.as_ref().map(|link| link.id);
         self.hub = link.map(|link| link.hub);
@@ -81,8 +84,9 @@ impl Issues {
         self.peek = None;
         if self.issue_view.snapshot.is_none() {
             self.close_detail(cx);
+        } else {
+            self.media.hide_panels(cx);
         }
-        self.media.clear();
         self.hidden_selection = self.list.selected().cloned();
         self.listing.drop_content();
         self.activity.drop_content();
@@ -206,7 +210,7 @@ impl Issues {
         }
         self.scope_epoch = epoch;
         // Document reads belong to the Space and can outlast the hub snapshot.
-        self.document = None;
+        self.clear_document(cx);
         self.issue_view.documents = Default::default();
         self.reset_issue_evidence(cx);
         self.initiatives
@@ -245,8 +249,8 @@ impl Issues {
     pub(crate) fn apply_list(&mut self, list: ListSnapshot, cx: &mut Context<Self>) {
         let nested = self.sub_issues == crate::model::SubIssues::Nested;
         let query = &self.query;
-        let folds = &self.folds;
-        let search_folds = &self.search_folds;
+        let folds = &self.layout.folds;
+        let search_folds = &self.layout.search_folds;
         let search_pages = &mut self.search_pages;
         let projects = &self.projects;
         let adopted = self.listing.apply_snapshot(
@@ -279,12 +283,13 @@ impl Issues {
         }
         self.cancel_search_fallback();
         self.filters.clear_status();
+        self.filter_menu_state.people = None;
         if matches!(access, Access::Failed(Failure::Edge | Failure::Forbidden)) {
             self.editor = None;
             self.project_move = None;
             self.menu = None;
             self.close_detail(cx);
-            self.media.clear();
+            self.media.clear(cx);
             self.reset_issue_evidence(cx);
             self.activity.drop_content();
         }

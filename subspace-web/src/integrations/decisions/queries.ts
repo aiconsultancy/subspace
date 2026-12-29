@@ -1,6 +1,5 @@
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   queryOptions,
   useInfiniteQuery,
   useQuery,
@@ -23,6 +22,7 @@ import type { DecisionFilters } from "./types.ts";
 export function decisionListQuery(api: ApiClient, filters: DecisionFilters) {
   return infiniteQueryOptions({
     queryKey: decisionKeys.list(filters),
+    enabled: filters.projectIds?.length !== 0,
     queryFn: async ({ pageParam }) =>
       fetchDecisionPage(api, filters, pageParam),
     initialPageParam: undefined as string | undefined,
@@ -40,14 +40,43 @@ export function useDecisionList(filters: DecisionFilters) {
   return useInfiniteQuery(decisionListQuery(api, filters));
 }
 
+/** The log's filters for a project's open decisions: its Proposed tab. */
+export function openDecisions(project: string): DecisionFilters {
+  return {
+    status: "proposed",
+    project,
+    maker: null,
+    assignedToMe: false,
+    assigneeId: null,
+    q: "",
+  };
+}
+
+/**
+ * A project's open decisions, newest first: the pages its Proposed tab has
+ * read, as the two share one cached list. `hasNextPage` says there are more.
+ */
+export function useOpenDecisions(projectKey: string) {
+  const { api } = useServices();
+
+  return useInfiniteQuery({
+    ...decisionListQuery(api, openDecisions(projectKey)),
+    select: ({ pages }) => pages.flatMap(({ items }) => items),
+  });
+}
+
 export function decisionCountsQuery(api: ApiClient, filters: DecisionFilters) {
   const { status: _status, ...rest } = filters;
 
   return queryOptions({
     queryKey: decisionKeys.counts(rest),
+    enabled: filters.projectIds?.length !== 0,
     queryFn: async () => fetchDecisionCounts(api, filters),
     // The last counts stay on the tabs while new ones load.
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) =>
+      query?.queryKey[2].projectIds?.join(",") === rest.projectIds?.join(",")
+        ? previous
+        : undefined,
   });
 }
 
@@ -65,11 +94,11 @@ export function decisionQuery(api: ApiClient, reference: string) {
   });
 }
 
-/** One decision by the reference in the address. */
-export function useDecision(reference: string) {
+/** One decision by the reference in the address, while `enabled`. */
+export function useDecision(reference: string, enabled = true) {
   const { api } = useServices();
 
-  return useQuery(decisionQuery(api, reference));
+  return useQuery({ ...decisionQuery(api, reference), enabled });
 }
 
 /** A decision's revisions (oldest first), once its ID is known. */

@@ -1,0 +1,5 @@
+{
+  "title": "Return to Trackers",
+  "crop": [218, 91, 850, 203],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

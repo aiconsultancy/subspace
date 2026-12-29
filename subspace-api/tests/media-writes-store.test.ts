@@ -708,6 +708,31 @@ function mediaWriteTests(open: () => Promise<Store>, sqliteEngine: boolean) {
     expect(await store.rows(data.plain)).toEqual(before);
   });
 
+  test("deleting a project file during an import prevents publication", async () => {
+    const { uploader } = members;
+    const file = {
+      name: "project-copy.txt",
+      contentType: "text/plain",
+      sizeBytes: notesText.length,
+      sha256: digest(notesText),
+    };
+    const source = await run(({ writes }) => writes.reserveProject(uploader, "MED", file, false));
+    if (source.kind !== "reserved") throw new Error("Expected a new reservation.");
+    const { id } = source.row;
+    const reserve = () =>
+      run(({ writes }) => writes.reserve(uploader, "MED-2", "file", file, true, id));
+    await expect(reserve()).rejects.toMatchObject({ status: 404 });
+    await run(({ writes }) => writes.publishProject(uploader, source.row));
+    const copy = await reserve();
+    if (copy.kind !== "reserved") throw new Error("Expected a new reservation.");
+    await run(({ writes }) => writes.removeProject(uploader, id));
+    await expect(run(({ writes }) => writes.publish(uploader, copy.row, id))).rejects.toMatchObject(
+      { status: 404 },
+    );
+    await run(({ writes }) => writes.cleanup.discard(copy.row, null));
+    expect(await rowOf(data.plain, copy.row.id)).toMatchObject({ state: "deleted" });
+  });
+
   test("an original copy can retry a discarded reservation and reuse a completed attachment", async () => {
     const { uploader } = members;
     const file = {

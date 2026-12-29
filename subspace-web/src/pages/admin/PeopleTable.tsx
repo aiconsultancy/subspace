@@ -1,17 +1,32 @@
+import { useMemo } from "react";
+
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { PersonChip } from "@/components/patterns/PersonChip.tsx";
 import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
 import { AccessCell } from "./AccessCell.tsx";
+import { buildInitiativeIndex } from "./roster.ts";
 
-import { cellClass, headCellClass, scrollRegionClass } from "./styles.ts";
+import {
+  actionCellClass,
+  cellClass,
+  emptyCellClass,
+  headCellClass,
+  lineCellClass,
+  noteClass,
+  rowClass,
+  scrollRegionClass,
+} from "./styles.ts";
 
+import type { ProjectAccess } from "./project-access.ts";
+import type { InitiativeIndex } from "./roster.ts";
 import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface PeopleTableProps {
+  readonly projectAccess: ReadonlyMap<string, ProjectAccess> | null;
   readonly people: readonly PersonRow[];
-  readonly initiatives: readonly InitiativeName[];
+  readonly initiatives: readonly InitiativeName[] | InitiativeIndex;
   /** Administrators in the organisation's roster. */
   readonly adminIds: ReadonlySet<string>;
   readonly readOnlyAdminIds: ReadonlySet<string>;
@@ -20,8 +35,11 @@ export interface PeopleTableProps {
   readonly onChange: (person: PersonRow) => void;
 }
 
-/** Everyone who has signed in, with what each reaches. */
+/**
+ * Everyone who has signed in, with what each reaches.
+ */
 export function PeopleTable({
+  projectAccess,
   people,
   initiatives,
   adminIds,
@@ -29,19 +47,30 @@ export function PeopleTable({
   label,
   onChange,
 }: PeopleTableProps) {
+  const initiativeIndex = useMemo(
+    () =>
+      Array.isArray(initiatives)
+        ? buildInitiativeIndex(initiatives)
+        : initiatives,
+    [initiatives],
+  );
+
   return (
-    <ScrollRegion label={label} className={scrollRegionClass}>
-      <table className="w-full min-w-[720px] border-collapse text-left">
-        <thead>
+    <ScrollRegion
+      label={label}
+      className={`${scrollRegionClass} @container/people-table`}
+    >
+      <table className="w-full border-collapse text-left stacked:block">
+        <thead className="stacked:sr-only">
           <tr>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-48`}>
               Name
             </th>
-            <th scope="col" className={headCellClass}>
+            <th scope="col" className={`${headCellClass} min-w-60`}>
               Username
             </th>
-            <th scope="col" className={headCellClass}>
-              Access
+            <th scope="col" className={`${headCellClass} min-w-48`}>
+              {projectAccess ? "Effective access" : "Access"}
             </th>
             <th scope="col" className={headCellClass}>
               Last active
@@ -51,24 +80,43 @@ export function PeopleTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="stacked:block">
           {people.map((person) => {
+            const grant = projectAccess?.get(person.id);
             const admin = adminIds.has(person.id);
 
             return (
-              <tr key={person.id}>
+              <tr
+                key={person.id}
+                className={`${rowClass} stacked:px-4 stacked:py-3`}
+              >
                 <td className={cellClass}>
                   <PersonChip person={{ name: person.displayName }} />
                 </td>
-                <td className={cellClass}>{person.username ?? "—"}</td>
-                <td className={cellClass}>
-                  <AccessCell
-                    person={person}
-                    initiatives={initiatives}
-                    admin={admin}
-                  />
+                <td
+                  className={`${lineCellClass} stacked:text-[13px] stacked:text-muted-foreground ${person.username ? "" : "stacked:sr-only"}`}
+                >
+                  {person.username ?? "—"}
                 </td>
-                <td className={`${cellClass} whitespace-nowrap`}>
+                <td className={lineCellClass}>
+                  {grant ? (
+                    <>
+                      <strong>{grant.role}</strong>
+                      {grant.note ? (
+                        <div className={noteClass}>{grant.note}</div>
+                      ) : null}
+                    </>
+                  ) : (
+                    <AccessCell
+                      person={person}
+                      initiatives={initiativeIndex}
+                      admin={admin}
+                    />
+                  )}
+                </td>
+                <td
+                  className={`${lineCellClass} whitespace-nowrap stacked:text-xs stacked:whitespace-normal stacked:text-muted-foreground stacked:before:content-['Last_active:_']`}
+                >
                   {person.lastActiveAt === null ||
                   person.lastActiveAt === undefined ? (
                     "Never"
@@ -76,7 +124,7 @@ export function PeopleTable({
                     <DateText value={person.lastActiveAt} />
                   )}
                 </td>
-                <td className={`${cellClass} text-right`}>
+                <td className={actionCellClass}>
                   {readOnlyAdminIds.has(person.id) ? null : (
                     <Button
                       type="button"
@@ -95,8 +143,8 @@ export function PeopleTable({
             );
           })}
           {people.length === 0 ? (
-            <tr>
-              <td colSpan={5} className={cellClass}>
+            <tr className="stacked:block">
+              <td colSpan={5} className={emptyCellClass}>
                 Nobody matches that filter.
               </td>
             </tr>

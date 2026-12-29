@@ -844,6 +844,25 @@ for (const engine of engines)
       }),
     );
 
+    scenario("imports as the human creator without notifying mentions or replaying writes", (h) =>
+      Effect.gen(function* () {
+        const { projects, people } = h.fx;
+        const input = payload(projects.main, {
+          description: `@[Cleo](member:${people.mentioned})`,
+          isImport: true,
+          provenance: { sourceSystem: "Archive", originalIdentifier: "OLD-1" },
+        });
+        const before = yield* untouched(h);
+        expect(yield* Effect.flip(h.create("captain", input))).toMatchObject({ status: 403 });
+        expect(yield* untouched(h)).toEqual(before);
+        const first = yield* h.create("admin", input, "import-1");
+        expect(first.createdById).toBe(people.admin);
+        expect(yield* h.create("admin", input, "import-1")).toEqual(first);
+        expect(yield* h.notices()).toEqual([]);
+        expect(yield* h.events()).toEqual(["MAIN-10 issueCreated"]);
+      }),
+    );
+
     scenario("numbers, links, labels, mentions and publishes one event for a new issue", (h) =>
       Effect.gen(function* () {
         const fx = h.fx;

@@ -17,7 +17,6 @@
 
 // qual:allow(coupling, max_instability=0.86) reason: "The session is the crate's one orchestrator: it depends on the command, grid, exit, launch, environment and error modules, and only the crate root depends on it. Every dependency points at a leaf module, which is the direction the stable-dependencies principle asks for."
 
-use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -31,7 +30,9 @@ use crate::environment::{Probe, SystemProbe};
 use crate::error::{SessionError, emulator_error, input_error, pseudo_terminal_error};
 use crate::exit::{SessionExit, exit_marker};
 use crate::grid::SessionSize;
-use crate::launch::{self, Started, Update};
+#[cfg(test)]
+use crate::launch::LaunchProbes;
+use crate::launch::{self, SessionWriter, Started, Update, WriteError};
 use crate::program::ProgramName;
 
 /// How many batches one [`Session::drain`] applies. A session that produces
@@ -74,6 +75,14 @@ impl Drained {
     }
 }
 
+/// Result detail for an input write, distinguishing a temporary full-queue
+/// refusal from permanent session or I/O failures.
+#[derive(Debug)]
+pub(crate) struct SessionWriteError {
+    pub(crate) error: SessionError,
+    pub(crate) temporary: bool,
+}
+
 /// A shell on a pseudo-terminal, with the emulator that holds its screen.
 pub struct Session {
     id: TerminalId,
@@ -82,8 +91,8 @@ pub struct Session {
     /// and the input encoders live in this crate and read it directly.
     pub(crate) terminal: Terminal<'static, 'static>,
     master: Option<Box<dyn MasterPty + Send>>,
-    writer: Option<Box<dyn Write + Send>>,
-    output: Receiver<Update>,
+    writer: SessionWriter,
+    output: Option<Receiver<Update>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
     exited: Arc<AtomicBool>,
@@ -113,6 +122,35 @@ impl Session {
         Ok(Self::new(program, started, size))
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_with_probes(
+        options: &SessionOptions,
+        size: SessionSize,
+        probe: &dyn Probe,
+        probes: LaunchProbes,
+    ) -> Result<Self, SessionError> {
+        let plan = command::resolve(options, probe);
+        let size = size.clamped();
+        let program = plan.program.name();
+        let started = launch::start_with_probes(&plan, size, &program, probes)?;
+        Ok(Self::new(program, started, size))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_test_writer(
+        &mut self,
+        sink: Box<dyn std::io::Write + Send>,
+        max_bytes: usize,
+    ) -> Result<(), SessionError> {
+        self.writer = SessionWriter::spawn_with_limits(sink, max_bytes, max_bytes)?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn close_pseudo_terminal_for_test(&mut self) {
+        self.close_pseudo_terminal();
+    }
+
     /// Assemble a session from a started program.
     fn new(program: ProgramName, started: Started, size: SessionSize) -> Self {
         Self {
@@ -120,8 +158,8 @@ impl Session {
             program,
             terminal: started.terminal,
             master: Some(started.master),
-            writer: Some(started.writer),
-            output: started.output,
+            writer: started.writer,
+            output: Some(started.output),
             killer: started.killer,
             pid: started.pid,
             exited: started.exited,
@@ -158,10 +196,21 @@ impl Session {
 
     /// Apply everything the reader thread has sent, then report whether a
     /// repaint is worth asking for.
+    // qual:api (direct callers drain a headless session without a TerminalView)
     pub fn drain_output(&mut self) -> Drained {
+        let updates = self.take_pending_updates();
+        self.apply(updates)
+    }
+
+    /// Take pending updates from the reader thread without applying them yet.
+    pub(crate) fn take_pending_updates(&mut self) -> Vec<Update> {
         #[cfg(windows)]
         self.close_console_after_exit();
-        let updates = self.take_updates();
+        self.take_updates()
+    }
+
+    /// Apply updates previously returned by [`Self::take_pending_updates`].
+    pub(crate) fn apply_updates(&mut self, updates: Vec<Update>) -> Drained {
         self.apply(updates)
     }
 
@@ -174,14 +223,55 @@ impl Session {
         }
     }
 
-    /// Send input to the program.
+    /// Send input to the program without blocking the foreground thread.
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), SessionError> {
-        let program = self.program.clone();
-        let writer = self
-            .writer
-            .as_mut()
-            .ok_or_else(|| input_error(&program, "the session has closed"))?;
-        write_all(writer.as_mut(), bytes).map_err(|message| input_error(&program, &message))
+        self.write_checked(bytes).map_err(|failure| failure.error)
+    }
+
+    /// Send user input and distinguish a temporary full-queue rejection from
+    /// permanent failures so interactive paste flows can retain text for retry.
+    pub(crate) fn write_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
+        let cancel_pending = matches!(
+            self.terminal.active_screen(),
+            Ok(libghostty_vt::screen::Screen::Primary)
+        );
+        self.map_write_result(
+            self.writer
+                .write_with_interrupt_policy(bytes, cancel_pending),
+        )
+    }
+
+    /// Send an encoded paste, passing whether bracketed-paste framing was applied.
+    pub(crate) fn write_paste_checked(
+        &mut self,
+        bytes: &[u8],
+        bracketed: bool,
+    ) -> Result<(), SessionWriteError> {
+        self.map_write_result(self.writer.write_paste(bytes, bracketed))
+    }
+
+    /// Send an emulator control reply using the dedicated control headroom,
+    /// distinguishing temporary queue saturation so callers can preserve replies.
+    pub(crate) fn write_reply_checked(&mut self, bytes: &[u8]) -> Result<(), SessionWriteError> {
+        self.map_write_result(self.writer.write_reply(bytes))
+    }
+
+    fn map_write_result(&self, result: Result<(), WriteError>) -> Result<(), SessionWriteError> {
+        result.map_err(|err| SessionWriteError {
+            temporary: err.is_temporary(),
+            error: input_error(&self.program, err.message()),
+        })
+    }
+
+    /// Surface an error when emulator control replies exceed the bounded foreground cap.
+    pub(crate) fn reply_overflow_error(&self) -> SessionError {
+        input_error(&self.program, "terminal control reply queue overflowed")
+    }
+
+    /// Surface an asynchronous error recorded by the dedicated PTY writer thread.
+    pub(crate) fn take_write_error(&mut self) -> Option<SessionError> {
+        let message = self.writer.take_error()?;
+        Some(input_error(&self.program, &message))
     }
 
     /// Tell the program and the emulator about a new grid.
@@ -209,9 +299,12 @@ impl Session {
 
     /// Everything the reader thread has sent, up to one frame's worth.
     fn take_updates(&mut self) -> Vec<Update> {
+        let Some(output) = self.output.as_ref() else {
+            return Vec::new();
+        };
         let mut updates = Vec::new();
         while updates.len() < MAX_DRAIN_BATCHES {
-            match self.output.try_recv() {
+            match output.try_recv() {
                 Ok(update) => updates.push(update),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
@@ -262,13 +355,17 @@ impl Session {
 
     /// Close the pseudo-terminal and end the program (REQ-10, REQ-11).
     fn shutdown(&mut self) {
+        // Drop the bounded channel receiver first so a reader thread blocked on
+        // backpressure unblocks immediately instead of stalling teardown.
+        drop(self.output.take());
         self.close_pseudo_terminal();
         self.end_program();
     }
 
-    /// Drop every handle on the pseudo-terminal.
+    /// Close the writer and drop the pseudo-terminal master while keeping the
+    /// writer's shared error state readable for any in-flight I/O failure.
     fn close_pseudo_terminal(&mut self) {
-        drop(self.writer.take());
+        self.writer.close();
         if let Some(master) = self.master.take() {
             close_master(master);
         }
@@ -368,14 +465,6 @@ fn wait_for_exit(exited: &AtomicBool, grace: Duration) -> bool {
         std::thread::sleep(SHUTDOWN_POLL);
     }
     exited.load(Ordering::SeqCst)
-}
-
-/// Write every byte, reporting the operating system message.
-fn write_all(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), String> {
-    writer
-        .write_all(bytes)
-        .and_then(|()| writer.flush())
-        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -775,6 +864,346 @@ mod tests {
                 wait_until(|| process_name(pid).is_none()),
                 "the shell should be gone once the session is dropped"
             );
+        }
+
+        #[test]
+        fn large_paste_into_echoing_pty_does_not_deadlock() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_large_paste_backpressure_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(25))
+                .expect("large paste scenario must complete without deadlocking");
+            handle.join().expect("large paste thread must not panic");
+        }
+
+        fn run_large_paste_backpressure_check() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_sends = Arc::new(AtomicUsize::new(0));
+            let mut session = Session::start_with_probes(
+                &command_options("/bin/cat"),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    output_capacity: 2,
+                    blocked_sends: Some(Arc::clone(&blocked_sends)),
+                    blocked_writes: None,
+                },
+            )
+            .expect("session with bounded output capacity should start");
+            let payload = large_paste_payload();
+
+            let write_done = Arc::new(AtomicBool::new(false));
+            let timed_out = Arc::new(AtomicBool::new(false));
+            let watchdog =
+                spawn_write_watchdog(session.pid, Arc::clone(&write_done), Arc::clone(&timed_out));
+            let write_started = Instant::now();
+            let write_result = session.write(&payload);
+            write_done.store(true, Ordering::SeqCst);
+            watchdog.join().expect("watchdog thread should finish");
+            assert!(
+                !timed_out.load(Ordering::SeqCst),
+                "Session::write deadlocked past the watchdog timeout"
+            );
+            write_result.expect("large paste must queue without blocking the foreground thread");
+            assert!(write_started.elapsed() < Duration::from_secs(2));
+
+            let fill_deadline = Instant::now() + Duration::from_secs(5);
+            while blocked_sends.load(Ordering::SeqCst) == 0 && Instant::now() < fill_deadline {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_sends.load(Ordering::SeqCst) > 0,
+                "echoed paste must saturate the 2-slot output queue before draining"
+            );
+            assert!(
+                drain_until_text(&mut session, "PASTE_DONE_SENTINEL", Duration::from_secs(20)),
+                "echoed sentinel must arrive after draining a large paste"
+            );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_large_echoing_paste_under_real_pty_backpressure() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_ctrl_c_backpressure_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("Ctrl+C interrupt under backpressure must not hang");
+            handle.join().expect("interrupt test thread must not panic");
+        }
+
+        fn run_ctrl_c_backpressure_check() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_sends = Arc::new(AtomicUsize::new(0));
+            let blocked_writes = Arc::new(AtomicBool::new(false));
+            let mut session = Session::start_with_probes(
+                &command_options("/bin/cat"),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    output_capacity: 2,
+                    blocked_sends: Some(Arc::clone(&blocked_sends)),
+                    blocked_writes: Some(Arc::clone(&blocked_writes)),
+                },
+            )
+            .expect("session should start");
+            let payload = large_paste_payload();
+            session.write_paste_checked(&payload, false).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while (blocked_sends.load(Ordering::SeqCst) == 0
+                || !blocked_writes.load(Ordering::SeqCst))
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_sends.load(Ordering::SeqCst) > 0 && blocked_writes.load(Ordering::SeqCst),
+                "paste must saturate output channel and block PTY writer before Ctrl+C"
+            );
+            session.write(b"\x03").unwrap();
+            let exited = drain_until(&mut session, |s| s.exit().is_some());
+            assert!(
+                exited,
+                "Ctrl+C must terminate echoing /bin/cat even while PTY writer is blocked"
+            );
+            assert!(
+                matches!(session.exit(), Some(SessionExit::Signal(_))),
+                "expected signal exit from Ctrl+C, got {:?}",
+                session.exit()
+            );
+            assert!(
+                !screen(&session).contains("PASTE_DONE_SENTINEL"),
+                "cancelled paste must not echo its tail sentinel after Ctrl+C"
+            );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_blocked_pty_writer_when_child_ignores_stdin() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicBool, Ordering};
+                use std::time::{Duration, Instant};
+
+                let blocked_writes = Arc::new(AtomicBool::new(false));
+                let mut session = Session::start_with_probes(
+                    &command_options("/bin/sleep 30"),
+                    crate::grid::SessionSize::default(),
+                    &Fake::default(),
+                    crate::launch::LaunchProbes {
+                        blocked_writes: Some(Arc::clone(&blocked_writes)),
+                        ..crate::launch::LaunchProbes::default()
+                    },
+                )
+                .expect("sleep session should start");
+                let payload = large_paste_payload();
+                session.write_paste_checked(&payload, false).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(crate::session::tests::POLL);
+                }
+                assert!(
+                    blocked_writes.load(Ordering::SeqCst),
+                    "paste into non-reading child must block PTY writer in poll"
+                );
+                session.write(b"\x03").unwrap();
+                assert!(
+                    drain_until(&mut session, |s| s.exit().is_some()),
+                    "Ctrl+C must interrupt child even when kernel PTY input buffer is full"
+                );
+                assert!(matches!(session.exit(), Some(SessionExit::Signal(_))));
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("Ctrl+C into blocked PTY must not hang");
+            handle
+                .join()
+                .expect("sleep interrupt thread must not panic");
+        }
+
+        #[test]
+        fn ctrl_c_flushes_cancelled_paste_before_surviving_shell_reads() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                run_surviving_shell_flush_check();
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .expect("surviving shell flush check must not hang");
+            handle.join().expect("shell flush thread must not panic");
+        }
+
+        fn run_surviving_shell_flush_check() {
+            use std::sync::Arc;
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::time::{Duration, Instant};
+
+            let blocked_writes = Arc::new(AtomicBool::new(false));
+            let mut session = Session::start_with_probes(
+                &command_options(
+                    "/bin/sh -c 'trap : INT; /bin/sleep 30; printf \"SHELL_SURVIVED\\n\"; while IFS= read -r line; do printf \"READ:%s\\n\" \"$line\"; done'",
+                ),
+                crate::grid::SessionSize::default(),
+                &Fake::default(),
+                crate::launch::LaunchProbes {
+                    blocked_writes: Some(Arc::clone(&blocked_writes)),
+                    ..crate::launch::LaunchProbes::default()
+                },
+            )
+            .expect("shell session should start");
+            // Give /bin/sh a moment to launch `sleep 30` so the foreground job ignores stdin.
+            std::thread::sleep(Duration::from_millis(100));
+            let mut paste = Vec::new();
+            for _ in 0..512 {
+                paste.extend_from_slice(b"LEAKED_PASTE_LINE\n");
+            }
+            session.write_paste_checked(&paste, false).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            assert!(
+                blocked_writes.load(Ordering::SeqCst),
+                "paste into sleeping foreground job must block PTY writer"
+            );
+            session.write(b"\x03").unwrap();
+            assert!(
+                drain_until_text(&mut session, "SHELL_SURVIVED", Duration::from_secs(5)),
+                "surviving shell must continue after Ctrl+C interrupts sleep"
+            );
+            session.write(b"CLEAN_AFTER_CTRL_C\n").unwrap();
+            assert!(
+                drain_until_text(
+                    &mut session,
+                    "READ:CLEAN_AFTER_CTRL_C",
+                    Duration::from_secs(5),
+                ),
+                "post-interrupt input must reach surviving shell reader"
+            );
+            let shown = screen(&session);
+            let after_survived = shown
+                .split_once("SHELL_SURVIVED")
+                .map_or("", |(_, rest)| rest);
+            assert!(
+                !shown.contains("READ:LEAKED_PASTE_LINE")
+                    && !after_survived.contains("LEAKED_PASTE_LINE"),
+                "cancelled paste bytes must be flushed and never reach surviving shell:\n{shown}"
+            );
+        }
+
+        #[test]
+        fn ctrl_c_interrupts_child_even_when_control_reply_blocks_writer() {
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let handle = std::thread::spawn(move || {
+                use std::sync::Arc;
+                use std::sync::atomic::{AtomicBool, Ordering};
+                use std::time::{Duration, Instant};
+
+                let blocked_writes = Arc::new(AtomicBool::new(false));
+                let mut session = Session::start_with_probes(
+                    &command_options("/bin/sleep 30"),
+                    crate::grid::SessionSize::default(),
+                    &Fake::default(),
+                    crate::launch::LaunchProbes {
+                        blocked_writes: Some(Arc::clone(&blocked_writes)),
+                        ..crate::launch::LaunchProbes::default()
+                    },
+                )
+                .expect("sleep session should start");
+                let large_reply = large_paste_payload();
+                session.write_reply_checked(&large_reply).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !blocked_writes.load(Ordering::SeqCst) && Instant::now() < deadline {
+                    std::thread::sleep(crate::session::tests::POLL);
+                }
+                assert!(
+                    blocked_writes.load(Ordering::SeqCst),
+                    "large control reply into non-reading child must block PTY writer"
+                );
+                session.write(b"\x03").unwrap();
+                assert!(
+                    drain_until(&mut session, |s| s.exit().is_some()),
+                    "Ctrl+C must interrupt child even while a control reply is stalled"
+                );
+                assert!(matches!(session.exit(), Some(SessionExit::Signal(_))));
+                let _ = done_tx.send(());
+            });
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("Ctrl+C behind stalled control reply must not hang");
+            handle
+                .join()
+                .expect("control-reply interrupt thread must not panic");
+        }
+
+        fn large_paste_payload() -> Vec<u8> {
+            let line = format!("{}\n", "x".repeat(256));
+            let mut payload = Vec::with_capacity(line.len() * 1_024 + 32);
+            for _ in 0..1_024 {
+                payload.extend_from_slice(line.as_bytes());
+            }
+            payload.extend_from_slice(b"PASTE_DONE_SENTINEL\n");
+            payload
+        }
+
+        fn drain_until_text(
+            session: &mut Session,
+            needle: &str,
+            timeout: std::time::Duration,
+        ) -> bool {
+            let deadline = std::time::Instant::now() + timeout;
+            while std::time::Instant::now() < deadline {
+                let pending = session.take_pending_updates();
+                if !pending.is_empty() {
+                    let _ = session.apply_updates(pending);
+                }
+                if screen(session).contains(needle) {
+                    return true;
+                }
+                std::thread::sleep(crate::session::tests::POLL);
+            }
+            false
+        }
+
+        fn spawn_write_watchdog(
+            pid: Option<u32>,
+            write_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+            timed_out: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        ) -> std::thread::JoinHandle<()> {
+            use std::sync::atomic::Ordering;
+            use std::time::{Duration, Instant};
+
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !write_done.load(Ordering::SeqCst) {
+                    if Instant::now() >= deadline {
+                        timed_out.store(true, Ordering::SeqCst);
+                        if let Some(raw) = pid.and_then(|value| i32::try_from(value).ok())
+                            && let Some(group) = rustix::process::Pid::from_raw(raw)
+                        {
+                            let _ = rustix::process::kill_process_group(
+                                group,
+                                rustix::process::Signal::KILL,
+                            );
+                        }
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
         }
     }
 

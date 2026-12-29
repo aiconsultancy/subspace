@@ -1,9 +1,10 @@
 import type { AnswerChangeItem } from "./answer-history";
 import { Effect } from "effect";
+import { approvalTarget } from "../../decision-choices";
 import { withQuotedEvidenceNull } from "../../decision-provenance";
 import { type Member, memberKind } from "../../identity";
-import { page } from "../../paging";
-import { validationProblem } from "../../problems";
+import { cursorAfter, cursorAnchor } from "../../paging";
+import { problem, validationProblem } from "../../problems";
 import type { decisions, projects } from "../../schema";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
 import {
@@ -77,6 +78,7 @@ export type DecisionSummaryRow = {
 export type DecisionFilters = {
   readonly issue?: string;
   readonly project?: string;
+  readonly projectIds?: readonly string[];
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
   readonly tag?: string;
@@ -96,6 +98,7 @@ export type SearchPlan =
 
 export type DecisionFilterPlan = {
   readonly project?: { readonly id: string } | { readonly key: string };
+  readonly projectIds?: readonly string[];
   readonly issue?: { readonly id: string } | { readonly identifier: string };
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
@@ -134,10 +137,45 @@ export type DecisionAccess = {
   readonly actionPolicy: InitiativePolicy | null;
 };
 
-export function decisionAccessWith(
+export function preloadDecisionListReads<
+  R extends ApprovalReads & {
+    readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
+    readonly preloadDocumentTypes: (
+      refs: readonly NonNullable<ReturnType<typeof approvalTarget>>["target"][],
+    ) => Effect.Effect<void, unknown>;
+    readonly preloadPlacements: (initiativeIds: readonly string[]) => Effect.Effect<void, unknown>;
+  },
+>(reads: R, items: readonly DecisionJoin[]) {
+  return Effect.gen(function* () {
+    const memberIds: string[] = [];
+    const targetRefs: NonNullable<ReturnType<typeof approvalTarget>>["target"][] = [];
+    const initiativeIds: string[] = [];
+    for (const { decision, project } of items) {
+      if (decision.assigneeId) memberIds.push(decision.assigneeId);
+      for (const userId of Object.values(project.humanApprovalApprovers)) memberIds.push(userId);
+      const approval = approvalTarget(decision.choices);
+      if (approval) {
+        targetRefs.push(approval.target);
+        if (project.initiativeId && decision.status === "proposed" && !project.archivedAt) {
+          initiativeIds.push(project.initiativeId);
+        }
+      }
+    }
+    if (targetRefs.length) yield* reads.preloadDocumentTypes(targetRefs);
+    for (const { decision, project } of items) {
+      if (decision.status !== "proposed") continue;
+      const progress = yield* approvalProgressWith(reads, decision, project, true);
+      if (progress) memberIds.push(...progress.approvers);
+    }
+    if (memberIds.length) yield* reads.preloadMembers(memberIds);
+    if (initiativeIds.length) yield* reads.preloadPlacements(initiativeIds);
+  });
+}
+
+export function decisionAccessWith<R extends ApprovalReads>(
   member: DecisionScope,
   authorisation: ReturnType<typeof initiativeAuthorisation>,
-  reads: ApprovalReads,
+  reads: R,
 ) {
   return Effect.gen(function* () {
     const policy = yield* authorisation.scoped(member);
@@ -157,6 +195,21 @@ export function decisionMember(actor: Omit<DecisionActor, "agentIrcNick">) {
     available: actor.active,
     kind: memberKind(actor),
   };
+}
+
+/** What tells a proposal from a decision logged once already decided. SQLite's flags are 0 or 1. */
+export type ProposalSigns = Readonly<
+  Record<"hasChoices" | "humanResponseRequired" | "hasAnswerProvenance", boolean | number>
+>;
+
+/**
+ * When a proposal got its current answer, or null while it has none. Only a proposal has options
+ * or asks a person to respond, and only an answer has a provenance. A decision logged once it was
+ * already decided has none of these: it returns null, and its `decidedOn` is the day it was made.
+ */
+export function answeredAt(signs: ProposalSigns, outcomeAt: Date | null) {
+  const proposal = signs.hasChoices || signs.humanResponseRequired || signs.hasAnswerProvenance;
+  return proposal ? dateTimeOrNull(outcomeAt) : null;
 }
 
 export function decisionDto(
@@ -187,9 +240,18 @@ export function decisionDto(
     identifier: record.identifier,
     title: record.title,
     decidedOn: record.decidedOn,
+    answeredAt: answeredAt(
+      {
+        hasChoices: record.choices !== null,
+        humanResponseRequired: record.humanResponseRequired,
+        hasAnswerProvenance: record.answerProvenance !== null,
+      },
+      record.acceptedAt ?? record.rejectedAt,
+    ),
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
+    requiredApprovers: requiredApprover ? [requiredApprover] : [],
     approvalProgress: exposeApproval ? record.approvalProgress : null,
     canAnswer,
     canChangeAnswer,
@@ -231,6 +293,7 @@ export function decisionDto(
     alternatives: record.alternatives,
     choices: exposeApproval ? record.choices : null,
     selectedOptionId: exposeApproval ? record.selectedOptionId : null,
+    customAnswer: exposeApproval ? record.customAnswer : null,
     answerNotes: exposeApproval ? record.answerNotes : null,
     answerProvenance: exposeApproval ? record.answerProvenance : null,
     chatExpiresAt: dateTimeOrNull(record.chatExpiresAt),
@@ -260,6 +323,7 @@ export const mayReadAnswerNotes = (
 /** A decision without the person's answer comment, or the evidence quoting it, for a fleet agent. */
 const withoutAnswerComment = (decision: DecisionDto): DecisionDto => ({
   ...decision,
+  customAnswer: null,
   answerNotes: null,
   answerProvenance: decision.answerProvenance && withQuotedEvidenceNull(decision.answerProvenance),
 });
@@ -325,14 +389,21 @@ export function decisionViewWith(
       mayManage && mayWithdrawDecision(access.member, row.decision),
       canChangeAnswer,
     );
+    const approvalProgress = yield* approvalProgressWith(
+      access.reads,
+      row.decision,
+      row.project,
+      exposed,
+    );
+    if (approvalProgress && row.decision.status === "proposed") {
+      for (const id of approvalProgress.approvers) {
+        const member = yield* access.reads.member(id);
+        if (member) mapped.requiredApprovers.push(decisionMember(member));
+      }
+    }
     return {
       ...(!mayReadAnswerNotes(access.member, row.decision) ? withoutAnswerComment(mapped) : mapped),
-      approvalProgress: yield* approvalProgressWith(
-        access.reads,
-        row.decision,
-        row.project,
-        exposed,
-      ),
+      approvalProgress,
     };
   });
 }
@@ -386,6 +457,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
   const search = q?.trim();
   const plan: DecisionFilterPlan = {
+    projectIds: filters.projectIds?.map((id) => id.toLowerCase()),
     project:
       project === undefined
         ? undefined
@@ -417,7 +489,12 @@ export function decisionCounts(
   return counts;
 }
 
-export function revisionItem(row: RevisionRecord): RevisionItem {
+export type RevisionSummaryRow = Pick<
+  RevisionRecord,
+  "id" | "number" | "savedAt" | "changedFields" | "savedBy"
+>;
+
+export function revisionItem(row: RevisionSummaryRow): RevisionItem {
   return {
     id: row.id,
     number: row.number,
@@ -427,41 +504,84 @@ export function revisionItem(row: RevisionRecord): RevisionItem {
   };
 }
 
+export function syntheticRevision(current: DecisionDto): RevisionRecord {
+  return {
+    id: current.id,
+    number: current.revisionNumber,
+    savedAt: new Date(current.updatedAt),
+    savedBy: current.recordedBy,
+    snapshot: current,
+    changedFields: [],
+  };
+}
+
 /** Saved revisions in ascending order, or the current decision as the only revision when none were saved. */
 export function revisionHistory(
   current: DecisionDto,
   rows: readonly RevisionRecord[],
 ): readonly RevisionRecord[] {
-  if (rows.length) return rows;
-  return [
-    {
-      id: current.id,
-      number: current.revisionNumber,
-      savedAt: new Date(current.updatedAt),
-      savedBy: current.recordedBy,
-      snapshot: current,
-      changedFields: [],
-    },
-  ];
+  return rows.length ? rows : [syntheticRevision(current)];
 }
 
-export function pageRevisions(
+const revisionScope = (scope: DecisionScope, decisionId: string) => ({
+  org: scope.organisationId,
+  decisionId,
+});
+
+const revisionKey = (number: number) => String(2147483647 - number).padStart(10, "0");
+
+export function readRevisionCursor(scope: DecisionScope, decisionId: string, cursor?: string) {
+  return Effect.flatMap(cursorAnchor(revisionScope(scope, decisionId), cursor), (anchor) => {
+    if (anchor === undefined) return Effect.succeed(undefined);
+    if (/^\d{10}$/u.test(anchor)) {
+      const revision = 2147483647 - Number(anchor);
+      if (revision >= -2147483648 && revision <= 2147483647) {
+        return Effect.succeed(revision);
+      }
+    }
+    return Effect.fail(problem(400, "The cursor is invalid for these filters."));
+  });
+}
+
+function revisionPage(
   scope: DecisionScope,
-  current: { readonly id: string },
-  rows: readonly RevisionRecord[],
-  query: { readonly limit?: number; readonly cursor?: string },
+  decisionId: string,
+  rows: readonly RevisionSummaryRow[],
+  limit = 50,
 ) {
-  const key = (row: RevisionRecord) => String(2147483647 - row.number).padStart(10, "0");
-  return Effect.map(
-    page(
-      [...rows].reverse(),
-      { org: scope.organisationId, decisionId: current.id },
-      key,
-      query.limit,
-      query.cursor,
-    ),
-    (result) => ({ ...result, items: result.items.map(revisionItem) }),
-  );
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  return {
+    items: items.map(revisionItem),
+    nextCursor:
+      last !== undefined && rows.length > limit
+        ? cursorAfter(revisionScope(scope, decisionId), revisionKey(last.number))
+        : null,
+  };
+}
+
+export function paginateRevisionsWith<E, R>(
+  scope: DecisionScope,
+  current: DecisionDto,
+  query: { readonly limit?: number; readonly cursor?: string },
+  readPage: (
+    afterNumber: number | undefined,
+    limit: number,
+  ) => Effect.Effect<readonly RevisionSummaryRow[], E, R>,
+  hasSaved: () => Effect.Effect<boolean, E, R>,
+) {
+  return Effect.gen(function* () {
+    const afterNumber = yield* readRevisionCursor(scope, current.id, query.cursor);
+    const limit = query.limit ?? 50;
+    const rows = yield* readPage(afterNumber, limit + 1);
+    if (rows.length > 0) return revisionPage(scope, current.id, rows, limit);
+    if (afterNumber === undefined || current.revisionNumber < afterNumber) {
+      if (!(yield* hasSaved())) {
+        return revisionPage(scope, current.id, [syntheticRevision(current)], limit);
+      }
+    }
+    return revisionPage(scope, current.id, [], limit);
+  });
 }
 
 /**
@@ -490,8 +610,10 @@ function redactRevision(
         : null,
     choices: canReadApproval ? saved.choices : null,
     requiredApprover: canReadApproval ? saved.requiredApprover : null,
+    requiredApprovers: canReadApproval ? (saved.requiredApprovers ?? []) : [],
     approvalProgress: canReadApproval ? (saved.approvalProgress ?? null) : null,
     selectedOptionId: canReadApproval ? saved.selectedOptionId : null,
+    customAnswer: canReadApproval ? (saved.customAnswer ?? null) : null,
     answerNotes: canReadApproval ? (saved.answerNotes ?? null) : null,
     answerProvenance: canReadApproval ? (saved.answerProvenance ?? null) : null,
     supersedes,

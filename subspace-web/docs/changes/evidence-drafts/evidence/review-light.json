@@ -1,0 +1,5 @@
+{
+  "title": "Resume an evidence draft in this tab",
+  "crop": [246, 291, 994, 720],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

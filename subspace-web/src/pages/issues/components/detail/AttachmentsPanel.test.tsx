@@ -8,15 +8,15 @@ import {
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 import type { Attachment } from "@/components/content/types.ts";
 import type { Persona } from "@/mocks/state.ts";
-
-const firstLoadMs = 4000;
 
 async function attachmentsOf(key: string, persona: Persona = "admin") {
   const user = userEvent.setup();
@@ -24,13 +24,39 @@ async function attachmentsOf(key: string, persona: Persona = "admin") {
 
   await screen.findByRole("heading", { level: 1, name: key });
 
+  // A list that fails is tried three times before the panel says so.
   const panel = await screen.findByRole(
     "region",
     { name: /^Attachments/u },
-    { timeout: firstLoadMs },
+    { timeout: 10_000 },
   );
 
   return { user, panel, ...rendered };
+}
+
+/** PLAT-4 has no files, so the Add row has "Add files" and there is no panel yet. */
+async function withoutFiles() {
+  const user = userEvent.setup();
+  const rendered = await renderApp("/issues/PLAT-4");
+
+  await screen.findByRole("button", { name: "Add files" }, { timeout: 10_000 });
+  expect(attachmentsPanel()).toBeNull();
+
+  return { user, ...rendered };
+}
+
+function attachmentsPanel() {
+  return screen.queryByRole("region", { name: /^Attachments/u });
+}
+
+/** Chooses files in the Add row; resolves with the panel that opens for them. */
+async function addFiles(
+  user: ReturnType<typeof userEvent.setup>,
+  ...files: File[]
+) {
+  await user.upload(screen.getByLabelText("Add files"), files);
+
+  return screen.findByRole("region", { name: /^Attachments/u });
 }
 
 function attachment(name: string, type: string): Attachment {
@@ -116,13 +142,188 @@ function tileItem(tile: HTMLElement) {
   return item;
 }
 
+function firstButton(name: string | RegExp) {
+  const [button] = screen.getAllByRole("button", { name });
+
+  if (button === undefined) throw new Error("There is no such button");
+
+  return button;
+}
+
 function file(name: string, type = "") {
   return new File(["bytes"], name, { type });
 }
 
+/** Fail the request and its two automatic retries. */
+function failAttachmentList(key: string) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    failNext({
+      status: 503,
+      path: `/issues/${key}/attachments`,
+      method: "GET",
+    });
+  }
+}
+
+describe("reading issue attachments", () => {
+  it("lets a viewer retry a failed list without offering edits", async () => {
+    failAttachmentList("PLAT-31");
+    const { user, panel } = await attachmentsOf("PLAT-31", "viewer");
+    const retry = await within(panel).findByRole("button", { name: "Retry" });
+
+    expect(within(panel).getByText("Attachments did not load.")).toBeVisible();
+    expect(
+      within(panel).queryByRole("button", { name: "Add files" }),
+    ).toBeNull();
+    await expect(axe(panel)).resolves.toHaveNoViolations();
+    await user.click(retry);
+    await within(panel).findByRole("button", { name: /^budget\.xlsx/u });
+    expect(retry).not.toBeInTheDocument();
+  });
+
+  it("hides an empty viewer panel only after a successful retry", async () => {
+    failAttachmentList("PLAT-4");
+    const { user, panel, services } = await attachmentsOf("PLAT-4", "viewer");
+    await user.click(
+      await within(panel).findByRole("button", { name: "Retry" }),
+    );
+
+    await waitFor(() => {
+      expect(panel).not.toBeInTheDocument();
+    });
+    expect(
+      services.queryClient.getQueryData(issueKeys.attachments("PLAT-4")),
+    ).toStrictEqual([]);
+  });
+
+  it.each(["admin", "viewer"] as const)(
+    "keeps files and permissions through a failed refresh for %s",
+    async (persona) => {
+      const { user, panel, services } = await attachmentsOf("PLAT-31", persona);
+
+      const fileButton = await within(panel).findByRole("button", {
+        name: /^budget\.xlsx/u,
+      });
+
+      failAttachmentList("PLAT-31");
+      await act(async () => {
+        await services.queryClient.invalidateQueries({
+          queryKey: issueKeys.attachments("PLAT-31"),
+          exact: true,
+        });
+      });
+
+      const retry = await within(panel).findByRole("button", { name: "Retry" });
+      expect(fileButton).toBeVisible();
+      const add = within(panel).queryByRole("button", { name: "Add files" });
+
+      expect(add !== null).toBe(persona === "admin");
+      expect(
+        within(panel).getByText(/Showing what was last read/u),
+      ).toBeVisible();
+      await user.click(retry);
+      await waitFor(() => {
+        expect(retry).not.toBeInTheDocument();
+      });
+      expect(fileButton).toBeVisible();
+    },
+  );
+});
+
+/** The app refuses stray files from when its toasts are there. */
+async function appRefusesFiles() {
+  await screen.findByRole("region", { name: /^Notifications/u });
+}
+
+/** Waits for a list that did not load, then holds the next read of it. */
+async function failedList(key: string, persona: Persona) {
+  failAttachmentList(key);
+  const opened = await attachmentsOf(key, persona);
+
+  const retry = await within(opened.panel).findByRole("button", {
+    name: "Retry",
+  });
+
+  const held = Promise.withResolvers<void>();
+
+  onTestFinished(() => {
+    held.resolve();
+  });
+  server.use(
+    http.get(`*/api/v1/issues/${key}/attachments`, async () => {
+      await held.promise;
+    }),
+  );
+
+  return { ...opened, retry, release: held.resolve };
+}
+
+describe("focus after Retry", () => {
+  it("stays on Retry while the files are read, then goes to the heading", async () => {
+    const { user, panel, retry, release } = await failedList(
+      "PLAT-31",
+      "viewer",
+    );
+
+    await user.click(retry);
+    await within(panel).findByText("Loading attachments…");
+    expect(retry).toHaveFocus();
+    expect(retry).toHaveAttribute("aria-disabled", "true");
+
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+
+    release();
+    await waitFor(() => {
+      expect(within(panel).getByRole("heading")).toHaveFocus();
+    });
+    expect(retry).not.toBeInTheDocument();
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+  });
+
+  it("goes to Add files in the Add row when there are no files", async () => {
+    const { user, retry, release } = await failedList("PLAT-4", "admin");
+
+    await user.click(retry);
+    release();
+    await waitFor(() => {
+      expect(attachmentsPanel()).toBeNull();
+    });
+    expect(screen.getByRole("button", { name: "Add files" })).toHaveFocus();
+  });
+
+  it("goes to Activity for a viewer when there are no files", async () => {
+    const { user, retry, release } = await failedList("PLAT-4", "viewer");
+
+    await user.click(retry);
+    release();
+    await waitFor(() => {
+      expect(attachmentsPanel()).toBeNull();
+    });
+    expect(screen.getByRole("heading", { name: "Activity" })).toHaveFocus();
+  });
+
+  it("stays with a person who has moved on", async () => {
+    const { user, retry, release } = await failedList("PLAT-31", "viewer");
+
+    await user.click(retry);
+    await user.click(document.body);
+    release();
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(document.body).toHaveFocus();
+  });
+});
+
 describe("adding files to an issue", () => {
   it("offers Add files to editors, even before there are files", async () => {
-    const { panel, container } = await attachmentsOf("PLAT-4");
+    const { user, container } = await withoutFiles();
+
+    await user.click(
+      screen.getByRole("button", { name: "Show removed files" }),
+    );
+
+    const panel = await screen.findByRole("region", { name: "Attachments" });
 
     expect(
       within(panel).getByRole("button", { name: "Add files" }),
@@ -140,12 +341,8 @@ describe("adding files to an issue", () => {
     );
 
     const { release } = acceptUploads([budget], { hold: true });
-    const { user, panel } = await attachmentsOf("PLAT-4");
-
-    await user.upload(
-      within(panel).getByLabelText("Add files"),
-      file("budget.xlsx"),
-    );
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("budget.xlsx"));
 
     await expect(
       within(panel).findByRole("progressbar", { name: "Adding budget.xlsx" }),
@@ -162,12 +359,9 @@ describe("adding files to an issue", () => {
   it("offers Retry when sending fails, and the file lands on a second try", async () => {
     failFirstUpload(attachment("notes.md", "text/markdown"));
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("notes.md"));
 
-    await user.upload(
-      within(panel).getByLabelText("Add files"),
-      file("notes.md"),
-    );
     await user.click(
       await within(panel).findByRole("button", { name: "Retry notes.md" }),
     );
@@ -195,12 +389,13 @@ describe("adding files to an issue", () => {
       ),
     );
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
 
-    await user.upload(within(panel).getByLabelText("Add files"), [
+    const panel = await addFiles(
+      user,
       file("archive.zip"),
       file("renamed.pdf"),
-    ]);
+    );
 
     const uploads = within(panel).getByRole("list", {
       name: "Files being added",
@@ -224,7 +419,8 @@ describe("adding files to an issue", () => {
   it("takes dropped files and a pasted screenshot, but not a paste into a field", async () => {
     acceptUploads([attachment("notes.md", "text/markdown")], { hold: true });
 
-    const { panel } = await attachmentsOf("PLAT-4");
+    const { user } = await withoutFiles();
+    const panel = await addFiles(user, file("refused.zip"));
     const zone = within(panel).getByText(/Or drop files here/u);
 
     const dropped = {
@@ -268,27 +464,128 @@ describe("adding files to an issue", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("uploads nothing a viewer drops or pastes", async () => {
+    const { panel, services } = await attachmentsOf("PLAT-31", "viewer");
+
+    const tile = await within(panel).findByRole("button", {
+      name: /^budget\.xlsx/u,
+    });
+
+    const asked: string[] = [];
+
+    server.use(
+      http.all("*/api/v1/issues/PLAT-31/attachments", ({ request }) => {
+        asked.push(request.method);
+      }),
+    );
+
+    const files = { files: [file("notes.md")], types: ["Files"] };
+
+    fireEvent.dragEnter(tile, { dataTransfer: files });
+    // The browser would open the file if the page left the drop alone.
+    expect(fireEvent.drop(tile, { dataTransfer: files })).toBe(false);
+    fireEvent.paste(document.body, { clipboardData: files });
+
+    // Reading the list again takes as long as an upload would to be sent.
+    await act(async () =>
+      services.queryClient.invalidateQueries({
+        queryKey: issueKeys.attachments("PLAT-31"),
+        exact: true,
+      }),
+    );
+    expect(asked).toStrictEqual(["GET"]);
+  });
+
+  it("does not take a paste while a confirmation is open", async () => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    const paste = {
+      clipboardData: { files: [file("late.md")], types: ["Files"] },
+    };
+
+    fireEvent.paste(screen.getByRole("alertdialog"), paste);
+    // A click beside the confirmation leaves focus on the page.
+    fireEvent.paste(document.body, paste);
+    expect(within(panel).queryByText("late.md")).toBeNull();
+    expect(screen.queryByRole("progressbar", { name: /^Adding/u })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.paste(document.body, paste);
+    await expect(
+      within(panel).findByRole("list", { name: "Files being added" }),
+    ).resolves.toHaveTextContent("late.md");
+  });
+
+  it.each([
+    { cover: "a confirmation", button: "Remove", role: "alertdialog" },
+    { cover: "the file viewer", button: /^budget\.xlsx/u, role: "dialog" },
+    { cover: "the Edit drawer", button: "Edit", role: "dialog" },
+  ])("takes no files while $cover is open", async ({ button, role }) => {
+    const { user, panel } = await attachmentsOf("PLAT-31");
+    const tile = { name: /^budget\.xlsx/u };
+
+    await within(panel).findByRole("button", tile);
+
+    await appRefusesFiles();
+    await user.click(firstButton(button));
+
+    const files = { files: [file("late.md")], types: ["Files"] };
+
+    // Nothing in the dialog has focus after a click beside its content.
+    for (const place of [await screen.findByRole(role), document.body]) {
+      expect(fireEvent.drop(place, { dataTransfer: files })).toBe(false);
+      fireEvent.paste(place, { clipboardData: files });
+    }
+
+    expect(within(panel).queryByText("late.md")).toBeNull();
+  });
+
+  it("takes one drop after another, wherever Add files is", async () => {
+    const names = ["one.md", "two.md", "three.md"];
+
+    acceptUploads(names.map((name) => attachment(name, "text/markdown")));
+    await withoutFiles();
+
+    const drop = async (name: string) => {
+      fireEvent.drop(screen.getByRole("button", { name: "Add files" }), {
+        dataTransfer: { files: [file(name)], types: ["Files"] },
+      });
+      await screen.findByRole("button", { name: new RegExp(`^${name}`, "u") });
+    };
+
+    await drop("one.md");
+    await drop("two.md");
+    await drop("three.md");
+    expect(
+      within(screen.getByRole("list", { name: "Attachments" })).getAllByRole(
+        "listitem",
+      ),
+    ).toHaveLength(names.length);
+  });
+
   it("adds a page paste to Attachments when the evidence editor is closed", async () => {
     const name = "page-paste.png";
 
     acceptUploads([attachment(name, "image/png")]);
 
-    const { user, panel } = await attachmentsOf("PLAT-4");
-
-    const evidence = within(
-      await screen.findByRole("region", { name: /^Evidence\s*0$/u }),
-    );
+    const { user } = await withoutFiles();
 
     fireEvent.paste(document.body, {
       clipboardData: { files: [file(name, "image/png")], types: ["Files"] },
     });
 
     await expect(
-      within(panel).findByRole("button", { name: /^page-paste\.png/u }),
+      screen.findByRole("button", { name: /^page-paste\.png/u }),
     ).resolves.toBeVisible();
-    expect(evidence.getByText("No evidence yet.")).toBeVisible();
 
-    await user.click(evidence.getByRole("button", { name: "Add evidence" }));
+    await user.click(screen.getByRole("button", { name: "Add evidence" }));
+
+    const evidence = within(
+      screen.getByRole("region", { name: /^Evidence\s*0$/u }),
+    );
+
     expect(
       evidence.queryByRole("list", { name: "Screenshots to add" }),
     ).not.toBeInTheDocument();
@@ -334,11 +631,9 @@ describe("removing files from an issue", () => {
   it("says why a file a comment links to stays, in place of Remove", async () => {
     const { panel } = await attachmentsOf("PLAT-31");
 
-    const tile = await within(panel).findByRole(
-      "button",
-      { name: /^dashboard-mock-up\.png/u },
-      { timeout: firstLoadMs },
-    );
+    const tile = await within(panel).findByRole("button", {
+      name: /^dashboard-mock-up\.png/u,
+    });
 
     const item = tileItem(tile);
 
@@ -357,16 +652,13 @@ describe("removing files from an issue", () => {
       within(panel).queryByRole("button", { name: /^budget\.xlsx/u });
 
     await user.click(
-      await within(panel).findByRole(
-        "button",
-        { name: "Remove budget.xlsx" },
-        { timeout: firstLoadMs },
-      ),
+      await within(panel).findByRole("button", { name: "Remove budget.xlsx" }),
     );
 
-    await expect(
-      screen.findByText("budget.xlsx removed."),
-    ).resolves.toBeVisible();
+    // A toast is in the page, hidden, just before it shows.
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx removed.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).not.toBeInTheDocument();
     });
@@ -374,9 +666,9 @@ describe("removing files from an issue", () => {
     // A pointer press on a toast captures the pointer, which jsdom lacks.
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
 
-    await expect(
-      screen.findByText("budget.xlsx is back."),
-    ).resolves.toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByText("budget.xlsx is back.")).toBeVisible();
+    });
     await waitFor(() => {
       expect(tile()).toBeInTheDocument();
     });
@@ -386,11 +678,7 @@ describe("removing files from an issue", () => {
     const { user, panel } = await attachmentsOf("PLAT-31");
 
     await user.click(
-      await within(panel).findByRole(
-        "button",
-        { name: "Remove build.log" },
-        { timeout: firstLoadMs },
-      ),
+      await within(panel).findByRole("button", { name: "Remove build.log" }),
     );
     await user.click(
       within(panel).getByRole("button", { name: "Show removed files" }),

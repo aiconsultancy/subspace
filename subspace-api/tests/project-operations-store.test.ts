@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { fileURLToPath } from "node:url";
-import { and, eq, getTableColumns } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -19,6 +19,7 @@ import {
   listUsersInScopeWith,
   type ProjectInventory,
   projectStatesWith,
+  type UserListQuery,
 } from "../src/stores/project-inventory/policy";
 import { projectInventoryPostgres } from "../src/stores/project-inventory/postgres";
 import { projectInventorySqlite } from "../src/stores/project-inventory/sqlite";
@@ -235,6 +236,15 @@ const support = {
       startDate: "2026-11-01",
       endDate: "2026-11-07",
     },
+    ...[2, 3, 4, 5].map((number) => ({
+      id: at(430 + number),
+      organisationId: ids.org,
+      projectId: ids.ALP,
+      number,
+      state: number < 4 ? ("closed" as const) : ("upcoming" as const),
+      startDate: "2026-11-09",
+      endDate: "2026-11-15",
+    })),
     {
       id: at(422),
       organisationId: ids.otherOrg,
@@ -245,6 +255,37 @@ const support = {
       endDate: "2026-10-07",
     },
   ],
+};
+
+const directoryFleet = { id: at(503), organisationId: ids.org, slug: "survey", name: "Survey" };
+const directoryInitiative = {
+  id: at(504),
+  organisationId: ids.org,
+  name: "Field survey",
+  ownerId: support.activeUser.id,
+};
+const directoryAssignment = {
+  organisationId: ids.org,
+  initiativeId: directoryInitiative.id,
+  fleetId: directoryFleet.id,
+};
+const directoryAgent = {
+  id: at(505),
+  organisationId: ids.org,
+  subject: "survey-agent",
+  displayName: "Abel Agent",
+  agentFleetId: directoryFleet.id,
+  agentFleet: directoryFleet.slug,
+  agentRank: "rearAdmiral" as const,
+  agentNameKey: "abel agent",
+  agentModel: "example-model",
+  registeredById: support.activeUser.id,
+};
+const directoryContributor = {
+  organisationId: ids.org,
+  initiativeId: directoryInitiative.id,
+  userId: ids.ada,
+  role: "contributor" as const,
 };
 
 function verifySupportLists(
@@ -281,13 +322,90 @@ function verifySupportLists(
     );
     expect(next.items.map(({ id }) => id)).toEqual([ids.ada]);
     const cycles = yield* listCyclesWith(inventory, ids.org, {});
-    expect(cycles.items.map(({ projectId }) => projectId)).toEqual([ids.BET, ids.ALP]);
-    const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp" });
+    expect(cycles.total).toBe(6);
+    expect(cycles.items.map(({ projectId }) => projectId)).toEqual([
+      ids.BET,
+      ...Array(5).fill(ids.ALP),
+    ]);
+    const filtered = yield* listCyclesWith(inventory, ids.org, { project: "alp", number: 1 });
+    expect(filtered.total).toBe(1);
+    const numbered = yield* listCyclesWith(inventory, ids.org, { number: 1, limit: 1 });
+    expect(numbered.total).toBe(2);
+    const projectPage = yield* listCyclesWith(inventory, ids.org, { project: "alp", limit: 1 });
+    expect(projectPage.total).toBe(5);
+    const recent = yield* listCyclesWith(inventory, ids.org, { state: "finished", limit: 1 });
+    expect(recent.items.map((row) => row.number)).toEqual([3]);
+    expect(recent.total).toBe(2);
+    const cursor = recent.nextCursor!;
+    const older = yield* listCyclesWith(inventory, ids.org, { state: "closed", cursor });
+    expect(older.items.map((row) => row.number)).toEqual([2]);
+    expect(older.total).toBe(recent.total);
+    expect(older.nextCursor).toBeNull();
+    for (const filters of [
+      { state: "upcoming" as const },
+      { state: "closed" as const, number: 2 },
+      { project: "ALP", state: "closed" as const },
+    ]) {
+      expect(
+        yield* Effect.flip(listCyclesWith(inventory, ids.org, { ...filters, cursor })),
+      ).toMatchObject({ status: 400 });
+    }
+    const upcoming = yield* listCyclesWith(inventory, ids.org, { state: "upcoming" });
+    expect(upcoming.items.map((row) => row.number)).toEqual([4, 5]);
     expect(filtered.items.map(({ projectId }) => projectId)).toEqual([ids.ALP]);
   });
 }
 
-test("SQLite project support lists preserve scope and do not return comparison keys", () =>
+function verifyScopedDirectory(
+  inventory: ProjectInventory,
+  authorisation: ReturnType<typeof postgresInitiativeAuthorisation>,
+) {
+  return Effect.gen(function* () {
+    const member = (yield* inventory.users(ids.org)).find(({ id }) => id === ids.ada)!;
+    const list = (query: UserListQuery) =>
+      listUsersInScopeWith(inventory, member, query, authorisation);
+    const scope = { project: "ALP", kind: "human", limit: 1 } as const;
+    expect((yield* list({ ...scope, q: "Da LE" })).items.map((item) => item.id)).toEqual([ids.ada]);
+    expect((yield* list({ ...scope, q: "%" })).items).toHaveLength(0);
+    expect((yield* list({ ...scope, q: "Stranger" })).items).toHaveLength(0);
+    const humans = yield* list(scope);
+    expect(humans.items.map(({ id, kind }) => [id, kind])).toEqual([
+      [support.activeUser.id, "human"],
+    ]);
+    expect(humans.nextCursor).not.toBeNull();
+    const next = yield* list({ ...scope, project: ids.ALP, cursor: humans.nextCursor! });
+    expect(next.items.map(({ id }) => id)).toEqual([ids.ada]);
+    expect(next.nextCursor).toBeNull();
+
+    const agents = yield* list({ ...scope, kind: "agent" });
+    expect(agents.items.map(({ id, kind }) => [id, kind])).toEqual([[directoryAgent.id, "agent"]]);
+    expect(agents.nextCursor).toBeNull();
+    const rejected = [
+      { ...scope, q: "a" },
+      { ...scope, kind: "agent" },
+      { ...scope, project: "BET" },
+      { ...scope, decisionAssignees: "true" },
+    ] as const;
+    for (const query of rejected) {
+      expect(yield* Effect.flip(list({ ...query, cursor: humans.nextCursor! }))).toMatchObject({
+        status: 400,
+      });
+    }
+
+    const decisionScope = { project: "ALP", decisionAssignees: "true", limit: 1 } as const;
+    const assignees = yield* list(decisionScope);
+    expect(assignees.items.map(({ id }) => id)).toEqual([support.activeUser.id]);
+    expect(assignees.nextCursor).not.toBeNull();
+    const nextAssignee = yield* list({ ...decisionScope, cursor: assignees.nextCursor! });
+    expect(nextAssignee.items.map(({ id }) => id)).toEqual([ids.ada]);
+    expect(nextAssignee.nextCursor).toBeNull();
+    expect(
+      yield* Effect.flip(list({ project: "ALP", cursor: assignees.nextCursor! })),
+    ).toMatchObject({ status: 400 });
+  });
+}
+
+test("SQLite project support lists and directory filters preserve scope and cursor continuation", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
       yield* seedSqlite(db);
@@ -297,6 +415,25 @@ test("SQLite project support lists preserve scope and do not return comparison k
         .values(support.states.map((row) => ({ ...row, ...workflowStateNameValues(row) })));
       yield* db.insert(sqlite.cycles).values(support.cycles);
       yield* verifySupportLists(projectInventorySqlite(db), sqliteInitiativeAuthorisation(db));
+      yield* db
+        .update(sqlite.organisations)
+        .set({ initiativeAccessMode: "scoped" })
+        .where(eq(sqlite.organisations.id, ids.org));
+      yield* db.insert(sqlite.fleets).values(directoryFleet);
+      yield* db.insert(sqlite.users).values(directoryAgent);
+      yield* db.insert(sqlite.initiatives).values(directoryInitiative);
+      yield* db.insert(sqlite.initiativeFleets).values(directoryAssignment);
+      yield* db.insert(sqlite.initiativeMemberships).values(directoryContributor);
+      yield* db
+        .update(sqlite.projects)
+        .set({ initiativeId: directoryInitiative.id })
+        .where(
+          and(
+            eq(sqlite.projects.organisationId, ids.org),
+            inArray(sqlite.projects.key, ["ALP", "BET"]),
+          ),
+        );
+      yield* verifyScopedDirectory(projectInventorySqlite(db), sqliteInitiativeAuthorisation(db));
     }),
   ));
 
@@ -348,7 +485,7 @@ test("SQLite scope is applied before paging and rechecked on project writes", ()
   ));
 
 describe.skipIf(!testDatabase)("PostgreSQL project support lists", () => {
-  test("preserves scope, ordering and cursor continuation", async () => {
+  test("preserves scope, ordering, directory filters and cursor continuation", async () => {
     const fixture = await isolatedDatabase("project_support_lists");
     try {
       await Effect.runPromise(
@@ -359,6 +496,28 @@ describe.skipIf(!testDatabase)("PostgreSQL project support lists", () => {
           yield* db.insert(postgres.states).values(support.states);
           yield* db.insert(postgres.cycles).values(support.cycles);
           yield* verifySupportLists(
+            projectInventoryPostgres(db),
+            postgresInitiativeAuthorisation(db),
+          );
+          yield* db
+            .update(postgres.organisations)
+            .set({ initiativeAccessMode: "scoped" })
+            .where(eq(postgres.organisations.id, ids.org));
+          yield* db.insert(postgres.fleets).values(directoryFleet);
+          yield* db.insert(postgres.users).values(directoryAgent);
+          yield* db.insert(postgres.initiatives).values(directoryInitiative);
+          yield* db.insert(postgres.initiativeFleets).values(directoryAssignment);
+          yield* db.insert(postgres.initiativeMemberships).values(directoryContributor);
+          yield* db
+            .update(postgres.projects)
+            .set({ initiativeId: directoryInitiative.id })
+            .where(
+              and(
+                eq(postgres.projects.organisationId, ids.org),
+                inArray(postgres.projects.key, ["ALP", "BET"]),
+              ),
+            );
+          yield* verifyScopedDirectory(
             projectInventoryPostgres(db),
             postgresInitiativeAuthorisation(db),
           );

@@ -1,4 +1,4 @@
-import { lte, sql } from "drizzle-orm";
+import { and, eq, lte, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database } from "./db";
 import type { SqliteDatabase } from "./db/sqlite";
@@ -9,7 +9,7 @@ import { databaseFailure } from "./middleware";
 import { problem } from "./problems";
 import { listUsers } from "./projects";
 import { memberActivity } from "./schema";
-import { PageQuery, Ref } from "./validation";
+import { PageQuery, Paragraph, Ref } from "./validation";
 import { listPeopleWith } from "./stores/initiative-members/people";
 import { rosterStorePostgres } from "./stores/initiative-members/postgres";
 import { rosterStoreSqlite } from "./stores/initiative-members/sqlite";
@@ -18,6 +18,8 @@ type Db = (typeof Database)["Service"];
 
 export const PeopleQuery = Schema.Struct({
   ...PageQuery,
+  q: Schema.optional(Paragraph(200)),
+  kind: Schema.optional(Schema.Literals(["human", "agent"])),
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),
   decisionAssignees: Schema.optional(Schema.Literal("true")),
@@ -50,20 +52,34 @@ export function recordActiveMember(db: Db, member: Member, status: number) {
 export function recordActiveMemberSqlite(db: SqliteDatabase, member: Member, status: number) {
   if (member.agentRank || status < 200 || status >= 300) return Effect.void;
   const now = new Date();
-  return db
-    .insert(sqliteMemberActivity)
-    .values({ organisationId: member.organisationId, userId: member.id, lastActiveAt: now })
-    .onConflictDoUpdate({
-      target: [sqliteMemberActivity.organisationId, sqliteMemberActivity.userId],
-      set: { lastActiveAt: now },
-      where: lte(sqliteMemberActivity.lastActiveAt, new Date(now.getTime() - 5 * 60 * 1000)),
-    })
-    .pipe(
-      Effect.asVoid,
-      Effect.catch((error) =>
-        Effect.logWarning("Could not record member API activity.", databaseFailure(error)),
-      ),
-    );
+  const cutoff = now.getTime() - 5 * 60 * 1000;
+  return Effect.gen(function* () {
+    // Check via a lock-free WAL read first so steady-state requests avoid taking the write lock.
+    const [existing] = yield* db
+      .select({ lastActiveAt: sqliteMemberActivity.lastActiveAt })
+      .from(sqliteMemberActivity)
+      .where(
+        and(
+          eq(sqliteMemberActivity.organisationId, member.organisationId),
+          eq(sqliteMemberActivity.userId, member.id),
+        ),
+      )
+      .limit(1);
+    if (existing && existing.lastActiveAt.getTime() > cutoff) return;
+    yield* db
+      .insert(sqliteMemberActivity)
+      .values({ organisationId: member.organisationId, userId: member.id, lastActiveAt: now })
+      .onConflictDoUpdate({
+        target: [sqliteMemberActivity.organisationId, sqliteMemberActivity.userId],
+        set: { lastActiveAt: now },
+        where: lte(sqliteMemberActivity.lastActiveAt, new Date(cutoff)),
+      });
+  }).pipe(
+    Effect.asVoid,
+    Effect.catch((error) =>
+      Effect.logWarning("Could not record member API activity.", databaseFailure(error)),
+    ),
+  );
 }
 
 export function listPeople(member: Member, query: typeof PeopleQuery.Type) {

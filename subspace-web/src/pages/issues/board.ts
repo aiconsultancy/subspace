@@ -7,7 +7,7 @@
  */
 import { issueViews } from "./query.ts";
 import { parentRefOf, visibleRows } from "./tree.ts";
-import { stateRank, workOrder } from "./workflow.ts";
+import { inWorkOrder, stateRank, workOrder } from "./workflow.ts";
 
 import type { IssueView } from "./query.ts";
 import type { ParentRef } from "./tree.ts";
@@ -77,7 +77,7 @@ function shownInView(view: IssueView, type: StateType) {
 }
 
 /**
- * Every state a column could show: the workflow's, by position, then any
+ * Every state a column could show: the workflow's, by type and position, then any
  * state an issue is in that the workflow does not list (a workflow read
  * before a change, or not read at all), in work order.
  */
@@ -85,9 +85,9 @@ function allStates(
   items: readonly IssueSummary[],
   workflow: readonly WorkflowState[],
 ): StateSummary[] {
-  const known: StateSummary[] = workflow
-    .toSorted((a, b) => a.position - b.position)
-    .map(({ id, name, type }) => ({ id, name, type }));
+  const known: StateSummary[] = inWorkOrder(workflow).map(
+    ({ id, name, type }) => ({ id, name, type }),
+  );
 
   const ids = new Set(known.map((state) => state.id));
   const extra = new Map<string, StateSummary>();

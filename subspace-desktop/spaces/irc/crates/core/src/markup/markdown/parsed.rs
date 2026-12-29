@@ -6,6 +6,7 @@
 
 use markdown::mdast::Node;
 use markdown::{ParseOptions, to_mdast};
+use std::sync::LazyLock;
 use subspace_framework::core::text::safe_url;
 
 use super::super::{Mentions, Ref, parse_ref_url};
@@ -16,17 +17,6 @@ const ALPHABET: &[char] = &[
     '*', '_', '~', '`', '[', ']', '(', ')', '<', '>', '!', '\\', '&', '#', '$', '|', '-', ' ', 'a',
     '\n', '\r',
 ];
-/// Messages around each generated piece: each formats something, so the
-/// piece goes through the rewrite.
-const TEMPLATES: &[&str] = &[
-    "*x* {}",
-    "[a](https://example.org/{}) {} _x_",
-    "https://example.org/{} ~x~",
-    "```{}\n{}\n```",
-    "> {}\n- {}",
-    "- *x*\n  - {}",
-];
-
 fn mentions() -> Mentions {
     Mentions::new(["Mira", "theo", "nova-bot", "sam"])
 }
@@ -67,10 +57,14 @@ fn allowed(url: &str, text: &str) -> bool {
 
 /// What is wrong with the parsed rewrite of `text`, if anything.
 fn problems(text: &str) -> Vec<String> {
-    let Some(rendered) = to_markdown(text, &mentions()) else {
+    problems_with(text, &mentions(), &options())
+}
+
+fn problems_with(text: &str, mentions: &Mentions, options: &ParseOptions) -> Vec<String> {
+    let Some(rendered) = to_markdown(text, mentions) else {
         return Vec::new();
     };
-    let tree = to_mdast(&rendered.markdown, &options()).expect("the rewrite parses");
+    let tree = to_mdast(&rendered.markdown, options).expect("the rewrite parses");
     nodes(&tree)
         .into_iter()
         .filter_map(|node| match node {
@@ -138,25 +132,47 @@ fn hostile_messages_parse_without_html_images_or_forged_links() {
     assert!(found.is_empty(), "{found:#?}");
 }
 
-#[test]
-fn generated_messages_parse_without_html_images_or_forged_links() {
-    let pieces: Vec<String> = ALPHABET
+fn generated_problems(template: &str) -> Vec<String> {
+    static PIECES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        ALPHABET
+            .iter()
+            .flat_map(|a| ALPHABET.iter().map(move |b| format!("{a}{b}")))
+            .flat_map(|ab| ALPHABET.iter().map(move |c| format!("{ab}{c}")))
+            .collect()
+    });
+    let mentions = mentions();
+    let options = options();
+    PIECES
         .iter()
-        .flat_map(|a| ALPHABET.iter().map(move |b| format!("{a}{b}")))
-        .flat_map(|ab| ALPHABET.iter().map(move |c| format!("{ab}{c}")))
-        .collect();
-    let found: Vec<String> = TEMPLATES
-        .iter()
-        .flat_map(|template| {
-            pieces
-                .iter()
-                .map(move |piece| template.replace("{}", piece))
-        })
-        .flat_map(|text| problems(&text))
+        .map(|piece| template.replace("{}", piece))
+        .flat_map(|text| problems_with(&text, &mentions, &options))
         .take(5)
-        .collect();
-    assert!(found.is_empty(), "{found:#?}");
+        .collect()
 }
+
+macro_rules! generated_test {
+    ($name:ident, $template:expr) => {
+        #[test]
+        fn $name() {
+            let found = generated_problems($template);
+            assert!(found.is_empty(), "{found:#?}");
+        }
+    };
+}
+
+// Each template formats something, so every piece goes through the rewrite.
+generated_test!(generated_messages_parse_safely_plain, "*x* {}");
+generated_test!(
+    generated_messages_parse_safely_written_link,
+    "[a](https://example.org/{}) {} _x_"
+);
+generated_test!(
+    generated_messages_parse_safely_bare_link,
+    "https://example.org/{} ~x~"
+);
+generated_test!(generated_messages_parse_safely_fence, "```{}\n{}\n```");
+generated_test!(generated_messages_parse_safely_quote_and_list, "> {}\n- {}");
+generated_test!(generated_messages_parse_safely_nested_list, "- *x*\n  - {}");
 
 /// An empty nested list item must not underline the item above it as a
 /// setext heading.

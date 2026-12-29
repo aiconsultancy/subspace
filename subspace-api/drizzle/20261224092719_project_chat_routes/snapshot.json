@@ -1,0 +1,139 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "f0ebe801-ad55-407c-916b-63db7bc43d50",
+  "prevIds": [
+    "ffbfc4a3-bcc9-4039-b51b-9ce67615cc3b"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_routes"
+      ],
+      "writes": [
+        "s|tbl|public.project_chat_routes",
+        "n|tbl|public.project_chat_routes",
+        "e|tbl|public.project_chat_routes",
+        "n|rel|public.project_chat_routes",
+        "n|type|public.project_chat_routes",
+        "n|rel|public.project_chat_routes_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "project_chat_routes"
+      ],
+      "writes": [
+        "s|fk|public.project_chat_routes.project_chat_routes_organisation_id_organisations_id_fkey",
+        "n|fk|public.project_chat_routes.project_chat_routes_organisation_id_organisations_id_fkey",
+        "e|fk|public.project_chat_routes.project_chat_routes_organisation_id_organisations_id_fkey",
+        "n|con|public.project_chat_routes.project_chat_routes_organisation_id_organisations_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.project_chat_routes",
+        "n|sch|public",
+        "n|tbl|public.organisations",
+        "n|sch|public",
+        "n|col|public.project_chat_routes.organisation_id",
+        "n|col|public.organisations.id",
+        "e|uniqueness|public.organisations.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "project_chat_routes",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_routes",
+        "name": "organisation_id",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_routes",
+        "name": "routes",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_routes",
+        "name": "project_chat_routes_organisation_id_organisations_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "organisation_id"
+        ],
+        "schemaTo": "public",
+        "tableTo": "organisations",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_routes",
+        "name": "project_chat_routes_pkey",
+        "columns": [
+          "organisation_id"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_chat_routes",
+        "name": "project_chat_routes_routes_json",
+        "value": "jsonb_typeof(\"routes\") = 'array'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

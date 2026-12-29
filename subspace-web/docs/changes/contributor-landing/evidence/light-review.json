@@ -1,0 +1,7 @@
+{
+  "title": "Choose a project at sign-in · Light theme",
+  "description": "A contributor with two accessible projects opens the project chooser. My issues remains in the main menu.",
+  "issue": "SUB-342",
+  "crop": [0, 0, 1100, 305],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

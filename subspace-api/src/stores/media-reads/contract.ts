@@ -23,7 +23,7 @@ export type RemovalCheck = (
 
 export type IssueMediaScope = {
   readonly issue: IssueRow | undefined;
-  readonly rows: readonly MediaRow[];
+  readonly rows: readonly (MediaRow & { projectArchivedAt: Date | null })[];
   readonly removal: RemovalCheck;
 };
 

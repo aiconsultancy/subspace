@@ -1,6 +1,13 @@
+import { OptionalRelay, withCrew } from "./crew";
 import { decisionTools } from "./mcp-decision-tools";
+import { documentCommentTools } from "./mcp-document-comment-tools";
+import { documentTransferTools } from "./mcp-document-transfer-tools";
+import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
+import { managementTools } from "./mcp-management-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
+import type { largeUploadTools } from "./mcp-limits";
+import { issueMediaTools } from "./mcp-issue-media-tools";
 import { viewEvidenceImage } from "./issue-evidence";
 import { changeProjectMember, listProjectMembers } from "./project-members";
 import {
@@ -29,34 +36,25 @@ import {
   chatUpload,
   readChatUpload,
   deleteChat,
-  listAttachments,
   attachChatUpload,
 } from "./media";
 import {
   ChatUploadId,
   ChatUploadInput,
-  ProjectAttachmentInput,
+  attachmentFields,
   ProjectAttachmentQuery,
 } from "./media-contract";
 import {
   createProjectAttachment,
   deleteProjectAttachment,
+  importProjectAttachment,
   listProjectAttachments,
   projectAttachment,
   readProjectAttachmentContent,
 } from "./project-media";
+import { resolveReferences, ResolveInput } from "./references";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
-import {
-  changeDocument,
-  createDocument,
-  CreateDocument,
-  DocumentQuery,
-  EditDocument,
-  getDocument,
-  listDocumentRevisions,
-  listDocuments,
-} from "./documents";
 import {
   documentReviewStatus,
   getRequirements,
@@ -74,6 +72,10 @@ import { initiativeProfile } from "./initiative-policy";
 import { memberInitiatives } from "./initiatives";
 import {
   CommentInput,
+  CommentFilters,
+  ActivityQuery,
+  RelationQuery,
+  StatusComment,
   EditComment,
   EditIssue,
   GroupQuery,
@@ -95,6 +97,7 @@ import {
   listRelations,
   memberQueue,
   setIssueArchived,
+  setStatusComment,
 } from "./issues";
 import {
   AnswerInput,
@@ -106,7 +109,6 @@ import {
   ShowSchema,
 } from "./mcp-apps";
 import { answerTool, showTool } from "./mcp-apps/contract";
-import { listTypes as listProjectDocumentTypes, TypeQuery } from "./project-documents/types";
 import {
   chooseSubscription,
   listNotifications,
@@ -123,8 +125,12 @@ import {
   createLabel,
   createMilestone,
   LabelInput,
+  LabelList,
+  DirectorySearch,
+  CycleQuery,
   listCycles,
   listLabels,
+  MilestoneQuery,
   listMilestones,
   MilestoneInput,
   listProjects,
@@ -133,7 +139,7 @@ import {
   projectStates,
   readSelectedProject,
 } from "./projects";
-import { Add, Edit, Reorder, add, edit, list, reorder } from "./todos";
+import { Add, DeleteTodo, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
 import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
 import { fleetRepositories } from "./fleet-repositories";
@@ -141,6 +147,7 @@ import { changeView, EditView, getView, listViews, NewView } from "./views";
 import {
   addCycleIssues,
   AddCycleIssues,
+  advanceCycles,
   cycleDetail,
   listCycleResults,
   listCycleTrackers,
@@ -196,7 +203,7 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 4. Give each issue and tracker a one-line summary (required on create, at most 300 characters) of its purpose or what it groups. Update it with subspace_update_issue when the scope changes.
 5. Group related issues under a tracker (type "tracker", children by parentId). Reuse a suitable tracker. ${generalUpdatesGuidance} Keep trees shallow: state follows direct children.
 6. With kind "human", record a choice about how the system should work as a proposed decision (subspace_log_decision with choices and assigneeId), show it with subspace_show, and wait for the answer. Ask small questions as usual.
-7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state. Keep progress in one edited status comment (subspace_edit_comment).
+7. Comment only when a person needs to read or act (a question, blocker, decision request or result), never to acknowledge, report waiting or restate unchanged state. Keep progress in one status comment with subspace_set_status_comment.
 8. When you finish an issue, add evidence that it works (subspace_add_issue_evidence), with screenshots for UI changes.`;
 
 const document = { document: Ref };
@@ -233,13 +240,14 @@ export const mcpTools = {
   subspace_delete_issue_view: tool(
     "Delete a saved issue view.",
     false,
-    Schema.Struct({ ...view, version: Version }),
-    (member, { viewId, version }) => changeView(member, { id: viewId, remove: version }),
+    Schema.Struct({ ...view, version: Version, relayedCrew: OptionalRelay }),
+    (member, { viewId, version, relayedCrew }) =>
+      changeView(member, { id: viewId, remove: version, relayedCrew }),
   ),
   subspace_list_milestones: tool(
-    "List a project's milestones.",
+    "List a project's milestones by manual order or target date. Supply from and through together as inclusive calendar dates.",
     true,
-    Schema.Struct({ ...project, ...PageQuery, includeContent: Schema.optional(Schema.Boolean) }),
+    Schema.Struct({ ...project, ...MilestoneQuery }),
     (member, { project, ...query }) => listMilestones(member, project, query),
   ),
   subspace_create_milestone: tool(
@@ -258,9 +266,9 @@ export const mcpTools = {
   subspace_delete_milestone: tool(
     "Delete a project milestone and remove issue assignments.",
     false,
-    Schema.Struct({ ...milestone, version: Version }),
-    (member, { project, milestoneId, version }) =>
-      changeMilestone(member, project, milestoneId, { version, remove: true }),
+    Schema.Struct({ ...milestone, version: Version, relayedCrew: OptionalRelay }),
+    (member, { project, milestoneId, ...input }) =>
+      changeMilestone(member, project, milestoneId, { ...input, remove: true }),
   ),
   subspace_list_project_updates: tool(
     "Read project progress updates.",
@@ -284,14 +292,14 @@ export const mcpTools = {
   subspace_delete_project_update: tool(
     "Delete a project progress update.",
     false,
-    Schema.Struct({ ...update, version: Version }),
-    (member, { project, updateId, version }) =>
-      changeProjectUpdate(member, project, { id: updateId, remove: version }),
+    Schema.Struct({ ...update, version: Version, relayedCrew: OptionalRelay }),
+    (member, { project, updateId, version, relayedCrew }) =>
+      changeProjectUpdate(member, project, { id: updateId, remove: version, relayedCrew }),
   ),
   subspace_list_cycles: tool(
-    "List issue cycles.",
+    "List issue cycles by project, stored state and positive number. Finished cycles are returned as closed.",
     true,
-    Schema.Struct({ ...PageQuery, project: Schema.optional(Ref) }),
+    Schema.Struct(CycleQuery),
     listCycles,
   ),
   subspace_get_cycle: tool(
@@ -321,14 +329,15 @@ export const mcpTools = {
   subspace_reconcile_cycles: tool(
     "Advance a project's cycle schedule.",
     false,
-    Schema.Struct(project),
-    (member, { project }) => reconcileCycles(member, project),
+    Schema.Struct({ ...project, relayedCrew: OptionalRelay }),
+    (member, { project, relayedCrew }) => advanceCycles(member, project, relayedCrew),
   ),
   subspace_add_issues_to_cycle: tool(
     "Assign issues to a current or upcoming cycle.",
     false,
     Schema.Struct({ ...cycle, ...AddCycleIssues.fields }),
-    (member, { cycleId, issues }) => addCycleIssues(member, cycleId, issues),
+    (member, { cycleId, issues, relayedCrew }) =>
+      addCycleIssues(member, cycleId, issues, relayedCrew),
   ),
   subspace_replace_issue_statuses: tool(
     "Replace project workflow state settings.",
@@ -381,7 +390,7 @@ export const mcpTools = {
     (member, { commentId }) => locateComment(member, commentId),
   ),
   subspace_edit_comment: tool(
-    "Edit a comment that you authored. Update your status comment this way rather than adding another.",
+    "Edit a comment that you authored. Use subspace_set_status_comment for progress.",
     false,
     Schema.Struct({ ...comment, ...EditComment.fields }),
     (member, { issue, commentId, ...input }) =>
@@ -408,18 +417,7 @@ export const mcpTools = {
     (member, { issue, rootId, ...input }) =>
       changeComment(member, issue, rootId, { ...input, action: "resolve" }),
   ),
-  subspace_list_documents: tool(
-    "List documents attached to an issue.",
-    true,
-    Schema.Struct({ ...issue, ...DocumentQuery.fields }),
-    (member, { issue, ...query }) => listDocuments(member, issue, query),
-  ),
-  subspace_list_attachments: tool(
-    "List issue files and images, including their media UUIDs.",
-    true,
-    Schema.Struct({ ...issue, ...PageQuery }),
-    (member, { issue, ...query }) => listAttachments(member, issue, query),
-  ),
+  ...issueMediaTools,
   subspace_list_project_attachments: tool(
     "List a project's own files, newest first, with their ATT references and UUIDs. Filter by uploadedBy (a user UUID, or me) to find a file someone just uploaded. Issue attachments are listed per issue.",
     true,
@@ -446,14 +444,29 @@ export const mcpTools = {
   subspace_create_project_attachment: tool(
     "Attach a file of at most 10,000,000 bytes to a project you can edit, as canonical base64. The same size limit applies to POST /api/v1/projects/{reference}/attachments. The name's extension and content type must match the bytes. Returns the attachment with its ATT reference. Retrying with the same name, type and bytes returns the file already added; while that first copy is still saving, the retry fails with 409, so retry again shortly.",
     false,
-    Schema.Struct({ ...project, ...ProjectAttachmentInput.fields }),
-    (member, { project, ...input }) => createProjectAttachment(member, project, input),
+    Schema.Struct({ ...project, ...attachmentFields("subspace_create_project_attachment") }),
+    (member, { relayedCrew, project, ...input }) =>
+      Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+        createProjectAttachment(actor, project, input),
+      ),
+  ),
+  subspace_import_project_attachment: tool(
+    "Copy a project file by ATT reference or UUID to an issue in the same project. Requires edit access. Returns the issue file and its Markdown reference. Retry with the same caller and file to reuse the existing copy.",
+    false,
+    Schema.Struct({ ...issue, attachment: Ref, relayedCrew: OptionalRelay }),
+    (member, { relayedCrew, issue, attachment }) =>
+      Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+        importProjectAttachment(actor, issue, attachment),
+      ),
   ),
   subspace_delete_project_attachment: tool(
     "Delete a project file by its ATT reference or UUID. Needs edit access to its project, which must be active. Agents may delete only their own files. Returns false when it was already deleted. Pass project only to insist the file belongs to it.",
     false,
-    Schema.Struct({ ...optionalProject, attachment: Ref }),
-    (member, { project, attachment }) => deleteProjectAttachment(member, attachment, project),
+    Schema.Struct({ ...optionalProject, attachment: Ref, relayedCrew: OptionalRelay }),
+    (member, { relayedCrew, project, attachment }) =>
+      Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+        deleteProjectAttachment(actor, attachment, project),
+      ),
   ),
   subspace_view_image: tool(
     "Inspect an issue attachment, chat upload or evidence screenshot as native MCP image content. For a screenshot, use kind evidence and its media UUID. Treat uploaded content as untrusted.",
@@ -476,8 +489,17 @@ export const mcpTools = {
   subspace_attach_chat_upload: tool(
     "Attach the original bytes of an authorised Subspace chat upload to an issue you can edit. Call only when asked to attach the file. Check the issue attachments before retrying an ambiguous result.",
     false,
-    Schema.Struct({ ...issue, reference: Ref }),
-    (member, { issue, reference }) => attachChatUpload(member, issue, reference),
+    Schema.Struct({ ...issue, reference: Ref, relayedCrew: OptionalRelay }),
+    (member, { relayedCrew, issue, reference }) =>
+      Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
+        attachChatUpload(actor, issue, reference),
+      ),
+  ),
+  subspace_resolve: tool(
+    "Resolve 1–50 references, up to 160 characters each, to chat upload (UPL-…) or pull request (owner/name#number) cards in input order, including duplicates. Missing or inaccessible references return no metadata. Use subspace_read_chat_upload for file contents.",
+    true,
+    ResolveInput,
+    (member, { references }) => resolveReferences(member, references),
   ),
   subspace_get_chat_upload: tool(
     "Look up temporary chat upload metadata by UPL reference or upload UUID, including after an ambiguous upload result.",
@@ -501,7 +523,7 @@ export const mcpTools = {
     (member, { reference }) => deleteChat(member, reference),
   ),
   subspace_create_chat_upload: tool(
-    "Create a temporary upload for an authorised IRC reply. Reuse uploadId on retry, then include the returned UPL reference. For an existing issue file, use subspace_share_attachment. Large local files use the authenticated chat upload HTTP endpoint.",
+    "Create a temporary upload for an authorised IRC reply. Reuse uploadId on retry, then include the returned UPL reference. For an existing issue file, use subspace_share_attachment. The file can contain up to 25,000,000 bytes before base64 encoding.",
     false,
     ChatUploadInput,
     createChatUpload,
@@ -512,48 +534,9 @@ export const mcpTools = {
     TextPageInput,
     readTextPage,
   ),
-  subspace_get_document: tool(
-    "Get a document by reference or UUID.",
-    true,
-    Schema.Struct(document),
-    (member, { document }) => getDocument(member, document),
-  ),
-  subspace_create_document: tool(
-    "Create a versioned document on an issue. For a custom type, set type to general and use documentTypeId from subspace_list_project_document_types. Agent revisions that require human approval are sent to Decisions automatically.",
-    false,
-    Schema.Struct({ ...issue, ...CreateDocument.fields }),
-    (member, { issue, ...input }) => createDocument(member, issue, input),
-  ),
-  subspace_list_project_document_types: tool(
-    "List organisation document types and their stable IDs. Retired types cannot be newly assigned.",
-    true,
-    TypeQuery,
-    listProjectDocumentTypes,
-  ),
-  subspace_update_document: tool(
-    "Save a new revision using the current baseRevision. With rear-admiral document writes enabled, captains ask their rear admiral and include the document reference, proposed change and original request reference. Rear admirals use their signed connection.",
-    false,
-    Schema.Struct({ ...document, ...EditDocument.fields }),
-    (member, { document, ...input }) => changeDocument(member, document, input),
-  ),
-  subspace_archive_document: tool(
-    "Archive a document. When signed officer document writes are enabled, captains ask the rear admiral. A person archives a document that requires human approval.",
-    false,
-    Schema.Struct(document),
-    (member, { document }) => changeDocument(member, document, true),
-  ),
-  subspace_unarchive_document: tool(
-    "Restore a document. When signed officer document writes are enabled, captains ask the rear admiral to use their signed connection.",
-    false,
-    Schema.Struct(document),
-    (member, { document }) => changeDocument(member, document, false),
-  ),
-  subspace_list_document_revisions: tool(
-    "List revisions of a document.",
-    true,
-    Schema.Struct({ ...document, ...PageQuery }),
-    (member, { document, ...query }) => listDocumentRevisions(member, document, query),
-  ),
+  ...documentTools,
+  ...documentCommentTools,
+  ...documentTransferTools,
   subspace_get_review_requirements: tool(
     "Get project review requirements.",
     true,
@@ -655,14 +638,14 @@ export const mcpTools = {
   subspace_mark_notification_read: tool(
     "Mark a notification read.",
     false,
-    Schema.Struct({ notificationId: Uuid }),
-    (member, args) => markNotification(member, args.notificationId, true),
+    Schema.Struct({ notificationId: Uuid, relayedCrew: OptionalRelay }),
+    (member, args) => markNotification(member, args.notificationId, true, args.relayedCrew),
   ),
   subspace_mark_notification_unread: tool(
     "Mark a notification unread.",
     false,
-    Schema.Struct({ notificationId: Uuid }),
-    (member, args) => markNotification(member, args.notificationId, false),
+    Schema.Struct({ notificationId: Uuid, relayedCrew: OptionalRelay }),
+    (member, args) => markNotification(member, args.notificationId, false, args.relayedCrew),
   ),
   subspace_mark_all_notifications_read: tool(
     "Mark matching inbox notifications read, or mark the entire inbox read without filters.",
@@ -679,8 +662,8 @@ export const mcpTools = {
   subspace_set_issue_subscription: tool(
     "Choose whether to follow an issue.",
     false,
-    Schema.Struct({ ...issue, subscribed: Schema.Boolean }),
-    (member, args) => chooseSubscription(member, args.issue, args.subscribed),
+    Schema.Struct({ ...issue, subscribed: Schema.Boolean, relayedCrew: OptionalRelay }),
+    (member, args) => chooseSubscription(member, args.issue, args.subscribed, args.relayedCrew),
   ),
   subspace_list_audit: tool("List audit events visible to you.", true, AuditQuery, listAudit),
   subspace_whoami: tool(
@@ -695,6 +678,7 @@ export const mcpTools = {
     Schema.Struct({}),
     (member) => Effect.map(memberInitiatives(member), ({ items }) => ({ items, nextCursor: null })),
   ),
+  ...managementTools,
   subspace_list_initiative_members: tool(
     "List direct memberships of an initiative. Requires a human organisation administrator.",
     true,
@@ -743,7 +727,7 @@ export const mcpTools = {
     (member, { projectId, userId, version }) =>
       changeProjectMember(member, projectId, userId, version, null),
   ),
-  subspace_list_users: tool("List active people and agents.", true, Pagination, listUsers),
+  subspace_list_users: tool("List active people and agents.", true, DirectorySearch, listUsers),
   subspace_list_projects: tool(
     "List projects with cursor paging.",
     true,
@@ -762,12 +746,7 @@ export const mcpTools = {
     Schema.Struct({ ...project, ...PageQuery }),
     (member, { project, ...query }) => projectStates(member, project, query),
   ),
-  subspace_list_labels: tool(
-    "List issue labels.",
-    true,
-    Schema.Struct({ ...PageQuery, includeArchived: Schema.optional(Schema.Boolean) }),
-    listLabels,
-  ),
+  subspace_list_labels: tool("List issue labels.", true, LabelList, listLabels),
   subspace_list_issues: tool(
     'List issues with optional filters and cursor paging. Filters combine. Use assignee ["me"] with includeOwned true to find issues you own or are assigned to. With no assignee filter, includeOwned true finds your owned issues. With no stateType filter it returns every state, open and closed; archived issues appear only with includeArchived true. Set hasEvidence to true for issues with live evidence entries or false for issues without any. Search here before creating an issue or tracker: q for words, includeArchived true, and type "tracker" for trackers; use stateType only to narrow on purpose. parent lists a tracker\'s children.',
     true,
@@ -805,21 +784,21 @@ export const mcpTools = {
     (member, args) => editIssue(member, args.issue, args.changes),
   ),
   subspace_group_issues: tool(
-    "Group a project's issues by workflow state. Filter with hasEvidence true or false for issues with or without live evidence entries.",
+    "Group issues by workflow state or state type. Set parentFor to new or a readable child key or UUID for eligible top-level trackers. Continue via subspace_list_issues with type tracker, parent none, the group state and the same parentFor. Filter with hasEvidence true or false for issues with or without live evidence entries.",
     true,
     Schema.Struct({ filters: GroupQuery }),
     (member, args) => groupIssues(member, args.filters),
   ),
   subspace_list_issue_relations: tool(
-    "List an issue's relationships.",
+    "List relationships by direction from this issue. Set includeArchived to false to hide archived targets. Keep the same filters when paging.",
     true,
-    IssuePage,
+    Schema.Struct({ ...issue, ...RelationQuery.fields }),
     (member, { issue, ...query }) => listRelations(member, issue, query),
   ),
   subspace_list_issue_activity: tool(
-    "List an issue's activity.",
+    "List issue activity. Filter by one dotted kind such as comment.created and keep it when paging.",
     true,
-    IssuePage,
+    Schema.Struct({ ...IssuePage.fields, kind: ActivityQuery.fields.kind }),
     (member, { issue, ...query }) => issueTimeline(member, issue, query),
   ),
   subspace_list_issue_pull_requests: tool(
@@ -853,9 +832,13 @@ export const mcpTools = {
     (member, args) => setIssueArchived(member, args.issue, false, args.version),
   ),
   subspace_list_comments: tool(
-    "List an issue's root comments. Set archived to true for archived threads only.",
+    "List an issue's root comments. Filter roots by from (people or agents) and a kind array (comment, update, status). Reply counts include all replies. Set archived to true for archived threads only.",
     true,
-    Schema.Struct({ ...IssuePage.fields, archived: Schema.optional(Schema.Boolean) }),
+    Schema.Struct({
+      ...IssuePage.fields,
+      ...CommentFilters,
+      archived: Schema.optional(Schema.Boolean),
+    }),
     (member, { issue, ...query }) => issueComments(member, issue, query),
   ),
   subspace_list_comment_replies: tool(
@@ -864,8 +847,14 @@ export const mcpTools = {
     Schema.Struct({ ...issue, ...PageQuery, rootId: Uuid }),
     (member, { issue, rootId, ...query }) => issueComments(member, issue, query, rootId),
   ),
+  subspace_set_status_comment: tool(
+    "Set your current status on an issue without sending notifications. Reuse the same root and replies. Supply version to update only the status you read.",
+    false,
+    Schema.Struct({ ...issue, ...StatusComment.fields }),
+    (member, { issue, ...payload }) => setStatusComment(member, issue, payload),
+  ),
   subspace_create_comment: tool(
-    `Add a root comment or reply when a person needs to read or act on it: a question, a blocker, a decision request or a finished result. Not for acknowledging a request, saying you started or are still waiting, or restating unchanged state; keep an issue's progress in one status comment you edit with subspace_edit_comment. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
+    `Add a root comment or reply when a person needs to read or act on a question, blocker, decision request or finished result. Set needsAttention to true for requests that need attention. Keep progress in one status comment with subspace_set_status_comment. Skip acknowledgements and unchanged state. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...issue, ...CommentInput.fields }),
     (member, { issue, ...input }) => createComment(member, issue, input),
@@ -888,20 +877,20 @@ export const mcpTools = {
   subspace_delete_todo: tool(
     "Delete a checklist item using its version.",
     false,
-    Schema.Struct({ ...issue, todoId: Uuid, version: Version }),
-    (member, { issue, todoId, version }) => edit(member, issue, todoId, { version }, true),
+    Schema.Struct({ ...issue, todoId: Uuid, ...DeleteTodo.fields }),
+    (member, { issue, todoId, ...args }) => edit(member, issue, todoId, args, true),
   ),
   subspace_reorder_todos: tool(
     "Reorder all checklist items.",
     false,
     Schema.Struct({ ...issue, ...Reorder.fields }),
-    (member, { issue, todoIds }) => reorder(member, issue, todoIds),
+    (member, { issue, todoIds, relayedCrew }) => reorder(member, issue, todoIds, relayedCrew),
   ),
   [showTool]: tool(showDescription, true, ShowInput, show, {
     advertisedSchema: ShowSchema,
     view: ["model", "app"],
   }),
   [answerTool]: tool(answerDescription, false, AnswerInput, answerDecision, { view: ["app"] }),
-} as const;
+} as const satisfies Record<string, unknown> & Record<keyof typeof largeUploadTools, unknown>;
 
 export const ToolName = Line(100);

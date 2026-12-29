@@ -12,7 +12,9 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 import fleet_records
 import memory
 import officer_code
-from runtime import APP, ETC, UUID, Invalid, memory_plan, officer_unit, pattern, read_json, require, validate
+from fleet_sections import UNITS, decode_unit_list
+from fleet_validate import UUID, Invalid
+from runtime import APP, ETC, gateway_record, memory_plan, officer_unit, pattern, read_json, require, validate
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -95,7 +97,7 @@ def register(cfg):
 
 def attach(member):
     member = pattern(member, r"[a-z][a-z0-9-]{0,19}", "rear-admiral or captain ID")
-    units = (ETC / "units").read_text().splitlines()
+    units, _ = decode_unit_list(UNITS.read_bytes().decode("utf-8"))
     require(f"subspace-fleet-engine-{member}.service" in units,
             "No installed OpenCode engine for this member. Crew run on their captain's server: "
             "attach to the captain and open the crew member's session from its session list.")
@@ -109,10 +111,10 @@ def api_token():
     """Print Stargate's Fleet API token, which only the primary gateway's user can read."""
     cfg = read_json(ETC / "stargate.json")
     require("api" in cfg, "Stargate's Fleet API is not enabled. Set stargate.api in the fleet config and upgrade.")
-    checks = read_json(ETC / "gateway-checks.json", private=True)
-    user, settings = next(((user, path) for user, path in checks if path.endswith("/gateway.json")), (None, None))
-    require(user, "No primary Stargate gateway is installed.")
-    os.execvp("runuser", ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "gateway", settings, "api", "token"])
+    primary = next((check for check in (gateway_record() or ()) if check.primary), None)
+    require(primary, "No primary Stargate gateway is installed.")
+    os.execvp("runuser", ["runuser", "-u", primary.user, "--", str(APP / "lib/runtime.py"), "gateway", primary.settings,
+                          "api", "token"])
 
 
 def show_memory(cfg):
@@ -135,7 +137,9 @@ def service_metadata(cfg, fleet_id):
             routes = officer_code.roster(options, cfg["members"])
             services["openCodeRoster"] = [
                 {"id": f"officer-code-{person['id']}", "name": person["name"],
-                 "origin": routes[person["id"]]["url"], "crew": [worker["name"] for worker in person["crew"]]}
+                 "origin": routes[person["id"]]["url"], "crew": [worker["name"] for worker in person["crew"]],
+                 **({"crewIds": [worker["id"] for worker in person["crew"]]}
+                    if any("scheduling" in worker for worker in person["crew"]) else {})}
                 for person in cfg["members"] if person["id"] in routes
             ]
     for site in cfg["sites"]:

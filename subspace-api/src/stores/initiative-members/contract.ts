@@ -31,6 +31,7 @@ export type PersonRow = {
   readonly key: string;
 };
 export type PeopleScope = {
+  readonly q?: string;
   readonly withoutAccess: boolean;
   readonly useTokenRole: boolean;
 };

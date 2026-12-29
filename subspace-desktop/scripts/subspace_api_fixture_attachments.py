@@ -7,10 +7,12 @@ import uuid
 import zlib
 from email.parser import BytesParser
 from email.policy import default as email_policy
+from functools import cache
 
 from subspace_api_fixture_http import Problem, instant, page
 
 
+@cache
 def fixture_png():
     def chunk(kind, data):
         return struct.pack('!I', len(data)) + kind + data + struct.pack('!I', zlib.crc32(kind + data))

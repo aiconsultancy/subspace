@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button.tsx";
 import { attachmentPolicy } from "@/lib/files/attachment-rules.ts";
 import { formatFileSize } from "@/lib/files/file-kind.ts";
 
+import type { RefObject } from "react";
+
 const defaultHint = `Or drop files here, or paste a screenshot. Up to ${formatFileSize(attachmentPolicy.maxBytes)} each: ${attachmentPolicy.kindsLabel}.`;
 
 export interface AttachmentDropZoneProps {
@@ -15,6 +17,9 @@ export interface AttachmentDropZoneProps {
   readonly disabled?: boolean | undefined;
   readonly label?: string;
   readonly hint?: string;
+  readonly buttonId?: string | undefined;
+  /** For a button elsewhere that opens the same file picker. */
+  readonly picker?: RefObject<HTMLInputElement | null> | undefined;
 }
 
 /**
@@ -27,8 +32,11 @@ export function AttachmentDropZone({
   disabled = false,
   label = "Add files",
   hint = defaultHint,
+  buttonId,
+  picker,
 }: AttachmentDropZoneProps) {
-  const picker = useRef<HTMLInputElement>(null);
+  const ownPicker = useRef<HTMLInputElement>(null);
+  const input = picker ?? ownPicker;
 
   return (
     <div
@@ -38,18 +46,21 @@ export function AttachmentDropZone({
       )}
     >
       <Button
+        id={buttonId}
         type="button"
         disabled={disabled}
         variant="outline"
         size="sm"
+        // Room under it for the tile of an added file, which moves it down.
+        className="scroll-mb-[min(18rem,50vh)]"
         onClick={() => {
-          picker.current?.click();
+          input.current?.click();
         }}
       >
         {label}
       </Button>
       <input
-        ref={picker}
+        ref={input}
         type="file"
         multiple
         hidden

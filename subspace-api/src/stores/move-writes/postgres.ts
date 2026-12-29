@@ -1,3 +1,4 @@
+import { allocateRankWith } from "../issue-page/ranks";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
@@ -24,6 +25,7 @@ type Db = (typeof Database)["Service"];
 export function moveWritesPostgres(db: Db, member: Member): MoveWriteStore {
   const org = member.organisationId;
   return {
+    allocateRank: allocateRankWith(org, (query) => db.execute(query, "objects")),
     plan: movePlanningPostgres(db),
     fleet: fleetOwnershipPostgres(db),
     approvals: humanApprovalStorePostgres(db, member),

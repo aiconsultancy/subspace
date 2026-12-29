@@ -126,3 +126,131 @@ fn a_replayed_copy_of_a_restored_line_is_not_added_again() {
     state.apply(Event::Replayed(message(&room, "alice", "hello", 1)), at(5));
     assert_eq!(texts(&state, &room), ["hello"]);
 }
+
+#[test]
+fn evicted_line_leaves_seen_index_and_refcount_preserves_shared_fallback() {
+    let mut state = state();
+    let room = channel("#subspace");
+    // Two distinct msgids with identical fallback (time, sender, text):
+    // evicting the first must still keep the second recognised.
+    let first = with_id(message(&room, "alice", "same", 0), "id-a");
+    let second = with_id(message(&room, "alice", "same", 0), "id-b");
+    state.apply(Event::Line(first.clone()), at(0));
+    state.apply(Event::Line(second), at(0));
+    for n in 1..crate::state::LINE_CAP {
+        let line = with_id(
+            message(&room, "bob", &format!("m-{n}"), n as i64),
+            &format!("m-{n}"),
+        );
+        state.apply(Event::Line(line), at(n as i64));
+    }
+    // Buffer is at LINE_CAP + 1 -> first was evicted, second is still held.
+    assert_eq!(
+        state.buffer(&room).unwrap().entries.len(),
+        crate::state::LINE_CAP
+    );
+    // An anonymous line matching "same" at t=0 is still known via second.
+    let seqs_before: Vec<i64> = state
+        .buffer(&room)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.seq)
+        .collect();
+    state.apply(Event::Line(message(&room, "alice", "same", 0)), at(9999));
+    let seqs_after: Vec<i64> = state
+        .buffer(&room)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.seq)
+        .collect();
+    assert_eq!(
+        seqs_before, seqs_after,
+        "duplicate replay must not evict or append"
+    );
+    // Evict second as well; now first (id-a) can be re-accepted.
+    let extra = with_id(message(&room, "bob", "push-out", 5000), "push-out");
+    state.apply(Event::Line(extra), at(5000));
+    state.apply(Event::Line(first), at(5001));
+    assert_eq!(
+        state
+            .buffer(&room)
+            .unwrap()
+            .entries
+            .back()
+            .unwrap()
+            .line
+            .id
+            .as_deref(),
+        Some("id-a")
+    );
+}
+
+#[test]
+fn large_backfill_merges_linearly_and_preserves_same_timestamp_order() {
+    let mut state = state();
+    let room = channel("#subspace");
+    for i in 0..500_i64 {
+        let t = i * 2;
+        state.apply(
+            Event::Line(with_id(
+                message(&room, "alice", &format!("held-{t}"), t),
+                &format!("h-{t}"),
+            )),
+            at(t),
+        );
+    }
+    let mut incoming = Vec::with_capacity(600);
+    // Interleaved odd timestamps plus two same-timestamp lines at t=10.
+    for i in (0..500_i64).rev() {
+        let t = i * 2 + 1;
+        incoming.push(with_id(
+            message(&room, "bob", &format!("fill-{t}"), t),
+            &format!("f-{t}"),
+        ));
+    }
+    incoming.push(with_id(message(&room, "carol", "tie-1", 10), "tie-1"));
+    incoming.push(with_id(message(&room, "carol", "tie-2", 10), "tie-2"));
+    state.apply(
+        Event::Backfill {
+            buffer: room.clone(),
+            lines: incoming,
+        },
+        at(2000),
+    );
+    let held = state.buffer(&room).unwrap();
+    assert_eq!(held.entries.len(), 1002);
+    assert!(
+        held.entries
+            .iter()
+            .zip(held.entries.iter().skip(1))
+            .all(|(a, b)| a.line.time <= b.line.time),
+        "merged entries must be in non-decreasing time order"
+    );
+    let at_ten: Vec<&str> = held
+        .entries
+        .iter()
+        .filter(|entry| entry.line.time == at(10))
+        .map(|entry| entry.line.text.as_str())
+        .collect();
+    assert_eq!(at_ten, ["held-10", "tie-1", "tie-2"]);
+}
+
+#[test]
+fn buffer_partial_eq_ignores_seen_index_cache() {
+    let mut state = state();
+    let room = channel("#subspace");
+    state.apply(
+        Event::Line(with_id(message(&room, "alice", "hello", 1), "m1")),
+        at(1),
+    );
+    let actual = state.buffer(&room).unwrap().clone();
+    let manual = crate::state::Buffer {
+        entries: actual.entries.clone(),
+        unread: actual.unread,
+        unread_entries: actual.unread_entries.clone(),
+        ..crate::state::Buffer::default()
+    };
+    assert_eq!(actual, manual);
+}

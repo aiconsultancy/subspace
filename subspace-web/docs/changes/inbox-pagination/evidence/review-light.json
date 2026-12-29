@@ -1,0 +1,5 @@
+{
+  "title": "Explain why the Inbox has no matches",
+  "crop": [218, 31, 1352, 285],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

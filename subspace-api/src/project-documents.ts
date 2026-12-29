@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, type HttpApiBuilder } from "effect/http-api";
+import { Version } from "./initiative-contract";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
@@ -15,6 +16,9 @@ import {
   ListQuery,
   NewDocument,
   ProjectDocument,
+  projectRevisions,
+  ProjectRevision,
+  RevisionList,
   RecentDocuments,
   recentProjectDocuments,
 } from "./project-documents/records";
@@ -27,10 +31,11 @@ import {
   TypeRow,
   writeType,
 } from "./project-documents/types";
-import { Ref, Uuid } from "./validation";
+import { PageQuery, Ref, Uuid } from "./validation";
 
 const params = { project: Ref };
 const base = "/projects/:project/documents";
+const documentParams = { ...params, documentId: Uuid };
 const types = "/project-document-types";
 const error = endpointErrors;
 export const projectDocumentGroup = HttpApiGroup.make("projectDocuments")
@@ -44,8 +49,19 @@ export const projectDocumentGroup = HttpApiGroup.make("projectDocuments")
       error,
     }),
     HttpApiEndpoint.get("read", `${base}/:documentId`, {
-      params: { ...params, documentId: Uuid },
+      params: documentParams,
       success: ProjectDocument,
+      error,
+    }),
+    HttpApiEndpoint.get("revisions", `${base}/:documentId/revisions`, {
+      params: documentParams,
+      query: PageQuery,
+      success: RevisionList,
+      error,
+    }),
+    HttpApiEndpoint.get("revision", `${base}/:documentId/revisions/:number`, {
+      params: { ...documentParams, number: Version },
+      success: ProjectRevision,
       error,
     }),
     HttpApiEndpoint.post("create", base, {
@@ -110,6 +126,20 @@ export const projectDocumentHandlers = (
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
           getProjectDocument(member, params.project, params.documentId),
+        ),
+      ),
+    )
+    .handle("revisions", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          projectRevisions(member, params.project, params.documentId, query),
+        ),
+      ),
+    )
+    .handle("revision", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          getProjectDocument(member, params.project, params.documentId, params.number),
         ),
       ),
     )

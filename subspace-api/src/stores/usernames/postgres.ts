@@ -1,7 +1,14 @@
 import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
-import { auditLogs, fleets, organisations, retiredUsernames, users } from "../../schema";
+import {
+  auditLogs,
+  fleets,
+  organisations,
+  retiredUsernames,
+  serviceAgents,
+  users,
+} from "../../schema";
 import type { OrganisationRef, UsernameEdits } from "./contract";
 import { commandAudit } from "./policy";
 import { usernameQueries } from "./queries";
@@ -29,8 +36,9 @@ export const lockUsernames = (db: Db, organisationId: string) =>
  */
 export function usernameEditsPostgres(db: Db): UsernameEdits {
   const { retiredName, ...reads } = usernameQueries(
-    { fleets, retiredUsernames, users },
+    { fleets, retiredUsernames, serviceAgents, users },
     usernameKey,
+    sql`for no key update`,
     <Row extends object>(query: SQL) => db.execute<Row>(query, "objects"),
   );
   return {
@@ -62,17 +70,15 @@ export function usernameEditsPostgres(db: Db): UsernameEdits {
       }),
     changeUsername: (_organisationId, record, name) =>
       Effect.map(
-        record.agentRank
-          ? db
-              .update(users)
-              .set({
-                agentIrcNick: name,
-                username: name,
-                version: record.version + 1,
-                updatedAt: sql`now()`,
-              })
-              .where(eq(users.id, record.id))
-          : db.update(users).set({ username: name }).where(eq(users.id, record.id)),
+        db
+          .update(users)
+          .set({
+            agentIrcNick: record.agentRank ? name : undefined,
+            username: name,
+            version: sql`${users.version} + 1`,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(users.id, record.id)),
         () => true,
       ),
     audit: (organisationId, fields) =>

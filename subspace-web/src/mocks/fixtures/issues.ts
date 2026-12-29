@@ -1,10 +1,11 @@
 /**
- * Sample issues: a tree of trackers and sub-issues in PLAT and MOB, two in
- * the archived LEG, with agents as assignees and people as owners. Neutral
+ * Sample issues: trees of trackers and sub-issues in PLAT, MOB and WEB, two
+ * in the archived LEG, with agents as assignees and people as owners. Neutral
  * wording; keys use the API's format.
  */
 import { sampleImages } from "./files.ts";
 import { labels as sharedLabels } from "./labels.ts";
+import { webIssueSeeds } from "./web/issues.ts";
 
 import type { FixtureLabel } from "./labels.ts";
 import type { people } from "./people.ts";
@@ -41,11 +42,6 @@ const mobileStates: readonly StateSeed[] = platformStates.filter(
   (state) => state.key !== "review",
 );
 
-const legacyStates: readonly StateSeed[] = [
-  { key: "backlog", name: "Backlog", type: "backlog" },
-  { key: "done", name: "Done", type: "completed" },
-];
-
 export interface FixtureProjectRef {
   readonly key: string;
   readonly id: string;
@@ -69,6 +65,11 @@ export const issueProjects: readonly FixtureProjectRef[] = [
     id: "00000000-0000-4000-8000-000000000203",
     defaultStateId: "00000000-0000-4000-8000-000000000303",
   },
+  {
+    key: "WEB",
+    id: "00000000-0000-4000-8000-000000000204",
+    defaultStateId: "00000000-0000-4000-8000-000000000304",
+  },
 ];
 
 function workflow(
@@ -84,12 +85,13 @@ function workflow(
     projectId: project.id,
     name: seed.name,
     type: seed.type,
-    position,
+    position: seeds.slice(0, position).filter((item) => item.type === seed.type)
+      .length,
     isDefault: seed.key === "backlog",
   }));
 }
 
-const [platform, mobile, legacy] = issueProjects;
+const [platform, mobile, legacy, portal] = issueProjects;
 
 /** An issue's id from its key's parts, so every area's fixtures agree on it. */
 export function issueIdFor(key: string, number: number) {
@@ -109,7 +111,8 @@ export function issueIdOf(key: string) {
 export const workflows: Readonly<Record<string, readonly FixtureState[]>> = {
   PLAT: platform ? workflow(platform, 1, platformStates) : [],
   MOB: mobile ? workflow(mobile, 2, mobileStates) : [],
-  LEG: legacy ? workflow(legacy, 3, legacyStates) : [],
+  LEG: legacy ? workflow(legacy, 3, mobileStates) : [],
+  WEB: portal ? workflow(portal, 4, platformStates) : [],
 };
 
 /** The label catalogue: the shared labels and a few more. */
@@ -166,6 +169,8 @@ export interface IssueSeed {
   readonly parent?: string;
   readonly due?: string;
   readonly estimate?: number;
+  /** A cycle's number in the project's cycles (`cycles.ts`). */
+  readonly cycle?: number;
   /** A milestone's name in the project's milestones (`milestones.ts`). */
   readonly milestone?: string;
   readonly ready?: boolean;
@@ -421,7 +426,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     state: "todo",
     priority: 3,
     owner: "ada",
-    assignee: "perseus",
+    assignee: "sable",
     labels: ["docs"],
     created: "2026-11-25T09:00:00Z",
     updated: "2026-11-29T09:00:00Z",
@@ -533,7 +538,7 @@ export const issueSeeds: readonly IssueSeed[] = [
     state: "todo",
     priority: 2,
     owner: "rui",
-    assignee: "lynx",
+    assignee: "finch",
     parent: "MOB-1",
     created: "2026-11-03T09:30:00Z",
     updated: "2026-11-27T09:00:00Z",
@@ -625,4 +630,5 @@ export const issueSeeds: readonly IssueSeed[] = [
     created: "2026-09-02T09:00:00Z",
     updated: "2026-11-15T09:00:00Z",
   },
+  ...webIssueSeeds,
 ];

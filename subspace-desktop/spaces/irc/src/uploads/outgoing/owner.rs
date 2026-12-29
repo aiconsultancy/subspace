@@ -41,6 +41,7 @@ impl Owner for Conversation {
     }
     fn revalidate(&mut self, cx: &mut Context<Self>) {
         crate::compose::revalidate(self, cx);
+        cx.emit(crate::conversation::ConversationEvent::DraftsChanged);
     }
     fn remember_sent(&mut self, text: String) {
         self.draft.recall.push(text);

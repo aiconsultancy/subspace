@@ -59,6 +59,7 @@ pub(crate) struct Agent {
     pub user_id: String,
     /// The agent's ship's name, such as `Lark`, when it has one.
     pub ship: Option<String>,
+    pub ship_id: Option<String>,
 }
 
 /// The fleet roles known on one network.
@@ -324,6 +325,7 @@ fn known(ships: &Ships, agent: &FleetAgent, starbase: Option<Place>) -> Option<(
         recorded,
         user_id: agent.user_id.clone(),
         ship: nonempty(agent.ship.as_deref()),
+        ship_id: nonempty(agent.ship_id.as_deref()),
     };
     (!nick.is_empty()).then(|| (nick.to_owned(), agent))
 }

@@ -21,6 +21,7 @@ subspace-projects-board = { path = "../../spaces/projects" }
 subspace-decisions-board = { path = "../../spaces/decisions" }
 subspace-web-board = { path = "../../spaces/web" }
 subspace-tsx-board = { path = "../../spaces/tsx", optional = true }
+subspace-session-flow-board = { path = "../../spaces/session-flow" }
 subspace-descriptor.workspace = true
 rustls.workspace = true
 rcgen = "=0.14.7"

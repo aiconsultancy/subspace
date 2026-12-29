@@ -55,11 +55,6 @@ impl Approvals {
                 }
                 NamedReviewers::Single(None) => {}
                 NamedReviewers::Group(rule) => {
-                    if !self.required.contains(&kind.id) {
-                        return Err(
-                            "Turn on Human approval for all Design documents to name multiple reviewers.",
-                        );
-                    }
                     groups.insert(kind.id.clone(), rule);
                 }
             }

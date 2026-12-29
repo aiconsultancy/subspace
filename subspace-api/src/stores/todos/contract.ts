@@ -6,7 +6,11 @@ import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract"
 /** A todo row as either backend returns it. */
 export type TodoRow = typeof todos.$inferSelect;
 
-export type TodoEntry = { readonly text: string; readonly position: number };
+export type TodoEntry = {
+  readonly text: string;
+  readonly position: number;
+  readonly relayedCrew: TodoRow["relayedCrew"];
+};
 
 /** A completion change. Done sets `doneAt` and `doneById`; reopening clears both. */
 export type TodoCompletion = { readonly doneAt: Date | null; readonly doneById: string | null };
@@ -15,6 +19,7 @@ export type TodoCompletion = { readonly doneAt: Date | null; readonly doneById: 
 export type TodoChange = {
   readonly version: number;
   readonly updatedById: string;
+  readonly updatedRelayedCrew: TodoRow["updatedRelayedCrew"];
   readonly text?: string | undefined;
   readonly completion?: TodoCompletion | undefined;
 };
@@ -24,6 +29,7 @@ export type TodoPlacement = {
   readonly todoId: string;
   readonly position: number;
   readonly changedById: string | null;
+  readonly updatedRelayedCrew: TodoRow["updatedRelayedCrew"];
 };
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;

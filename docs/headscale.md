@@ -208,8 +208,9 @@ its WebView if it loses the session or cannot renew it.
 
 ### Pair OpenCode Desktop with a fleet
 
-Install the [OpenCode Desktop extension](../integrations/opencode-fleet-pairing/README.md)
-on devices that already reach the fleet's private operator HTTPS network.
+Use a device that can reach the fleet's private operator HTTPS network.
+The [OpenCode setup guide](../integrations/opencode-fleet-pairing/README.md)
+covers the bundled installer in Subspace, package installation and terminal sessions.
 
 1. Deploy the API version that implements fleet grants and apply its database
    migrations. Give the relevant operator a fleet grant that includes the
@@ -217,7 +218,11 @@ on devices that already reach the fleet's private operator HTTPS network.
 2. Set `openCodePairing: true` in the installer's `officerCode` object and
    apply the private gateway configuration. Each route checks the paired
    credential against the API for its own officer before sending a request
-   to the loopback engine. This opt-in caps HTTP responses on that private
+   to the loopback engine. The installer configures the gateway to accept
+   the OpenCode Desktop renderer origin and the request headers used by
+   version 2.5.1 to load session messages. Desktop requests use the paired
+   credential. Embedded browser requests use their existing session cookie.
+   This opt-in caps HTTP responses on that private
    listener at five minutes and sets the same limit on paired WebSockets.
    Use a separate bind address for sites that need longer responses.
 3. Confirm that the gateway refuses an unpaired client, then publish the
@@ -225,8 +230,9 @@ on devices that already reach the fleet's private operator HTTPS network.
    `openCodeRoster` includes the officer IDs, names, HTTPS origins and crew names.
 4. In Subspace, open **OpenCode**, choose **Pair OpenCode Desktop…** and copy the fleet link.
    In OpenCode Desktop, choose **Pair a Subspace fleet…** from **Add server**
-   and paste it once. Choose a ship and open its officer and crew sessions. Repeat
-   for each ship.
+   and paste it once. Open an existing officer session on each server and
+   confirm that its messages load. Open an existing crew session on each server
+   that has crew.
 
 The link lasts up to five minutes. Its code stays in the URL fragment until
 the extension sends it in the redemption request body. Each officer receives
@@ -432,6 +438,32 @@ A response or stream already open can continue until it ends or disconnects.
 List private origins in Desktop's `operator_https` when the overlay needs
 explicit routing.
 
+#### Stargate web reads
+
+For a new hosted fleet, use a private Stargate HTTPS site with `fleetRead`
+as above. When provisioning the fleet, set `fleet.fleetApiUrl` and
+`fleetAccess.services.stargate` to the site's canonical HTTPS origin. Use
+the same origin for the installer's `--fleet-api-url`. The fleet's
+certificate and key must cover that name.
+
+On upgrade the installer migrates Stargate `readGateway` sites to
+`fleetRead`, using the existing listener and credential. The fleet UUID
+and hosted API origin must agree across the configured fleet services.
+An overlay listener also needs its published HTTPS origin in
+`api.fleetApiUrl` (set by `--fleet-api-url` in setup). If the installer
+cannot determine these settings, configure `fleetRead` on a single
+Stargate site and remove its `readGateway` block. Use a client that
+supports fleet grants before switching the site.
+
+The hosted API needs private DNS, TLS trust and a route to the site's HTTPS
+origin. Include the API's actual source addresses in the site's `allow`
+and keep the route private. For an existing fleet, use the [Stargate
+registration on the API host](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+with the same fleet UUID and exact HTTPS origin the installer reports.
+After installing, use an account with the fleet grant to open a live crew
+diff in the web app. Confirm that an account without a fleet grant is
+refused before handing over the fleet.
+
 #### Register services and migrate a fleet
 
 Before changing a read site, confirm that every client using it can call
@@ -448,16 +480,23 @@ until the clients support the exchange.
    `"fleetAccess": { "bootstrapOwner": { "role": "fleetAdmin" } }` in the
    [`auth:provision-fleet` specification](../subspace-api/README.md#provisioning-a-fleet-for-setup).
    This gives the pairing organisation's owner the initial fleet grant.
+   Add `"officerCode": true` inside `bootstrapOwner` only if that person
+   also needs OfficerCode.
    For an existing fleet, establish grants before cutover. A sole owner can
    use the [one-time host import](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    before the first grant. Provisioning reruns cannot restore revoked grants.
 2. Prepare a configuration that replaces each migrating `readGateway`
    with `fleetRead`. Remove any second operator site for each of those
-   upstreams. Confirm that there is no separate proxy or tunnel reachable by
-   the managed users that serves the same data with a shared key. Keep the
-   Headscale ACL, loopback isolation and the service tokens in place.
+   upstreams. Update clients that send a Stargate token directly to use a
+   signed fleet read session before the switch. Confirm that there is no
+   separate proxy or tunnel reachable by the managed users that serves the
+   same data with a shared key. Keep the Headscale ACL, loopback isolation
+   and the service tokens in place.
 3. Review the installer dry run. Leave the current sites serving traffic.
-   Prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   When adding only Stargate, follow the
+   [Stargate registration instructions](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   for `--stargate-for` and skip the replacement below. This preserves current
+   sessions and OpenCode pairings. For a full replacement, prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    on the API host. Use the planned `fleetRead.origin` values for `stargate`
    and `agentsview`. Preserve the other services, including the OpenCode
    roster. For example, a fleet with only the two read services uses this file.
@@ -478,7 +517,7 @@ until the clients support the exchange.
    On an independently hosted API, run
    `bun run --silent auth:provision-fleet --services-for "$fleet_uuid" < services.json`
    as root with the API's database settings. The command replaces the fleet's
-   service registration and preserves its grants. A changed catalogue
+   service registration and preserves its grants. A full replacement that changes the catalogue
    invalidates existing OpenCode pairings. Plan for users to pair again.
 4. As an observer, request a session for each planned origin and verify
    the [gateway check](../subspace-api/docs/fleet-access.md#api-behaviour)
@@ -486,26 +525,30 @@ until the clients support the exchange.
    If either check fails, leave the current sites in place.
 5. Apply the reviewed installer configuration. Export the installed catalogue
    with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
-   it with the file registered in step 3. Use the export to reconcile future
-   configuration changes. To withdraw a route, remove it from the fleet
-   configuration, reapply, then publish the updated object.
+   its `stargate` field with the HTTPS origin submitted to `--stargate-for`.
+   For a full replacement, compare only the services on this VM with their
+   entries in the file from step 3. The export covers only this VM. Keep
+   the complete current API catalogue, including services managed elsewhere.
+   To withdraw a route, remove it from the fleet configuration, reapply,
+   then remove only that route from the saved complete API catalogue and
+   publish the result.
+   A changed replacement invalidates OpenCode pairings.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
-   with a client that supports fleet grants. Check both services with an
+   with a client that supports fleet grants. Check each migrated service with an
    observer, with an enrolled member who has no grant, and again after
    revoking the observer's grant.
 
-An `observer` can read Stargate and AgentsView. An `admiral` can also open
-OfficerCode where it is enabled. A `fleetAdmin` can manage fleet grants.
+An `observer` can read Stargate and AgentsView. A `fleetAdmin` can manage
+fleet grants. For an `admiral` or `fleetAdmin`, OfficerCode,
 OpenCode Desktop pairing and provider administration each require an
 explicit grant option as well as an enabled service. The fleet VM stores
 service metadata only. The API stores people and their permissions.
 
-Existing `readGateway` sites remain available for fleets that rely on the
-network-only model. A Headscale TCP forward presents one network source to
-Caddy. Anyone who can reach that source under the ACL can read through the
-site using its shared upstream credential. Individual grants and revocations
-apply only after switching the service to `fleetRead`.
+Other upstreams with `readGateway` keep their network-only access. A
+Headscale TCP forward presents one network source to Caddy. Anyone who can
+reach that source under the ACL can read through such a site using its
+shared upstream credential.
 
 ### CLIProxyAPI management
 

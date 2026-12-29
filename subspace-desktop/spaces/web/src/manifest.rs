@@ -84,7 +84,15 @@ impl Manifest {
 
     pub(crate) fn identity(&self, root: &Path) -> String {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
-        fingerprint(&format!("{}\0{}", root.display(), self.fingerprint))
+        self.identity_for_canonical(&root)
+    }
+
+    pub(crate) fn identity_for_canonical(&self, canonical_root: &Path) -> String {
+        fingerprint(&format!(
+            "{}\0{}",
+            canonical_root.display(),
+            self.fingerprint
+        ))
     }
 }
 
@@ -101,14 +109,20 @@ pub(crate) fn read(folder: &Path) -> Result<Option<Manifest>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(file_error(error)),
     };
+    read_from_file(&file).map(Some)
+}
+
+/// Reads and parses a manifest directly from an already-opened file descriptor.
+pub(crate) fn read_from_file(mut file: &std::fs::File) -> Result<Manifest, String> {
     let mut text = String::new();
-    file.take(MAX_MANIFEST_BYTES + 1)
+    (&mut file)
+        .take(MAX_MANIFEST_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(file_error)?;
     if text.len() as u64 > MAX_MANIFEST_BYTES {
         return Err(format!("{MANIFEST} is larger than 256 KiB."));
     }
-    parse(&text).map(Some).map_err(file_error)
+    parse(&text).map_err(file_error)
 }
 
 fn file_error(error: impl std::fmt::Display) -> String {

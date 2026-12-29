@@ -61,7 +61,7 @@ describe("the administration API", () => {
       ownerId: people.ada.id,
       version: 4,
     });
-    expect(roster.members).toHaveLength(3);
+    expect(roster.members).toHaveLength(5);
   });
 
   it("starts again when the roster changes between pages", async () => {

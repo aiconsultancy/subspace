@@ -17,6 +17,18 @@ async function shellAt(path: string, persona = "admin" as const) {
   return rendered;
 }
 
+/** The account button and its panel, opened; the name is what is wrong, if anything. */
+async function openAccount(name = "Account: Ada Kim") {
+  const user = userEvent.setup();
+  const button = await screen.findByRole("button", { name });
+
+  await user.click(button);
+
+  const panel = screen.getByRole("group", { name: "Account" });
+
+  return { user, button, panel };
+}
+
 describe("the shell", () => {
   it("lists work, the person's initiatives and, for administrators, admin", async () => {
     await shellAt("/projects");
@@ -27,21 +39,40 @@ describe("the shell", () => {
       within(rail).getByRole("link", { name: "Projects" }),
     ).toHaveAttribute("aria-current", "page");
     expect(
-      within(within(rail).getByRole("list", { name: "Your initiatives" }))
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toStrictEqual(["Mobile client", "Platform launch"]);
+      within(
+        await within(rail).findByRole("list", { name: "Your initiatives" }),
+      )
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toStrictEqual([
+      "All initiatives",
+      "Mobile client",
+      "Payments",
+      "Platform launch",
+      "Research",
+    ]);
     await expect(
       within(rail).findByText("awaiting access", { exact: false }),
     ).resolves.toBeInTheDocument();
     expect(
-      within(rail).getByRole("link", { name: /^People/u }),
-    ).toHaveTextContent("2 awaiting access");
+      within(rail)
+        .getAllByRole("link")
+        .filter((link) => link.getAttribute("href")?.startsWith("/admin"))
+        .map((link) => link.textContent),
+    ).toStrictEqual(["Admin2 awaiting access"]);
   });
 
   it("lists the Work links in order and marks only Project evidence current", async () => {
     const { container } = await shellAt("/project-evidence?project=PLAT");
     const work = within(screen.getByRole("list", { name: "Work" }));
+
+    const inbox = await work.findByRole("link", {
+      name: /^Inbox\s*11\s*unread$/u,
+    });
+
+    const channels = await work.findByRole("link", {
+      name: /^Channels\s*7\s*requests$/u,
+    });
 
     const current = await work.findByRole("link", {
       name: "Project evidence",
@@ -49,13 +80,22 @@ describe("the shell", () => {
     });
 
     expect(
-      work.getAllByRole("link").map((link) => link.textContent),
+      work
+        .getAllByRole("link")
+        .slice(2)
+        .map((link) => link.textContent),
     ).toStrictEqual([
       "My issues",
       "Issues",
+      "Trackers",
       "Decisions",
       "Projects",
+      "Documents",
       "Project evidence",
+    ]);
+    expect(work.getAllByRole("link").slice(0, 2)).toStrictEqual([
+      inbox,
+      channels,
     ]);
     expect(work.getAllByRole("link", { current: "page" })).toStrictEqual([
       current,
@@ -63,23 +103,20 @@ describe("the shell", () => {
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
-  it("offers only Fleet access to a non-organisation administrator", async () => {
+  it("takes someone who is not an administrator from Admin to Fleet access", async () => {
     await renderApp("/issues/mine", { persona: "contributor" });
 
     const rail = await screen.findByRole("navigation", { name: "Main menu" });
 
-    const admin = within(rail).getByRole("list", { name: "Admin" });
-    expect(
-      within(admin)
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toStrictEqual(["Fleet access"]);
+    await expect(
+      within(rail).findByRole("link", { name: "Admin" }),
+    ).resolves.toHaveAttribute("href", "/admin/fleet-access");
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");
   });
 
-  it("says when live updates are on, and when they are paused", async () => {
+  it("says when live updates are on, and leaves the account button unmarked", async () => {
     const live: UpdateTransport = {
       open: async (request) => {
         request.onEvent({ event: "ready", data: "null", id: null });
@@ -87,6 +124,20 @@ describe("the shell", () => {
       },
     };
 
+    await renderApp("/issues/mine", {
+      services: createTestServices({ transport: live }),
+    });
+
+    const { button, panel } = await openAccount();
+
+    await expect(
+      within(panel).findByText("Live updates on"),
+    ).resolves.toBeVisible();
+    expect(button).toHaveAccessibleName("Account: Ada Kim");
+    expect(button.querySelector("svg")).toBeNull();
+  });
+
+  it("marks the account button while live updates are paused", async () => {
     const paused: UpdateTransport = {
       open: async () => {
         throw new ApiError({
@@ -98,26 +149,19 @@ describe("the shell", () => {
       },
     };
 
-    const first = await renderApp("/issues/mine", {
-      services: createTestServices({ transport: live }),
-    });
-
-    await expect(
-      within(
-        await screen.findByRole("navigation", { name: "Main menu" }),
-      ).findByText("Live updates on"),
-    ).resolves.toBeVisible();
-    first.unmount();
-
-    await renderApp("/issues/mine", {
+    const { container } = await renderApp("/issues/mine", {
       services: createTestServices({ transport: paused }),
     });
 
-    await expect(
-      within(
-        await screen.findByRole("navigation", { name: "Main menu" }),
-      ).findByText("Live updates paused"),
-    ).resolves.toBeVisible();
+    // The button says so before anyone opens the menu.
+    const { button, panel } = await openAccount(
+      "Account: Ada Kim. Live updates paused",
+    );
+
+    expect(button).toHaveAttribute("title", "Live updates paused");
+    expect(button.querySelector("svg")).toBeInTheDocument();
+    expect(within(panel).getByText("Live updates paused")).toBeVisible();
+    await expect(axe(container)).resolves.toHaveNoViolations();
   });
 
   it("sends someone waiting for access to the waiting page", async () => {
@@ -129,15 +173,9 @@ describe("the shell", () => {
   });
 
   it("opens the account menu, and Escape closes it back to its button", async () => {
-    const user = userEvent.setup();
-
     await shellAt("/issues/mine");
 
-    const button = screen.getByRole("button", { name: "Account: Ada Kim" });
-
-    await user.click(button);
-
-    const panel = screen.getByRole("group", { name: "Account" });
+    const { user, button, panel } = await openAccount();
 
     expect(panel).toHaveTextContent("Ada Kimada.kim@example.testAdministrator");
     expect(button).toHaveAttribute("aria-expanded", "true");
@@ -149,11 +187,10 @@ describe("the shell", () => {
   });
 
   it("switches the theme and remembers it", async () => {
-    const user = userEvent.setup();
-
     await shellAt("/issues/mine");
 
-    const toggle = screen.getByRole("switch", { name: "Dark mode" });
+    const { user, panel } = await openAccount();
+    const toggle = within(panel).getByRole("switch", { name: "Dark mode" });
 
     expect(toggle).toBeChecked();
     await user.click(toggle);
@@ -173,18 +210,14 @@ describe("the shell", () => {
   });
 
   it("signs out, forgets access-scoped data and goes to sign in", async () => {
-    const user = userEvent.setup();
     const { router, services } = await shellAt("/decisions");
     const reset = vi.fn<() => void>();
 
     services.accessResets.register(reset);
-    await user.click(screen.getByRole("button", { name: "Account: Ada Kim" }));
-    await user.click(
-      within(screen.getByRole("group", { name: "Account" })).getByRole(
-        "button",
-        { name: "Sign out" },
-      ),
-    );
+
+    const { user, panel } = await openAccount();
+
+    await user.click(within(panel).getByRole("button", { name: "Sign out" }));
 
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/sign-in");

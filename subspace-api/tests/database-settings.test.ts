@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { Database, databaseLayer } from "../src/db";
 import { databaseSelection, databaseSettings } from "../src/db/settings";
 
 describe("database selection", () => {
@@ -21,6 +24,29 @@ describe("database selection", () => {
     expect(() => databaseSettings({ DATABASE_URL: url, DATABASE_POOL_SIZE: "1" })).toThrow(
       "DATABASE_POOL_SIZE",
     );
+  });
+
+  test("labels the API pool with an exact deployment revision without changing command settings", () => {
+    const revision = "a".repeat(40);
+    const env = { DATABASE_URL: url, SUBSPACE_API_REVISION: revision };
+    expect(databaseSettings(env)).toEqual({
+      backend: "postgres",
+      url,
+      poolSize: 10,
+      applicationName: `subspace-api/${revision}`,
+    });
+    expect(databaseSelection(env)).toEqual({ backend: "postgres", url });
+    for (const invalid of [
+      "",
+      "main",
+      revision.toUpperCase(),
+      revision + "\n",
+      revision.slice(1),
+    ]) {
+      expect(() => databaseSettings({ ...env, SUBSPACE_API_REVISION: invalid })).toThrow(
+        "SUBSPACE_API_REVISION",
+      );
+    }
   });
 
   test("uses an absolute file only when SQLite is selected explicitly", () => {
@@ -67,3 +93,30 @@ describe("database selection", () => {
     expect(() => databaseSettings({ SQLITE_DATABASE_PATH: path })).toThrow("SQLITE_DATABASE_PATH");
   });
 });
+
+test.skipIf(!process.env.TEST_DATABASE_URL)(
+  "PostgreSQL receives the API revision in place of the URL label",
+  async () => {
+    const url = new URL(process.env.TEST_DATABASE_URL!);
+    url.searchParams.set("application_name", "fixture");
+    const revision = "b".repeat(40);
+    for (const supplied of [undefined, revision]) {
+      const settings = databaseSettings({
+        DATABASE_URL: url.href,
+        SUBSPACE_API_REVISION: supplied,
+      });
+      if (settings.backend !== "postgres") throw new Error("Expected PostgreSQL");
+      const [row] = await Effect.runPromise(
+        Effect.flatMap(Database, (db) =>
+          db.execute<{ label: string }>(
+            sql`SELECT current_setting('application_name') AS label`,
+            "objects",
+          ),
+        ).pipe(
+          Effect.provide(databaseLayer(settings.url, settings.poolSize, settings.applicationName)),
+        ),
+      );
+      expect(row?.label).toBe(supplied ? `subspace-api/${revision}` : "fixture");
+    }
+  },
+);

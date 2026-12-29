@@ -7,6 +7,8 @@ import type { Project } from "@/integrations/projects/types.ts";
 import type { SearchFilter } from "./groups.ts";
 
 interface SearchFiltersProps {
+  /** Offer documents alone; an API without them refuses the filter. */
+  readonly documents: boolean;
   readonly filter: SearchFilter;
   readonly project: string;
   readonly projects: readonly Project[];
@@ -15,6 +17,7 @@ interface SearchFiltersProps {
 }
 
 export function SearchFilters({
+  documents,
   filter,
   project,
   projects,
@@ -25,7 +28,7 @@ export function SearchFilters({
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
       <ToggleTabs
         label="Result type"
-        items={filters}
+        items={filters.filter(({ id }) => documents || id !== "document")}
         current={filter}
         onSelect={onFilter}
       />

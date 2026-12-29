@@ -17,28 +17,30 @@ fn full_editor_searches_and_pages_trackers_and_saves_the_selection(cx: &mut Test
     let fixture = offline_with(search_route);
     let (board, cx) = open_editor(&fixture, cx);
     tab_to_visible_field(cx, PICKER);
-    cx.update(|w, cx| w.press("space", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "space", cx));
     wait_for_option(cx, 0);
-    cx.update(|w, cx| w.input("Roadmap", cx));
+    cx.update(|w, cx| crate::tests::commit_text(w, "Roadmap", cx));
     cx.run_until_parked();
     cx.executor().advance_clock(Duration::from_millis(250));
     settle_board(&board, cx, |b| {
         b.test_parent_options() == ["No parent", "Load more trackers"]
     });
     wait_for_option(cx, 1);
-    cx.update(|w, cx| w.press("down", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "down", cx));
     render(cx);
-    cx.update(|w, cx| w.press("enter", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "enter", cx));
     settle_board(&board, cx, |b| {
         b.test_parent_options() == ["No parent", "SUB-1 · Roadmap · In Progress"]
     });
     wait_for_option(cx, 1);
     assert!(cx.update(|w, _| w.try_find(("menu-option", 2_usize)).is_none()));
-    cx.update(|w, cx| w.press("enter", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "enter", cx));
     render(cx);
     assert!(!has(cx, "menu"));
     assert!(crate::tests::labelled(cx, "Parent: SUB-1"));
-    cx.update(|w, cx| w.press(subspace_framework::dashboard::secondary!("enter"), cx));
+    cx.update(|w, cx| {
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("enter"), cx)
+    });
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -99,9 +101,9 @@ fn inline_tracker_parent_can_be_cleared(cx: &mut TestAppContext) {
     });
     let (board, cx) = board_with_hub(&fixture, cx);
     open_page(&board, cx);
-    cx.update(|w, cx| w.click("issue-property-edit:Parent", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-property-edit:Parent", cx));
     wait_for_option(cx, 0);
-    cx.update(|w, cx| w.press("enter", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "enter", cx));
     render(cx);
     assert!(!has(cx, "menu"));
     settle_board(&board, cx, |b| {

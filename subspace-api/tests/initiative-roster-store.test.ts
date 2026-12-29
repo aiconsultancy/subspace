@@ -576,6 +576,25 @@ describe("SQLite initiative people view", () => {
         );
         expect(first.items.map(({ id }) => id)).toEqual([ids.admin, ids.owner]);
         expect(first.nextCursor).not.toBeNull();
+        const found = yield* onSqlite(
+          db,
+          published,
+          peopleView(admin, { view: "initiativeAccess", q: "EN MEM", limit: 1 }),
+        );
+        expect(found.items.map(({ id }) => id)).toEqual([ids.ben]);
+        expect(
+          yield* refusal(
+            onSqlite(
+              db,
+              published,
+              peopleView(admin, {
+                view: "initiativeAccess",
+                q: "EN MEM",
+                cursor: first.nextCursor!,
+              }),
+            ),
+          ),
+        ).toMatchObject({ status: 400 });
         const admins = first.items[0]!;
         expect(admins).toMatchObject({
           displayName: "Avery Admin",

@@ -31,6 +31,7 @@ import ipaddress
 import re
 from urllib.parse import quote
 
+from fleet_validate import same
 import standard_channels
 
 # The API's rules for agent names, IRC nicks, ship names, models and account subjects.
@@ -205,10 +206,6 @@ def check(slug, records):
                           (nicks, "IRC accounts"), (ships, "ship names"), (channels, "ship channels")):
         require(len({value.lower() for value in values}) == len(values), f"The fleet's {label} must differ, ignoring case.")
     return records
-
-
-def same(a, b):
-    return isinstance(a, str) and isinstance(b, str) and a.lower() == b.lower()
 
 
 def holder(row):

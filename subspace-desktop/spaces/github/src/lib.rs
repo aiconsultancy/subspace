@@ -23,6 +23,7 @@ mod rows;
 #[cfg(test)]
 mod sample;
 mod search_index;
+mod status_filter;
 mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -244,6 +245,9 @@ impl AccountReads {
 #[derive(Default)]
 struct Account {
     sections: HashMap<&'static str, SectionData>,
+    /// O(1) lookup from item key to `(section_id, index_in_section)`, kept in
+    /// `SECTIONS` priority order.
+    item_index: HashMap<String, (&'static str, usize)>,
     status: HashMap<&'static str, SectionStatus>,
     details: HashMap<String, GhItemDetail>,
     // A confirmed local write wins over reads that started before it completed.
@@ -277,6 +281,40 @@ impl Account {
         );
         self.status.insert(section, SectionStatus::Idle);
         self.unconfirmed.remove(section);
+        self.rebuild_item_index();
+    }
+
+    fn rebuild_item_index(&mut self) {
+        self.item_index.clear();
+        for section in SECTIONS {
+            let Some(data) = self.sections.get(section.id) else {
+                continue;
+            };
+            for (index, item) in data.items.iter().enumerate() {
+                self.item_index
+                    .entry(item.key.clone())
+                    .or_insert((section.id, index));
+            }
+        }
+    }
+
+    fn find_item(&self, key: &str) -> Option<&GhItem> {
+        if let Some(&(section, index)) = self.item_index.get(key)
+            && let Some(item) = self.sections.get(section).and_then(|s| s.items.get(index))
+            && item.key == key
+        {
+            return Some(item);
+        }
+        SECTIONS
+            .iter()
+            .find_map(|section| {
+                self.sections
+                    .get(section.id)?
+                    .items
+                    .iter()
+                    .find(|item| item.key == key)
+            })
+            .or_else(|| self.details.get(key).map(|detail| &detail.item))
     }
 
     /// Keeps showing every section but stops it answering other Spaces
@@ -341,6 +379,7 @@ struct ComposerState {
 }
 
 enum MenuTarget {
+    Status,
     Account,
     Assignees(String),
     /// The view menu, which stands in for the navigator's views.
@@ -405,6 +444,7 @@ pub struct Github {
     inspector_open: bool,
     /// The one repository the list shows, if any. Kept in memory only.
     repo_filter: Option<String>,
+    status_filter: status_filter::Filter,
     /// The workspace's text edge, read at each render for the list's rows.
     text_edge: Pixels,
     /// Pull request summaries other Spaces asked for.
@@ -474,6 +514,7 @@ impl Github {
                     .retain(|item| is_favourite(&repositories, &item.repo));
                 if open.items.len() != before {
                     open.total = u32::try_from(open.items.len()).unwrap_or(u32::MAX);
+                    account.rebuild_item_index();
                 }
             }
         }
@@ -520,18 +561,7 @@ impl Github {
 
     /// The item `key` in any loaded section of the account.
     fn find_item(&self, key: &str) -> Option<&GhItem> {
-        let account = self.account_data()?;
-        SECTIONS
-            .iter()
-            .find_map(|section| {
-                account
-                    .sections
-                    .get(section.id)?
-                    .items
-                    .iter()
-                    .find(|item| item.key == key)
-            })
-            .or_else(|| account.details.get(key).map(|detail| &detail.item))
+        self.account_data()?.find_item(key)
     }
 
     fn selected_item(&self) -> Option<GhItem> {
@@ -549,10 +579,21 @@ impl Github {
 
     // ---- Rows, search and stored choices ---------------------------------------------
 
+    fn rebuild_current_item_index(&mut self) {
+        if let Some(account) = self
+            .account
+            .as_deref()
+            .and_then(|login| self.data.get_mut(&login.to_lowercase()))
+        {
+            account.rebuild_item_index();
+        }
+    }
+
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.now = model::now_seconds();
+        self.rebuild_current_item_index();
         let account = self.account.clone().unwrap_or_default();
-        let mut groups = rows::groups(self.section_items(), &account, self.now);
+        let mut groups = rows::groups(self.section_items(), &account, self.now, self.status_filter);
         self.prioritise_repositories(&mut groups, cx);
         let mut groups = repo_filter::apply(groups, self.repo_filter.as_deref());
         search_index::append_retained(self, &mut groups);
@@ -640,6 +681,7 @@ impl Github {
             for (login, sections) in store::load(&file) {
                 let account = self.data.entry(login).or_default();
                 account.sections = pr_only(sections);
+                account.rebuild_item_index();
                 account.unconfirm();
             }
         }
@@ -709,9 +751,11 @@ impl Github {
         if changed {
             self.navigation = None;
             self.repo_filter = None;
+            self.status_filter = status_filter::Filter::All;
             // A draft belongs to the account it was started under: never let
             // another account send it.
             self.composer = None;
+            detail::clear_comment_markdown_cache();
         }
         references::account_chosen(self, changed, cx);
         search_index::account_changed(self, changed, cx);
@@ -955,6 +999,7 @@ impl Github {
         }
         self.navigation = None;
         self.section = id;
+        self.status_filter = status_filter::Filter::All;
         prefs::set(cx, SECTION_KEY, id);
         self.list.close_detail();
         self.rebuild(cx);
@@ -1040,6 +1085,7 @@ impl Github {
             MenuTarget::Account => "gh-account",
             MenuTarget::Assignees(_) => "gh-assign",
             MenuTarget::View => layout::VIEW_ANCHOR,
+            MenuTarget::Status => status_filter::ANCHOR,
         };
         let anchor = anchor.unwrap_or_else(|| self.menu_anchors.anchor(id, cx));
         let Some(menu) = self.menu_anchors.open(
@@ -1057,6 +1103,7 @@ impl Github {
                     MenuTarget::Account => this.set_account(value.to_string(), cx),
                     MenuTarget::Assignees(key) => this.toggle_assignee(key, value.to_string(), cx),
                     MenuTarget::View => this.go_view(value, cx),
+                    MenuTarget::Status => this.pick_status(value, cx),
                 }
             }
             cx.notify();
@@ -1737,6 +1784,7 @@ impl Dashboard for Github {
             navigator_open: layout::dock_open(cx, layout::NAVIGATOR_KEY),
             inspector_open: layout::dock_open(cx, layout::INSPECTOR_KEY),
             repo_filter: None,
+            status_filter: status_filter::Filter::All,
             text_edge: layout::current_text_edge(cx),
             references: Default::default(),
             _sign_in: references::attach(cx),
@@ -1896,6 +1944,10 @@ impl Dashboard for Github {
                 .and_then(|account| account.sections.get(section))
                 .is_some_and(|data| data.items.iter().any(|item| item.key == id))
         };
+        if holds(self, self.section) && self.status_filter != status_filter::Filter::All {
+            self.status_filter = status_filter::Filter::All;
+            self.rebuild(cx);
+        }
         if !holds(self, self.section)
             && let Some(section) = SECTIONS.iter().find(|section| holds(self, section.id))
         {
@@ -2042,7 +2094,20 @@ impl ListDashboard for Github {
         Some(detail::detail(item, full, self.now))
     }
 
+    fn row_accessible_label(&self, row: &Row, _cx: &App) -> SharedString {
+        if let [review, checks, ..] = &row.trailing[..] {
+            return format!("{}, {}, {}", row.title, review.text, checks.text).into();
+        }
+        row.title.clone()
+    }
+
     fn empty_message(&self) -> (SharedString, SharedString) {
+        if self.status_filter != status_filter::Filter::All {
+            return (
+                "No matching pull requests".into(),
+                "Choose All statuses to clear the filter.".into(),
+            );
+        }
         let (title, hint) = model::empty_message(
             self.section,
             self.favourites.scope(self.section, &self.initiative_repos),
@@ -2415,6 +2480,7 @@ impl Github {
             .map(|(index, section)| self.section_command(index, section))
             .collect();
         commands.extend(self.favourite_commands());
+        commands.extend(self.status_commands());
         commands.extend(
             self.initiative
                 .command(self.weak.clone(), cx, Self::initiative_controls),
@@ -2602,5 +2668,65 @@ mod tests {
         assert_eq!(diff[0].key, "n / p");
         assert!(list.iter().any(|key| key.key == "x"));
         assert!(diff.iter().any(|key| key.key == "x"));
+    }
+
+    #[test]
+    fn account_item_index_matches_section_priority_and_falls_back_cleanly() {
+        let mut account = super::Account::default();
+        let mut first = crate::sample::items();
+        let shared_key = first[0].key.clone();
+        let mut duplicate = first[0].clone();
+        duplicate.title = "Lower-priority copy".into();
+        let second_only = first.pop().expect("sample items");
+
+        account.sections.insert(
+            "mine",
+            crate::model::SectionData {
+                total: first.len() as u32,
+                items: first,
+                at: 1,
+            },
+        );
+        account.sections.insert(
+            "review",
+            crate::model::SectionData {
+                total: 2,
+                items: vec![duplicate, second_only.clone()],
+                at: 1,
+            },
+        );
+        account.rebuild_item_index();
+
+        assert_eq!(
+            account
+                .find_item(&shared_key)
+                .map(|item| item.title.as_str()),
+            Some(account.sections["mine"].items[0].title.as_str()),
+            "higher-priority section wins when a key appears in multiple sections"
+        );
+        assert_eq!(
+            account
+                .find_item(&second_only.key)
+                .map(|item| item.key.as_str()),
+            Some(second_only.key.as_str())
+        );
+        assert!(account.find_item("missing/repo#999").is_none());
+
+        // Even if sections are mutated directly without rebuilding the index,
+        // find_item still locates the new item via fallback.
+        let mut extra = second_only;
+        extra.key = "octo/extra#42".into();
+        account
+            .sections
+            .get_mut("review")
+            .unwrap()
+            .items
+            .push(extra);
+        assert_eq!(
+            account
+                .find_item("octo/extra#42")
+                .map(|item| item.key.as_str()),
+            Some("octo/extra#42")
+        );
     }
 }

@@ -20,6 +20,7 @@ const NOT_FOUND: u16 = 404;
 const METHOD_NOT_ALLOWED: u16 = 405;
 const TOO_LARGE: u16 = 413;
 const READ_FAILED: u16 = 500;
+const SERVICE_UNAVAILABLE: u16 = 503;
 
 /// The origin of `board`'s app as the page sees it. WebView2 serves custom
 /// schemes from an `https://<scheme>.<host>` address.
@@ -63,6 +64,12 @@ impl Served {
             body: Vec::new(),
         }
     }
+}
+
+/// Answer returned immediately when a view's asset worker queue is full.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+pub(crate) fn overloaded() -> Served {
+    Served::error(SERVICE_UNAVAILABLE)
 }
 
 /// Answer a request for `uri` with `method` from `board`'s folder `root`.
@@ -177,7 +184,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{origin_for, request_path, same_origin, serve};
+    use super::{origin_for, overloaded, request_path, same_origin, serve};
 
     fn app() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
@@ -226,6 +233,13 @@ mod tests {
             serve(root.path(), "notes", "POST", "subspace://notes/").status,
             405
         );
+    }
+
+    #[test]
+    fn a_full_asset_queue_is_answered_as_unavailable() {
+        let served = overloaded();
+        assert_eq!(served.status, 503);
+        assert!(served.body.is_empty());
     }
 
     #[test]

@@ -6,7 +6,11 @@ import {
   type InitiativeAccessMode,
   type InitiativeCaller,
 } from "./stores/initiative-access/policy";
-export { readableIssueIds, readableProjectIds } from "./stores/initiative-access/postgres";
+export {
+  readableIssueExists,
+  readableIssueIds,
+  readableProjectIds,
+} from "./stores/initiative-access/postgres";
 export { visibleProjectFilter } from "./stores/initiative-access/query";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";

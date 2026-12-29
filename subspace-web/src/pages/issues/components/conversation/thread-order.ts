@@ -11,6 +11,8 @@ import { storeCommentOrder, storedCommentOrder } from "@/lib/comment-order.ts";
 import type { Thread } from "@/integrations/issues/api.ts";
 import type { CommentOrder } from "@/lib/comment-order.ts";
 
+export type { CommentOrder } from "@/lib/comment-order.ts";
+
 export const commentOrders: readonly {
   readonly id: CommentOrder;
   readonly label: string;

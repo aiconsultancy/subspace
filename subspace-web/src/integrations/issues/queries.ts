@@ -1,6 +1,6 @@
 import {
-  keepPreviousData,
   queryOptions,
+  useInfiniteQuery,
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
@@ -8,6 +8,7 @@ import {
 import { useCallback, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 
 import {
@@ -15,8 +16,10 @@ import {
   fetchActivity,
   fetchAttachments,
   fetchChildren,
+  fetchDesigns,
   fetchIssue,
   fetchIssueEvidenceEntry,
+  fetchIssueImages,
   fetchIssuePullRequests,
   fetchIssues,
   fetchLabels,
@@ -42,7 +45,9 @@ export function issueListQuery(api: ApiClient, query: IssueQuery) {
     queryKey: issueKeys.list(query),
     queryFn: async () => fetchIssues(api, query),
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2].project === query.project
+      previousQuery?.queryKey[2].project === query.project &&
+      previousQuery?.queryKey[2].projectIds?.join(",") ===
+        query.projectIds?.join(",")
         ? previous
         : undefined,
   });
@@ -65,7 +70,6 @@ export function useIssueCounts(queries: readonly IssueQuery[], enabled = true) {
     queries: queries.map((query) => ({
       queryKey: issueKeys.count(query),
       queryFn: async () => countIssues(api, query),
-      placeholderData: keepPreviousData,
       enabled,
     })),
   });
@@ -75,12 +79,16 @@ export function useIssueCounts(queries: readonly IssueQuery[], enabled = true) {
  * Trackers that may be the parent of a listed sub-issue, read only when a
  * row's parent is not in the list.
  */
-export function useTrackers(projectKey: string | null, enabled: boolean) {
+export function useTrackers(
+  projectKey: string | null,
+  enabled: boolean,
+  projectIds?: string[],
+) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.trackers(projectKey),
-    queryFn: async () => fetchTrackers(api, projectKey),
+    queryKey: [...issueKeys.trackers(projectKey), projectIds],
+    queryFn: async () => fetchTrackers(api, projectKey, projectIds),
     enabled,
   });
 }
@@ -117,10 +125,43 @@ export function useChildren(key: string, enabled: boolean) {
 export function useRelations(key: string, cursor: string | null) {
   const { api } = useServices();
 
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: issueKeys.relationsAfter(key, cursor ?? ""),
-    queryFn: async () => fetchRelations(api, key, cursor ?? ""),
+    initialPageParam: cursor ?? "",
+    queryFn: async ({ pageParam, signal }) =>
+      fetchRelations(api, key, pageParam, signal),
+    getNextPageParam: (page) => page.nextCursor,
     enabled: cursor !== null,
+  });
+}
+
+export function useDesignProposals(issueId: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    enabled,
+    queryKey: issueKeys.designProposals(issueId),
+    queryFn: async ({ signal }) => fetchDesignProposals(api, issueId, signal),
+    staleTime: 0,
+  });
+}
+
+export function useDesigns(issueId: string) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.designs(issueId),
+    queryFn: async () => fetchDesigns(api, issueId),
+  });
+}
+
+export function useIssueImages(issueId: string, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: issueKeys.images(issueId),
+    queryFn: async () => fetchIssueImages(api, issueId),
+    enabled,
   });
 }
 
@@ -185,24 +226,58 @@ export function useActivity({ id }: EvidenceIssue, enabled: boolean) {
   });
 }
 
-export function useThreads(key: string, enabled: boolean) {
+export function useThreads(key: string, enabled: boolean, archived = false) {
   const { api } = useServices();
 
-  return useQuery({
-    queryKey: issueKeys.threads(key),
-    queryFn: async () => fetchThreads(api, key),
+  return useInfiniteQuery({
+    queryKey: archived
+      ? issueKeys.archivedThreads(key)
+      : issueKeys.threads(key),
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) =>
+      fetchThreads(api, key, archived, pageParam),
+    getNextPageParam: (page) => (archived ? page.nextCursor : null),
+    select: ({ pages }) => ({
+      items: pages.flatMap((page) => page.items),
+      extended: pages.length > 1,
+    }),
     enabled,
   });
 }
 
-export function useWorkflow(projectKey: string | null) {
+/** A scoped window for a link outside the bounded list of roots or replies. */
+export function useCommentLocation(
+  issue: EvidenceIssue,
+  commentId: string | undefined,
+) {
+  const { api } = useServices();
+
+  return useQuery({
+    queryKey: [...issueKeys.threads(issue.identifier), "location", commentId],
+    enabled: commentId !== undefined,
+    queryFn: async ({ signal }) => {
+      const location = await api.unwrap(
+        api.client.GET("/api/v1/issue-comments/{commentId}/location", {
+          params: { path: { commentId: commentId ?? "" } },
+          signal,
+        }),
+      );
+
+      return location.issueId === issue.id
+        ? { ...location, nextReplyCursor: null }
+        : null;
+    },
+  });
+}
+
+export function useWorkflow(projectKey: string | null, staleTime?: number) {
   const { api } = useServices();
 
   return useQuery({
     queryKey: issueKeys.workflow(projectKey ?? ""),
     queryFn: async () => fetchWorkflow(api, projectKey ?? ""),
     enabled: projectKey !== null,
-    staleTime: 5 * 60_000,
+    staleTime: staleTime ?? 5 * 60_000,
   });
 }
 

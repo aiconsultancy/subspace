@@ -96,28 +96,40 @@ export function sqliteGithubEventStore(
           ),
         ),
     targets: (projectIds, identifiers) =>
-      tx
-        .select({ issue: sqlite.issues, alias: sqlite.issueAliases.identifier })
-        .from(sqlite.issues)
-        .leftJoin(
-          sqlite.issueAliases,
-          and(
-            eq(sqlite.issueAliases.organisationId, org),
-            eq(sqlite.issueAliases.issueId, sqlite.issues.id),
-            inArray(sqlite.issueAliases.identifier, [...identifiers]),
-          ),
-        )
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, org),
-            // Repository mappings have no limit. Bind the project IDs as one JSON value.
-            sql`${sqlite.issues.projectId} in (select value from json_each(${JSON.stringify(projectIds)}))`,
-            or(
-              inArray(sqlite.issues.identifier, [...identifiers]),
-              inArray(sqlite.issueAliases.identifier, [...identifiers]),
+      Effect.gen(function* () {
+        if (!projectIds.length || !identifiers.length) return [];
+        const projectJson = JSON.stringify(projectIds);
+        const ids = [...identifiers];
+        const direct = yield* tx
+          .select({ issue: sqlite.issues, alias: sql<string | null>`null` })
+          .from(sqlite.issues)
+          .where(
+            and(
+              eq(sqlite.issues.organisationId, org),
+              inArray(sqlite.issues.identifier, ids),
+              // Repository mappings have no limit. Bind the project IDs as one JSON value.
+              sql`${sqlite.issues.projectId} in (select value from json_each(${projectJson}))`,
             ),
-          ),
-        ),
+          );
+        const aliased = yield* tx
+          .select({ issue: sqlite.issues, alias: sqlite.issueAliases.identifier })
+          .from(sqlite.issueAliases)
+          .innerJoin(
+            sqlite.issues,
+            and(
+              eq(sqlite.issues.organisationId, org),
+              eq(sqlite.issues.id, sqlite.issueAliases.issueId),
+            ),
+          )
+          .where(
+            and(
+              eq(sqlite.issueAliases.organisationId, org),
+              inArray(sqlite.issueAliases.identifier, ids),
+              sql`${sqlite.issues.projectId} in (select value from json_each(${projectJson}))`,
+            ),
+          );
+        return [...direct, ...aliased];
+      }),
     project: (projectId) =>
       tx
         .select({ archivedAt: sqlite.projects.archivedAt })
@@ -201,11 +213,15 @@ function sqliteDeploymentStore(db: SqliteDatabase): GithubDeploymentStore {
 export function sqlitePullRecorder(
   activity: SqliteIssueActivity,
 ): GithubPullRecorder<unknown, never> {
-  return (organisationId, { repository, pull }) => {
+  return (organisationId, { repository, pull, polledAt }) => {
     const org = canonical(organisationId);
     return activity.withIssueActivity((tx, append) =>
-      observePullWith(sqliteGithubEventStore(tx, org, append), repository.toLowerCase(), pull, () =>
-        extractLinks(pull),
+      observePullWith(
+        sqliteGithubEventStore(tx, org, append),
+        repository.toLowerCase(),
+        pull,
+        () => extractLinks(pull),
+        polledAt,
       ),
     );
   };

@@ -1,0 +1,12 @@
+{
+  "title": "Archive an issue thread with its replies",
+  "crop": [231, 336, 1098, 586],
+  "panels": [
+    {
+      "image": "dark-before.png"
+    },
+    {
+      "image": "dark-after.png"
+    }
+  ]
+}

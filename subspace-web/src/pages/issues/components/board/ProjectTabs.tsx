@@ -11,6 +11,7 @@ const layouts = [
 
 export interface ProjectTabsProps {
   readonly view: IssueView;
+  readonly onViewChange: (view: IssueView) => void;
   readonly layout: IssueLayout;
   readonly canUseBoard: boolean;
   readonly onLayoutChange: (layout: IssueLayout) => void;
@@ -19,13 +20,14 @@ export interface ProjectTabsProps {
 /** The project issues toolbar's left side: Active, Backlog, All, then List | Board. */
 export function ProjectTabs({
   view,
+  onViewChange,
   layout,
   canUseBoard,
   onLayoutChange,
 }: ProjectTabsProps) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <ProjectViewTabs current={view} />
+      <ProjectViewTabs current={view} onSelect={onViewChange} />
       {canUseBoard ? (
         <ToggleTabs
           label="Layout"

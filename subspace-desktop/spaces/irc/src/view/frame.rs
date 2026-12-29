@@ -32,7 +32,7 @@ impl Render for Irc {
         if self.dock.buffers_open() || !configured {
             frame = frame.navigator(navigator(self, configured, window, cx));
         }
-        if configured && self.dock.members_open() {
+        if configured && super::inspector_open(self, cx) {
             let inspector = if self.comms.active {
                 comms::inspector(self, cx)
             } else {
@@ -53,6 +53,7 @@ impl Render for Irc {
             .size_full()
             .child(frame)
             .children(self.initiative_menu.host())
+            .children(self.drafts.anchors.view())
             .children(join::render(self, cx))
     }
 }
@@ -101,7 +102,7 @@ pub(crate) fn space_docks(board: &Irc, cx: &App) -> SpaceDocks {
     if !configured(board, cx) {
         return SpaceDocks::NONE;
     }
-    SpaceDocks::both(board.dock.buffers_open(), board.dock.members_open())
+    SpaceDocks::both(board.dock.buffers_open(), super::inspector_open(board, cx))
 }
 
 /// A dock's status bar switch was used: the buffer list or the members.
@@ -132,8 +133,9 @@ fn navigator(
         .w_full()
         .bg(tokens.sidebar);
     let navigator = navigator.overflow_action(toolbar::navigator_menu(board, cx));
-    let navigator =
-        initiatives::navigator_controls(board, navigator, cx).row(comms::nav(board, cx));
+    let navigator = initiatives::navigator_controls(board, navigator, cx)
+        .row(comms::nav(board, cx))
+        .child(super::drafts::nav(board, cx));
     super::navigator::headquarters(board, cx)
         .into_iter()
         .fold(navigator, |navigator, row| navigator.row(row))
@@ -145,7 +147,7 @@ fn navigator(
 fn pane(
     board: &mut Irc,
     configured: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<Irc>,
 ) -> workspace::Pane {
     let pane = workspace::Pane::new("irc-pane");

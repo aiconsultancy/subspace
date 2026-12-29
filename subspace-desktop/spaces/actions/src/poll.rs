@@ -86,16 +86,17 @@ pub(crate) fn refresh_runs(
         let updates = cx
             .background_spawn(async move {
                 let cache = crate::search_cache::Store::bind(service, &client, &login, cache_turn);
-                targets
-                    .iter()
-                    .map(|target| {
+                crate::load::fetch::map_bounded(
+                    &targets,
+                    crate::load::fetch::MAX_CONCURRENT_REQUESTS,
+                    |target| {
                         let update = fetch_update(&client, &login, target);
                         if let (Some(cache), Ok(update)) = (&cache, &update) {
                             cache.publish_rows("workflow-run", std::slice::from_ref(&update.run));
                         }
                         update
-                    })
-                    .collect::<Vec<_>>()
+                    },
+                )
             })
             .await;
         _ = this.update(cx, |this, cx| apply_updates(this, generation, updates, cx));
@@ -145,6 +146,8 @@ fn apply_updates(
 }
 
 fn fetch_update(client: &Client, login: &str, target: &RunTarget) -> Result<Update, String> {
+    // Keep run and pending-deployments ordered within each target so a newer
+    // run state is never paired with an earlier cleared approval.
     let run = client
         .actions_run(login, &target.repo, target.id)
         .map_err(|error| error.to_string())?;

@@ -1,8 +1,9 @@
 import {
-  useApprovals,
+  useApprovalStatus,
   useDocument,
   useReviewStatus,
   useRevision,
+  useRevisionApprovalEvidence,
   useRevisions,
 } from "@/integrations/documents/queries.ts";
 import { useIssue } from "@/integrations/issues/queries.ts";
@@ -13,8 +14,8 @@ import type { RequestedRevision } from "./document-view.ts";
 /**
  * Every read the document page makes, in parallel once the document is
  * known: its revisions, the asked-for older revision, the review status of
- * the revision on screen, its issue, and (on the latest revision only) the
- * issue's approvals. An invalid `?revision=` reads nothing for it.
+ * the revision on screen, its issue and current approval rules.
+ * An invalid `?revision=` reads nothing for it.
  * `record` is the document, gone after a 403 or 404 even when cached.
  */
 export function useDocumentReads(
@@ -35,18 +36,27 @@ export function useDocumentReads(
       ? null
       : (asked ?? latest);
 
+  const revisions = useRevisions(reference, latest !== undefined);
+  const issue = useIssue(issueId ?? "", issueId !== null);
+  const snapshot = useRevision(reference, older);
+  const selected = unlessGone(snapshot.data, snapshot.error);
+
+  const visibleRevision =
+    older === null || selected?.number === shown ? shown : null;
+
   return {
     document,
     record,
     older,
     shown,
-    revisions: useRevisions(reference, latest !== undefined),
-    snapshot: useRevision(reference, older),
+    revisions,
+    entries: unlessGone(revisions.data, revisions.error),
+    snapshot,
+    selected,
+    history: useRevisionApprovalEvidence(reference, visibleRevision),
+    approvals: useApprovalStatus(reference, visibleRevision),
     review: useReviewStatus(reference, shown),
-    issue: useIssue(issueId ?? "", issueId !== null),
-    approvals: useApprovals(
-      reference,
-      shown !== null && shown === latest ? issueId : null,
-    ),
+    issue,
+    visibleIssue: unlessGone(issue.data, issue.error),
   };
 }

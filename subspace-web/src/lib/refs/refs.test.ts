@@ -4,6 +4,7 @@ import { REF_GROUP_CLASS, REF_KIND_ATTRIBUTE, linkRefs } from "./ref-dom.ts";
 import { codeSpanRanges, compileRefPattern, findRefs } from "./ref-pattern.ts";
 import { refOpenLabel, refPath } from "./ref-route.ts";
 import { tokeniseRefs } from "./ref-tokens.ts";
+import { wholeRef } from "./whole-ref.ts";
 
 import type { RefMatch, RefPattern } from "./ref-pattern.ts";
 import type { RefToken } from "./ref-tokens.ts";
@@ -21,6 +22,28 @@ const PATTERN = patternFor("PLAT", "MOB", "PLATFORM", "UTF", "ISO");
 function labels(text: string, pattern: RefPattern | null = PATTERN): string[] {
   return findRefs(text, pattern).map((match) => match.label);
 }
+
+describe("wholeRef", () => {
+  it.each([
+    ["mob-3", "MOB-3", "MOB"],
+    [" D-00042-plat ", "D-00042-PLAT", "PLAT"],
+    ["PLAT-DOC-4", "PLAT-DOC-4", "PLAT"],
+  ])("reads “%s”", (text, key, projectKey) => {
+    expect(wholeRef(text)).toMatchObject({ key, projectKey });
+  });
+
+  it.each([
+    "",
+    "PLAT",
+    "PLAT-3 first",
+    "PLAT-DOC-4/2",
+    "ISO-8601",
+    "owner/name#12",
+    "a0000000-0000-4000-8000-000000000902",
+  ])("finds no record in “%s”", (text) => {
+    expect(wholeRef(text)).toBeUndefined();
+  });
+});
 
 describe("compileRefPattern", () => {
   it("keeps only keys that follow the API's rule", () => {
@@ -192,6 +215,46 @@ function tokenParts(token: RefToken): string | string[] {
   return [token.before, token.ref.label, token.after];
 }
 
+describe("pull requests in text", () => {
+  it("reads the short form and the address on GitHub as one key", () => {
+    const text =
+      "See marsh/tracker.web#42 (https://github.com/marsh/tracker.web/pull/42).";
+
+    expect(findRefs(text, PATTERN)).toMatchObject([
+      { kind: "pullRequest", key: "marsh/tracker.web#42", index: 4 },
+      {
+        kind: "pullRequest",
+        key: "marsh/tracker.web#42",
+        label: "https://github.com/marsh/tracker.web/pull/42",
+      },
+    ]);
+  });
+
+  it.each([
+    "marsh#42",
+    "marsh/tracker",
+    "marsh/tracker#0",
+    "marsh/tracker#42x",
+    "marsh/tracker/more#42",
+    "example.com/tracker#42",
+    "`marsh/tracker#42`",
+    "https://example.com/marsh/tracker/pull/42",
+    "https://example.com/?to=https://github.com/marsh/tracker/pull/42",
+    "https://github.com/marsh/tracker/pull/42/files",
+    "https://github.com/marsh/tracker/pull/42#discussion_r1",
+    "https://github.com/marsh/tracker/issues/42",
+  ])("leaves %s as text", (text) => {
+    expect(labels(text)).toStrictEqual([]);
+  });
+
+  it("keeps record keys out of a repository's name", () => {
+    expect(labels("PLAT-12/web#3 and acme/PLAT-12#3")).toStrictEqual([
+      "PLAT-12/web#3",
+      "acme/PLAT-12#3",
+    ]);
+  });
+});
+
 describe("tokeniseRefs", () => {
   it("cuts text into runs and keys with the punctuation that touches them", () => {
     const tokens = tokeniseRefs("See (PLAT-12), and “MOB-3”.", PATTERN);
@@ -258,6 +321,11 @@ describe("refPath and refOpenLabel", () => {
       "/documents/PLAT-DOC-4?revision=2",
       "Open PLAT-DOC-4 revision 2",
     ],
+    [
+      { kind: "pullRequest", key: "marsh/tracker#42", revision: null },
+      "https://github.com/marsh/tracker/pull/42",
+      "Open pull request",
+    ],
   ] as const)("routes %j", (ref, path, label) => {
     expect([refPath(ref), refOpenLabel(ref)]).toStrictEqual([path, label]);
   });
@@ -297,6 +365,12 @@ describe("linkRefs", () => {
   it("groups touching punctuation with the tile", () => {
     expect(linked("<p>Done (PLAT-12).</p>").html).toBe(
       `<p>Done <span class="${REF_GROUP_CLASS}">(<a data-ref-kind="issue" href="/issues/PLAT-12">PLAT-12</a>).</span></p>`,
+    );
+  });
+
+  it("leaves a pull request and its punctuation free to wrap", () => {
+    expect(linked("<p>Done (marsh/tracker#42).</p>").html).toBe(
+      '<p>Done (<a data-ref-kind="pullRequest" href="https://github.com/marsh/tracker/pull/42">marsh/tracker#42</a>).</p>',
     );
   });
 

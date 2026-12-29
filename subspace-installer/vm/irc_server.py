@@ -35,7 +35,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
-from fleet_setup import PAYLOAD, SetupError, password_file, read_json, require, run, say, setup_lock, write_json, write_private
+import fleet_setup
+from fleet_setup import (PAYLOAD, SetupError, inner_deadline, password_file, read_json,
+                         require, run, say, setup_lock, write_json, write_private)
+from host_upload import setup_results, summary_text, take_upload
+import setup_inputs
 import standard_channels  # On the path through fleet_setup, from the installer's lib.
 
 HERE = Path(__file__).resolve().parent
@@ -50,15 +54,16 @@ CHANNEL = re.compile(r"#[^\s,:\x00-\x1f]{1,49}")
 HOSTNAME = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
 OPERATOR = "ircop"
 ORG_HQ = "#org-hq"
+CA_SECONDS = 60  # How long setup waits for Ergo's CA certificate before carrying it as an artifact error.
 HQ_REFRESH = "subspace-irc-hq-refresh"
 DB_PROJECT = "subspace-irc-db"
 POSTGRES_IMAGE = "postgres:17.12-alpine@sha256:d3244e8ce3f165ee3c93d9c4a4b1d0fe48b3a89e2287b717fdcbbde92d405065"
 
 
-def compose(*args, capture=False, check=True):
+def compose(*args, capture=False, check=True, timeout=None):
     return run("docker", "compose", "--project-name", PROJECT, "--project-directory", SOURCE,
                "--env-file", ETC / "compose.env", "-f", SOURCE / "compose.yaml", "-f", ETC / "override.yaml",
-               *args, capture=capture, check=check)
+               *args, capture=capture, check=check, timeout=timeout)
 
 
 def addresses():
@@ -482,7 +487,7 @@ def running_account_collisions(accounts):
     # Use the new checker even when the running image predates HQ. Credentials
     # stay inside the container. Bootstrap checks any recorded account again.
     script = (PAYLOAD / "subspace-irc/check-api-accounts.py").read_text()
-    result = run("docker", "exec", "-i", container, "python3", "-I", "-",
+    result = run("docker", "exec", "-i", container, "timeout", "-k", "1", inner_deadline(30), "python3", "-I", "-",
                  "/ircd/ircd.db", json.dumps(sorted(accounts)), "--list-collisions",
                  capture=True, input_text=script, timeout=30)
     collisions = json.loads(result)
@@ -556,7 +561,9 @@ WantedBy=timers.target
     run("systemctl", "enable", "--now", timer)
 
 
-def setup(args):
+def setup(args, host):
+    """Set the shared IRC server up and publish its results; host, the run's HostResults, collects the
+    server's CA certificate and the privacy audit."""
     require(os.geteuid() == 0, "Run as root (sudo).")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     (STATE / "fleets").mkdir(mode=0o700, exist_ok=True)
@@ -575,6 +582,11 @@ def setup(args):
         activate(answers)
     if not api_refresh:
         configure_hq_refresh(False)
+    # Before the lockdown's rollback timer starts, with a time limit: a CA that cannot be read is carried as an error,
+    # so the host still confirms the lockdown.
+    host.artifact("ca.pem", lambda: certificate(CA_SECONDS))
+    say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
+    say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
     lockdown_id = ""
     if answers["lockdown"]:
         command = [HERE / "lockdown.sh", "apply", "--operator", answers["operator"], "--allow-port", str(answers["port"]),
@@ -583,19 +595,20 @@ def setup(args):
             command += ["--ssh-from", address]
         if answers["access"] in ("tailscale", "cloudflare"):
             command.append(f"--{answers['access']}")
-        run(*command)
-        lockdown_id = run(HERE / "lockdown.sh", "applied-id", capture=True)
-    write_private(STATE / "summary.env", "".join(f"{key}={value}\n" for key, value in {
+        lockdown_id = host.apply_lockdown(command, run)
+    else:
+        host.confirmation(None)
+    values = {
         "SUBSPACE_IRC_HOST": answers["serverName"], "SUBSPACE_IRC_PORT": answers["port"], "SUBSPACE_IRC_TLS": 1,
         "SUBSPACE_IRC_SELF_SIGNED": 0 if "tlsCert" in answers else 1,
         "SUBSPACE_IRC_CERTIFICATE_SEEDS": 1,
         "SUBSPACE_IRC_HUMANS": " ".join(answers["humans"]), "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_LOCKDOWN": 1 if answers["lockdown"] else 0, "SUBSPACE_LOCKDOWN_ID": lockdown_id,
-    }.items()))
-    if run(HERE / "audit.sh", check=False):
-        say("WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.")
-    say(f"shared IRC server {answers['serverName']}:{answers['port']} (TLS) is up on {answers['bind']}.")
-    say("add each fleet with 'subspace-setup irc-server add <irc-bundle.json>' (the host installer does this).")
+    }
+    write_private(STATE / "summary.env", summary_text(values))
+    host.privacy_audit("WARNING: the privacy audit found problems (FAIL lines above). Fix them before adding fleets.", say)
+    run("sync")  # Persist the CA, summary and lockdown before the host reads them.
+    host.finish(values)
 
 
 def add(source):
@@ -677,19 +690,21 @@ def remove(slug):
     say(f"fleet {slug} removed from the seed list. Its accounts remain in Ergo until you drop them with NickServ.")
 
 
-def certificate():
+def certificate(timeout=None):
+    """The server's CA certificate: its given chain, or Ergo's own, read within timeout seconds if given."""
     answers = read_json(STATE / "answers.json", {})
     if "tlsCert" in answers:
-        sys.stdout.write(Path(answers["tlsCert"]).read_text())
-    else:
-        sys.stdout.write(compose("exec", "-T", "irc", "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True) + "\n")
+        return Path(answers["tlsCert"]).read_text()
+    deadline = ("timeout", "-k", "1", inner_deadline(timeout)) if timeout is not None else ()
+    return compose("exec", "-T", "irc", *deadline, "openssl", "x509", "-in", "/ircd/local-tls.pem", capture=True,
+                   timeout=timeout) + "\n"
 
 
 def main(argv):
     command = argv[0] if argv and not argv[0].startswith("-") else "setup"
     rest = argv[1:] if argv and not argv[0].startswith("-") else argv
     if command == "setup":
-        parser = argparse.ArgumentParser(prog="subspace-setup irc-server")
+        parser = argparse.ArgumentParser(prog="subspace-setup irc-server", allow_abbrev=False)
         parser.add_argument("--server-name", help="DNS name fleets and desktops use, for example irc.example.ts.net")
         parser.add_argument("--bind", help="private address for the TLS listener (default: the Tailscale or private address)")
         parser.add_argument("--port", type=int, help="TLS port (default 6697)")
@@ -710,7 +725,9 @@ def main(argv):
         parser.add_argument("--non-interactive", action="store_true")
         args = parser.parse_args(rest)
         with setup_lock():
-            setup(args)
+            host = setup_results(take_upload(), fleet_setup.SECRET_OWNER)
+            with host:
+                setup(args, host)
     elif command == "add":
         require(len(rest) == 1, "Usage: subspace-setup irc-server add FILE|-")
         with setup_lock():
@@ -720,7 +737,7 @@ def main(argv):
         with setup_lock():
             remove(rest[0])
     elif command == "ca":
-        certificate()
+        sys.stdout.write(certificate())
     elif command == "secret":
         require(len(rest) == 1, "Usage: subspace-setup irc-server secret ACCOUNT")
         answers = read_json(STATE / "answers.json", {})
@@ -747,7 +764,7 @@ def main(argv):
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except SetupError as error:
+    except (SetupError, setup_inputs.Refused) as error:
         sys.exit(f"subspace-setup: {error}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"subspace-setup: {error}")

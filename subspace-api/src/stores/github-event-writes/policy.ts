@@ -26,6 +26,27 @@ export function isSuperseded(
   );
 }
 
+// Keep writing this timestamp for older API replicas and rollback. Current
+// channel reads use the stored PR state until an observed reopen.
+// Receiving the same closure again says nothing about whether it is still
+// closed. A newer event is evidence only as of its GitHub timestamp. An
+// authoritative poll rechecks the state even when that timestamp is unchanged.
+function verifiedClosure(prior: StoredPull | undefined, githubUpdatedAt: Date, polledAt?: number) {
+  const previous = prior?.closureVerifiedAt ?? 0;
+  if (polledAt !== undefined) {
+    if (
+      prior?.state === "open" &&
+      prior.lastObservedAt.getTime() >= polledAt &&
+      prior.githubUpdatedAt.getTime() === githubUpdatedAt.getTime()
+    )
+      return null;
+    return Math.max(previous, polledAt);
+  }
+  if (prior && prior.githubUpdatedAt.getTime() === githubUpdatedAt.getTime())
+    return prior.closureVerifiedAt;
+  return Math.max(previous, Math.min(Date.now(), githubUpdatedAt.getTime()));
+}
+
 function completeIssue(
   store: GithubEventStore,
   issue: ObservedIssue,
@@ -66,6 +87,7 @@ export function observePullWith(
   repository: string,
   pull: GithubPullObservation,
   readLinks: () => Links,
+  polledAt?: number,
 ) {
   return Effect.gen(function* () {
     const mapped = yield* store.mappedProjects(repository);
@@ -74,16 +96,38 @@ export function observePullWith(
     const githubUpdatedAt = new Date(pull.updated_at.epochMilliseconds);
     const mergedAt = pull.merged_at ? new Date(pull.merged_at.epochMilliseconds) : null;
     if (isSuperseded(prior, { githubUpdatedAt, mergedAt })) return;
+    // At equal GitHub timestamps a delayed open delivery cannot prove a
+    // reopen. Accept that transition only from a poll started after closure.
+    if (
+      prior?.state === "closed" &&
+      pull.state === "open" &&
+      !mergedAt &&
+      prior.githubUpdatedAt.getTime() === githubUpdatedAt.getTime() &&
+      (polledAt === undefined || prior.lastObservedAt.getTime() >= polledAt)
+    )
+      return;
     const fields: PullFields = {
       title: pull.title,
       authorLogin: pull.user?.login ?? null,
       state: mergedAt ? "merged" : pull.state,
       isDraft: pull.draft,
       headBranch: pull.head.ref,
+      // Webhook delivery order cannot distinguish two heads within one
+      // GitHub timestamp. Require a later event or a direct poll to verify.
+      headSha:
+        (polledAt === undefined || (prior && prior.lastObservedAt.getTime() >= polledAt)) &&
+        prior?.githubUpdatedAt.getTime() === githubUpdatedAt.getTime() &&
+        prior.headSha !== pull.head.sha
+          ? null
+          : (pull.head.sha ?? null),
       baseBranch: pull.base.ref,
       mergedAt,
       closedAt: pull.closed_at ? new Date(pull.closed_at.epochMilliseconds) : null,
       githubUpdatedAt,
+      closureVerifiedAt:
+        pull.state === "closed" && !mergedAt
+          ? verifiedClosure(prior, githubUpdatedAt, polledAt)
+          : null,
       lastObservedAt: new Date(),
     };
     const pr = yield* store.upsertPull(repository, pull.number, fields);

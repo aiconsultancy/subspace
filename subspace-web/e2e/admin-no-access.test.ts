@@ -18,8 +18,11 @@ async function expectClosed(page: Page) {
   ).toBeVisible();
   await expect(page).toHaveTitle("Administration · Subspace");
   // Fleet access is separate from organisation administration.
-  const admin = page.getByRole("list", { name: "Admin" });
-  await expect(admin.getByRole("link")).toHaveText(["Fleet access"]);
+  await expect(
+    page
+      .getByRole("navigation", { name: "Main menu" })
+      .getByRole("link", { name: "Admin" }),
+  ).toHaveAttribute("href", "/admin/fleet-access");
 }
 
 for (const theme of ["dark", "light"] as const) {
@@ -38,7 +41,7 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
-    test("closes Initiatives and access to a viewer", async ({ page }) => {
+    test("closes Access to a viewer", async ({ page }) => {
       await page.goto("/admin/access?as=viewer&latency=0");
       await expectClosed(page);
       await expect(page).toHaveURL(/\/admin\/access/u);

@@ -31,6 +31,7 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
         ),
       );
   const {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,
@@ -42,11 +43,13 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     media,
     relations,
     mentionPeople,
+    addWorker,
     recordActivity,
     trackers,
     fleet,
   } = issueCreatePostgres(db, member);
   return {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,
@@ -58,6 +61,7 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     media,
     relations,
     mentionPeople,
+    addWorker,
     recordActivity,
     trackers,
     fleet,

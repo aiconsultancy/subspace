@@ -28,6 +28,8 @@ function stateSummary(row: State) {
 
 export function issueDto(row: SummaryRow, snapshot: IssueSnapshot) {
   const issue = row.issue;
+  const parentId =
+    issue.parentId && snapshot.visibleParents.has(issue.parentId) ? issue.parentId : null;
   const event = snapshot.headByIssue.get(issue.id);
   const pulls = snapshot.pullSummary.get(issue.id);
   const actor = event?.actorId ? snapshot.membersById.get(event.actorId) : undefined;
@@ -48,7 +50,9 @@ export function issueDto(row: SummaryRow, snapshot: IssueSnapshot) {
     dueDate: issue.dueDate,
     labels: (snapshot.labelsByIssue.get(issue.id) ?? []).map(({ label }) => label),
     milestoneId: issue.milestoneId,
-    parentId: issue.parentId && snapshot.visibleParents.has(issue.parentId) ? issue.parentId : null,
+    parentId,
+    projectRank: issue.projectRank,
+    subIssueRank: parentId ? issue.subIssueRank : null,
     blocked: snapshot.blocked.has(issue.id),
     archivedAt: dateTimeOrNull(issue.archivedAt),
     createdAt: dateTime(issue.createdAt),
@@ -64,7 +68,14 @@ export function issueDto(row: SummaryRow, snapshot: IssueSnapshot) {
     lastActivityAt: dateTime(issue.lastActivityAt),
     lastActivity: event ? activityDto(event, actor) : null,
     relayedCrew: issue.relayedCrew,
-    provenance: null,
+    provenance: issue.provenance,
+    workedBy: (snapshot.workersByIssue.get(issue.id) ?? []).map(
+      ({ userId, createdAt, reason }) => ({
+        person: person(snapshot.membersById.get(userId))!,
+        addedAt: dateTime(createdAt),
+        reason,
+      }),
+    ),
     cycle: row.cycle,
     cycleId: issue.cycleId,
     pullRequestSummary: pulls

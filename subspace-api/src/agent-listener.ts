@@ -4,10 +4,10 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { type Config } from "./config";
 import type { Database } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
-import { CurrentMember, type Member, signedInAs } from "./identity";
+import { CurrentMember, type Member, otherSignInRoleSource, signedInAs } from "./identity";
 import { BearerAuth } from "./middleware";
 import { problem } from "./problems";
-import { fleets, organisations, ships, users } from "./schema";
+import { fleets, organisations, serviceAgents, ships, users } from "./schema";
 import { findAgentsSqlite } from "./stores/agent-directory/sqlite";
 import { withAgentPlacement } from "./stores/member-lookup/lookup";
 import { canonicalName, usernameKey } from "./usernames";
@@ -54,6 +54,12 @@ export const agentListenerOmits = ["githubWebhook"] as const;
 export const adminOnlyTools: ReadonlySet<string> = new Set([
   "subspace_create_fleet",
   "subspace_update_fleet",
+  "subspace_create_initiative",
+  "subspace_update_initiative_channel_configuration",
+  "subspace_set_initiative_fleets",
+  "subspace_set_initiative_repository",
+  "subspace_remove_initiative_repository",
+  "subspace_set_project_fleet_checkout",
   "subspace_list_initiative_members",
   "subspace_set_initiative_member",
   "subspace_remove_initiative_member",
@@ -128,6 +134,8 @@ export const agentLookup = (
         eq(organisations.provider, listener.provider),
         eq(organisations.externalId, listener.externalOrganisation),
         isNotNull(users.agentRank),
+        // A service identity signs in with its own key only, never through the listener.
+        sql`not exists (select 1 from ${serviceAgents} where ${serviceAgents.userId} = ${users.id})`,
         or(
           sql`${usernameKey(users.displayName)} = ${key}`,
           sql`${usernameKey(users.agentIrcNick)} = ${key}`,
@@ -171,7 +179,7 @@ const identityLifetimeSeconds = 3600;
  * if any, is ignored. It provides the same CurrentMember as bearer sign-in, so every read and
  * write is attributed to the agent and keeps every rule that applies to agents.
  */
-export const agentAuth = (rearAdmiralDocumentWrites: boolean) =>
+export const agentAuth = (rearAdmiralDocumentWrites: boolean, entraAdminRole: string | null) =>
   Layer.effect(
     BearerAuth,
     Effect.map(AgentDirectory, (directory) =>
@@ -189,7 +197,7 @@ export const agentAuth = (rearAdmiralDocumentWrites: boolean) =>
             const agent = yield* chooseAgent(candidates, reference);
             return yield* next.pipe(
               Effect.provideService(CurrentMember, {
-                ...signedInAs(agent, "provisioned"),
+                ...signedInAs(agent, otherSignInRoleSource({ entraAdminRole })),
                 tokenExpiresAt: Math.floor(Date.now() / 1000) + identityLifetimeSeconds,
                 rearAdmiralDocumentWrites,
               }),

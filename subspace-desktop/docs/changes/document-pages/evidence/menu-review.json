@@ -1,0 +1,10 @@
+{
+  "title": "Organise a branch",
+  "description": "The row menu offers a new child, a change of order, a move or an archive.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "menu.png"
+    }
+  ]
+}

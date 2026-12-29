@@ -8,14 +8,26 @@ import {
   waitsForAccess,
 } from "@/mocks/scope.ts";
 
-import { allRecords, canReadKey } from "./decisions-store.ts";
-import { canRead, issueStore, keyOf, projectOf } from "./issues-store.ts";
+import { allRecords, answerTime, canReadKey } from "./decisions-store.ts";
+import {
+  isLinkedToProject,
+  readableHome,
+  savedDocuments,
+  snippetOf,
+} from "./documents-store.ts";
+import {
+  canRead,
+  issueStore,
+  keyOf,
+  projectOf,
+  stateOf,
+} from "./issues-store.ts";
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 
 export const handlers = [
   http.get(
-    "/api/v1/search",
+    "*/api/v1/search",
     mockRoute(({ request }) => {
       if (accessMode() === "scoped" && waitsForAccess())
         return problem(403, "You are waiting for initiative access.");
@@ -38,7 +50,8 @@ export const handlers = [
         limit < 1 ||
         limit > 20 ||
         names?.some(
-          (name) => !["issues", "decisions", "projects"].includes(name),
+          (name) =>
+            !["issues", "decisions", "projects", "documents"].includes(name),
         )
       )
         return problem(400, "The search contains invalid fields.");
@@ -78,12 +91,19 @@ export const handlers = [
                 right.updatedAt.localeCompare(left.updatedAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map((issue) => ({
-              id: issue.id,
-              identifier: keyOf(issue),
-              title: issue.title,
-              projectKey: issue.projectKey,
-            }))
+            .map((issue) => {
+              const state = stateOf(issue);
+
+              return {
+                type: issue.type,
+                stateName: state.name,
+                stateType: state.type,
+                id: issue.id,
+                identifier: keyOf(issue),
+                title: issue.title,
+                projectKey: issue.projectKey,
+              };
+            })
         : [];
 
       const decisions = wants("decisions")
@@ -103,11 +123,14 @@ export const handlers = [
                 right.createdAt.localeCompare(left.createdAt) ||
                 left.id.localeCompare(right.id),
             )
-            .map(({ id, identifier, title, projectKey }) => ({
-              id,
-              identifier,
-              title,
-              projectKey,
+            .map((decision) => ({
+              status: decision.status,
+              decidedOn: decision.decidedOn,
+              answeredAt: answerTime(decision),
+              id: decision.id,
+              identifier: decision.identifier,
+              title: decision.title,
+              projectKey: decision.projectKey,
             }))
         : [];
 
@@ -127,10 +150,35 @@ export const handlers = [
             .map(({ id, key, name, archived }) => ({ id, key, name, archived }))
         : [];
 
+      const documents = wants("documents")
+        ? savedDocuments()
+            .filter(
+              (document) =>
+                !document.archivedAt &&
+                readableHome(document) &&
+                (scopedKey === undefined
+                  ? !scope
+                  : isLinkedToProject(document, scopedKey)) &&
+                (matches(document.title) || matches(document.content)),
+            )
+            .toSorted(
+              (left, right) =>
+                Number(matches(right.title)) - Number(matches(left.title)) ||
+                right.lastSavedAt.localeCompare(left.lastSavedAt) ||
+                left.id.localeCompare(right.id),
+            )
+            .map(({ id, title, content }) => ({
+              id,
+              title,
+              snippet: snippetOf(content, text),
+            }))
+        : [];
+
       return HttpResponse.json({
         issues: group(issues),
         decisions: group(decisions),
         projects: group(projects),
+        documents: group(documents),
       } satisfies SearchResults);
     }),
   ),

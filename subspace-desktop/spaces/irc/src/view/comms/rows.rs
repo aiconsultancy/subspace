@@ -28,16 +28,20 @@ const DATE_WIDTH: f32 = 4.5;
 const COUNT_WIDTH: f32 = 2.;
 const UNREAD_TINT: f32 = 0.26;
 
-pub(super) fn draw(rows: Vec<Rc<Summary>>, board: &Irc) -> AnyElement {
+use crate::hub::attention::Request;
+pub(super) fn draw(rows: Vec<Rc<Summary>>, requests: Vec<Request>, board: &Irc) -> AnyElement {
     let owner = board.me.clone();
     let selected = board.comms.selected.clone();
     uniform_list(
         "irc-comms-rows",
-        rows.len(),
+        rows.len() + requests.len(),
         move |range: Range<usize>, _, cx| {
             range
                 .map(|index| {
-                    let row = &rows[index];
+                    if let Some(request) = requests.get(index) {
+                        return request_row(request, &owner, cx);
+                    }
+                    let row = &rows[index - requests.len()];
                     summary(
                         Rc::clone(row),
                         selected.as_ref() == Some(&row.key),
@@ -50,6 +54,39 @@ pub(super) fn draw(rows: Vec<Rc<Summary>>, board: &Irc) -> AnyElement {
     )
     .track_scroll(&board.comms.scroll)
     .size_full()
+    .into_any_element()
+}
+
+fn request_row(request: &Request, owner: &WeakEntity<Irc>, cx: &App) -> AnyElement {
+    let tokens = Tokens::current(cx);
+    let action = &request.action;
+    let label = if action.urgent { "Urgent" } else { "Needs you" };
+    let name = format!("{label} · {} · {}", action.reference, action.title);
+    let content = v_flex()
+        .gap_1()
+        .min_w_0()
+        .w_full()
+        .child(one_line(format!("{label} · {}", action.reference)).text_color(tokens.accent))
+        .child(
+            one_line(action.title.clone())
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tokens.fg_strong),
+        );
+    let owner = owner.clone();
+    let request = request.clone();
+    row_button(
+        format!("irc-request:{}:{}", request.fleet, action.id),
+        name,
+        content,
+    )
+    .h(tokens.row_height * ROW_HEIGHT)
+    .px(workspace::text_edge(&tokens))
+    .when(request.unread, |button| {
+        button.custom(unread_variant(&tokens, cx))
+    })
+    .on_click(move |_, _, cx| {
+        _ = owner.update(cx, |board, cx| request.open(board, cx));
+    })
     .into_any_element()
 }
 

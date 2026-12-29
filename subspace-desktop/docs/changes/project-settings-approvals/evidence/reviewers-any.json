@@ -1,0 +1,9 @@
+{
+  "title": "Either reviewer can approve",
+  "layout": "side-by-side",
+  "crop": [1120, 40, 1440, 430],
+  "panels": [
+    { "image": "reviewers-before.png" },
+    { "image": "reviewers-any.png" }
+  ]
+}

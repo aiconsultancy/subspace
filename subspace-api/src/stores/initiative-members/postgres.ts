@@ -1,3 +1,4 @@
+import { directorySearch, postgresLiteralSearch } from "../../db/literal-search";
 import { and, asc, gt, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
@@ -85,6 +86,7 @@ export function rosterEditsPostgres(tx: EffectPgDatabase): RosterEdits {
         .where(
           and(
             query.people(organisationId, scope),
+            directorySearch(users, postgresLiteralSearch, scope.q),
             after === undefined ? undefined : gt(peopleKey, after),
           ),
         )

@@ -17,6 +17,13 @@ export interface KeyCredentialRecord {
   readonly provider: (typeof organisations.$inferSelect)["provider"];
   readonly fleet: string | null;
   readonly ship: string | null;
+  /** The project a service identity is confined to, or null for any other member. */
+  readonly serviceProjectId: string | null;
+  /** The person a service identity's decisions are assigned to, or null for any other member. */
+  readonly serviceAssigneeId: string | null;
+  readonly serviceEnrolledById: string | null;
+  /** Whether service identities are enabled for the installation; null before its migration. */
+  readonly serviceEnabled: boolean | null;
 }
 
 /** The operations key token verification needs, each implemented natively by a backend. */

@@ -6,7 +6,13 @@ import type { MembershipRole } from "../initiative-members/contract";
 
 type RosterTables = Pick<
   typeof postgres | typeof sqlite,
-  "users" | "projects" | "projectMemberships"
+  | "users"
+  | "projects"
+  | "projectMemberships"
+  | "projectChatTopics"
+  | "states"
+  | "issues"
+  | "projectUpdates"
 >;
 
 /** The exact membership key, with native UUID codecs for either store. */
@@ -24,6 +30,8 @@ export function projectMembershipScope<
 
 /** Share roster SQL. Each store supplies its column codecs and keeps its clock and display key. */
 export function rosterQueries<S extends RosterTables>(tables: S) {
+  const { issues, states, projectUpdates } = tables;
+  const chat = column(tables, "projectChatTopics");
   const users = column(tables, "users");
   const projects = column(tables, "projects");
   const memberships = column(tables, "projectMemberships");
@@ -39,7 +47,38 @@ export function rosterQueries<S extends RosterTables>(tables: S) {
 
   const membershipScope = projectMembershipScope(tables);
 
+  const topicScope = (organisationId: string, projectId: string, userId: string) =>
+    and(
+      eq(chat.organisationId, organisationId),
+      eq(chat.projectId, projectId),
+      eq(chat.userId, userId),
+    );
+
   return {
+    chatCounts: (org: string, project: string) =>
+      sql`select ${states.name} as state, cast(count(*) as integer) as count
+          from ${issues} join ${states} on ${and(
+            eq(issues.organisationId, states.organisationId),
+            eq(issues.projectId, states.projectId),
+            eq(issues.stateId, states.id),
+          )} where ${and(
+            eq(issues.organisationId, org),
+            eq(issues.projectId, project),
+            isNull(issues.archivedAt),
+          )} group by ${states.name} order by ${states.name}`,
+    chatUpdate: (org: string, project: string) =>
+      sql`select substr(${projectUpdates.body}, 1, 1000) as body from ${projectUpdates}
+          where ${and(eq(projectUpdates.organisationId, org), eq(projectUpdates.projectId, project))}
+          order by ${projectUpdates.createdAt} desc, ${projectUpdates.id} desc limit 1`,
+    topicScope,
+    topicFields: { topics: column(chat, "topics") },
+    setTopics: (organisationId: string, projectId: string, userId: string, topics: string[]) =>
+      topics.length === 0
+        ? sql`delete from ${chat} where ${topicScope(organisationId, projectId, userId)}`
+        : sql`insert into ${chat} (organisation_id,project_id,user_id,topics)
+            values (${sql.param(organisationId, chat.organisationId)}, ${sql.param(projectId, chat.projectId)},
+              ${sql.param(userId, chat.userId)}, ${sql.param(topics, chat.topics)})
+            on conflict (organisation_id,project_id,user_id) do update set topics = excluded.topics`,
     actorFields: {
       role: column(users, "role"),
       tokenRole: column(users, "tokenRole"),

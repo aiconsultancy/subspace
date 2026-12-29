@@ -115,10 +115,16 @@ agent's message and its sign-in instruction.
 
 The agent keeps its own tools, sandbox and permission rules. When it asks
 permission (`session/request_permission`), the request appears on the chat's
-approval card. **Allow** answers with the agent's one-time allow option (or
-its lasting one when it has no one-time option); **Deny** answers with its
-reject option. Stop answers a waiting request as cancelled. Subspace's
-**Approve all** default and `/yolo` apply only to Copilot.
+approval card: one line, and below it the rest when the line leaves some out:
+every argument, the change and locations the agent describes, and the whole
+title. A long request scrolls inside the card, and **Deny** and **Allow** stay
+in view. Above a tall terminal the request gets less room; where even the
+buttons do not fit, the whole card scrolls. A request longer than 16,384
+characters is cut, and the card says so.
+**Allow** answers with the agent's one-time allow option (or its lasting one
+when it has no one-time option, which the card says first); **Deny** answers
+with its reject option. Stop answers a waiting request as cancelled.
+Subspace's **Approve all** default and `/yolo` apply only to Copilot.
 Each permission request has its own local identity, so a delayed answer
 cannot approve a later request that reuses the same ACP request ID.
 

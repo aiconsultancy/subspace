@@ -1,6 +1,6 @@
+import { DecisionsPanel } from "./components/DecisionsPanel.tsx";
 import { DocumentsPanel } from "./components/DocumentsPanel.tsx";
 import { ProjectAttachmentsPanel } from "./components/ProjectAttachmentsPanel.tsx";
-import { ProjectRepositories } from "./components/ProjectRepositories.tsx";
 import { TrackersPanel } from "./components/TrackersPanel.tsx";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -16,20 +16,8 @@ export function ProjectWorkPanels({
 }) {
   return (
     <>
-      {project.initiativeId && overview.hasInitiativeRepositories ? (
-        <ProjectRepositories
-          initiativeId={project.initiativeId}
-          projectKey={project.key}
-          editable={overview.canManageRepositories}
-        />
-      ) : null}
-      <TrackersPanel
-        projectName={project.name}
-        trackers={overview.trackers.data}
-        failed={
-          overview.trackers.data === undefined && overview.trackers.isError
-        }
-      />
+      <DecisionsPanel projectKey={project.key} query={overview.decisions} />
+      <TrackersPanel projectName={project.name} query={overview.trackers} />
       <DocumentsPanel
         projectKey={project.key}
         documents={overview.documents.data}

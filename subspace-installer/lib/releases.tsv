@@ -1,12 +1,12 @@
 # tool arch version repository asset sha256 archive-member
+bun amd64 1.5.0 oven-sh/bun bun-linux-x64-baseline.zip 95e57eecbe15d4570b0353bad0e9eee33656c8a4e533aee867781adbe2da701d bun-linux-x64-baseline/bun
+bun arm64 1.5.0 oven-sh/bun bun-linux-aarch64.zip 24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 bun-linux-aarch64/bun
 mise amd64 2026.11.5 jdx/mise mise-v2026.11.5-linux-x64 7a5b051d6f17d335c502f8047a5175cf3103f347d91942771c60da4e302ebcb0 -
 mise arm64 2026.11.5 jdx/mise mise-v2026.11.5-linux-arm64 3cb907fc1d3f033afab40b4a8efca4fd71440bf91b63bfca3beb3302b0f3a6d5 -
-bun amd64 1.4.4 oven-sh/bun bun-linux-x64-baseline.zip e0446eb55995772eb9894bebae9a6be368d985a8b9271ee124486f9946eedd76 bun-linux-x64-baseline/bun
-bun arm64 1.4.4 oven-sh/bun bun-linux-aarch64.zip baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e bun-linux-aarch64/bun
 opencode amd64 2.3.2 anomalyco/opencode opencode-linux-x64-baseline.tar.gz 563b5d663637226b6e3bb4bb6803281bc39b0d2cd88db06d674b6420aab009b0 opencode
 opencode arm64 2.3.2 anomalyco/opencode opencode-linux-arm64.tar.gz 9d10185acdb72336e086e699ca363a6065f410fd3c1caed0dc8046e95ac06ccb opencode
-cli-proxy-api amd64 8.0.78 router-for-me/CLIProxyAPI CLIProxyAPI_8.0.78_linux_amd64_no-plugin.tar.gz 4f1d96513338ea26619cf7d34a15c4c37b59fb046a28600317dc6233f39c4294 cli-proxy-api
-cli-proxy-api arm64 8.0.78 router-for-me/CLIProxyAPI CLIProxyAPI_8.0.78_linux_aarch64_no-plugin.tar.gz 12146199f576c67aba89951e09d0d0a18ff1bee26c72406ac100a8ab03718866 cli-proxy-api
+cli-proxy-api amd64 8.1.36 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.36_linux_amd64_no-plugin.tar.gz ae206e2bcbc43dd935f1938b5518d9e52de5d0a73146eaabe7872a3675b44f6d cli-proxy-api
+cli-proxy-api arm64 8.1.36 router-for-me/CLIProxyAPI CLIProxyAPI_8.1.36_linux_aarch64_no-plugin.tar.gz bd8be5280db4972b0766e0b8da8ae5ed06a957e5de1de21bff89a87ab2d5cd2c cli-proxy-api
 agentsview amd64 0.51.0 kenn-io/agentsview agentsview_0.51.0_linux_amd64.tar.gz da370af547cf244d7365ffb59625f9d28a0c7b85ba66b3fc58fae5f7c409283a agentsview
 agentsview arm64 0.51.0 kenn-io/agentsview agentsview_0.51.0_linux_arm64.tar.gz 51986982082b1258f4f309ac4857910bec169033783e336bc43f943e982d1818 agentsview
 mesij amd64 0.1.0 withakay/mesij mesij_0.1.0_linux_amd64.tar.gz 1d384f032e2a92ec61b53a22085365fb902837f79256a66a57c7200478be28ec mesij

@@ -104,12 +104,21 @@ assignments and anything a person sent. A red **@** shows while a mention
 or an assignment waits. Comments from agents alone never raise it. The
 Issues tab at the top of the window shows the same number.
 
+When the service supports document comments, Inbox also shows mentions,
+comments on documents you follow and new published revisions. Open a
+notice to read the document in Projects. A comment notice takes you to
+the thread. You can also reply from Inbox.
+
 Each row shows the title, when it arrived and a dot while it is unread,
 then the kind of notification, the issue or decision and what happened.
 People show their initials and agents a square mark. Rows fall under
 **Today**, **Yesterday**, **Earlier this week**, **Last week** and
 **Earlier**; click a day, or focus it with Tab and press Enter or Space, to
 fold it. **Show 25 more** reads the next page.
+
+The number beside **Unread** counts all unread notifications. The number
+beside **Important only** counts the ones that also raise the badge.
+Both counts cover all projects and senders.
 
 The toolbar chooses **Unread** or **All**, **From** everyone, **People** or
 **Agents**, **Important only**, and the kinds: **Mentions & assignments**,
@@ -135,6 +144,17 @@ the inspector's footer and in a row's right-click menu. A right-click
 selects the row without marking it read. For an issue, the
 footer also offers **Unfollow** or **Follow**: unfollowing stops comments
 and state changes, while mentions and assignments still reach you.
+
+When a Subspace API notification links to a comment, the inspector
+previews its text. Choose **Reply** to write a text reply in the same
+thread. Press Command/Ctrl+Enter to post. Switching rows keeps your
+draft in memory. If the app cannot confirm the post, check the thread
+before discarding the draft. Use **All** to return to a read notification.
+
+Choose **Open at comment**, press Enter or double-click to show the
+comment on the issue or decision. Decisions opens a reply’s thread for
+you. If the comment is too old or unavailable, you can still read the
+issue or decision. **Back** returns to the Inbox.
 
 While the Inbox shows, the command palette offers the same actions: mark
 the selection read or unread, add a row to the selection, **Open**,
@@ -164,11 +184,30 @@ toolbar.
 | **Search issues** | Searches the current view after a short typing pause. If a filter hides a match, the list offers an action such as **Show all issues** or **Clear filters**. The action keeps your search. An exact identifier takes precedence over text matches. |
 | Initiatives | Choose from your Subspace initiative memberships in the navigator, or the initiative picker while the navigator is hidden. One initiative is selected at a time, the same in Channels: the one you last chose, or your first. |
 | Projects | Choose an active project in the current initiative in the navigator, or the project picker while the navigator is hidden. Once your initiatives are read, Issues lists the selected initiative's projects only; before then, or while they cannot be read or the API does not list them, it lists every project and **All projects**. |
-| **Owner or assignee** / **Assignee** | My issues includes both roles for **Me**. In other views, **Me** filters by assignee. Choose **All assignees** in My issues to open All issues. |
+| **Trackers** | Show only trackers in the current search. **Back to issues** restores the previous type filter. |
+| **Owner or assignee** / **People** | My issues includes both roles for **Me**. In other views, select one or more assignees and owners. An issue must match one selection in each active role. Select a person again to remove them or clear a role with **All assignees** or **All owners**. Services without owners show **Assignee**. |
 | **Priority** | Select priorities from **No priority** to **Low**, or clear with **Any priority**. |
-| **Filters** | Workflow statuses for one project, or state types for all projects; issue or tracker type, due date and **Show archived**. |
+| **Filters** | Filter by status, type or due date, include archived issues, or switch **Compact view** on or off. |
+| **Saved** | Name or apply a combination of filters for this view and project. |
 | **Show sub-issues** / **Hide sub-issues** | Show children beneath their parents. Each child keeps its own status. If its parent is outside the current view or in a folded group, the child stays in its own open group. Off by default. If hidden sub-issues are the only matches, the empty list offers **Show sub-issues**. While searching, Issues offers to show matching hidden sub-issues even if other results are visible. |
 | **New issue…** | Opens the issue editor. It is the toolbar's main action. |
+
+### Compact view and saved filters
+
+Choose **Filters → Compact view** to hide empty groups and fit more rows.
+The inspector opens when you select an issue if you have left it enabled
+and there is room. Assignee, priority and the sub-issue switch move into
+**Filters**. Choose **Compact view** again to restore the usual layout.
+
+To reuse a combination, set the filters and open **Saved** or choose
+**Saved issue filters…** in Commands. Type a name such as *Urgent trackers*
+and choose **Save as**. To apply it later, choose the name in **Saved**.
+To remove it, type the full name and choose **Remove**.
+
+Names and filters stay on this computer, separate for each account,
+organisation, initiative, project and view. Saving leaves out search text
+and layout choices. Applying a combination keeps your current search.
+If a status is no longer available, your current filters stay in place.
 
 Type in a menu to find an option. Use arrows and Enter to choose it, or its
 number while the search is empty. Priority and Filters remain open for more

@@ -207,6 +207,19 @@ describe("decision DTO answer notes", () => {
     cursorTime: "2026-12-02T09:00:00.0000000+00:00",
   } as unknown as DecisionJoin;
 
+  test("redacts a private alternative whenever the answer is hidden", () => {
+    const row = {
+      ...answered,
+      decision: {
+        ...answered.decision,
+        selectedOptionId: null,
+        customAnswer: "Private alternative",
+      },
+    };
+    expect(decisionDto(row, [], new Map(), true).customAnswer).toBe("Private alternative");
+    expect(decisionDto(row, [], new Map(), true, false).customAnswer).toBeNull();
+  });
+
   test("shows the selected option and its notes while approval is visible", () => {
     expect(decisionDto(answered, [], new Map(), true)).toMatchObject({
       canAnswer: true,
@@ -314,5 +327,47 @@ describe("decision answer provenance", () => {
       status: 400,
       detail: "A fleet agent answers as itself. Leave out on-behalf provenance.",
     });
+  });
+});
+
+describe("alternative answers", () => {
+  test("excludes approvals and proposals without options", async () => {
+    const document = { issueId: "issue", documentId: "doc", documentRevision: 1 };
+    for (const options of [
+      null,
+      { ...choices, documentApproval: document },
+      { ...choices, designApproval: document },
+    ]) {
+      const result = await Effect.runPromise(
+        Effect.flip(
+          resolveChoice(
+            { ...proposal, choices: options },
+            { status: "accepted", version: 1, customAnswer: "Something else" },
+            false,
+            now,
+          ),
+        ),
+      );
+      expect(result.status).toBe(400);
+    }
+  });
+
+  test("accepts a trimmed alternative without fabricating an option", async () => {
+    expect(await resolve({ customAnswer: "  Try a smaller pilot  " })).toMatchObject({
+      customAnswer: "Try a smaller pilot",
+      selectedOptionId: null,
+    });
+  });
+  test("rejects ambiguous, blank, oversized and unauthorised alternatives", async () => {
+    for (const answer of [
+      { customAnswer: " " },
+      { customAnswer: "x".repeat(2001) },
+      { customAnswer: "Other", selectedOptionId: "pilot" },
+      { customAnswer: "Other", status: "rejected" as const },
+    ]) {
+      expect(await refuse(answer)).toMatchObject({ status: 400 });
+    }
+    expect(await refuse({ customAnswer: "Other" }, true)).toMatchObject({ status: 403 });
+    expect(await refuse({ customAnswer: "Other", version: 0 })).toMatchObject({ status: 409 });
   });
 });

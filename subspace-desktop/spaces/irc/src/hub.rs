@@ -6,7 +6,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
+use gpui_kit::{App, AppContext as _, Context, Entity, EventEmitter, Global, Subscription, Task};
 use subspace_api_client::initiatives::Catalog;
 use subspace_client_irc::{BufferKey, Command, Event, NetworkConfig, NetworkId, Runtime, Update};
 use subspace_framework::dashboard::{Services, full_text_service, notifications, prefs};
@@ -22,7 +22,9 @@ use crate::{agent_tools, notice, store};
 const AROUND: u16 = 50;
 
 mod account;
+pub(crate) mod attention;
 pub(crate) mod audit;
+pub(crate) mod briefings;
 mod captain_notifications;
 mod configuration;
 mod persist;
@@ -43,16 +45,14 @@ enum Outbox {
 
 pub(crate) struct Hub {
     pub state: IrcState,
+    pub briefings: briefings::Feed,
     pub comms: crate::comms::Inbox,
     pub initiatives: InitiativeIrc,
     outbox: Outbox,
     /// The buffer open in a visible, active board, which reads as it arrives.
     visible: Option<BufferKey>,
-    /// Every conversation on screen while the board and its window are in
-    /// front, splits included; none of them notifies.
-    shown: Vec<BufferKey>,
-    /// Notification targets: index + 1 is the target number.
-    targets: Vec<BufferKey>,
+    /// Notification targets and buffer-scoped notify revisions.
+    delivery: Delivery,
     /// The settings the runtime and state follow: the saved ones and the
     /// account's networks.
     applied: Settings,
@@ -92,6 +92,22 @@ pub(crate) struct Hub {
     _timer: Option<Task<()>>,
     _settings: Option<Subscription>,
 }
+
+/// On-screen conversations and notification targets.
+#[derive(Default)]
+struct Delivery {
+    shown: Vec<BufferKey>,
+    targets: Vec<BufferKey>,
+}
+
+/// Buffer-scoped hub updates emitted instead of a global [`Context::notify`] so
+/// unrelated open conversations and tooltips skip redundant syncs without ever
+/// masking coalesced global notifications.
+pub(crate) enum HubEvent {
+    Buffers(Vec<BufferKey>),
+}
+
+impl EventEmitter<HubEvent> for Hub {}
 
 impl Hub {
     /// The fleet roles on `network`, from the initiatives catalogue.
@@ -276,11 +292,11 @@ impl Hub {
         Self {
             state,
             comms: Default::default(),
+            briefings: Default::default(),
             initiatives,
             outbox,
             visible: None,
-            shown: Vec::new(),
-            targets: Vec::new(),
+            delivery: Default::default(),
             applied: settings.clone(),
             saved: settings.clone(),
             managed: Default::default(),
@@ -313,7 +329,7 @@ impl Hub {
             self.tiles.forget(buffer);
             self.comms.refresh(&self.state);
             self.save_removed(cx);
-            cx.notify();
+            cx.emit(HubEvent::Buffers(vec![buffer.clone()]));
         }
     }
 
@@ -356,7 +372,7 @@ impl Hub {
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        if !self.shown.is_empty() && self.uploads.has_cards() {
+        if !self.delivery.shown.is_empty() && self.uploads.has_cards() {
             self.uploads.demand.activate();
         }
         // A visible conversation can be read while another window has focus.
@@ -381,6 +397,7 @@ impl Hub {
         receive(self, updates, now, cx);
         self.flush_store(false, cx);
         captain_notifications::tick(self, cx);
+        briefings::tick(self, cx);
         crate::managed::tick(self, cx);
     }
 
@@ -437,6 +454,7 @@ impl Hub {
             .into_iter()
             .filter(|event| self.managed.admits(event.network()))
             .collect();
+        let scoped = scoped_buffers(&events);
         let stored = match self.recall.persist {
             Some(_) => persist::stored_lines(&events),
             None => Vec::new(),
@@ -444,13 +462,13 @@ impl Hub {
         self.recall.answered(&events);
         let attention: Vec<Attention> = events
             .into_iter()
-            .filter_map(|event| self.apply_event(event, now))
+            .filter_map(|event| self.apply_event(event, now, cx))
             .collect();
-        self.state.expire_typing(now);
+        let typing_expired = self.state.expire_typing(now);
         self.recall.keep(&self.state, stored);
         self.recall.keep_endings(&mut self.state);
         self.comms.refresh(&self.state);
-        self.read_visible();
+        let read = self.read_visible(cx);
         self.save_removed(cx);
         save_directories(self, cx);
         for item in attention {
@@ -458,20 +476,55 @@ impl Hub {
                 self.raise(&item, cx);
             }
         }
-        cx.notify();
+        match scoped {
+            Some(mut buffers) if !typing_expired => {
+                if let Some(buffer) = read {
+                    buffers.push(buffer);
+                }
+                cx.emit(HubEvent::Buffers(buffers));
+            }
+            _ => cx.notify(),
+        }
     }
 
-    fn apply_event(&mut self, event: Event, now: DateTime<Utc>) -> Option<Attention> {
+    fn apply_event(&mut self, event: Event, now: DateTime<Utc>, cx: &App) -> Option<Attention> {
         if let Event::Sent { id, result, .. } = &event
             && self.captain_notifications.answered(*id, result)
         {
             return None;
         }
+        if matches!(
+            &event,
+            Event::Status {
+                status: subspace_client_irc::ConnectionStatus::Connected { .. },
+                ..
+            }
+        ) {
+            let roster = self.roster(event.network(), cx);
+            for fleet in roster.fleets() {
+                self.briefings.resync(&fleet.id);
+            }
+        }
+        if let Event::Line(line) = event {
+            return match self.delivery_for(&line, cx) {
+                attention::Delivery::Silent => {
+                    self.state.apply(Event::Line(line), now);
+                    None
+                }
+                attention::Delivery::Reply => self.state.apply_reply(line, now),
+                attention::Delivery::Mention => {
+                    let mut line = line;
+                    line.highlight = true;
+                    self.state.apply(Event::Line(line), now)
+                }
+                attention::Delivery::Standard => self.state.apply(Event::Line(line), now),
+            };
+        }
         self.state.apply(event, now)
     }
 
     fn in_view(&self, buffer: &BufferKey) -> bool {
-        self.visible.as_ref() == Some(buffer) || self.shown.contains(buffer)
+        self.visible.as_ref() == Some(buffer) || self.delivery.shown.contains(buffer)
     }
 
     /// Asks the shell to post `item`: who and where, on which network.
@@ -493,43 +546,55 @@ impl Hub {
         shown: Vec<BufferKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.visible == buffer && self.shown == shown {
+        if self.visible == buffer && self.delivery.shown == shown {
             return;
         }
         self.state
             .switch_unread(self.visible.as_ref(), buffer.as_ref());
         self.visible = buffer;
-        self.shown = shown;
-        self.read_visible();
+        self.delivery.shown = shown;
+        self.read_visible(cx);
         cx.notify();
     }
 
     /// Marks everything in `buffer` read, here and on the server.
     pub fn mark_buffer_read(&mut self, buffer: &BufferKey, cx: &mut Context<Self>) {
         if let Some(time) = self.state.mark_read(buffer) {
+            if self.quiet(buffer, cx) {
+                self.comms.read_buffer(buffer);
+            }
             self.send(Command::MarkRead {
                 buffer: buffer.clone(),
                 time,
             });
-            cx.notify();
+            cx.emit(HubEvent::Buffers(vec![buffer.clone()]));
         }
     }
 
-    fn read_visible(&mut self) {
-        let Some(key) = self.visible.clone() else {
-            return;
-        };
-        if let Some(time) = self.state.mark_read(&key) {
-            self.send(Command::MarkRead { buffer: key, time });
+    fn read_visible(&mut self, cx: &App) -> Option<BufferKey> {
+        let key = self.visible.clone()?;
+        let time = self.state.mark_read(&key)?;
+        if self.quiet(&key, cx) {
+            self.comms.read_buffer(&key);
         }
+        self.send(Command::MarkRead {
+            buffer: key.clone(),
+            time,
+        });
+        Some(key)
     }
 
     fn target(&mut self, buffer: &BufferKey) -> u64 {
-        let index = match self.targets.iter().position(|known| known == buffer) {
+        let index = match self
+            .delivery
+            .targets
+            .iter()
+            .position(|known| known == buffer)
+        {
             Some(index) => index,
             None => {
-                self.targets.push(buffer.clone());
-                self.targets.len() - 1
+                self.delivery.targets.push(buffer.clone());
+                self.delivery.targets.len() - 1
             }
         };
         index as u64 + 1
@@ -551,7 +616,7 @@ impl Hub {
     /// The buffer a notification click names.
     pub fn resolve(&self, target: u64) -> Option<BufferKey> {
         let index = usize::try_from(target.checked_sub(1)?).ok()?;
-        self.targets.get(index).cloned()
+        self.delivery.targets.get(index).cloned()
     }
 }
 
@@ -569,7 +634,7 @@ pub(crate) fn receive(
     for update in updates {
         match update {
             Update::Event(event) => {
-                hub.reactions.observe(&event);
+                changed |= hub.reactions.observe(&event);
                 events.push(event);
             }
             other => {
@@ -580,9 +645,35 @@ pub(crate) fn receive(
     }
     if !events.is_empty() {
         hub.ingest(events, now, cx);
+        if changed {
+            cx.notify();
+        }
     } else if hub.state.expire_typing(now) || changed {
         cx.notify();
     }
+}
+
+/// If every event in `events` is strictly local to a single buffer, returns
+/// the affected buffer keys; otherwise `None` so every conversation syncs.
+fn scoped_buffers(events: &[Event]) -> Option<Vec<BufferKey>> {
+    let mut buffers = Vec::with_capacity(events.len());
+    for event in events {
+        let buffer = match event {
+            Event::Line(line) | Event::Replayed(line) => &line.buffer,
+            Event::Typing { buffer, .. }
+            | Event::ReadMarker { buffer, .. }
+            | Event::Joined { buffer }
+            | Event::Left { buffer }
+            | Event::Topic { buffer, .. }
+            | Event::Members { buffer, .. }
+            | Event::MemberJoined { buffer, .. } => buffer,
+            _ => return None,
+        };
+        if !buffers.contains(buffer) {
+            buffers.push(buffer.clone());
+        }
+    }
+    Some(buffers)
 }
 
 /// Bytes of text one message to `buffer` carries without the client

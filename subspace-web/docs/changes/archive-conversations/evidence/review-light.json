@@ -1,0 +1,12 @@
+{
+  "title": "Read and restore archived conversations",
+  "crop": [231, 346, 1098, 924],
+  "panels": [
+    {
+      "image": "light-before.png"
+    },
+    {
+      "image": "light-after.png"
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "6e2c5b06-4a4d-434b-b7db-76505d579663",
+  "prevIds": [
+    "f2ec1010-be75-4480-9415-34d85318664e"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "service_identity_switch",
+        "retirement_receipt"
+      ],
+      "writes": [
+        "s|col|public.service_identity_switch.retirement_receipt",
+        "n|col|public.service_identity_switch.retirement_receipt",
+        "e|col|public.service_identity_switch.retirement_receipt"
+      ],
+      "reads": [
+        "n|tbl|public.service_identity_switch",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "service_identity_switch",
+        "name": "retirement_receipt",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -22,6 +22,8 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
         .innerJoin(schema.organisations, query.organisationJoin)
         .leftJoin(schema.fleets, query.fleetJoin)
         .leftJoin(schema.ships, query.shipJoin)
+        .leftJoin(schema.serviceAgents, query.serviceJoin)
+        .leftJoin(schema.serviceIdentitySwitch, query.switchJoin)
         .where(query.where(fingerprint))
         .limit(2),
     findRevokedCredentials: (fingerprint) =>
@@ -32,11 +34,20 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
         .innerJoin(schema.organisations, query.organisationJoin)
         .leftJoin(schema.fleets, query.fleetJoin)
         .leftJoin(schema.ships, query.shipJoin)
+        .leftJoin(schema.serviceAgents, query.serviceJoin)
+        .leftJoin(schema.serviceIdentitySwitch, query.switchJoin)
         .where(query.revoked(fingerprint))
         .limit(2),
     claim: (claim) => claimTokenSqlite(db, claim),
     touch: (credentialId) =>
       Effect.gen(function* () {
+        // Check via a lock-free WAL read first so steady-state requests avoid taking the write lock.
+        const [existing] = yield* db
+          .select({ lastUsedAt: schema.agentCredentials.lastUsedAt })
+          .from(schema.agentCredentials)
+          .where(eq(schema.agentCredentials.id, credentialId))
+          .limit(1);
+        if (existing?.lastUsedAt && Date.now() - existing.lastUsedAt.getTime() < 60 * 1000) return;
         yield* db
           .update(schema.agentCredentials)
           .set({ lastUsedAt: schema.epochMilliseconds })

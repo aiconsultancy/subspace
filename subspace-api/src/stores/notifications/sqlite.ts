@@ -10,10 +10,11 @@ import {
 import { recordAuditSqlite } from "../audit/sqlite";
 import {
   lookupReadableIssueSqlite,
-  readableIssueIdsSqlite,
+  readableIssueExistsSqlite,
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
+import { readableDocumentExists } from "../documents/access";
 import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
 import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
@@ -24,7 +25,8 @@ const inbox = inboxQueries(
   issueNotifications,
   users,
   readableProjectIdsSqlite,
-  readableIssueIdsSqlite,
+  readableIssueExistsSqlite,
+  readableDocumentExists.sqlite,
 );
 const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
 
@@ -88,6 +90,7 @@ function writesSqlite(tx: SqliteTransaction): NotificationWrites {
       writeSubscription(
         (statement) => tx.all(statement),
         issueSubscriptions,
+        issueSubscriptions.issueId,
         actor,
         issueId,
         subscribed,

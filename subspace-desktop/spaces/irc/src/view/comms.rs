@@ -44,6 +44,13 @@ impl Comms {
     }
 }
 
+pub(crate) fn show_comms(board: &mut Irc, cx: &mut Context<Irc>) {
+    board.comms.active = true;
+    super::publish_visible(board, cx);
+    board.find_revision = board.find_revision.wrapping_add(1);
+    cx.notify();
+}
+
 pub(super) fn nav(board: &Irc, cx: &App) -> workspace::NavRow {
     let (count, mentions) = board
         .hub
@@ -55,12 +62,7 @@ pub(super) fn nav(board: &Irc, cx: &App) -> workspace::NavRow {
         .selected(board.comms.active)
         .strong(count != 0)
         .on_click(move |_, _, cx| {
-            _ = owner.update(cx, |board, cx| {
-                board.comms.active = true;
-                super::publish_visible(board, cx);
-                board.find_revision = board.find_revision.wrapping_add(1);
-                cx.notify();
-            });
+            _ = owner.update(cx, show_comms);
         });
     if count != 0 {
         row = row.trailing(badge::attention(count, mentions, &Tokens::current(cx)));
@@ -79,19 +81,21 @@ pub(super) fn pane(board: &Irc, cx: &mut Context<Irc>) -> workspace::Pane {
     {
         return pane.child(hosted.entity.clone());
     }
-    let rows: Vec<_> = board
+    let mut rows = board
         .hub
         .as_ref()
-        .into_iter()
-        .flat_map(|hub| {
-            let hub = hub.read(cx);
-            hub.comms
-                .summaries_for(|key| !audit::is_fleet_audit(hub, key, cx))
-        })
-        .filter(|row| board.comms.accepts(row))
-        .collect();
+        .map(|hub| hub.read(cx).attention_rows(cx, false))
+        .unwrap_or_default();
+    rows.retain(|row| board.comms.accepts(row));
+    crate::comms::Inbox::sort(&mut rows);
     pane = pane.child(filters(board, cx));
-    pane.child(if rows.is_empty() {
+    let requests = crate::hub::attention::requests(
+        board,
+        cx,
+        board.comms.filter == 0,
+        board.comms.unread_only,
+    );
+    pane.child(if rows.is_empty() && requests.is_empty() {
         let tokens = Tokens::current(cx);
         let (title, hint) = if board.comms.unread_only {
             (
@@ -111,7 +115,7 @@ pub(super) fn pane(board: &Irc, cx: &mut Context<Irc>) -> workspace::Pane {
         };
         feedback::empty(&tokens, "irc-comms-empty", title, hint).into_any_element()
     } else {
-        rows::draw(rows, board)
+        rows::draw(rows, requests, board)
     })
 }
 
@@ -142,6 +146,8 @@ fn heading(board: &Irc, cx: &Context<Irc>) -> workspace::Toolbar {
                 if let Some(hub) = board.hub.clone() {
                     hub.update(cx, |hub, cx| {
                         hub.comms.read(None);
+                        hub.briefings.read_all();
+                        hub.briefings.save_receipts(cx);
                         cx.notify();
                     });
                 }

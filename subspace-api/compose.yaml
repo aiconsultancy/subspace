@@ -26,6 +26,7 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql://subspace:${POSTGRES_PASSWORD:-subspace-local}@postgres:5432/subspace}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
+      SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS: ${SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS:-300}
       SSE_MAX_STREAMS_PER_USER: ${SSE_MAX_STREAMS_PER_USER:-16}
       SSE_MAX_STREAMS: ${SSE_MAX_STREAMS:-256}
       ENABLE_DEV_AUTH: ${ENABLE_DEV_AUTH:-true}
@@ -84,6 +85,9 @@ services:
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
       MCP_AUTHORIZATION_SERVERS: ${MCP_AUTHORIZATION_SERVERS:-}
+    healthcheck:
+      # Cover the migration retry window and leave five minutes for DDL/startup.
+      start_period: "5m${SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS:-300}s"
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     depends_on:

@@ -120,7 +120,7 @@ fn version_probe_uses_the_same_sanitized_finder_safe_process_environment() {
         })
         .unwrap();
     assert!(path.starts_with("/opt/homebrew/bin"), "{path}");
-    for secret in ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+    for secret in crate::runtime::child::SERVICE_SECRETS {
         assert!(
             command
                 .as_std()

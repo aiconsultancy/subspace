@@ -207,7 +207,8 @@ on it. A change to the shell updates that guide and its anatomy image.
 ## UI change evidence
 
 A change that alters what an app shows needs screenshots from an app's
-isolated capture build with fixture data, as that app's AGENTS.md
+isolated capture build with the shared
+[sample data](../subspace-web/docs/sample-data.md), as that app's AGENTS.md
 describes, plus headless render tests here. A new or changed shared
 component needs its Component gallery card. The pull request embeds the
 Capn review cards, and the same cards go on the tracker issue as one

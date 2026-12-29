@@ -18,6 +18,7 @@ export interface PropertyControlProps {
   readonly errorId: string;
   readonly choices: PropertyChoices;
   readonly onChange: (draft: Draft) => void;
+  readonly onDateDraft: (draft: string) => void;
 }
 
 /** The control a property is edited with: a select, labels, a date or a switch. */
@@ -28,9 +29,10 @@ export function PropertyControl({
   errorId,
   choices,
   onChange,
+  onDateDraft,
 }: PropertyControlProps) {
-  const { label, control } = properties[field];
-  const { draft, saving, attempt } = editing;
+  const { label, control, confirm } = properties[field];
+  const { draft, pending, attempt } = editing;
   const describedBy = editing.error === null ? undefined : errorId;
 
   switch (control) {
@@ -40,7 +42,6 @@ export function PropertyControl({
           catalogue={choices.labels}
           issueLabels={issue.labels}
           value={Array.isArray(draft) ? draft : []}
-          disabled={saving}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}
@@ -52,10 +53,11 @@ export function PropertyControl({
       return (
         <DateControl
           value={typeof draft === "string" ? draft : ""}
-          disabled={saving}
+          saving={pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
-          onChange={onChange}
+          onDraft={onDateDraft}
+          onCommit={onChange}
         />
       );
     }
@@ -65,7 +67,6 @@ export function PropertyControl({
         <SwitchControl
           label={label}
           value={draft === true}
-          disabled={saving}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}
@@ -79,7 +80,7 @@ export function PropertyControl({
           label={label}
           value={typeof draft === "string" ? draft : ""}
           choices={choices.choices(field)}
-          disabled={saving}
+          disabled={confirm !== undefined && pending !== null}
           focusKey={attempt}
           describedBy={describedBy}
           onChange={onChange}

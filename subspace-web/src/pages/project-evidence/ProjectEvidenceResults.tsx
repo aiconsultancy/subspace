@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, linkOptions } from "@tanstack/react-router";
 
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { FoldingGroup } from "@/components/patterns/FoldingGroup.tsx";
@@ -11,9 +11,13 @@ import type { useProjectEvidence } from "@/integrations/project-evidence/queries
 import type { ProjectEvidenceResult } from "@/integrations/project-evidence/results.ts";
 import type { ProjectEvidenceFilters } from "@/integrations/project-evidence/types.ts";
 
+import type { IssueReturnSearch } from "@/pages/issues/issue-search.ts";
+
 interface ProjectEvidenceResultsProps {
   readonly project: string;
+  readonly inProject: boolean;
   readonly filters: ProjectEvidenceFilters;
+  readonly issueReturn: IssueReturnSearch;
   readonly results: ProjectEvidenceResult;
   readonly list: ReturnType<typeof useProjectEvidence>;
   readonly onClear: () => void;
@@ -22,13 +26,25 @@ interface ProjectEvidenceResultsProps {
 /** The matching counts, ordered groups and the cursor pager. */
 export function ProjectEvidenceResults({
   project,
+  inProject,
   filters,
+  issueReturn,
   results,
   list,
   onClear,
 }: ProjectEvidenceResultsProps) {
   const { issuesWithEvidence, entries, completedWithoutEvidence } =
     results.summary;
+
+  const missing = { view: "done", type: "issue", hasEvidence: false } as const;
+
+  const issues = inProject
+    ? linkOptions({
+        to: "/projects/$projectKey/issues",
+        params: { projectKey: project },
+        search: missing,
+      })
+    : linkOptions({ to: "/issues", search: { project, ...missing } });
 
   function evidenceRows() {
     if (results.rows.length === 0) {
@@ -64,7 +80,7 @@ export function ProjectEvidenceResults({
           className="divide-y divide-line rounded-lg border border-line"
         >
           {results.rows.map((row) => (
-            <ProjectEvidenceIssue key={row.id} row={row} />
+            <ProjectEvidenceIssue key={row.id} row={row} search={issueReturn} />
           ))}
         </section>
       );
@@ -75,6 +91,20 @@ export function ProjectEvidenceResults({
     return results.groups.map(({ group, rows }) => (
       <FoldingGroup
         key={group.key}
+        action={
+          group.tracker ? (
+            <Link
+              to="/issues/$issueKey"
+              params={{ issueKey: group.tracker.identifier }}
+              hash="issue-evidence"
+              search={issueReturn}
+              aria-label={`Tracker evidence for ${group.tracker.identifier}`}
+              className="mx-4 my-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
+            >
+              Tracker evidence
+            </Link>
+          ) : null
+        }
         label={
           <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 wrap-anywhere">
             {group.tracker ? (
@@ -96,7 +126,7 @@ export function ProjectEvidenceResults({
       >
         <div className="divide-y divide-line">
           {rows.map((row) => (
-            <ProjectEvidenceIssue key={row.id} row={row} />
+            <ProjectEvidenceIssue key={row.id} row={row} search={issueReturn} />
           ))}
         </div>
       </FoldingGroup>
@@ -116,13 +146,9 @@ export function ProjectEvidenceResults({
         </output>
         {completedWithoutEvidence > 0 ? (
           <Link
-            to="/issues"
-            search={{
-              project,
-              view: "done",
-              type: "issue",
-              hasEvidence: false,
-            }}
+            to={issues.to}
+            params={"params" in issues ? issues.params : {}}
+            search={issues.search}
             className="rounded-sm underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >
             {completedWithoutEvidence === 1

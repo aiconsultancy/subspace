@@ -1,0 +1,12 @@
+{
+  "title": "Compare a newer design with the pinned approval",
+  "crop": [218, 120, 1032, 574],
+  "panels": [
+    {
+      "image": "decision-before.png"
+    },
+    {
+      "image": "decision-after.png"
+    }
+  ]
+}

@@ -4,6 +4,11 @@ Bun serves the v1 Subspace API. Effect HttpApi and Schema define the HTTP
 contract. Drizzle uses Effect's PostgreSQL and SQLite drivers for data access
 and migrations. PostgreSQL remains the default.
 
+Each organisation starts with **Delivery Plan** in its document type catalogue.
+Use its catalogue ID for general documents and project approval rules. Upgrades
+preserve an existing type with the same name, including retired types. The
+default adds no approval requirement and leaves document revisions unchanged.
+
 ## Start the local API
 
 From this directory, run:
@@ -164,10 +169,43 @@ docker run --rm -i --network none --user 0 --entrypoint tar \
   subspace-api-local -C /app/.data --numeric-owner -xpf - < subspace-api-backup.tar
 ```
 
-Start a replacement container with `subspace-api-restored`, the same
+Before anything serves the restored database, retire any service identities
+it brings back: a backup taken while they were enabled restores them active,
+with their keys (see [Enabling service identities, and rolling
+back](#enabling-service-identities-and-rolling-back)). Run the switch
+command on the restored volume, with the same settings, and check that
+`status` then reports `"enabled": false, "active": 0, "activeKeys": 0`, or
+`"available": false` for a backup from before service identities:
+
+```sh
+for command in disable status; do
+  docker run --rm --network none --env-file api.env \
+    -e DATABASE_BACKEND=sqlite \
+    -e SQLITE_DATABASE_PATH=/app/.data/subspace.sqlite \
+    --mount type=volume,source=subspace-api-restored,target=/app/.data \
+    --entrypoint bun subspace-api-local run service-identities "$command"
+done
+```
+
+Then start a replacement container with `subspace-api-restored`, the same
 absolute database path and the original API settings. Check `/health`,
 then sign in and read an existing issue and attachment. Keep the original
 volume until those checks pass.
+
+## Project detail
+
+`GET /api/v1/projects/{reference}` and `subspace_get_project` take a project
+key or UUID. The detail response includes the following fields.
+
+- `openIssueCounts` counts unarchived issues, including trackers, by workflow
+  state type. It always includes `triage`, `backlog`, `unstarted` and `started`,
+  with zero for empty groups.
+- `repositories` contains the same ordered items as the project repositories
+  endpoint, including each repository’s effective fleet checkout setting.
+- `latestUpdateId` and `latestUpdateAt` identify the first item in the project
+  updates list and its creation time. Both are null before the first update.
+
+The project list and write responses keep their summary format.
 
 ## Default project tracker
 
@@ -178,15 +216,118 @@ issues without a dedicated tracker as children by setting their `parentId` to
 the tracker's ID or issue key. Keep its title so agents can find it. Its state follows
 its children, so completing all the children can close the tracker until new work is filed.
 
+## Recording work on behalf of crew
+
+A captain or rear admiral can send `"relayedCrew": {"name": "Tern", "model": "example-model"}`
+with a supported REST or MCP write. The officer stays the authenticated
+actor. The name and model describe the contributor and give no permissions.
+Omit the field for the officer's own work. Human callers and crew accounts
+cannot relay someone else's work.
+
+- To-dos retain the original `relayedCrew` and the latest
+  `updatedRelayedCrew`. A direct edit clears the latest attribution only.
+- Issue images, issue files and project attachments keep the uploader's
+  attribution. Send both `relayedCrewName` and `relayedCrewModel` as form
+  fields for multipart uploads. Use the object for MCP and JSON writes.
+- Audit entries record the contributor for eligible changes to saved views,
+  subscriptions, bulk inbox reads, milestones, project updates, cycle
+  assignments and initiatives. Relayed initiative edits use the owner-change
+  event when ownership changes and a separate update event otherwise.
+  Direct edits retain their previous audit behaviour. Human-only operations
+  remain human-only.
+
+Run `bun run db:migrate` before starting the API. Existing uploads and
+to-dos keep their original owners without inferring any crew names.
+
+## Issue order
+
+`GET /api/v1/issues?order=manual` uses each issue's `projectRank`. Add
+`parent=APP-7` or a parent UUID to use `subIssueRank` among its children.
+The two orders are independent. With `parent=none`, top-level issues keep
+their project order. The issue UUID breaks ties across projects.
+
+On create or PATCH, use `projectPosition` for the project list and
+`subIssuePosition` for a child within its parent. Each accepts exactly one
+of `{"at":"first"}`, `{"at":"last"}`, `{"before":"APP-8"}` or
+`{"after":"APP-8"}`. A neighbour must be a different, visible issue in
+the same list. Its UUID also works. Include the current issue `version` on
+PATCH. For example, to move a child to the top of another parent's list
+while keeping its project position, send the following body.
+
+```json
+{ "version": 3, "parentId": "APP-7", "subIssuePosition": { "at": "first" } }
+```
+
+New issues and issues joining another list go last unless positioned.
+Detaching a child clears its sibling rank. Sibling moves require write
+access to the parent as well as the child. If a 409 reports a stale version,
+read the issue again. If it reports the list's position limit, stop retrying.
+The server can renumber ranks when space runs out between neighbours.
+Use issue keys or IDs for moves.
+
+`order=priority` places urgent work first and unprioritised work last.
+Within each priority, the earliest due date comes first, followed by
+undated work. Older issues win remaining ties, then the UUID.
+
+Apply `bun run db:migrate` before starting the new API. The migration
+preserves the previous issue-number order. Restart manual and priority
+pages from the beginning after upgrading. On later pages, keep the same
+filters. Manual pagination follows the last issue's current rank while it
+still matches and uses the saved rank if the issue leaves the list.
+
+## Planning and activity reads
+
+Use the same filters and sort on each page. The matching MCP list tools
+accept the same new filters.
+
+- `GET /api/v1/issue-cycles` accepts a positive `number` and
+  `state=current|upcoming|closed` (`finished` also means closed). Without a
+  state, cycles keep start-date order. Upcoming cycles use ascending
+  numbers and the other states use descending numbers. Every page includes
+  `total`, the number of cycles you can read that match the filters before
+  applying the cursor or limit. The `subspace_list_cycles` tool returns the
+  same total.
+- For project milestones, `sort=order` keeps manual order. Use `sort=date`
+  for ascending dates with undated work last. Supply `from` and `through`
+  together as inclusive calendar dates in `YYYY-MM-DD` form. Totals and
+  the next milestone still describe the whole project.
+- Use `kind` on issue activity for an exact event such as `issue.created`.
+  On issue relations, choose `blocks`, `blockedBy`, `relatedTo`,
+  `duplicateOf` or `duplicatedBy` from the requested issue's perspective.
+  Set `includeArchived=false` to omit archived targets.
+- Use `q` on `/api/v1/labels` for a literal name search and on
+  `/api/v1/users` for display name or email. Searches ignore case and
+  respect existing visibility. Labels default to active. An explicit
+  `state=active` or `state=archived` takes precedence over `includeArchived`.
+
+`GET /api/v1/projects/{project}/milestones` includes the project-wide
+`totalCount` and `doneCount` on each page, plus `today` and `timeZone` (UTC).
+Progress counts `canceled` and `duplicate` separately from work remaining.
+
+`GET /api/v1/users?kind=human` and `?kind=agent` filter the visible directory
+before pagination. Continue with the same project, kind and decision-assignee
+filters. Restart at the first page if a cursor from an earlier version is refused.
+The initiative access roster contains humans only.
+
+Issue activity pages include summaries for recorded actor, mention, issue,
+label, project and decision references, filtered to the reader's access.
+Issue creation and edits record the issue links and labels supplied by the
+write. Activity separates added targets (`relatedIssueIds`) from targets
+in removal requests (`removedIssueIds`). Clearing a duplicate without naming
+a target records no issue ID. Earlier entries retain historical references.
+
+Stale document edits return 409 with `currentRevision` and the existing
+`currentVersion` alias. An archived document returns a 409 refusal.
+
 ## Global search
 
-`GET /api/v1/search?q=<text>` searches the issues, decisions and projects the
+`GET /api/v1/search?q=<text>` searches the issues, decisions, projects and documents the
 caller can list. `q` takes 1 to 200 characters after trimming. The optional
-`types` parameter is a comma-separated selection of `issues`, `decisions`
-and `projects`. The per-type `limit` defaults to 6 and accepts 1 to 20.
+`types` parameter is a comma-separated selection of `issues`, `decisions`,
+`projects` and `documents`. The per-type `limit` defaults to 6 and accepts 1 to 20.
 
-A project key or UUID in `project` narrows issues and decisions. An unknown
-or inaccessible project gives empty issue and decision groups. Each group
+A project key or UUID in `project` narrows issues, decisions and documents. An
+unknown or inaccessible project gives empty results in those groups. Each group
 contains `items` and `hasMore`, including groups left out of `types`.
 
 - Issues match exact keys, former keys, UUIDs, titles and summaries. Exact
@@ -196,9 +337,18 @@ contains `items` and `hasMore`, including groups left out of `types`.
   Exact matches lead, followed by newest first.
 - Projects match keys and names. Exact keys lead, followed by name. Archived
   projects are excluded.
+- Documents match the title or text of the current published revision, with
+  title matches first and then most recent saves. The group excludes archived
+  documents and documents authored on issues. With `project`, a document must
+  have its home in that project or be linked to it. Each hit has an `id`,
+  `title` and `snippet`, which is null when only the title matches. See
+  [document list search](#documents-of-projects-and-initiatives) for the
+  snippet format.
 
 Issue and decision hits contain an ID, identifier, title and project key.
-Project hits contain an ID, key, name and archive flag.
+Issue hits include `type`, `stateName` and `stateType`. Decision hits include
+`status`, `decidedOn` (YYYY-MM-DD) and [`answeredAt`](#decisions). Project hits
+contain an ID, key, name and archive flag.
 
 ## Issue attachments and recent project documents
 
@@ -219,7 +369,9 @@ enabled. Disabling a rule clears its selection. The project needs its current
 version, and moving it to another initiative requires clearing or replacing
 its named selections.
 
-Use `humanApprovalRules` for several named people.
+Use `humanApprovalRules` for several named people. Project responses list the
+supported modes in `humanApprovalRuleModes`. A client can check this list
+before it offers a new rule that requires everyone to approve.
 
 ```json
 {
@@ -242,7 +394,8 @@ the rules. To disable a type with a group, remove its rule in the same edit.
 Send an empty map to clear all groups. The `design` type in
 `requiredHumanApprovalTypes` applies to all Design documents, including on
 trackers. The existing frontend Design switch still controls the legacy
-frontend gate.
+frontend gate. When that switch is on, a design group can review frontend designs
+without requiring Design documents on every issue.
 
 Decision details expose `approvalProgress` with `mode`, `approvers`,
 `approvedBy` and `ruleVersion`. Send the current decision version and
@@ -266,9 +419,11 @@ to approving and requesting changes in Decisions. A named design approver answer
 all typed design approvals in the project. Previously recorded decisions
 retain their outcomes.
 
-Pending document approvals expose `requiredApprover` when the current rule
-names a reviewer and the caller can read the approval's source. Route the
-exact revision to the returned person's Subspace user ID. Read the
+Pending document approvals expose `requiredApprovers` to callers who can read
+the approval's source. A single named reviewer also appears in `requiredApprover`.
+For a group, read `approvalProgress` on the decision list or detail to identify
+the mode and previous votes. Route the exact revision to the people still
+eligible to vote. Read the
 initiative's members and stakeholders to identify eligible reviewers.
 
 An agent publishing an in-scope document revision automatically opens a
@@ -279,6 +434,13 @@ revision's status and decision reference. The issue's detail includes the same
 information as `humanApproval` when a requirement applies. An earlier
 approval cannot satisfy a new revision. Approval permits starting or handing
 off work and leaves the issue's status as it was.
+
+For one published issue document, use
+`GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`.
+It compares that revision's visible decisions with the current project rule.
+See [revision status and history](docs/decision-collaboration.md#current-approval-status-for-a-document-revision)
+for how to distinguish a missing decision, an outdated approval and a type
+that needs no approval.
 
 Use `![Screenshot](subspace-media:<uuid>)` for an issue image in Markdown and
 `[File](subspace-media:<uuid>)` to link an issue file or image. Save the lowercase attachment UUID
@@ -302,6 +464,58 @@ list removed files, and `POST /api/v1/issues/{reference}/attachments/{id}/restor
 to restore one to the same issue. Restore returns whether it changed the file.
 Use `DELETE /api/v1/issues/attachments/{id}` for permanent cleanup, such as
 discarding an unposted comment attachment.
+
+### Issue files and images over MCP
+
+Use an issue key, an earlier key for the same issue or its UUID as `issue`.
+`subspace_list_attachments` returns the issue's active files and images
+together by default. Pass `kind: "file"` for files with removal status,
+`"image"` for images with uploader details or `"removed"` for recoverable
+files. Continue with `nextCursor` as `cursor` and the same kind.
+
+| Tool                          | Use                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------ |
+| `subspace_create_attachment`  | Attach a file up to 10,000,000 bytes. Keep its `mediaId`.                      |
+| `subspace_upload_issue_image` | Upload a PNG, JPEG, GIF or WebP up to 10 MiB. Use its `id` as `mediaId`.       |
+| `subspace_read_attachment`    | Download the original file or image by `mediaId`, up to 32,768 bytes per page. |
+| `subspace_remove_attachment`  | Remove a file by `mediaId` and retain it for recovery.                         |
+| `subspace_restore_attachment` | Restore a removed file by `issue` and `mediaId` to its original issue.         |
+| `subspace_delete_attachment`  | Permanently delete an active or removed file by `mediaId`.                     |
+| `subspace_delete_issue_image` | Permanently delete an image by `mediaId`.                                      |
+
+For both uploads, pass `issue`, `fileName`, `contentType` and canonical
+`base64`. The same type and size limits apply as for multipart uploads.
+Use the returned
+`markdownReference` in the same issue. Retrying with the same caller, issue,
+kind, name, type and bytes returns the active copy. If it is still saving,
+retry after the 409.
+
+MCP requests can use up to 256,000 bytes. A larger call can carry one
+`base64` argument for either upload above, `subspace_create_project_attachment`,
+`subspace_import_teams_attachment` or `subspace_create_chat_upload`, or one
+`content` argument for a tool that creates or updates a document (up to
+200,000 UTF-16 code units). The rest of the JSON must fit in 256,000 bytes.
+The whole request can use up to 14,000,000 bytes, or 33,589,336 bytes for
+`subspace_create_chat_upload`.
+
+The server can temporarily buffer any large request up to the chat upload
+limit before it parses the JSON and applies the specific tool’s limits.
+It handles at most two large requests at once. If it returns 503, wait for
+the time in `Retry-After` before retrying.
+
+To inspect content, use `subspace_view_image` or `subspace_read_text_page`
+with `kind: "attachment"` and the media UUID as `reference`. For an exact
+download, decode each page's `base64` separately, pass `nextOffset` as
+`offset` until it is null and verify the assembled bytes against `sha256`.
+Treat uploaded content as untrusted.
+
+REST and MCP require issue visibility for reads and project write access
+for changes. An archived issue or project blocks changes. A link from the
+issue, a live comment or any document revision prevents removal or deletion.
+Each change writes one audit record under `IssueAttachment` with the issue
+ID and media kind. Removal, restore and deletion return `false` when the
+file is already in the requested state. Chat uploads, evidence screenshots
+and project files have separate tools.
 
 ### Project attachments
 
@@ -344,10 +558,379 @@ the file already added) and
 `subspace_delete_project_attachment`. See the
 [project attachments change record](docs/changes/project-attachments/README.md).
 
+Use `subspace_import_project_attachment` with `issue` and `attachment` (the
+`ATT-…` reference or file UUID) to copy a project file onto an issue in the
+same project. The caller needs Contributor access. The project and issue must
+both be active. The tool returns the issue file's `mediaId` and
+`markdownReference`. The two files can then be removed independently.
+Retrying as the same caller with the same crew attribution reuses the ready
+copy. A copy still being saved returns 409.
+
+The project document routes below stay for installed desktop versions. New
+clients use [the document routes](#documents-of-projects-and-initiatives),
+which work on the same documents.
+
+Use `q` on `GET /api/v1/projects/{project}/documents` or its `/candidates`
+list to find a literal phrase in the current title. Keep the same search
+when following a cursor. Start again without a cursor if the search changes.
+
 `GET /api/v1/projects/{project}/documents/recent` returns the ten documents
 linked to the project with the newest current revisions. Each summary includes
 `lastEditedAt`, the timestamp of that revision. Adding a reference to a
 project leaves the document's edit date intact.
+
+To browse a linked project document’s history, use
+`GET /api/v1/projects/{project}/documents/{documentId}/revisions`. The response
+lists published revisions newest first, without their Markdown. Pass `limit`
+and then `cursor` to page through the same project's linked document.
+
+Append `/{number}` to read one published revision's title and Markdown.
+`revisionNumber` identifies that snapshot. The document type, archive state,
+`version` and `latestRevisionNumber` describe the document now. Both reads
+include the revision timestamp and `authorUserId`. New revisions record the
+publishing member. The creator is known for revision one of older documents.
+Other historical revisions without a recorded author return `null`. The original
+document URL reads the latest content. Removing the project link removes access
+through these URLs.
+
+### Private document drafts
+
+Each editor has one private draft per document. Open the same draft from any
+linked project where you can edit it. Use this base path with the project key or
+UUID, the kind `issue` or `project`, and the document UUID.
+
+```text
+/api/v1/projects/{project}/document-drafts/{kind}/{documentId}
+```
+
+| Method | Path       | Action                                                                                         |
+| ------ | ---------- | ---------------------------------------------------------------------------------------------- |
+| `GET`  | Base path  | Read `latestRevision` and your `draft`, which is `null` until you save.                        |
+| `PUT`  | Base path  | Save `baseRevision`, `title` and `content`. Include the current `token` when updating a draft. |
+| `POST` | `/publish` | Send `{token}` to publish a changed title or body and clear the draft in one transaction.      |
+| `POST` | `/discard` | Send `{token}` to clear the draft.                                                             |
+
+A save returns the new draft token. The first save uses the current published
+revision as its base. Later saves keep the draft's original base. Competing
+edits with an older token and publication against an older base return 409.
+Keep any local edits and reload the current document and draft before retrying.
+To restore an older snapshot, copy its title and content into a new draft based
+on the current revision, then publish. Publishing an unchanged draft clears it
+without adding a revision.
+
+Draft content can be empty. Drafts and published documents accept up to
+200,000 UTF-16 code units, the same count as JavaScript string length.
+A character outside the Basic Multilingual Plane counts as two units.
+Saving trims the title. In a scoped organisation, a project document is visible
+to readers of its home project or initiative. New documents take the creating
+project as their home. A document without a home is visible to administrators
+and to people who can read every recorded source project, if it has any.
+Project links grant no access of their own.
+
+Drafts require a current link and edit access on the active project used to
+open the document. They also require edit access at the document's home, or
+on every recorded source project if it has no home. A legacy document with no
+known source cannot be edited.
+An issue document needs an active issue in the host project and follows the
+existing issue document edit permissions. Archived documents cannot be edited.
+Drafts are hidden when the author loses edit access. They have no automatic
+expiry. Issue publication uses the existing media, activity and approval rules. Earlier
+published revisions and their evidence remain available through their existing
+routes.
+
+Run `bun run db:migrate` before starting the updated API. The migration assigns a
+home to existing documents with exactly one source project in their organisation
+and adds a stable UUID to each project revision. It fills in a missing first
+revision author from the document's creator. Later revisions keep their recorded
+attribution, including absent authors.
+
+## Documents of projects and initiatives
+
+A document has one home, a project or an initiative, which decides who can read
+and change it. Projects and issues can link to it. `GET /api/v1/me` lists
+`documents` in `features` when these routes are served, and `documentHomes`
+when documents have a `home`. `documentIssueLinks` enables issue reference targets.
+`documentComments` enables [comments and following](#document-comments-and-following).
+
+| Route under `/api/v1`                                     | What it does                                                                                                                 |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `GET /documents`                                          | Lists the documents you can read, newest save first.                                                                         |
+| `POST /documents`                                         | Creates a document from `title`, `content`, an optional `documentTypeId`, and a `home`, `parentId` or `referenceContext`.    |
+| `GET /documents/{id}`                                     | Reads a document with its Markdown.                                                                                          |
+| `PUT /documents/{id}`                                     | Replaces `title` and `content`. Send the `version` you read. A missing `documentTypeId` keeps the type and `null` clears it. |
+| `POST /documents/{id}/archive`, `/unarchive`              | Archives or unarchives. Takes no body, and repeating it changes nothing.                                                     |
+| `GET /documents/{id}/revisions`                           | Lists revisions, newest first.                                                                                               |
+| `GET /documents/{id}/revisions/{revisionId}`              | Reads one revision by its UUID or its number.                                                                                |
+| `POST /documents/{id}/revisions/{revisionId}/restore`     | Copies an earlier title and text into a new revision. Send `version`.                                                        |
+| `PUT /documents/{id}/home`                                | Moves a document. Send `home` and `version`.                                                                                 |
+| `PUT /documents/{id}/parent`                              | Moves or reorders a page within its home. Send `version` and `parentId` (a UUID or `null`).                                  |
+| `GET /documents/{id}/references`                          | Lists the projects and issues that link to a document and that you can open.                                                 |
+| `GET /document-references/{kind}/{target}`                | Lists linked documents, with the target's `version` and `canChangeReferences`. `query` searches titles.                      |
+| `GET /document-references/{kind}/{target}/candidates`     | Lists active documents to link. `group` is `available` or `attached`. Needs the right to change the target's links.          |
+| `POST /document-references/{kind}/{target}/add`           | Links 1 to 50 `documentIds`. Send the target's `version`. `/remove` unlinks them.                                            |
+| `GET`, `POST /document-types`, `PUT /document-types/{id}` | Lists, creates and edits document types. Writing needs an organisation admin.                                                |
+
+Use `q` on `GET /documents` to search titles and the current published text.
+Each row has a `snippet` with the first match in the text, about 60 characters
+before it and 100 after it. The excerpt keeps the original Markdown marks,
+collapses whitespace to single spaces and marks cut ends with an ellipsis
+(`…`). The field is null without a query or when only the title matches. The
+MCP tool `subspace_list_documents` returns it too.
+`q` searches the same way on the lists of linked documents and of documents to
+link, without a `snippet`. There it wins over `query`.
+
+`home` is `{"kind": "project", "projectId": "…"}` or
+`{"kind": "initiative", "initiativeId": "…"}`. `referenceContext` is
+`{"target": {"kind": "project", "id": "…"}, "version": 7}` with the project's
+version: it links the new document to that project, which also becomes the home
+when neither `home` nor `parentId` is given. For `"kind": "issue"`, use the
+issue's UUID and version, and supply the home directly or through `parentId`.
+You need creation rights in the home and the right to edit the issue. Creating a document in a project, or moving it there,
+also links it. That link can be removed later without changing the home. A move
+keeps the existing links and gives the document the new home's readers.
+
+With `documentNesting` in `/me.features`, list rows and documents include
+`parentId` (null at the top) and `childCount` (active children). A document also
+includes its ancestor `path`, from the top, with each ancestor's `id` and
+`title`. Use `parentId=none` for top-level pages or a parent's UUID for its
+children, with `sort=position` for sibling order. The default list stays flat.
+
+On create, `parentId` supplies the home when `home` is omitted. On a parent
+change, send an optional `position` with `before` or `after` a sibling UUID,
+or `at` set to `first` or `last`. A new page or a page entering a sibling list
+goes last by default. Changing the parent needs the same access as a save.
+Pages can nest up to five levels and must share a project or initiative home.
+Legacy pages without a home stay at the top and cannot take children.
+
+Changing the home moves the whole subtree, including archived pages, and
+makes the moved page top-level. Archiving a page with active children needs
+`children=archive` to archive its subtree, or `children=moveUp` to put the
+children in its place in order. Without a choice it returns 409. Unarchiving
+restores just that page, under its parent if active or at the top otherwise.
+
+With `documentTemplates` in `/me.features`, `GET /document-templates` lists
+the templates you can read. Send `homeKind` and `homeId` to see the templates
+for a new document in that project or initiative. Organisation templates
+apply to both homes. Project templates apply only to their own project.
+The list is paged by title, and `includeArchived=true` includes archived
+templates you can manage. Rows and individual responses include `updatedAt`,
+the UTC time of the last change to the template. A row leaves out the text
+and says whether you can manage the template.
+
+Read one with `GET /document-templates/{id}`. To create one, send `title`,
+`content`, an optional `documentTypeId` and `home` to `POST /document-templates`.
+Use `{"kind":"organisation"}` or `{"kind":"project","projectId":"…"}` for the
+home. `PUT /document-templates/{id}` replaces the title and content and needs
+the current `version`. Leave out the type to keep it or send null to clear
+it. `POST /document-templates/{id}/archive` and `/unarchive` take no body
+and can be repeated. Organisation admins manage organisation templates.
+Human project leads and organisation admins can manage templates for an
+active project they can edit.
+
+Send `templateId` to `POST /documents` to copy a template's content and type
+when those fields are omitted. Send the new document's title as usual.
+Explicit content and type, including null, override the defaults. The
+template must be active and apply to the resolved home, including when
+the home comes from a parent page. A retired type cannot be newly
+assigned. The copy has its own revisions and template changes never
+affect it. MCP has `subspace_list_document_templates` and accepts
+`templateId` in `subspace_create_project_document`.
+
+With `documentFavourites` in `/me.features`, `GET /me/document-favourites`
+returns a paged list in your order, using the same rows as `GET /documents`.
+`PUT /me/document-favourites/{documentId}` adds a document at the end or
+keeps it in place if already present. To place it explicitly, send
+`position` with `before` or `after` a favourite's UUID, or `at` set to
+`first` or `last`. `DELETE` on the same path removes it. Both writes return
+204 and can be repeated. Archived documents stay in the list. A document
+you lose access to is hidden and returns to its place if you regain access.
+
+Reference targets are `project` and `issue`. The path accepts either the
+target's key or its UUID and returns its UUID. Changing issue links requires
+issue edit access and read access to each document. Linking does not grant
+access to a document. A changed batch raises the target version once. An
+unchanged batch keeps it.
+
+`GET /documents` takes `q` (literal text in the current title or content),
+`updatedBy`, `includeArchived`, `sort` (`updatedAt`, `title` or `position`), `direction`,
+and `homeKind` with `homeId`. `totalCount` counts every match. Each row's
+`usedIn` holds the first three visible backlinks, ordered by target kind and ID,
+and its `nextCursor` continues on `GET /documents/{id}/references`. Linked
+documents and candidates take `sort` and `direction` too. A cursor works only
+with the filters and sort it came from.
+
+| Action                           | Who may do it                                                                                                       |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Save, restore                    | A contributor to the home. Without a home, a contributor to every source project.                                   |
+| Create, archive, unarchive, move | The project's lead or the initiative's owner, or an organisation admin. Without a home, an organisation admin only. |
+| Change a project's links         | The project's lead or an organisation admin, for documents they can read.                                           |
+| Change an issue's links          | Anyone who can edit the issue, for documents they can read.                                                         |
+
+A move needs the right in both homes. While a home is archived, changes to its
+documents answer 409 and reading still works. With scoped initiative access, an
+archived initiative also stops changes to the documents and links of its
+projects. A link belongs to its project or issue, not to the document's home. It
+can change while that project, or the issue and its project, is not archived. An
+archived document can only be unarchived, moved or unlinked.
+[Private drafts](#private-document-drafts) need a project that links to the
+document, so save a document that only an initiative holds directly.
+
+A save answers with `outcome`: `created`, `updated` or `unchanged`. `version`
+rises with every change. `revisionNumber`, `lastSavedAt` and `lastSavedBy` change
+only with the title or content. Line endings are stored as LF. A stale `version`
+returns 409 with `currentVersion`. A 400 names the field in `errors` where it
+can. A document that you can't read answers 404, as a missing one does.
+
+`/documents/{reference}` also serves issue documents, by key or UUID, with their
+own fields and requests. Only an issue document has a `reference` field. Their
+revisions are addressed by number. New clients should use the routes in
+[Issue documents](#issue-documents).
+
+Agents reach the same documents through the
+[MCP document tools](#project-and-issue-documents-over-mcp).
+
+### Review before publication
+
+When `/api/v1/me` lists `documentReviews`, a home manager can require review
+for changes to titles and text. This starts off. New documents always publish
+revision 1 immediately. Issue approval rules are independent.
+
+1. Read `GET /api/v1/document-review-policies/{homeKind}/{homeId}` with
+   `project` or `initiative` and the home's UUID. To change it, PUT the
+   current `version` and a `mode` of `off`, `home-managers` or `named`.
+   For `named`, include `reviewerIds` with the UUIDs of people who can edit
+   documents there. Changing the policy retires pending requests and drafts.
+2. Contributors can read `GET /api/v1/documents/{id}/review-requests`.
+   To share work, POST to `/api/v1/documents/{id}/drafts` with the published
+   document's `version`, the latest visible `draftNumber` (0 if none), and
+   `title` and `content`. To propose a restore, send `restoreFromRevisionId`
+   in place of the title and content. Saving a new draft replaces the open
+   request. Personal drafts remain private. Sharing a draft follows the
+   document unless you opted out. The published revision credits the author
+   of the draft, and the notification names the person who approved it.
+3. POST the new `draftNumber` to `/api/v1/documents/{id}/review-requests`.
+   A reviewer other than the author or requester sends the same number
+   and a `decision` to `/api/v1/documents/{id}/review-requests/verdicts`.
+   Use `request-changes` with `feedback` and an optional `passage` containing
+   a `quote` and enough text `before` and `after` to identify it in the draft.
+   Use `approve` to publish that exact draft as the next revision.
+
+The published revision stays available to readers throughout. The service
+rechecks the current home, access, policy and document version at decision
+time. On a conflict, read the document and review again before resubmitting.
+
+### Markdown import and export
+
+The `documentTransfer` feature adds `POST /api/v1/documents/imports` and
+`GET /api/v1/documents/{id}/export`, plus `subspace_import_documents`
+and `subspace_export_document` over MCP. See the [transfer guide](docs/document-transfer.md)
+for importing a repository, resolving relative links and retrying an import.
+
+### Document comments and following
+
+People and agents can discuss a project or initiative document, or a passage in
+it. These routes answer 404 for an issue document.
+
+| Route under `/api/v1/documents/{id}`   | What it does                                                                                  |
+| -------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `GET /comments`                        | Lists root comments, oldest first, each with its `replyCount`. Takes `limit` and `cursor`.    |
+| `POST /comments`                       | Comments with a Markdown `body` and an optional `passage`, or replies with `parentCommentId`. |
+| `GET /comments/{commentId}`            | Reads one comment.                                                                            |
+| `GET /comments/{commentId}/replies`    | Lists the replies to a root comment, oldest first.                                            |
+| `PUT /comments/{commentId}`            | Edits your own comment. Send `body`.                                                          |
+| `POST /comments/{commentId}/delete`    | Deletes a comment. Its replies stay, and the comment keeps its place with an empty `body`.    |
+| `PUT /comments/{commentId}/resolution` | Resolves or reopens the thread of a root comment. Send `resolved`.                            |
+| `PUT /subscription`                    | Follows or unfollows the document. Send `subscribed`. The document's `subscription` shows it. |
+
+Everyone who can read a document can read its comments and follow it. Commenting
+and resolving need contributor access to the home. Only the author can edit a
+comment. A person with that access can also delete other people's comments, and
+an agent only its own. While the document or its home is archived, comments can
+be read but not changed. Edit, delete and resolve take the comment's `version`:
+a stale one returns 409 with `currentVersion`, and without one the last write wins.
+
+A `passage` ties a comment to text. Send the `revisionNumber`, the exact Markdown
+as `quote` (at most 10,000 UTF-16 code units), and the text just `before` and `after`
+it (at most 200 UTF-16 code units each) when the quote alone is not unique. The
+API answers 404 for a revision that does not exist, and 400 unless they name one
+place in it. The comment then keeps the quote and up to 200 characters on each
+side, with LF line endings. Replies have no passage. Nothing changes a passage
+later, so to show it in the current text, first replace CRLF and CR in the
+content with LF, as older documents can still hold them. Then:
+
+1. Search the content for `before + quote + after`. In the passage's own
+   revision this always finds one place.
+2. Otherwise search for `quote` alone, and use it if it occurs once.
+3. Otherwise the passage is gone. Show the comment with its quote.
+
+Creating, saving, restoring or commenting on a document follows it, unless you
+chose to unfollow. Followers get a
+[notification](docs/notifications.md) for each comment, reply and new revision
+that someone else makes. A comment that mentions people in
+`@[Alex](member:<uuid>)` form notifies them whether or not they follow the
+document, if they can read it. Every update stream sends `documentChanged`
+with `documentId`, `commentId`, `action` and `actorType` to callers who can read
+the document, whichever projects the stream names. Reload the comments for
+`comment.created`, `comment.edited`, `comment.deleted` and `comment.resolved`,
+and the document for `revision.created`, where `commentId` is null.
+
+## Issue documents
+
+An issue holds its own documents, such as its specification. `GET /api/v1/me`
+lists `issueDocuments` in `features` when these routes are served. Use them in a
+new client.
+
+| Route under `/api/v1/issues/{issue}/issue-documents` | What it does                                                                                                          |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `GET`                                                | Lists the issue's documents, newest first.                                                                            |
+| `POST`                                               | Creates a document from `title`, `body` and `systemTypeId`, with an optional `customSubtypeId`, `subtype` and `note`. |
+| `GET /{id}`                                          | Reads a document with its Markdown in `body`.                                                                         |
+| `PUT /{id}`                                          | Makes one change. Send the `version` you read.                                                                        |
+| `GET /{id}/revisions`                                | Lists revisions, newest first.                                                                                        |
+| `GET /{id}/revisions/{revisionId}`                   | Reads one revision by its UUID.                                                                                       |
+| `GET /{id}/reviews`                                  | Lists the document's model reviews, newest first, with `totalCount`. `revisionId` keeps those of one revision.        |
+
+`{issue}` is the issue's key or UUID, and `{id}` is the document's UUID. A
+document of another issue answers 404.
+
+The list takes `q` (literal text in the current title or body), `systemTypeId`,
+`customSubtypeId` and `includeArchived`. On the list routes, an unknown or
+repeated parameter answers 400 on `query`, and a page holds 20 items unless
+`limit` says otherwise. Reviews are still recorded with `POST /issues/{issue}/reviews`.
+
+A `PUT` sends exactly one of these beside `version`:
+
+- `title`, `body` or both, with an optional `note` for the revision. A missing one
+  keeps its value.
+- `archived`, as `true` or `false`.
+- `systemTypeId` with `customSubtypeId`. A document keeps the type it was created
+  with, so another type answers 400.
+
+The answer has the `document` and an `outcome`, as for project documents. A stale
+`version` returns 409 with `currentVersion`, even when the document, its issue or
+its project is archived. A change to a document leaves the issue's own `version`
+as it is, unless it clears the issue's `readyForAgents`.
+
+Every document has one of four built-in types, which have the same `systemTypeId`
+in every organisation. Compare `systemTypeKey`: `system:specification`,
+`system:requirements`, `system:design` or `system:general`. An organisation's own
+[document type](#documents-of-projects-and-initiatives) is a `customSubtypeId` of
+a general document. `subtype` is free text and names no type.
+
+The older routes, `/issues/{issue}/documents` and `/documents/{reference}`, remain
+for existing clients and serve the same documents under the same rules. They
+differ in these ways:
+
+| Older routes                                | These routes                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| `content`, `revision`                       | `body`, `revisionNumber`                                           |
+| `type`, `documentTypeId`                    | `systemTypeId` and `systemTypeKey`, `customSubtypeId`              |
+| `author`, who created the document          | `lastSavedBy`, who saved the current revision                      |
+| A save sends `baseRevision`                 | A save sends `version`, which an archive also raises               |
+| `/archive` and `/unarchive` take no version | `archived` in a `PUT` with `version`, so an old copy can't archive |
+| A revision by its number                    | A revision by its UUID                                             |
+
+A save through either family makes a copy from before it stale in the other.
 
 ## Issue evidence
 
@@ -359,15 +942,26 @@ needs the same access as the issue's to-dos, and an archived issue or project
 refuses every change with 409. An agent can change only the entries it added
 and their screenshots. A person with write access can change any entry.
 
-| Route under `/api/v1`                                                    | What it does                                                                                                                                                                      |
-| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /issues/{reference}/evidence`                                       | Lists live entries, newest first, each with its screenshots in upload order.                                                                                                      |
-| `POST /issues/{reference}/evidence`                                      | Adds an entry from `title`, with optional `note`, `pullRequestUrl` (starting with `https://`), `commitSha` (7 to 64 hexadecimal characters) and `relayedCrew`. Returns 201.       |
-| `PATCH /issues/{reference}/evidence/{evidenceId}`                        | Changes any of those fields. Send the entry's `version`. A stale version returns 409 with `currentVersion`, and `null` clears an optional field.                                  |
-| `POST /issues/{reference}/evidence/{evidenceId}/remove`                  | Removes the entry, given its `version`. The record stays for the audit trail, but neither it nor its screenshots are listed or served again.                                      |
-| `POST /issues/{reference}/evidence/{evidenceId}/images`                  | Adds one screenshot as the multipart part `file`: a PNG, JPEG, GIF or WebP image of at most 10 MiB. It takes no version, so several can upload at once. A thirteenth returns 409. |
-| `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                                 |
-| `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                                     |
+| Route under `/api/v1`                                                    | What it does                                                                                                                                                                |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /issues/{reference}/evidence`                                       | Lists live entries, newest first, each with its screenshots in upload order.                                                                                                |
+| `POST /issues/{reference}/evidence`                                      | Adds an entry from `title`, with optional `note`, `pullRequestUrl` (starting with `https://`), `commitSha` (7 to 64 hexadecimal characters) and `relayedCrew`. Returns 201. |
+| `PATCH /issues/{reference}/evidence/{evidenceId}`                        | Changes any of those fields. Send the entry's `version`. A stale version returns 409 with `currentVersion`, and `null` clears an optional field.                            |
+| `POST /issues/{reference}/evidence/{evidenceId}/remove`                  | Removes the entry, given its `version`. The record stays for the audit trail, but neither it nor its screenshots are listed or served again.                                |
+| `POST /issues/{reference}/evidence/{evidenceId}/images`                  | Adds one screenshot as the multipart part `file`, a PNG, JPEG, GIF or WebP image of at most 10 MiB. A thirteenth returns 409.                                               |
+| `GET /issues/{reference}/evidence/{evidenceId}/images/{mediaId}`         | Serves a screenshot with the same headers and checks as an issue image. Each screenshot's `url` names this route.                                                           |
+| `POST /issues/{reference}/evidence/{evidenceId}/images/{mediaId}/remove` | Removes one screenshot and returns the entry.                                                                                                                               |
+
+For a reviewed replacement use `POST /api/v1/issues/{reference}/evidence/for-pr`.
+Send the full title, note, PR URL, commit SHA and `removeMediaIds` array.
+Use the list response’s `guardedActorId` as `expectedActorId` on saves
+and uploads so a change of account invalidates the approval.
+Set `expected` to null to create only when no live entry exists for that
+PR. For an update, supply its `id`, `version` and `mediaRevision` in
+`expected`. The API checks the entry under the issue lock and applies
+the text and removals together. On conflict, read the entry again and
+review the replacement. Upload new cards with both preconditions before
+removing old ones.
 
 Every change, screenshots included, records issue activity
 (`evidence.added`, `evidence.edited` or `evidence.removed`, holding IDs
@@ -388,6 +982,17 @@ It records no further activity or screenshot slot. The uploader can read the
 key on their own screenshots to recognise an upload before its reply arrives.
 Entries and upload replies carry the complete media collection and its
 `mediaRevision`.
+
+When `GET /api/v1/me` or `subspace_whoami` lists
+`projectEvidenceMediaPrecondition` in `features`, pass the observed
+`mediaRevision` as `expectedMediaRevision` if an entry edit or screenshot
+upload depends on that collection. A mismatch returns 409 with
+`currentMediaRevision`. Re-read the evidence before retrying.
+On multipart uploads, send `expectedMediaRevision` and `version` as optional
+decimal text fields beside `file`. A stale `version` returns 409 with
+`currentVersion`. A keyed upload that already succeeded can replay with its
+original `expectedMediaRevision` if any supplied `version` still matches.
+With both fields omitted, uploads can proceed concurrently.
 
 Evidence screenshots are not attachments. They are uploads of their own kind,
 tied to their entry, and the two never mix:
@@ -430,10 +1035,11 @@ filters and omit the cursor.
   `open` for triage, backlog, unstarted and started issues.
 - `addedBy` defaults to `anyone` and also accepts `people` and `agents`.
   `q` finds a case-insensitive literal substring in a live entry's title or
-  note, or the issue's identifier or title. PostgreSQL applies its `lower()`
-  to the text and the search term. SQLite uses the comparison rules of the
-  bundled PostgreSQL image. Author and text filters must
-  match the same entry when the text matches only the entry.
+  note, or the issue's identifier or title. Both databases use the
+  lowercase mapping from the bundled PostgreSQL image, even when the
+  PostgreSQL server uses the `C` locale. Search preserves accents and
+  treats `%` and `_` literally. Author and text filters must match the
+  same entry when the text matches only the entry.
 
 `issuesWithEvidence`, `entries` and each row's `evidenceCount` reflect
 the filters. `issuesTotal` counts all non-archived issues in each group
@@ -456,6 +1062,8 @@ uses the same `IssueEvidence` entries as the issue's own list, including
 issues with at least one live entry or `false` for issues without one. It
 combines with the other issue filters, including `includeArchived`.
 Issue search with `q` uses the same literal, case-insensitive comparison.
+For example, `ÅNGSTRÖM` matches `Ångström` in issue lists and group counts.
+`angstrom` does not match it.
 
 ## Frontend design approval
 
@@ -571,6 +1179,62 @@ Upgrading from a version without first sign-in changes nobody's access by itself
 - [Agent tokens](#agent-key-credentials) stay off until `AGENT_TOKEN_AUDIENCE` is
   set, and no agent is enrolled until an administrator issues an enrolment token.
 
+**PostgreSQL schema migration.** Supported deploys stop the old API before
+the new API migrates. A single Kubernetes Deployment using `Recreate` stops
+the old pods before starting the new ones; allow time for startup and rollout
+(for example, 600 and 900 seconds respectively). The installer's managed
+Compose stack replaces its one API container before the new image runs
+`db:migrate` (`vm/fleet_setup.py` and `Dockerfile`). The installer’s external
+PostgreSQL `--migrate` path stops the API service, verifies the container
+and both API ports (including loopback), and refuses to migrate if it sees
+any other client session in the target database. This is a pre-check,
+not a fence against reconnects. All API instances on every host that can
+access the database must stay stopped until the migration completes.
+Start a single migrator before scaling out. Without `--require-idle`, a second migrator retries the
+advisory lock only within its retry budget and exits with status 4 if the
+first still owns the lock. With `--require-idle`, another client causes exit 6.
+Retry after the first completes. A migration
+that has already started its DDL can run beyond that budget.
+
+With a limited migration role, PostgreSQL can hide the backend type of
+sessions owned by other roles. The check then refuses role-owned sessions,
+including workers such as `pg_cron`, but ignores hidden role-less processes.
+If the database administrator wants the migrator to distinguish those
+workers from clients, `pg_read_all_stats` grants the necessary visibility.
+`pg_monitor` also includes that privilege but grants broader access. Neither
+grant is needed to refuse an ordinary client session.
+
+The migrator uses PostgreSQL's minimum positive lock wait of 1 ms for the
+idle check and DDL. Admission (connection, idle check, advisory lock and
+migration history) has a deadline separate from DDL execution. The first
+admission has at most five seconds, or less if the retry setting is lower;
+later admissions share the remaining retry window. If admission stalls, the
+CLI closes its migration connection without starting DDL.
+
+On a lock timeout during the service credential scope change, the migrator
+can let PostgreSQL make an interruptible autovacuum yield on the public
+`agent_credentials` table when it has no descendants. It
+probes only that table in a separate short transaction, when it sees no other
+clients and enough retry time remains. It never uses the longer wait for
+DDL. PostgreSQL does not interrupt anti-wraparound
+autovacuum for a lock waiter. A limited role that cannot see the worker's
+backend type keeps the short wait. These waits do not limit how long an
+acquired statement runs, nor guarantee that a concurrent writer cannot
+become a deadlock victim. On a lock timeout it rolls back the transaction
+and retries with capped, jittered backoff. The migration advisory lock is
+also tried without waiting and retried
+within the same window. `SUBSPACE_MIGRATION_LOCK_RETRY_SECONDS` sets that window
+from the first contention (integer 1–1800, default 300). On exhaustion the CLI
+reports only PID, address and start time for possible relation lock holders
+and for the holder of the migration advisory lock, from the same pool after
+rollback. Let readers,
+backups or vacuum finish and retry; do not broaden database permissions for
+a lock timeout. If raising the window, size platform startup and rollout
+deadlines for the longer budget and the migration's execution time.
+Standalone Compose sets its health-check start period to this window plus
+five minutes for migration execution and startup. The managed Compose
+installer also derives its outer wait from the setting.
+
 ### The membership command
 
 To grant access before a person's first request, to provision a member when
@@ -654,6 +1318,21 @@ during a rolling deployment, is given one on their next request, audited as
 and `GET /api/v1/users` report `username`. It is null only for an agent without
 an IRC nick.
 
+A human organisation administrator can read and change the username of an
+active person or agent on the main listener. Read
+`GET /api/v1/users/{userId}/username` and send the returned `version` with
+the new `username` to `PUT` at the same path. For example, send
+`{"username":"harbour_2","version":3}`. The server checks the administrator
+again in the transaction and audits the change. An agent's IRC nick changes
+with the username. An identical spelling leaves the version unchanged.
+A stale write returns 409 and `currentVersion`. Read again and review the
+current name before retrying. Changes through the command also advance the
+version. Sign in again to IRC to use the new account name.
+
+The remote operation excludes service identities and refuses reserved names.
+Only the local command can assign an operator-reserved name or release or
+transfer a retired name.
+
 To give a person a particular username, such as the name of an IRC account they
 already own, or an agent a particular IRC nick, an administrator runs the username
 command with the verified organisation and subject:
@@ -695,6 +1374,7 @@ links.
 | `GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`                                          | Optional GitHub App used to reconcile mapped pull requests.                                                     |
 | `GITHUB_APP_PRIVATE_KEY_FILE`, `GITHUB_APP_PRIVATE_KEY`                                | Private RSA PEM mounted as a file or supplied in the environment. Configure one key source.                     |
 | `GITHUB_POLL_INTERVAL_SECONDS`                                                         | Poll interval, defaulting to 120 seconds.                                                                       |
+| `SUBSPACE_API_REVISION`                                                                | Full lowercase commit SHA. Overrides the PostgreSQL API session label for rollout checks. Optional.             |
 | `DATABASE_POOL_SIZE`                                                                   | PostgreSQL connections per API process. Defaults to 10, with one reserved for updates.                          |
 | `SSE_MAX_STREAMS_PER_USER`, `SSE_MAX_STREAMS`                                          | Concurrent update streams per user and per process. Default to 16 and 256.                                      |
 | `DATABASE_BACKEND`                                                                     | `postgres` by default. Use `sqlite` only for a single API process on one host.                                  |
@@ -835,7 +1515,7 @@ it does not know.
 ### Security headers
 
 The app's pages and files carry a Content Security Policy that allows only
-the app's own origin and the sign-in hosts that are on:
+the app's own origin, the fleets' IRC servers and the sign-in hosts that are on:
 `https://api.workos.com` (or `WEB_WORKOS_API_HOSTNAME`) with WorkOS and
 `https://login.microsoftonline.com` with Entra, in `connect-src` for token
 requests and `frame-src` for silent renewal. Inline scripts are refused. They
@@ -846,6 +1526,11 @@ renewal frames the app's own redirect page), a `Permissions-Policy` that turns
 off device features, and `Cross-Origin-Opener-Policy: same-origin-allow-popups`,
 which keeps the link to a sign-in popup the app opens. The API's own answers
 keep their headers.
+
+`connect-src` names the origin of every registered fleet's `ircWebsocketUrl`,
+before anyone signs in: `wss:` addresses, and `ws:` only on `localhost`,
+`127.0.0.1` or `[::1]`. A new or changed address reaches the policy within a
+minute, and a page that is already open needs a reload.
 
 ## IRC sign-in
 
@@ -1021,8 +1706,9 @@ pull requests with a durable checkpoint per mapped repository. The integration
 status endpoint at `GET /api/v1/integrations/github/status` reports poll times,
 counts and errors for the caller's organisation. [GitHub App authentication](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app)
 
-Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request` and
-`deployment_status` events to `POST /api/v1/integrations/github/webhook`. Set
+Set `GITHUB_WEBHOOK_SECRET` and configure GitHub to send `pull_request`,
+`pull_request_review` and `deployment_status` events to
+`POST /api/v1/integrations/github/webhook`. Set
 `GITHUB_ORGANISATION_ID` to the internal UUID of the one organisation served by
 this integration. Signed events and polling are scoped to that organisation.
 Its administrators map repositories with `PUT /api/v1/projects/{reference}/repositories`
@@ -1032,6 +1718,9 @@ writes check the installation's accessible repository list, and signed deliverie
 must carry its installation ID. With webhook-only configuration, the trusted
 sender supplies events for the single configured organisation. Unconfigured
 stacks still support project repository links and reverse lookup.
+
+Pull request cards need `pull_request_review` events to show review state.
+Their `review` is null until a review event arrives.
 
 Observed pull requests link issues in mapped projects. Closing references in
 titles and bodies on newly observed merges move eligible issues to the first
@@ -1154,6 +1843,207 @@ must authenticate Slack interactions and keep the relay secret out of agent
 processes. On a version conflict it rereads the proposal before showing new
 controls.
 
+## Teams project files
+
+See [Project files in Teams](docs/teams-project-files.md) to enable the
+optional group chat tab, package it and import a file into an issue.
+
+### Import a Teams message attachment
+
+For a verified Teams message attachment, the enrolled rear admiral can use
+[`subspace_import_teams_attachment`](docs/teams-project-files.md#import-a-verified-teams-message-attachment)
+with a signed proof from the project chat relay. Files and images can be up
+to 10,000,000 bytes. Only `base64` can exceed the 256,000-byte request budget.
+The whole request must fit in 14,000,000 bytes.
+
+## Project chat permissions
+
+Run `bun run db:migrate` before starting the updated API on either store.
+The main listener supports two independent controls.
+
+- Human organisation administrators can `GET` and `PUT`
+  `/api/v1/projects/{projectId}/chat-topics/{userId}`. Use UUIDs. PUT the
+  project version from GET and the complete list, for example
+  `{"version":4,"topics":["design"]}`. Send up to 64 lower-case slugs of at
+  most 64 characters. An empty list revokes all topics for that member on
+  this project. Changes advance the project version and write an audit entry.
+  Reload on 409. Topic grants survive loss of membership but have no effect
+  without current read access. Remove them separately to retire expertise.
+- A trusted relay can `POST`
+  `/api/v1/integrations/project-chat/routes/{id}/operations/authorise`.
+  Enquiries require project read access. Advice also requires a topic listed
+  on the route and a matching grant. Orders require project write access. Archived
+  projects and archived initiative branches refuse chat. A grant never adds
+  membership or confers execution, voting or approval rights.
+
+The relay is off by default. Supply `PROJECT_CHAT_RELAY` as server-side JSON
+with a random `secret` (32–512 characters), a P-256 SPKI PEM `publicKey`,
+`organisationId` and a `routes` array (use `[]` to start without any routes).
+Each route binds UUIDs
+`id`, `generation` and `projectId` to an `appId`, `tenantId` (Slack workspace
+or Teams tenant), `conversationId`, `conversationKind` (`im`, `personal` or
+`groupChat`) and `people`, a map from verified provider actor IDs to human
+member UUIDs. Set `adviceTopic` for one topic or `"adviceTopics":["design","support"]`
+for a list of 1–64 unique topic slugs. Omit both to disable advice. The two
+settings are mutually exclusive. Each question selects one listed topic and
+each answer uses the topic saved with that question. Revoking a grant blocks
+pending answers for that topic. Verify these identities
+before enrolment. Keep the bearer secret and signing key out of agents' reach.
+
+### Manage project chat routes
+
+Apply the database migration and upgrade all API instances with the same
+relay configuration before managing routes. Leave `PROJECT_CHAT_RELAY` unset
+to disable the integration, including administration. The relay secret,
+public key and organisation stay in server configuration.
+
+Sign in as a human administrator of that organisation. Use the normal API
+bearer token for these requests. A relay credential cannot manage routes.
+
+- `GET /api/v1/project-chat/routes` lists the active bindings and generations.
+  Treat the result as private because it contains provider and member IDs.
+- `POST /api/v1/project-chat/routes` takes one complete route without `id`
+  or `generation`. The API assigns both and returns the route. Each app,
+  tenant and conversation combination must be unique. Map 1–256 active
+  people with current project read access. For operations, set up the
+  officer and fleet first. Account links are still checked at use.
+- `PUT /api/v1/project-chat/routes/{id}` takes `previousGeneration` from the
+  current route and `route` with the same fields as POST. Even an unchanged
+  binding receives a new generation. Set `route` to `null` to disable it.
+  Reload on 409. Each change records a `ProjectChatRoute` audit event.
+
+The first successful change saves the entire route list in the database.
+After that, edit routes through the API. Changes to the environment's
+`routes` array no longer apply, even when every route is disabled. Until
+that first change, operators can still update the array with fresh
+generations and restart every API instance.
+
+Changes apply immediately to all API instances sharing the database,
+including pending operations, questions and Teams attachment proofs. Update
+the gateway with the returned ID, generation and binding before resuming
+traffic. Old proofs fail. Before rolling back to a configuration-only
+release, disable the relay or replace the bootstrap list with the current
+bindings to avoid restoring retired routes.
+
+If stored bindings fail validation, the API refuses relay requests. An
+administrator listing or editing routes receives HTTP 500. Stop the API
+instances and back up the database. Have the database operator repair
+the affected organisation's `project_chat_routes.routes` array or set it
+to `[]` to disable all routes. Keep the row in place. Deleting it would
+reactivate the bootstrap list. Restart the API, verify the list as an
+administrator and rotate any restored routes before reconnecting the relay.
+
+Point the gateway at `/api/v1/integrations/project-chat` over HTTPS. Send the
+secret as a bearer token. The request has a base64 `payload` and a base64
+`signature` over its decoded bytes (ES256, IEEE P1363). The UTF-8 JSON payload
+uses audience `subspace:project-chat:v1`, purpose `authorise`, `routeId`,
+the generation, app, tenant and conversation fields above, `actorId`,
+`requestId`, `observedAt` (Unix seconds within one minute), `sourceAt`
+(Unix milliseconds, up to five minutes old or 30 seconds ahead), `action`
+(`enquiry`, `advice` or `order`) and `input` (`{"topic":"design"}` for advice,
+otherwise `null`).
+
+A successful check returns `{"outcome":"allowed","project":"NAV","canWrite":false}`
+for a viewer on NAV. The signed `requestId` identifies the message. A caller
+with both the bearer credential and a signed envelope can repeat the check
+within 60 seconds of `observedAt` while the source event is still fresh.
+Every repeat reads current permissions, including revocations.
+Never cache a positive result. An action service must still verify the actor
+and run its own permission checks at the point of use.
+
+### Read project status in a shared Teams chat
+
+To let an enrolled Teams group chat read a project snapshot, set
+`"sharedReads": true` on that API route, rotate its generation and
+update the gateway. Only a `groupChat` route can enable this option. Existing
+routes continue to support permission checks without sharing project data.
+On the gateway, use the same generation and conversation, set
+`conversationKind` to `groupChat`, and enable `permissions: {}` and
+`conversational: true` for a supported backend. Use a dedicated signing key.
+Only enable this route if its gateway and model can receive the project
+name, issue counts and the latest project update.
+
+Send a signed POST to `/api/v1/integrations/project-chat/routes/{id}/operations/{purpose}`
+with the same credentials, route binding and time limits as above. Set both
+`purpose` and `action` to the operation name, set `input` to `null` and omit
+`admissionId`.
+
+- `check` returns only `{"outcome":"available"}` when the sender has read access.
+- `conversation` returns `outcome` set to `conversation`, the sender's current
+  `canWrite` flag and `status`. Its `project` is the project name. Its `issues`
+  are counts of unarchived issues grouped by workflow state name. The
+  `update` field contains the first 1,000 characters of the latest project
+  update, or `null` when there is none.
+
+The API reads status and permissions from one database snapshot. Ask a
+plain-language question, then revoke access and repeat it to verify denial.
+The gateway must check again before delivering an answer and target only
+the person who asked. Each call checks current access, including retries.
+These reads do not create receipts or admissions.
+
+### Enable signed chat operations
+
+Apply the database migration before enabling operations. Existing routes
+remain read-only. Add an `operations` object to each participating route,
+with `platform` (`slack` for an `im`, `teams` for a `personal` or `groupChat`),
+`officerId` and `fleetId` (lowercase UUIDs). Use the active rear admiral
+with a current API credential. Use any fleet assigned to the project's
+initiative or, if it has none, to the nearest ancestor with assignments.
+A child assignment replaces the entire inherited set. Route setup and
+each operation check the current assignment and require an active branch.
+Rotate the route and update the gateway generation. Enable
+permissions on the corresponding gateway route. The relay is trusted to
+verify provider events. Keep group membership appropriate for everything
+the gateway posts, including issue references, status and questions.
+
+The `people` map restricts who can link. Every permission check on an
+upgraded route also requires the live officer, assignment and account link.
+
+- As the mapped human, POST `/api/v1/project-chat/slack/{workspace}/challenge`.
+  Send `pair <code>` privately to the Slack bot within ten minutes. A new
+  code replaces the previous one. The relay signs `pair` with input
+  `{"code":"…"}`. The user or a human administrator can DELETE
+  `/api/v1/project-chat/slack/{workspace}/links/{userId}` before re-pairing.
+- A human administrator can PUT `{"enabled":true}` to
+  `/api/v1/project-chat/teams/bindings/{userId}`. The user needs one
+  verified Entra identity matching the route tenant and object ID. Set
+  `enabled` to false to revoke access.
+
+Sign each operation as above. Send `admit` with a stable event ID in
+`requestId`. For `apply` and `deliver`, repeat the event, timestamp, action
+and input with the returned `admissionId` and a fresh `observedAt`.
+Apply commits the result and receipt together. Retry delivery after an
+uncertain response. A receipt cannot authorise another action. Every phase
+rechecks permissions and refuses a changed binding. Expired admissions
+are pruned on new admissions after 24 hours. Event freshness still applies.
+
+- `status` takes null input. `issue-request` takes a title, summary and
+  optional description. `draft-document` in Teams group chat takes title,
+  summary, content and a boolean `requestApproval`. It creates an issue
+  and a draft. Requesting approval queues a separate decision and requires
+  an unambiguous eligible approval rule. Chat cannot approve the draft.
+- A human administrator can PUT `{text, recipientUserId, topic?}` to
+  `/api/v1/integrations/project-chat/routes/{id}/questions/{questionId}`
+  with a fresh UUID. Only that administrator can GET the answer there.
+  Group chats require an explicit recipient. Questions expire after 24 hours.
+  Expiry stops delivery and replies. Question and answer text remain in
+  the database for the issuing administrator. Apply your retention policy.
+  The gateway signs `prepare-question`, `claim-question`, `question-delivery`
+  and `record-question` as both purpose and action with `{questionId}`,
+  adding `messageId` for the final step. Only the first claim returns text.
+  Stop on uncertain delivery to avoid posting twice.
+- Admit, apply and deliver `reply` or `advice` with `{questionId, messageId, text}`.
+  Use the delivered message ID in direct chat and null in a group. Only
+  the addressed recipient with current project read access can reply to a
+  delivered question. Advice also requires a listed topic and a current
+  grant. Neither counts as a vote. Issue requests and document drafts still
+  require project write access.
+
+To verify setup, pair a test account, send `/project status`, then send
+`issue request` followed by a title and summary on separate lines. Repeat
+delivery and check that only one issue exists. Revoke the link and verify
+that another status request fails.
+
 ## Initiative access
 
 See the [initiative access contract](docs/changes/initiative-access/README.md)
@@ -1193,6 +2083,48 @@ access. The mode, active access status and supported feature appear on
 scope, and update clients reload their scope on `accessChanged` or reconnect.
 The [contract](docs/changes/initiative-access/README.md) defines the responses
 and rollout checks.
+
+## Teams design reviews
+
+This optional integration serves one fleet, project and trusted Teams group
+chat per installation. Leave `TEAMS_DESIGN_RELAY` unset to disable it.
+Apply the migrations, then configure the API with a server-side JSON object
+containing a dedicated random `secret` (32–512 characters), lowercase UUIDs
+`organisationId`, `fleetId`, `officerId`, `projectId`, `tenantId` and the
+exact Teams `conversationId`. Use a project with a two to five character key
+for the gateway's decision references.
+
+Only connect a chat whose entire audience may see the project's open
+design proposals and screenshots. Treat the relay as a trusted service.
+Restrict its Unix socket to the gateway, verify Teams activities and their
+conversation there, and forward only these paths over HTTPS with the
+dedicated bearer token. Never expose the secret to the Teams client. The
+gateway verifies the request message and binds the replying Teams user to
+the activity. The API verifies the configured target and current assignment
+of the enrolled rear admiral. Configure the gateway's `designReviews` with
+the same fleet, conversation and relay socket.
+
+Under `/api/v1/fleets/{fleetId}`:
+
+- GET `teams-design-requests?offset=0` lists up to four open proposals.
+  Follow `nextOffset` until null. The response omits external preview URLs.
+- GET `teams-design-requests/{decisionId}/evidence?version={decisionVersion}`
+  returns one to four distinct, ready issue images embedded in the current
+  design revision. A missing image or unsupported set prevents delivery.
+  The first successful fetch pins the evidence fingerprint for that version.
+- POST `teams-design-replies` records an approval or a request for changes
+  with required feedback. Include the exact project, decision and version,
+  document and revision, tenant, conversation, reviewer object ID, both
+  message IDs and event time (Unix seconds). See `TeamsReply` in
+  `src/stores/teams-reviews/reply.ts`. The API resolves an active Entra
+  user and applies current project and approval rules. Source events may
+  be up to five minutes old or 30 seconds ahead. A successful vote returns 204. The audit trail identifies Teams and the receipt stores the message
+  IDs for the life of the organisation. A repeated message cannot cast another vote.
+
+Test with a dedicated project and two named reviewers. Fetch evidence,
+approve once and confirm that a second vote needs the new version and
+another evidence fetch. Request changes on another proposal and confirm
+the revision notes in Decisions. Remove project access and verify denial.
 
 ## Fleets and ships
 
@@ -1279,6 +2211,34 @@ administrator renames an agent in place with `PUT /api/v1/agents/{userId}`:
 it keeps its ID, key credentials and history, and its old nick stays retired
 for it alone.
 
+**Crew changes in the browser.** For a fleet with a Stargate read service,
+observers and higher can read the working branches on a ship. Under
+`/api/v1/fleets/{fleetId}/ships/{captain}` use the ship ID from Stargate's
+`/api/v1/fleet` (the captain's registration ID) and the member ID returned
+by the checkout list. On fleets installed with plain officer names, this ID
+matches the captain's IRC account.
+
+- `GET /checkouts` lists readable projects and branches on the current ship.
+  A partial roster is marked. An unavailable or stale roster returns 503.
+- `GET /crew/{member}/diff` takes `mode` (`branch`, `committed` or `working`),
+  the checkout's `project` when present and an optional `page` from `nextPage`.
+  Compare each page's `fingerprint` and `total` with the first page before
+  appending files. If either changes, discard the pages and start again.
+  If the checkout changes during the read, the API returns 409 so the
+  viewer can offer a refresh without showing a mixed snapshot.
+- `GET /crew/{member}/diff/file` takes the same mode and project, the file
+  `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
+  A 409 means the checkout changed. Discard the old pages and read it again.
+  A 400 means the gateway cannot address the requested file. Finish reading
+  the file list before fetching a patch by path. If multiple rows share a
+  display path, show only their inline patches and mark incomplete patches.
+  The gateway cannot distinguish those rows in a file request.
+
+The API uses the configured service origin and a fresh observer read session
+for each request. The gateway checks the grant again before serving data.
+The service must be reachable over HTTPS from the API host. The browser
+receives no fleet credentials. These routes never change a checkout.
+
 Agent registration and editing accept `fleetId` and `shipId`. An ID takes
 precedence over its text field. Legacy fleet names resolve within the caller's
 organisation. A ship name creates a ship only within a matched fleet. Captains
@@ -1337,6 +2297,126 @@ Overlap polling windows and deduplicate by reply ID. A transaction can commit
 after a poll with an event timestamp inside the window that poll just read.
 See the [issue reply audit change record](docs/changes/issue-reply-audit/README.md).
 
+### Initiative and repository management
+
+`subspace_list_initiatives` still reports your member initiatives, like
+`GET /api/v1/me/initiatives`. Use `subspace_list_initiative_catalogue` for the
+readable directory, with search, archive filters and cursor paging.
+`subspace_get_initiative` reads one initiative by `initiativeId`, including
+its channel text and current version. `subspace_list_initiative_projects`
+lists its projects and accepts `scope: "direct"` to omit sub-initiatives.
+
+- Use `subspace_create_initiative`, `subspace_update_initiative`,
+  `subspace_archive_initiative` and `subspace_unarchive_initiative` for
+  lifecycle changes. Restore an archived ancestor before restoring a child.
+- Use `subspace_create_project` with `key`, `name` and `initiativeId` to create
+  a project in an existing initiative, or pass a null `initiativeId` for none.
+  Later calls take the returned `id` or `key` as `project`. A key that is in
+  use answers 409. It takes the fields of `POST /projects` except
+  `reviewRequirements`, which `subspace_set_review_requirements` sets. Only a
+  person can create a project this way.
+- Use `subspace_update_initiative_channel_configuration` for channel text
+  and `subspace_set_initiative_fleets` to replace the assigned fleet list.
+  The first fleet is primary. Use `subspace_set_project_initiative` with
+  the project key or UUID and `initiativeId` to change project placement.
+- Read the initiative catalogue with `subspace_list_initiative_repositories`.
+  Use `subspace_set_initiative_repository` to add a repository or change its
+  checkout policy. Unlink it from projects before using
+  `subspace_remove_initiative_repository`.
+- Use `subspace_list_repository_projects` to find projects linked to an
+  `owner/repository` name. `subspace_add_project_repository` and
+  `subspace_remove_project_repository` change a single mapping.
+  `subspace_set_project_repositories` still replaces the whole mapping.
+  `subspace_set_project_fleet_checkout` sets the enabled subset of a project's
+  mapped repositories. On a placed project, this changes checkout policy in
+  the initiative's catalogue.
+- Use `subspace_delete_issue_status` with the project, `stateId` and current
+  project `version`. If issues use it, supply a `replacementStateId` from the
+  same project. Keep the default and at least one state of each type.
+  `subspace_replace_issue_statuses` continues to require every existing state.
+
+The management tools use the same permission checks as REST. The agent
+listener hides tools reserved for human administrators. Other tools, such
+as changing an initiative, placing a project or deleting a workflow state,
+check the caller’s permissions on each call.
+
+Supply the current initiative or project `version` when changing an existing
+record, including a single repository mapping. After a version conflict,
+read the current record and review the change before trying again. Human
+organisation administrators can continue to manage direct grants with the
+existing initiative and project membership list, set and remove tools.
+
+### Assignment history and historical imports
+
+Issue detail, list and child responses include `workedBy`. This read-only
+array records each agent once on first assignment, including assignments
+through a tracker. A row has `person`, `addedAt` and `reason`. Rows are ordered
+by time then user ID. Reassigning or clearing the assignee preserves the
+history. Human assignments do not add rows. Assignment records who received
+the work, without claiming that the agent completed it.
+
+Apply `bun run db:migrate` before starting the updated API on either database.
+The migration records current agents and previous agents found in assignment
+events with reason `backfilled`. Their time is the earliest available
+observation, which can be a reassignment or the migration itself. New
+assignments use `assigned`. The migration leaves issue versions and activity
+unchanged.
+
+People with write access may set `isImport: true` and supply `provenance` on
+`POST /api/v1/issues` or `POST /api/v1/issues/{reference}/comments`, including
+replies. The same fields work on `subspace_create_issue` and
+`subspace_create_comment`. Omit both fields for ordinary writes. Agents
+cannot import. Import metadata is immutable and visible to readers of the
+issue. Deleted comments hide it.
+
+- Both forms require `sourceSystem` (up to 64 characters). Optional fields
+  include `originalUrl` (an absolute HTTP or HTTPS address without credentials,
+  up to 2,048 characters) and `originalCreatedAt`. The API never fetches the
+  address. Use a public reference without tokens or private query parameters.
+- Issues also require `originalIdentifier` and accept `originalCreatorName`,
+  `originalStartedAt`, `originalCompletedAt` and `originalCanceledAt`.
+  Comments accept `originalAuthorDisplayName`. Names and identifiers are
+  single lines up to 200 characters. Dates require a UTC offset and are
+  returned in UTC. Creation times allow up to five minutes of clock skew.
+
+The authenticated caller remains the issue creator or actual comment author
+and the actor in activity and audit. Creation events mark imports with
+`imported: true`. Source dates leave local creation and workflow dates intact.
+Comments use their source time for `displayCreatedAt` and discussion order
+when available. Importing comments preserves the latest issue activity,
+sends no inbox notices and does not subscribe the importer. Imports send no
+mention notices. Later edits use the usual rules.
+
+### Issue comments and progress
+
+Use `PUT /api/v1/issues/{reference}/comments/status` or
+`subspace_set_status_comment` to keep one current progress report per
+authenticated author on an issue. Send a Markdown `body`. The first write
+creates a root. Later writes update the same root and preserve its replies.
+A captain relaying work for several crew members has one status on that issue.
+
+Pass the current `version` when editing a status you read. If someone else
+changed it, or it is no longer active, the API returns 409. Read the current
+status and review the change before submitting again. The version belongs
+to the current root. If you need to address one specific root even after an
+archive and replacement, edit it by comment ID and version with
+`subspace_edit_comment`. A new status can be
+created after an archive. Archive the newer status before restoring the old
+one. Status writes do not send notifications, even for mentions.
+
+Ordinary comments include `kind` and `needsAttention`. Existing comments keep
+the kind `comment`. An agent's routine message is an `update` unless it mentions
+a person, replies to a person or requests attention. For a question or
+blocker, set `needsAttention` to true on the comment. Routine updates still
+appear in the discussion and activity without creating inbox notifications.
+
+Use `GET /api/v1/issues/{reference}/comments?from=agents&kind=update,status`
+to read agent updates and statuses. The MCP equivalent is
+`subspace_list_comments` with `from: "agents"` and `kind: ["update", "status"]`.
+The filters select roots. Replies are read separately and remain visible
+regardless of their author's kind. Keep the same filters when following a
+cursor. Omit the filters to read all active threads.
+
 ### Archive and restore issue threads
 
 People who can contribute to an issue can archive or restore a thread by its root
@@ -1351,15 +2431,46 @@ roots. Read replies with the usual endpoint or tool. Restoring a thread brings
 back the original root and replies with their authors, timestamps and IDs.
 Clients can check for `issueThreadArchive` in the `/api/v1/me` feature list.
 
+### Project and issue documents over MCP
+
+An issue document belongs to an issue. A project document needs no issue: it
+belongs to a project, or to an initiative.
+
+| Tool                                                          | What to pass                                                                                                                                       |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subspace_list_project_documents`                             | `project` (key or UUID). Optional: `q` (titles and text), `query` (titles), `sort`, `direction`, `cursor`, `limit`. Also returns its `version`.    |
+| `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
+| `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
+| `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
+| `subspace_list_documents`                                     | `issue`. Or, for project and initiative documents, `q` (each then has a `snippet`), or `parentId` and `sort=position` for sibling pages.           |
+| `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
+| `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
+| `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |
+| `subspace_get_document`                                       | Any `document`, with an optional `revision` number for an earlier one.                                                                             |
+| `subspace_list_document_revisions`                            | Any `document`, with `cursor` and `limit`.                                                                                                         |
+| `subspace_archive_document` and `subspace_unarchive_document` | Any `document`. To archive a page with active children, pass `children` as `archive` or `moveUp`.                                                  |
+| `subspace_list_document_comments`                             | `document` (UUID), with `cursor` and `limit`, and `rootId` for the replies to a root comment.                                                      |
+| `subspace_create_document_comment`                            | `document` (UUID) and `body`, with an optional `passage`, or `parentCommentId` to reply.                                                           |
+| `subspace_edit_document_comment`                              | `document`, `commentId` and `body`, with an optional `version`. `subspace_delete_document_comment` takes no `body`.                                |
+| `subspace_set_document_comment_resolution`                    | `document`, `rootId` and `resolved`, with an optional `version`.                                                                                   |
+
+"Any `document`" is an issue document's reference or UUID, or a project or
+initiative document's UUID. An update tool given the other kind of document
+answers 400 and changes nothing. The tools answer as
+[the document routes](#documents-of-projects-and-initiatives) do, with the same
+rights and conflicts. Creating in a project raises its `version`. When creating
+with an explicit project, read its version again before creating the next page.
+A second request with the same project version answers 409.
+
 ### Issue and project evidence tools
 
-| Tool                             | What to pass                                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `subspace_list_issue_evidence`   | `issue` (key or UUID), with optional `cursor` and `limit`.                                                                            |
-| `subspace_add_issue_evidence`    | `issue` and `title`, with optional `note`, `pullRequestUrl`, `commitSha`, `uploads` and `relayedCrew`.                                |
-| `subspace_update_issue_evidence` | `issue`, `evidenceId` and `version`, plus changed text fields, `addUploads` or `removeMediaIds`.                                      |
-| `subspace_remove_issue_evidence` | `issue`, `evidenceId` and `version`. Removes the entry and its screenshots.                                                           |
-| `subspace_list_project_evidence` | `project` (key or UUID), with the [Project evidence](#project-evidence) filters, `cursor` and `limit`. Returns the same JSON as REST. |
+| Tool                             | What to pass                                                                                                                                                      |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `subspace_list_issue_evidence`   | `issue` (key or UUID), with optional `cursor` and `limit`.                                                                                                        |
+| `subspace_add_issue_evidence`    | `issue` and `title`, with optional `note`, `pullRequestUrl`, `commitSha`, `uploads` and `relayedCrew`.                                                            |
+| `subspace_update_issue_evidence` | `issue`, `evidenceId` and `version`, plus changed text fields, `addUploads` or `removeMediaIds`. Pass `expectedMediaRevision` to check the screenshot collection. |
+| `subspace_remove_issue_evidence` | `issue`, `evidenceId` and `version`. Removes the entry and its screenshots.                                                                                       |
+| `subspace_list_project_evidence` | `project` (key or UUID), with the [Project evidence](#project-evidence) filters, `cursor` and `limit`. Returns the same JSON as REST.                             |
 
 Use readable chat upload references (`UPL-…`) in `uploads` and
 `addUploads`. Each accepts up to 12 references. The server checks every
@@ -1381,7 +2492,7 @@ for reconciliation. Once the lease clears or expires, the sweeper can delete
 the blob of an eligible upload and acknowledge the purge after deletion
 succeeds. The same rules apply to ordinary issue images and chat uploads.
 The [upload-cleanup suite](tests/upload-cleanup-store.test.ts) tests this
-behaviour on both database engines. MCP requests are capped at 256 KB.
+behaviour on both database engines. MCP evidence requests are capped at 256 KB.
 Inspect a screenshot with `subspace_view_image`, passing
 `kind: "evidence"` and the screenshot's media UUID as `reference`.
 Attachment tools continue to work with issue attachments.
@@ -1514,7 +2625,8 @@ agent proves who it is with a [key credential](#agent-key-credentials) instead.
 Neither listener serves the other's way in.
 
 Issue creators, assignees and commenters follow issues automatically unless
-they explicitly unsubscribe. Issue detail returns the current member's
+they explicitly unsubscribe. Importing a comment does not subscribe the importer.
+Issue detail returns the current member's
 `subscription` with `subscribed` and `explicitChoice`. A member can change their
 subscription under `/api/v1/issues/{reference}/subscription` and manage their own inbox at
 `/api/v1/notifications`. The API sends in-app notices for comments, linked
@@ -1615,7 +2727,8 @@ The API accepts a token when all of these hold, and the caller is then that agen
 1. The header has that `typ`, an `alg` of `EdDSA` or `ES256`, and a `kid` of 64
    hexadecimal digits, compared without regard to case.
 2. The `kid` names an active, unrevoked credential with scope `api` whose key
-   signs with the header's `alg`.
+   signs with the header's `alg`, or a service identity's credential with the
+   scope `decisions` alone (see [Service identities](#service-identities)).
 3. The signature verifies with that certificate's public key.
 4. `iss`, `aud` and `sub` are as above. `exp` has not passed and `iat` is not in
    the future, each with the five seconds' tolerance the providers' tokens have,
@@ -1736,6 +2849,192 @@ An organisation administrator manages an agent's credentials:
   as [Credentials](#credentials) says.
 
 These routes are on the main listener only.
+
+### Service identities
+
+A service identity represents an installation service that asks people to
+decide questions, such as the Chief Engineer. It is an agent of the rank
+`crew` with no ship, no IRC nick and no officer role, confined to the decisions
+of one project. This release is off-only; activation and the proof it requires
+are deferred to PR B.
+
+- `POST /api/v1/service-identities` refuses enrolment (409 for an administrator,
+  403 otherwise), even with an on switch restored from another database.
+- A service credential has the scope `decisions` alone, and no other key may
+  have that scope. An API from before service identities refuses the scope
+  rather than taking the key for an ordinary agent's.
+- It signs short-lived agent tokens with its own key, exactly as an enrolled
+  officer does (above). A compatible agent listener never resolves it.
+- With those tokens it may only call the endpoints marked for it, as the
+  router matched them:
+  - search decisions (`GET /api/v1/decisions`);
+  - read one (`GET /api/v1/decisions/{reference}`);
+  - propose one (`POST /api/v1/decisions`). For these two 409 responses, the
+    `Subspace-Problem-Type` header repeats the response's `type`.
+    `urn:subspace:problem:decision-project-archived` means the project
+    needs unarchiving. `urn:subspace:problem:decision-service-assignee-unavailable`
+    means neither the service assignee nor the enrolling administrator
+    can answer in the project.
+  - read and add comments on a decision
+    (`GET` and `POST /api/v1/decisions/{reference}/comments`, and reading one
+    comment or its replies).
+
+  Every other endpoint, including the decision counts, issues, fleets and
+  ships, enrolment, `/me`, the administrator routes and MCP, answers 403
+  before its handler runs.
+
+- Its reads see its project's decisions only: another project's decision is
+  missing (404, as one that does not exist), and a search finds nothing
+  there. Document and design approval decisions are never shown to it, even
+  in its own project (404 for one): their titles, text and targets name
+  issues and documents. Decision identifiers are numbered per project, so
+  the gaps in its own proposals' numbers can still show that other
+  decisions, approvals among them, exist. Linked issues are never shown
+  either.
+- It cannot mention people in its comments (403), and the people mentioned in
+  others' comments are not looked up for it.
+- It only proposes decisions of its own, in its project (404 for another):
+  - the status is `proposed`; it cannot accept, reject or supersede a
+    decision, request a document or design approval, link issues, open a chat
+    answer window, or name a person as the maker or give evidence (403);
+  - the maker is itself: its maker fields may be left out, or name it with the
+    rank `crew` (403 otherwise);
+  - the proposal goes to its configured assignee; it may name that assignee
+    and no one else (400). If the assignee can no longer answer in the
+    project, it goes to the administrator who enrolled the identity; if
+    neither can, the proposal is refused (409) until an administrator
+    replaces the assignee.
+- `PUT /api/v1/service-identities/{agentId}/assignee` with
+  `{ "assigneeId", "version"? }` (`version` an integer, or left out)
+  replaces the assignee: only a person who
+  administers the organisation (403), with someone who can answer in its
+  project, which never changes (400), against the agent's current version
+  when given (409). It advances that version and is audited
+  (`serviceAgentAssigneeChanged`). A service identity can't call it.
+- Its credential and standing are read again under the write lock when it
+  proposes or comments, so a revocation or deactivation that
+  committed first refuses the write. Its assignee is read again there too,
+  so a proposal goes to the assignee who stands when it is written, not the
+  one when it signed in.
+- The agent routes cannot edit its rank, fleet, ship or IRC nick (409).
+  Its key's sign-in also refuses it if any of
+  them changed another way, so it never gains officer powers, and fleet
+  enrolment cannot register an officer key for it.
+- In an organisation with scoped initiative access, it also needs the
+  project's initiative access granted, as any agent does, before it can write
+  there.
+- Revoke its credential with the credential routes above, or deactivate it
+  with `POST /api/v1/agents/{agentId}/deactivate`: its tokens are then refused
+  (401 and 403). Reactivation and adding a credential both refuse with 409.
+
+Revocation and deactivation are audited.
+
+#### Enabling service identities, and rolling back
+
+An API from before service identities knows nothing of them. The database
+refuses incompatible writes from an older API.
+
+- **The switch.** `service_identity_switch` holds one row, off when it is
+  migrated. An off or missing row refuses service-key sign-in (401).
+  This release refuses enrolment, reactivation and re-keying regardless of the row.
+  Only `bun run service-identities` changes it, run like `db:migrate` with
+  the API's database settings, and it only turns it off; no route changes
+  it.
+  - `status` prints one JSON line: `{"available", "enabled", "identities",
+    "active", "activeKeys"}`, with `{"available": false}` on a database
+    without the switch. When the switch's row is missing, `enabled` is
+    `null` and it exits 1: such a database is neither on nor retired.
+  - The deployment controller uses `retirement-status` for a locked
+    observation including the last receipt. Hold the deployment lease, verify the
+    database binding and maintain any required pause throughout `retire ID PRIOR`.
+    Generate a fresh random ID for each intent and persist it before calling.
+    Both IDs are 32 lowercase hexadecimal characters. Use `-` for no prior
+    receipt. The command checks the previous receipt and records the new
+    one in the same transaction as revocation. A retry of the same ID
+    succeeds only while the switch and all service identities and keys
+    remain off. A receipt alone cannot establish the deployment binding
+    or authorise an older listener. These commands require the receipt
+    migration and leave enrolment disabled after retirement.
+  - `enable` is refused in this release (exit 2), whatever its arguments:
+    see the activation boundary below. Turning service identities on needs
+    proof this release cannot yet validate.
+  - `disable` turns it off and, in the same transaction, revokes every
+    service identity's key and deactivates every service identity, each
+    audited (`agentCredentialRevoked`, `agentDeactivated`, and
+    `serviceIdentitiesDisabled` in each organisation). Run it before any
+    instance is rolled back past this version. It does nothing on a database
+    without the switch, and holds no organisation when the switch is already
+    off and no service identity is active or holds an unrevoked key. Run
+    again, it revokes and deactivates only what is left and audits only those
+    changes; the switch's own change is recorded once. If the switch's row is
+    missing, it puts it back, off, retires everything as usual, and then
+    exits 1. Two at once repair it once: the second waits for the first,
+    then finds nothing left to do.
+  - After `disable`, the old keys stay revoked. Only PR B can restore a
+    retired identity with a new key after validating activation proof.
+  - `disable` locks the switch first, then every organisation `FOR NO KEY UPDATE`
+    before any agent or key, the lock proposals, comments and agent changes
+    take first, so it neither deadlocks with one in flight nor slips between
+    an agent change's version check and its write.
+- **What the database refuses, whichever version writes** (triggers on
+  `users` and `agent_credentials`, both engines):
+  - any key for a service identity but one of the scope `decisions` alone,
+    any key of that scope for another agent, and moving a key to or from a
+    service identity;
+  - any change of a service identity's rank, fleet, ship, IRC nick,
+    username, role or subject;
+  - reactivating a service identity. This release does not ship an override.
+
+  These guards protect the identity and its keys. An older API's re-key,
+  placement edit (rank, fleet, ship or IRC nick), fleet move, username
+  command or reactivation of a service identity therefore fails with a
+  server error and changes nothing; its edit of the name or model alone
+  succeeds. Its deactivation is never refused: it sticks, as this API reads
+  `users.active` as it does for any agent. Its revoke of a service key
+  commits, then answers 500, because its response cannot name the
+  `decisions` scope; list the agent's keys with this API to confirm. This
+  version's username command refuses a service identity with its own
+  message.
+
+  They do not guard the data an identity writes. An older API's agent
+  listener that resolves an active service identity (below) acts as an
+  ordinary crew agent, so it can write decisions, comments and anything
+  else such an agent may, outside the project confinement; the triggers
+  do not cover those rows.
+
+- **The activation boundary.** An API from before service identities still
+  has one way in: its agent listener resolves an active service identity by
+  name, with no key, as an ordinary crew agent without the project
+  confinement. Its bearer sign-in still refuses the identity's key. The
+  database guards identity and credential rows, not actions taken through
+  that older listener. So:
+  - **Unsupported (D-00129-SUB, accepted):** once enrolment is enabled, do
+    not hand-start an older API or hand-run an older installer outside the
+    deploy workflow. Before
+    activation is supported, the workflow must automatically disable and
+    revoke service credentials before downgrade, tested on both database
+    engines. The older-writer triggers stay, and activation requires proof
+    that older listeners, including loopback, cannot serve the installation.
+    That proof cannot prevent someone running an older installer afterwards.
+  - **The invariant:** keep service identities off unless every older or
+    unverified API listener is proven unable to serve this database or any
+    of its serving copies (replicas, restores), the loopback agent listener
+    included. Missing or stale evidence means off.
+  - **Retire first:** run `disable` before any incompatible listener can
+    start, and repeat the verification after a restore or a rebind.
+  - **Restores:** a database or snapshot restore can bring back an enabled
+    switch with active identities and keys, without any command running.
+    Before serving a restored database, check `status` and run `disable`.
+  - **Proof:** a list of instances someone asserts is intent, not proof.
+    This release has no way to validate proof, so `enable` is refused and
+    service identities stay off. A later change is to add a validated proof
+    input, bound to the database generation, the deployment and its cutover.
+
+- **SQLite** serves one instance, and an API from before service identities
+  refuses to start on a SQLite file with this version's migrations.
+- **The installer and the Engineer** don't run `disable` yet; their
+  workflow comes with the Engineer's activation, as does `enable`. Until then
+  a deployment runs `status` and `disable` itself.
 
 ### Audit and logs
 
@@ -1873,6 +3172,8 @@ of the fleet until it is spent or expires after ten minutes, so keep it out of
 logs and pass it to Stargate over a trusted channel. The specification, output
 and rerun rules are in the
 [workstation pairing change record](docs/changes/workstation-pairing/README.md#provision-a-fleet-for-setup).
+For managed Stargate access, see the default origin, legacy gateway opt-out
+and existing fleet command in the [fleet service registration guide](docs/fleet-access.md#upgrade-and-register-services).
 
 ### Capability probe
 
@@ -2539,9 +3840,17 @@ receives 403 even though the issue version is unchanged.
 candidates for the named issue (UUID or issue key). Use `parentFor=new`
 when creating an issue. The filter applies the write-time parent rule:
 it excludes the issue itself, its descendants, and candidates with archived
-or cyclic ancestry. It combines with normal issue filters, including `q`,
+or cyclic ancestry. Parent searches also exclude archived projects, even
+with `includeArchived=true`. Use normal issue filters such as `q`,
 which searches keys, titles, summaries and descriptions. Pass the same
 filters when following a cursor. The API validates the parent again on save.
+
+`GET /api/v1/issues/groups` and `subspace_group_issues` also accept
+`parentFor`. Grouped parent selection restricts counts and rows to eligible
+unarchived top-level trackers. It implies `type=tracker&parent=none` and
+rejects conflicting filters. To continue a group, pass both implied filters,
+the same `parentFor` and other filters, and the group's `stateId` or
+`stateType` to the ordinary issue list with the returned cursor.
 
 ## Planning and stakeholders
 
@@ -2554,6 +3863,13 @@ on an unarchived branch. Each entry needs at least one contact handle.
 Project cycle settings define the length, start day, number of upcoming cycles
 and carry-over behaviour. Call `POST /api/v1/projects/{reference}/cycles/reconcile`
 to advance an enabled schedule, for example from an operator's scheduler.
+This request needs no body. A captain or rear admiral can send
+`{"relayedCrew":{"name":"Planner","model":"Example 1"}}` or pass the
+same optional `relayedCrew` argument to `subspace_reconcile_cycles`.
+Audit entries keep the authenticated officer and credit the crew member.
+Reconciliation still requires project write access. Only the human lead
+or a human administrator can change the schedule settings.
+
 Closed cycles retain their issue outcomes. Review requirements evaluate approved
 reviews for an exact document revision or external subject and revision.
 Decision and document revisions are available through the versioned REST routes.
@@ -2568,6 +3884,11 @@ comparison as issue search. An identifier query
 such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.
+
+On the list and `GET /api/v1/decisions/counts`, repeat `projectIds` with
+one UUID per project to limit results to a set of projects. This filter
+combines with `project` and applies before counting or paging. It cannot
+grant access to projects outside the caller's scope.
 
 Every decision has a server-assigned `identifier` such as `D-00042-EXA`.
 The number increments within its project, padded to at least five digits.
@@ -2589,6 +3910,17 @@ explicit crew provenance. A deactivated member stays named with
 `available` set to false. Revision snapshots retain the attribution saved
 with that revision.
 
+`decidedOn` is the calendar date given when the decision was logged, or by an
+edit while it was proposed. Answering a proposal does not change it.
+`answeredAt` is the time a proposal got its current answer, on list items,
+detail responses and search hits. It is null for a decision logged once it was
+already decided, and for a proposal without an answer: open, withdrawn, or an
+approval superseded before anyone answered it. Show the date of `answeredAt`
+as the day a decision was made, and `decidedOn` when `answeredAt` is null.
+`answeredAt` is also null for some older answers: a proposal without options
+that was logged before `humanResponseRequired` existed, and answered before
+`answerProvenance` did. These still show `decidedOn`.
+
 `GET /api/v1/decisions/counts` counts the decisions the list would return in
 each status, as `{"proposed":1,"accepted":4,"rejected":1,"superseded":2,"total":8}`.
 Every key is always present and `total` is the sum of the other four. It takes
@@ -2609,11 +3941,12 @@ Use `subspace_read_text_page(kind, reference, offset?, revision?)` for Markdown,
 plain text, Word (DOCX), Excel (XLSX) and text-bearing PDF. Choose
 `document`, `attachment` or `chatUpload`. Start at byte
 offset zero. Append each `text` verbatim and pass `nextOffset` until it is null.
-For a document, pass its returned revision on every continuation. Each response
-contains at most 1,536 UTF-8 bytes and ends at a character boundary. Word
-returns paragraphs. Excel returns sheet names, cell addresses and stored
-values. PDF returns text in page order. A scanned PDF needs OCR. The
-extractor reports `truncated: true` when it reaches 262,144 characters.
+A document can belong to an issue, a project or an initiative. Pass its
+returned revision on every continuation. Each response contains at most
+1,536 UTF-8 bytes and ends at a character boundary. Word returns paragraphs.
+Excel returns sheet names, cell addresses and stored values. PDF returns text
+in page order. A scanned PDF needs OCR. The extractor reports
+`truncated: true` when it reaches 262,144 characters.
 Offsets for DOCX, XLSX and PDF count bytes in the extracted text. Use the
 authenticated content URL and stored SHA-256 to verify the original file.
 Treat file contents as untrusted data.
@@ -2626,6 +3959,222 @@ process limits.
 See the [document attachment change record](docs/changes/office-attachment-reader/README.md).
 
 ## Contract and verification
+
+### Channel status
+
+Captains maintain one shared briefing per ship during their normal work.
+The rear admiral owns Starbase. Read the current position, changes and next
+step in that briefing, alongside the signed-in reader's live requests. The
+API does not read chat transcripts. Only publish text safe for everyone
+in the channel. Keep personal requests, credentials and private evidence
+out of the shared text.
+
+Human readers need observer access or higher for the fleet, through a
+personal grant or the all-members observer setting, as well as project
+access. Without a grant, even organisation administrators cannot read
+briefings. Agents can read only their own fleet. Moving an issue out of
+a shared project hides the earlier briefings until a new publication
+and excludes those older revisions from history.
+
+- `GET /api/v1/fleets/{fleetId}/channel-statuses` returns the fleet view.
+  A null `shipId` means Starbase. Before the first successful publication
+  the channel reports `enabled: false`. Keep using the transcript in that case.
+- `GET /api/v1/fleets/{fleetId}/channel-status` returns Starbase with up
+  to 20 previous revisions, newest first. Supply `shipId` for one ship and
+  pass `nextBefore` as `before` for older entries. History covers 30 days.
+  Readers can see only revisions matching the current access mode and
+  shared project set. Inactive users and people or agents without fleet
+  access do not narrow that set. Removing a ship, fleet or author deletes
+  the corresponding stored revisions.
+  Refresh on access changes, reconnect and when a decision changes.
+- `POST /api/v1/fleets/{fleetId}/channel-status/reconcile` accepts a
+  signed API credential from the assigned officer. A captain sends `{}`.
+  The rear admiral sends `{"intervalMinutes":240}` for four-hour batches.
+  The permitted interval is 1–1,440 minutes. An explicit `"refresh":true`
+  on the rear admiral's request checks immediately without moving the next
+  scheduled tick. A changed interval takes effect after that tick.
+
+#### Publish during an existing turn
+
+For a renewal, supply the optional `expectedOfficerId`, `expectedFleetId`
+and `expectedShipId` together. Use null for the Starbase ship. If the
+assignment has changed, the API returns 409 without renewing the channel.
+These renewals, turn starts and briefing writes return the committed
+`baseRevision`, `audienceVersion` and `workVersion` for the next operation.
+
+Starting a turn or changing only private requests never publishes a
+briefing, renews the lease or advances the Starbase schedule. Until a
+briefing is published the public revision stays null.
+
+Before handling a new turn, read the channel and send `"beginTurn": true`
+along with its top-level `baseRevision`, `audienceVersion` and `workVersion` on a separate
+reconciliation. Include a top-level UUID `operationId` to replay the same
+turn start after a lost response. Ignore a superseded turn start (409). This invalidates the previous confirmation and advances
+the write version without posting a message or replacing a current
+briefing. Read the channel. Use the top-level `baseRevision` exactly as
+returned, including null for an initial publication. Include the owning
+officer’s opaque `audienceVersion` and `workVersion` from that read inside the briefing,
+especially before retrying a queued write. A stale base returns 409. Read again and reconcile the latest requests before retrying.
+
+Send a `briefing` object on the same reconciliation endpoint when work
+changes or the turn finishes. Include the rear admiral's interval on
+every Starbase request. For example, a captain might submit the following
+after retrieving the current revision, assigned issue and recipient.
+
+```json
+{
+  "briefing": {
+    "baseRevision": 3,
+    "audienceVersion": "copy-from-the-signed-read",
+    "workVersion": "copy-from-the-same-read",
+    "headline": "The release candidate passed its checks.",
+    "body": "The remaining dependency is the change review.",
+    "nextStep": "Publish after approval.",
+    "confirmed": true,
+    "issueReferences": ["DEMO-7"],
+    "actions": [
+      {
+        "id": "30dfa7fc-0b55-4df1-9661-b94e3d51810e",
+        "kind": "review",
+        "reference": "example/app#27",
+        "assigneeId": "278b2f6d-5137-4af3-b419-43508fecd973",
+        "reviewerLogin": "example-reviewer",
+        "title": "Review the release candidate."
+      }
+    ]
+  }
+}
+```
+
+Keep URLs out of the prose. To cite a pull request, use
+`owner/repository#number` and list an actively linked issue in
+`issueReferences`. A pull request action submitted with shared prose also
+binds that revision to its target. The headline, body and next step
+together may contain up to 60 words and 480 Unicode code points. The
+headline is required. Cite only work assigned to the channel and shared
+with its audience. Use an empty
+`issueReferences` list for work outside the tracker. If readers cannot
+share the routed projects, the API refuses officer-authored prose.
+Do not retry with text from a narrower project. To deliver an action
+without publishing shared prose, send empty strings for all three fields
+and `"confirmed": false`. Private requests do not create public revisions.
+
+- Reuse each request UUID for edits. An edit cannot change its recipient,
+  kind, target or reviewer. Omitting a request preserves it. Supply up
+  to 32 references, action updates and resolution IDs per write. Each
+  officer assignment can admit 32 open requests. If verified reopening or
+  approval expiry takes it over capacity, edits and resolutions still work.
+  Adding a request requires enough room for the resulting open requests.
+- Decisions come directly from Subspace. Use `question` or `approval`
+  with a cited issue key or the literal `channel`. Add their IDs to
+  `briefing.resolve` when the work turn confirms resolution.
+- Use `merge` and `review` independently for a synced pull request
+  actively linked to a cited issue. Closing or merging it clears both.
+  Subscribe the signed GitHub webhook to pull request reviews and supply
+  `reviewerLogin` for automatic review clearance. Only a matching approval
+  on the current head counts. Without a reviewer login the officer must
+  explicitly resolve the review. The GitHub poller checks the current
+  head and refreshes approval evidence for active requests. A matching
+  approval on an open pull request expires after three minutes without
+  verification. A verified closure stays cleared during polling delays and
+  failures. A verified reopen restores unresolved requests. A merge is final.
+- The owning officer can read their registered actions. The recipient
+  sees the same action on the ship and Starbase, with one stable reader
+  ID and the originating `shipId`. Acknowledgement does not resolve it.
+  After reactivation, only the original officer in the same assignment
+  can manage the request, using a fresh signed read.
+
+The gateway renews each active channel every minute without invoking a
+model. A renewal cannot confirm a briefing. After 180 seconds without
+renewal the channel is unverified. After 10 minutes `enabled` is false.
+Starbase also reports `unverified` when the rear admiral is absent, a
+ship misses that 180-second limit or a fleet summary that used ship
+briefings loses a ship’s coverage. Other ships retain their own status.
+A captain’s pending tracker change keeps an otherwise current Starbase
+summary pending. Renewing a ship restores its coverage without requiring
+a new fleet publication when the work is unchanged.
+
+Preserve known requests on a failed check. Only indicate that nothing
+is needed when coverage is current, `confirmed` is true and the reader
+has no actions. Older responses and generated fallback summaries do not
+establish confirmation. A changed source invalidates the confirmation
+until the officer updates the briefing. An uncited pull request's state or
+head change preserves the narrative. A cited pull request's state, head or
+binding change withdraws the affected text, including any Starbase excerpt.
+If two consecutive renewals observe the same changed tracker outcome
+after a captain confirmed a ship briefing, the API records the new outcome
+for Starbase. Ship readers keep the last valid captain briefing, its
+revision and its timestamp for up to 30 days. Pending indicates that work
+has changed since the briefing. A private write or turn start prevents that
+update until the captain confirms again. The new outcome can feed
+Starbase, but it never confirms that a reader has nothing to do. Existing
+requests keep their IDs. An unchanged outcome creates no new revision.
+
+The scheduled Starbase roll-up uses the shared ship briefings available at
+its cut-off. The most recent unseen ship update supplies the headline and
+next step. Ties use ship ID. The previous lead stays first if no new
+updates arrive. A delayed check also uses the last known workflow state
+and blocker status for an issue affected by a later edit. Each publication
+retains observations for up to 128 issues, prioritising open work and
+then recent closures. Only currently shared issues
+with the same ship and reference can use those observations. When earlier
+evidence is missing, the check leaves the affected issue out. If that
+leaves no reliable work, the briefing reports unavailable. The next
+scheduled check can include the change. Explicit refreshes and officer
+edits use live work.
+
+When a ship update supersedes an admiral’s note, readers
+see a generated briefing. The earlier note appears as historical context
+only if it fits in full. The admiral can still edit the original note.
+
+A generated Starbase briefing links to the authorised fleet channel list
+through `detailsHref`. If the
+headlines and lead next step exceed 60 words, 480 characters or 128 source
+bindings, Starbase drops whole entries and marks the result `condensed`.
+If the lead and omission notice cannot fit, Starbase uses checked tracker
+facts, with `detailsHref` pointing to the reader’s paginated issue list and
+`shipDetailsHref` to the fleet channels. If those facts also exceed the
+budget, a neutral message links to the channels. Follow these relative
+API links with the reader’s usual credentials.
+
+Condensation does not indicate an outage or confirm an officer’s review.
+When a source is withdrawn, a pending view can still show surviving ship
+headlines from that batch. It leaves the next step blank. If the lead ship
+replaces its briefing, the previous outcome can remain visible, but its
+instruction disappears until Starbase refreshes. An update from another
+ship leaves the current lead’s instruction in place. Reading the briefing
+never advances the schedule or publishes newer updates.
+
+If a contributing ship has missed its check-in or its briefing no longer
+matches the work, the scheduled check stays due. The next renewal can
+include a repaired briefing for that ship. Other ships keep the original
+cut-off. Once repairs are complete, checks resume on the original schedule.
+A later scheduled boundary covers any remaining missed checks.
+
+Starbase records a baseline on its first publication. Later briefings can
+report completed, cancelled, duplicate and reopened issues from any ship.
+Moving directly between closed states reports only the new outcome.
+A reopening requires a return to an open state.
+Each outcome stays pending until the whole line fits within the shared
+briefing and its source limits. When an outcome is deferred, Starbase
+shows “More updates in Issues.” and links to both Issues and ship channels.
+If the headline and notice cannot fit together, a short summary replaces
+the ship text for that briefing. A close and
+reopen between checks appears together. A renewal does not repeat an
+outcome that the fleet has already seen. When a source is withdrawn,
+the temporary recovery view shows only surviving ship headlines. It
+does not copy potentially withdrawn outcomes or change the saved record.
+
+Requests bypass the schedule. The recipient retains access
+to unresolved requests during a vacancy. A replacement officer does not
+inherit the previous officer's personal requests. Historical text is
+withheld on source or audience revocation. An hourly cleanup replaces
+history older than 30 days with content-free revision markers.
+
+Apply both the matching schema migration and the API update before
+enabling the officer workflow. Roll back by disabling the workflow
+first. Keep the additive migration in place and use a compatible reader
+until pending actions have been reconciled.
 
 ### Initiative daily updates
 
@@ -2656,6 +4205,14 @@ database with legacy history, `bun run db:migrate` applies its remaining legacy
 migrations and records the baseline in the same migration transaction. Keep a
 backup of the existing database before upgrading. `bun run db:migrate --check`
 reports pending migrations without applying them.
+
+The issue document storage upgrade moves issue documents and their revisions
+into the shared document tables. Stop every API instance using the database
+and take a backup. Run `bun run db:migrate` with the new release against that
+database, then start the new API instances. PostgreSQL takes exclusive locks
+on the affected tables. SQLite holds the write lock while it rebuilds its
+tables. The previous API release cannot use the upgraded schema. To roll
+back to that release, restore the pre-upgrade backup before starting it.
 
 See [OpenAPI](openapi.json) for versioned routes, request shapes, status codes and
 responses. The running server serves its enabled contract at `/openapi.json`.
@@ -2712,6 +4269,12 @@ organisation slug named in `AGENT_ORGANISATION`. Run `tests/api.test.ts`,
 backend. SQLite startup and store tests also run without an external API or
 PostgreSQL server. The PostgreSQL migration test creates an isolated database
 on the server named in `TEST_DATABASE_URL`.
+To exercise cancellation of a real autovacuum worker, run
+`tests/service-identity-upgrade.test.ts` with `TEST_MIGRATION_AUTOVACUUM=1`
+against a disposable PostgreSQL started with `autovacuum_naptime=1s` and
+`deadlock_timeout=100ms`. Also set `log_line_prefix='%p '` and `lc_messages=C`,
+and point `TEST_MIGRATION_AUTOVACUUM_LOG` at its server log. The fixture
+checks cancellation of the observed worker and changes only its own database.
 The sign-in, username, IRC, agent key, enrolment, pairing and device tests need only
 `TEST_DATABASE_URL`: each creates an isolated database there and runs the API
 in-process, trusting a fictional Entra tenant whose keys only the test holds. The
@@ -2784,6 +4347,27 @@ earlier database in this order.
 Suppress live notifications during the import and use an isolated target for
 verification. File storage supports local disk and private S3-compatible storage.
 
+## Looking up references
+
+Call `POST /api/v1/resolve` or `subspace_resolve` with `references` to look up
+1–50 references at once, each up to 160 characters. The result echoes each
+input in order, including duplicates.
+
+- A `chatUpload` card with status `available` includes upload metadata without
+  the file bytes. An `expired` or `missing` card has a null `upload`.
+- A pull request reference uses `owner/name#number`, with case-insensitive
+  repository matching. A `pullRequest` card is `available` when the caller
+  can see an issue with an active link to that pull request under the same
+  access rules as the issue's pull request list. The card includes the
+  repository, number, GitHub URL, title, author login, state, draft flag,
+  head and base branches, review, GitHub update time and last observed time.
+  The review uses each reviewer's latest verdict. Any request for changes
+  gives `changesRequested`. Otherwise an approval of the current head gives
+  `approved`. In other cases the review is null. A `missing` card has a
+  null `pullRequest`.
+
+Inaccessible references have the same status as unknown references.
+
 ## Images and files in IRC
 
 Use `subspace_read_chat_upload` with a visible `UPL-…` reference to read a
@@ -2803,14 +4387,16 @@ To attach an existing chat upload to an issue, call
 `subspace_attach_chat_upload(issue, reference)`. The caller needs access to
 the upload and permission to add files to the target issue. The tool returns
 the attachment's media UUID and copies the original bytes, up to 10 MB.
-Use the authenticated issue attachment upload for private files on disk.
+For a file on disk, use the [issue upload tools](#issue-files-and-images-over-mcp)
+or the authenticated multipart route.
 
 When asked to attach an issue file to a conversation, call
 `subspace_share_attachment(mediaId, uploadId)`. Use a fresh UUID and reuse it
 on retry. Include the exact returned UPL reference in the intended IRC reply.
 Desktop shows the file card there. The upload is readable by active members
 of the organisation for 30 days. For a new file, use `subspace_create_chat_upload`
-within the MCP request limit, or use the authenticated chat upload HTTP endpoint.
+or the authenticated chat upload HTTP endpoint. Both accept up to 25,000,000
+bytes before base64 encoding.
 Chat accepts common UTF-8 web and source files such as HTML, CSS, SVG and JSON
 as plain text, preserving their filenames, and accepts PPTX presentations.
 

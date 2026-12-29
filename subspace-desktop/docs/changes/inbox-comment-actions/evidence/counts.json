@@ -1,0 +1,11 @@
+{
+  "issue": "SUB-292",
+  "title": "Show all unread notifications and the important subset",
+  "description": "The number beside Important only matches the Issues badge. Unread includes every sender.",
+  "layout": "stacked",
+  "crop": [239, 73, 1119, 137],
+  "panels": [
+    { "image": "before.png" },
+    { "image": "preview.png" }
+  ]
+}

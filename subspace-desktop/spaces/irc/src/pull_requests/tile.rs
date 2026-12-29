@@ -13,8 +13,8 @@ use subspace_framework::contracts::github::{
     CheckStatus, PullRequestDetails, PullRequestStatus, ReviewStatus,
 };
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::reference_card::{self, Treatment};
-use subspace_framework::dashboard::{Tokens, Tone};
+
+use subspace_framework::dashboard::{Tokens, Tone, reference_card};
 
 const TITLE_REM: f32 = 14. / subspace_framework::dashboard::density::REFERENCE_REM;
 const TITLE_LINES: usize = 2;
@@ -62,6 +62,26 @@ pub(super) fn changes(details: &PullRequestDetails) -> Option<(String, String)> 
     ))
 }
 
+fn counts(details: &PullRequestDetails) -> Option<String> {
+    let counts = details.check_counts.filter(|counts| counts.total > 0)?;
+    Some(format!(
+        "{} of {} checks passed",
+        counts.passed, counts.total
+    ))
+}
+
+pub(super) fn label(details: &PullRequestDetails) -> String {
+    let mut facts = vec![
+        details.key.clone(),
+        details.title.clone(),
+        status(details.status).2.into(),
+    ];
+    facts.extend(details.review.map(|state| review(state).2.to_owned()));
+    facts.extend(details.checks.map(|state| checks(state).2.to_owned()));
+    facts.extend(counts(details));
+    facts.join(", ")
+}
+
 pub(super) fn hover_card(
     details: &PullRequestDetails,
     label: &str,
@@ -79,8 +99,7 @@ pub(super) fn hover_card(
             card.child(line)
         })
         .child(footer(details, now, tokens));
-    reference_card::frame(content, Treatment::Outline, tokens, cx)
-        .w(rems(crate::tiles::HOVER_WIDTH_REM))
+    crate::tiles::hover_card(content, tokens, cx)
 }
 
 fn header(details: &PullRequestDetails, label: &str, tokens: &Tokens, cx: &App) -> Div {
@@ -193,6 +212,13 @@ fn footer(details: &PullRequestDetails, now: DateTime<Utc>, tokens: &Tokens) -> 
         })
         .when_some(details.checks.map(checks), |row, mark| {
             row.child(pill(mark, tokens))
+        })
+        .when_some(counts(details), |row, text| {
+            row.child(
+                div()
+                    .text_color(tokens.muted)
+                    .child(text.clone().test_text(text)),
+            )
         })
         .when_some(updated, |row, updated| {
             row.child(muted_text(format!("Updated {updated}"), tokens))

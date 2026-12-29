@@ -14,11 +14,20 @@ use crate::palette::{self, Entry, Section};
 
 mod commands;
 
+pub(super) struct CachedItemSearch {
+    pub(super) query: String,
+    pub(super) index_revision: u64,
+    pub(super) recent: Vec<String>,
+    pub(super) section: Section,
+}
+
 pub(super) struct PaletteSession {
     pub(super) mode: PaletteMode,
     pub(super) sub: Option<Rc<SubList>>,
     /// What the palette shows, so a confirmed index finds its entry.
     pub(super) sections: Vec<Section>,
+    /// Memoised item search results keyed on `(query, index_revision)`.
+    pub(super) item_cache: Option<CachedItemSearch>,
     /// The sub-list option to highlight once the palette shows the sub-list.
     pub(super) pending_select: Option<(usize, u8)>,
     /// The palette state holds the sub-list's entries (the previous render
@@ -68,6 +77,7 @@ impl SubspaceApp {
             mode,
             sub: None,
             sections: Vec::new(),
+            item_cache: None,
             pending_select: None,
             sub_installed: false,
         });

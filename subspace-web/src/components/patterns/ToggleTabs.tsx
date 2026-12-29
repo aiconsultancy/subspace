@@ -1,4 +1,4 @@
-import { cn } from "cn";
+import { tabClass } from "./classes.ts";
 
 export interface TabItem<Id extends string> {
   readonly id: Id;
@@ -41,12 +41,7 @@ export function ToggleTabs<Id extends string>({
             onClick={() => {
               onSelect(item.id);
             }}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-[13px] font-semibold focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
-              active
-                ? "bg-select text-strong ring-1 ring-line ring-inset"
-                : "text-muted-foreground hover:bg-hair hover:text-foreground",
-            )}
+            className={tabClass(active)}
           >
             {item.label}
             {item.count === undefined || item.count === null ? null : (

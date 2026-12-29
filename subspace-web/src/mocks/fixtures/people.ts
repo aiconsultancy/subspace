@@ -19,8 +19,12 @@ export interface FixturePerson {
   readonly isAdmin: boolean;
   /** Initiative id → role, in scoped access mode. */
   readonly roles: Readonly<Record<string, InitiativeRole>>;
+  readonly contributingProjectKeys?: readonly string[];
+  readonly projectMembershipRoles?: boolean;
   readonly lastActiveAt: string | null;
 }
+
+export const organisationId = "00000000-0000-4000-8000-0000000000aa";
 
 export const initiativeIds = {
   platform: "00000000-0000-4000-8000-000000000101",
@@ -104,6 +108,14 @@ export const people = {
   mei: human("00000000-0000-4000-8000-000000000005", "Mei Lin", "mei.lin", {}),
   perseus: agent("00000000-0000-4000-8000-000000000011", "Perseus"),
   lynx: agent("00000000-0000-4000-8000-000000000012", "Lynx"),
+  /** The Example fleet's rear admiral, who files what Stargate finds. */
+  rowan: agent("00000000-0000-4000-8000-000000071001", "Rowan"),
+  /** Captain of Anvil, which builds and releases. */
+  moss: agent("00000000-0000-4000-8000-000000071002", "Moss"),
+  /** Captain of Harbour, which looks after the API's limits. */
+  sable: agent("00000000-0000-4000-8000-000000071004", "Sable"),
+  /** Captain of Skiff in the Training fleet, on the mobile app. */
+  finch: agent("00000000-0000-4000-8000-000000071006", "Finch"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(
@@ -131,30 +143,67 @@ export const people = {
     username: null,
     lastActiveAt: null,
   },
+  /** Design lead: answers for the Customer portal's designs and releases. */
+  jane: human(
+    "00000000-0000-4000-8000-000000000008",
+    "Jane Adeyemi",
+    "jane.adeyemi",
+    { [initiativeIds.platform]: "contributor" },
+  ),
+  /** Product owner of the Customer portal. */
+  joe: human(
+    "00000000-0000-4000-8000-000000000009",
+    "Joe Santos",
+    "joe.santos",
+    { [initiativeIds.platform]: "contributor" },
+  ),
 } as const satisfies Readonly<Record<string, FixturePerson>>;
 
 export const everyone: readonly FixturePerson[] = Object.values(people);
 
+const projectContributor = { ...people.tom, projectMembershipRoles: true };
+
 /** The person each persona signs in as. */
 export const personaPeople: Readonly<Record<Persona, FixturePerson>> = {
   admin: people.ada,
+  "project-admin": { ...people.ada, projectMembershipRoles: true },
   contributor: people.rui,
   viewer: people.noor,
   waiting: people.tom,
+  owner: people.jonas,
+  "one-project": { ...projectContributor, contributingProjectKeys: ["PLAT"] },
+  "many-projects": {
+    ...projectContributor,
+    contributingProjectKeys: ["PLAT", "MOB", "LEG"],
+  },
 };
 
 /** How the mock tools name each persona. */
 export const personaLabels: Readonly<Record<Persona, string>> = {
   admin: `${people.ada.displayName}, administrator`,
+  "project-admin": `${people.ada.displayName}, project access administrator`,
   contributor: `${people.rui.displayName}, contributor`,
   viewer: `${people.noor.displayName}, viewer`,
   waiting: `${people.tom.displayName}, awaiting access`,
+  owner: `${people.jonas.displayName}, initiative owner`,
+  "one-project": `${people.tom.displayName}, one project`,
+  "many-projects": `${people.tom.displayName}, several projects`,
 };
 
-/** The agents' ranks in their fleet. */
-const agentRanks: Readonly<Record<string, "captain" | "crew">> = {
-  [people.perseus.id]: "captain",
-  [people.lynx.id]: "crew",
+type Posting = Pick<NonNullable<Person["agent"]>, "rank" | "fleet">;
+
+const example = (rank: Posting["rank"]): Posting => ({
+  rank,
+  fleet: "Example fleet",
+});
+
+/** The agents' ranks, and their fleets. */
+const postings: Readonly<Record<string, Posting>> = {
+  [people.rowan.id]: example("rearAdmiral"),
+  [people.perseus.id]: example("captain"),
+  [people.moss.id]: example("captain"),
+  [people.sable.id]: example("captain"),
+  [people.finch.id]: { rank: "captain", fleet: "Training fleet" },
 };
 
 /** A fixture person as the API's `Person`, the shape issues, documents and milestones embed. */
@@ -168,8 +217,7 @@ export function personOf(person: FixturePerson): Person {
     agent:
       person.kind === "agent"
         ? {
-            rank: agentRanks[person.id] ?? "crew",
-            fleet: "Example fleet",
+            ...(postings[person.id] ?? example("crew")),
             ship: null,
             fleetId: null,
             shipId: null,

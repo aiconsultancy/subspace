@@ -23,8 +23,11 @@ use subspace_framework::dashboard::avatar::{AgentIcons, FleetUniverse};
 use subspace_framework::dashboard::{Tokens, avatar, truncated, workspace};
 
 use crate::fleet::{self, Roster};
-use crate::hub::Hub;
+use crate::hub::{Hub, HubEvent};
 use crate::state::Statuses;
+
+mod cache;
+use cache::Cached;
 
 /// Prefix ranks: operators of any level, then voiced, then everyone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,7 +111,8 @@ pub(crate) struct MemberList {
     me: WeakEntity<Self>,
     buffer: BufferKey,
     hub: Entity<Hub>,
-    _subscription: Subscription,
+    cached: Cached,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<MemberListEvent> for MemberList {}
@@ -119,12 +123,28 @@ impl MemberList {
     }
 
     pub fn new(buffer: BufferKey, hub: Entity<Hub>, cx: &mut Context<Self>) -> Self {
-        let subscription = cx.observe(&hub, |_, _, cx| cx.notify());
-        Self {
+        let mut list = Self {
             me: cx.entity().downgrade(),
             buffer,
-            hub,
-            _subscription: subscription,
+            hub: hub.clone(),
+            cached: Cached::default(),
+            _subscriptions: [
+                cx.observe(&hub, |this: &mut Self, _, cx| this.on_change(cx)),
+                cx.subscribe(&hub, |this: &mut Self, _, event: &HubEvent, cx| {
+                    let HubEvent::Buffers(buffers) = event;
+                    if buffers.contains(&this.buffer) {
+                        this.on_change(cx);
+                    }
+                }),
+            ],
+        };
+        list.cached.refresh(list.hub.read(cx), &list.buffer, cx);
+        list
+    }
+
+    fn on_change(&mut self, cx: &mut Context<Self>) {
+        if self.cached.refresh(self.hub.read(cx), &self.buffer, cx) {
+            cx.notify();
         }
     }
 
@@ -141,29 +161,20 @@ impl MemberList {
 impl Render for MemberList {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = Tokens::current(cx);
-        let state = &self.hub.read(cx).state;
-        let members = state
-            .buffer(&self.buffer)
-            .map(|held| held.members.clone())
-            .unwrap_or_default();
-        let network = state.network(&self.buffer.network);
-        let own = network.map(|network| network.nick.clone());
-        let statuses = network
-            .map(|network| network.statuses.clone())
-            .unwrap_or_default();
-        let roster = self.hub.read(cx).roster(&self.buffer.network, cx);
         let ours = Ours {
             owner: &self.me,
-            nick: own.as_deref(),
-            statuses: &statuses,
-            roster: &roster,
+            nick: self.cached.own.as_deref(),
+            statuses: &self.cached.statuses,
+            roster: &self.cached.roster,
             tokens: &tokens,
             icons: AgentIcons::current(cx),
             universe: FleetUniverse::current(cx),
         };
-        let sections: Vec<AnyElement> = groups(&members)
-            .into_iter()
-            .map(|(rank, list)| section(&ours, rank, &list, cx))
+        let sections: Vec<AnyElement> = self
+            .cached
+            .sections
+            .iter()
+            .map(|(rank, list)| section(&ours, *rank, list, cx))
             .collect();
         // As wide as its host, which owns the width, the heading and the
         // scrolling. The rank groups are spaced as the inspector spaces its
@@ -193,7 +204,7 @@ struct Ours<'a> {
 
 /// One rank's members under the inspector's section heading, such as
 /// `Operators · 2`.
-fn section(ours: &Ours<'_>, rank: Rank, list: &[&Member], cx: &App) -> AnyElement {
+fn section(ours: &Ours<'_>, rank: Rank, list: &[Member], cx: &App) -> AnyElement {
     workspace::section(format!("{} · {}", rank.heading(), list.len()), cx)
         .child(
             v_flex()

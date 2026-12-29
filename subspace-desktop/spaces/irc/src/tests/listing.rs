@@ -163,3 +163,17 @@ fn the_network_header_refreshes_the_channel_list(cx: &mut TestAppContext) {
         }));
     });
 }
+
+#[gpui_kit::test]
+fn row_accessible_label_skips_counts_when_trailing_is_empty(cx: &mut TestAppContext) {
+    let (board, hub, cx) = mount(cx, settings());
+    inject(&hub, channel_events(), cx);
+    cx.update(|_, cx| {
+        let board = board.read(cx);
+        let row = &board.list().groups()[0].rows[0];
+        assert_eq!(board.buffer_counts(&row.key, cx), Some((2, 1)));
+        let mut quiet = row.clone();
+        quiet.trailing.clear();
+        assert_eq!(board.row_accessible_label(&quiet, cx).as_ref(), "#subspace");
+    });
+}

@@ -2,11 +2,12 @@ import { accessLines, administratorAccess, roleLabels } from "./roster.ts";
 
 import { noteClass, pillClass } from "./styles.ts";
 
+import type { InitiativeIndex } from "./roster.ts";
 import type { InitiativeName, PersonRow } from "@/integrations/admin/types.ts";
 
 export interface AccessCellProps {
   readonly person: PersonRow;
-  readonly initiatives: readonly InitiativeName[];
+  readonly initiatives: readonly InitiativeName[] | InitiativeIndex;
   /** A known administrator: every initiative. */
   readonly admin: boolean;
 }

@@ -184,7 +184,7 @@ test("SQLite upgrades populated outcomes and retains existing inbox rows", async
       decision_id: null,
     });
     expect(client.query("SELECT * FROM issue_notifications").all()).toEqual([
-      { ...before, decision_id: null },
+      { ...before, decision_id: null, document_id: null },
     ]);
     expect(client.query("PRAGMA foreign_key_check").all()).toEqual([]);
   } finally {
@@ -205,7 +205,7 @@ test.skipIf(!testDatabase)(
       await applyMigrations(database.url);
       expect((await database.client.query(versions)).rows).toEqual(expected);
       expect((await database.client.query("SELECT * FROM issue_notifications")).rows).toEqual([
-        { ...before[0], decision_id: null },
+        { ...before[0], decision_id: null, document_id: null },
       ]);
     } finally {
       await database.drop();

@@ -6,6 +6,7 @@ import {
   AnswerChange,
   AnswerHistory,
   AnswerNotes,
+  AnsweredAt,
   ApprovalRuleVersion,
   DecisionMember,
 } from "./decision-answer-contract";
@@ -15,6 +16,7 @@ import { sqliteReadSnapshot } from "./db/sqlite";
 import { AgentRank, CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
+import { ServiceAccess } from "./service-access";
 import { endpointErrors } from "./problems";
 import { decisionStatuses, evidenceKinds } from "./schema";
 import {
@@ -98,6 +100,8 @@ const Decision = Schema.Struct({
   title: Line(200),
   status: Status,
   requiredApprover: Schema.optional(Schema.NullOr(DecisionMember)),
+  requiredApprovers: Schema.optional(Schema.Array(DecisionMember)),
+  approvalProgress: Schema.optional(Schema.NullOr(ApprovalProgress)),
   hasChoices: Schema.optional(Schema.Boolean),
   canAnswer: Schema.Boolean,
   canChangeAnswer: Schema.Boolean,
@@ -106,9 +110,12 @@ const Decision = Schema.Struct({
   assigneeId: Schema.optional(Schema.NullOr(Uuid)),
   assignee: Schema.optional(Schema.NullOr(DecisionMember)),
   primaryIssueId: Schema.optional(Schema.NullOr(Uuid)),
+  customAnswer: Schema.optional(NullableString),
   answerNotes: NullableString,
   answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
+  // Revisions saved before this field lack it.
+  answeredAt: Schema.optional(AnsweredAt),
   projectId: Uuid,
   projectKey: Ref,
   project: Schema.Struct({ id: Uuid, name: Line(120), archived: Schema.Boolean }),
@@ -134,7 +141,6 @@ const DecisionSnapshot = Schema.Struct({
   implications: Schema.String,
   alternatives: Schema.String,
   choices: Schema.optional(Schema.NullOr(DecisionChoices)),
-  approvalProgress: Schema.optional(Schema.NullOr(ApprovalProgress)),
   selectedOptionId: Schema.optional(Schema.NullOr(Schema.String)),
   chatExpiresAt: Schema.optional(Schema.NullOr(Timestamp)),
   chatAnswerSource: Schema.optional(Schema.NullOr(ChatAnswerSource)),
@@ -176,6 +182,7 @@ export const Query = Schema.Struct({
   assigneeId: Schema.optional(Uuid),
   assignedToMe: Schema.optional(Schema.Literal("true")),
   project: filterText,
+  projectIds: Schema.optional(Schema.Array(Uuid)),
   status: Schema.optional(Schema.Array(queryStatus)),
   madeByType: Schema.optional(queryMaker),
   tag: filterText,
@@ -300,17 +307,24 @@ export const listDecisions = (member: Member, query: typeof Query.Type) =>
  */
 export function withoutPrivateResponse<
   T extends {
+    customAnswer?: unknown;
     answerNotes: unknown;
     answerProvenance?: AnswerProvenance | null;
     answerChanges?: readonly AnswerChangeItem[];
   },
->({ answerNotes: _answerNotes, answerProvenance, answerChanges, ...visible }: T) {
+>({
+  customAnswer: _custom,
+  answerNotes: _answerNotes,
+  answerProvenance,
+  answerChanges,
+  ...visible
+}: T) {
   return {
     ...visible,
     ...(answerChanges && {
       answerChanges: answerChanges.map((change) => {
-        const { answerNotes: _from, ...from } = change.from;
-        const { answerNotes: _to, ...to } = change.to;
+        const { customAnswer: _fromCustom, answerNotes: _from, ...from } = change.from;
+        const { customAnswer: _toCustom, answerNotes: _to, ...to } = change.to;
         return { ...change, from, to };
       }),
     }),
@@ -497,7 +511,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       query: Query,
       success: pageOf(Decision),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.get("decisionCounts", "/decisions/counts", {
       query: CountQuery,
       success: DecisionCounts,
@@ -507,7 +521,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       params: { id: DecisionRef },
       success: Detail,
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
     HttpApiEndpoint.put("updateDecision", "/decisions/:id", {
       params: { id: DecisionRef },
       payload: DecisionEdit,
@@ -541,7 +555,7 @@ export const decisionGroup = HttpApiGroup.make("decisions")
       payload: NewDecision,
       success: Detail.pipe(HttpApiSchema.status(201)),
       error: endpointErrors,
-    }),
+    }).annotate(ServiceAccess, true),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)

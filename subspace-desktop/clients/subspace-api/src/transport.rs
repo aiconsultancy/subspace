@@ -52,6 +52,11 @@ pub enum Error {
 }
 
 impl Error {
+    /// A temporary service failure that can clear without a change to the request.
+    pub(crate) fn is_transient(&self) -> bool {
+        self.is_unreachable() || matches!(self, Self::UnexpectedStatus(408 | 429 | 500 | 502..=599))
+    }
+
     /// Whether the service could not be reached: the network, or a private
     /// network's proxy that refused the route. Either way nothing was read.
     pub fn is_unreachable(&self) -> bool {
@@ -63,7 +68,8 @@ pub(crate) fn hidden_endpoint(error: Error) -> bool {
     matches!(error, Error::NotFound | Error::UnexpectedStatus(405 | 501))
 }
 
-pub(super) fn collect_pages<T, E: From<Error>>(
+/// Every page of a list, one read after another.
+pub fn collect_pages<T, E: From<Error>>(
     mut read: impl FnMut(&crate::PageRequest) -> Result<crate::model::Page<T>, E>,
 ) -> Result<Vec<T>, E> {
     let mut request = crate::PageRequest {

@@ -43,14 +43,34 @@ def repository_name(path):
     raise PolicyError("Expected a GitHub owner/repository path.")
 
 
+def owner_repository(name, reserved=(".", "..")):
+    """Whether name is a GitHub owner/repository path, not a URL, whose repository part is not one of reserved."""
+    pattern = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}"
+    return isinstance(name, str) and re.fullmatch(pattern, name) is not None and name.rsplit("/", 1)[-1] not in reserved
+
+
+def is_pins_repository(name):
+    """Whether name is the GitHub owner/repository a deployment repository's pins.json can name. It becomes
+    https://github.com/<name>.git, so a bare .git is refused too."""
+    return owner_repository(name, (".", "..", ".git"))
+
+
 def github_repository(address):
     """A GitHub HTTPS repository's owner/repository, as Stargate reads a remote, or None."""
     parts = urlsplit(address)
     if parts.scheme != "https" or (parts.hostname or "").lower() != "github.com" or parts.query or parts.fragment:
         return None
     name = parts.path[1:].removesuffix("/").removesuffix(".git")
-    valid = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}", name) and not re.search(r"/\.{1,2}$", name)
-    return name if valid else None
+    return name if owner_repository(name) else None
+
+
+def github_repository_key(address):
+    """The lower-case owner/repository identity of an HTTPS GitHub remote, or None."""
+    try:
+        name = github_repository(address) if isinstance(address, str) else None
+    except ValueError:
+        return None
+    return name.lower() if name else None
 
 
 def officer_github_repositories(cfg):

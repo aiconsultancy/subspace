@@ -12,6 +12,7 @@ use crate::{Document, Scope, Service, storage_error};
 pub(crate) struct Rules {
     pub(crate) hidden: BTreeMap<String, crate::service::Hidden>,
     active: Option<BTreeSet<String>>,
+    pub(crate) version: u64,
 }
 
 impl Rules {
@@ -45,12 +46,9 @@ impl Service {
         board: &str,
         hidden: impl Fn(&Scope, &Document) -> bool + Send + Sync + 'static,
     ) -> Result<(), String> {
-        self.inner
-            .rules
-            .write()
-            .map_err(storage_error)?
-            .hidden
-            .insert(board.to_owned(), Arc::new(hidden));
+        let mut rules = self.inner.rules.write().map_err(storage_error)?;
+        rules.hidden.insert(board.to_owned(), Arc::new(hidden));
+        rules.version = rules.version.wrapping_add(1);
         Ok(())
     }
 
@@ -64,14 +62,17 @@ impl Service {
     /// Limits desktop search to the currently enabled boards, keeping
     /// retained records and the person's cache policies for re-enabling.
     pub fn set_active_boards(&self, active: BTreeSet<String>) -> Result<(), String> {
-        let _stores = self.stores()?;
         let mut rules = self.inner.rules.write().map_err(storage_error)?;
-        for board in self.board_ids() {
-            if rules.includes(board) != active.contains(board) {
-                self.revoke(board)?;
-            }
-        }
+        let changed: Vec<String> = self
+            .board_ids()
+            .filter(|board| rules.includes(board) != active.contains(*board))
+            .cloned()
+            .collect();
         rules.active = Some(active);
+        rules.version = rules.version.wrapping_add(1);
+        for board in &changed {
+            self.revoke(board)?;
+        }
         Ok(())
     }
 

@@ -1,0 +1,13 @@
+{
+  "title": "Search before typing · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "actions-dark-before.png"
+    },
+    {
+      "image": "actions-dark-after.png"
+    }
+  ],
+  "crop": [500, 64, 1700, 1720]
+}

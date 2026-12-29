@@ -47,7 +47,7 @@ pub(in crate::view) fn toolbar(
     let toolbar = if narrow {
         toolbar.leading(types_button(issues, cx))
     } else {
-        Chip::ALL.into_iter().fold(toolbar, |toolbar, chip| {
+        issues.inbox.chips().fold(toolbar, |toolbar, chip| {
             toolbar.leading(chip_button(issues, chip, &tokens, cx))
         })
     };
@@ -63,7 +63,10 @@ fn shown(issues: &Issues, tokens: &Tokens, cx: &mut Context<Issues>) -> AnyEleme
     let weak = cx.weak_entity();
     segmented::control(
         "issues-inbox-shown",
-        SHOWN.map(|(_, name)| Segment::new(name)),
+        SHOWN.map(|(shown, name)| match (shown, &issues.inbox.counts) {
+            (Shown::Unread, Some(counts)) => Segment::new(format!("Unread {}", counts.total())),
+            _ => Segment::new(name),
+        }),
         selected,
         tokens,
         move |index, _, _, cx| {
@@ -114,7 +117,10 @@ fn important(issues: &Issues, cx: &mut Context<Issues>) -> AnyElement {
         "issues-inbox-important",
         Intent::Quiet,
         Some(IconName::Star),
-        "Important only",
+        issues.inbox.counts.as_ref().map_or_else(
+            || "Important only".to_owned(),
+            |counts| format!("Important only {}", counts.important()),
+        ),
     )
     .role(ButtonRole::Toolbar)
     .latched(issues.inbox.filter.important)
@@ -169,6 +175,7 @@ pub(super) fn chip_glyph(chip: Chip) -> SvgIcon {
         Chip::StateChanges => IconName::ArrowRightLeft,
         Chip::Comments => IconName::MessageSquare,
         Chip::Decisions => IconName::Scale,
+        Chip::Documents => IconName::FileText,
     }
 }
 
@@ -195,7 +202,7 @@ fn types_options(issues: &Issues) -> Vec<MenuOption> {
     let every = MenuOption::new(ALL_TYPES, "All types").checked(chips.is_empty());
     // A type's count takes the icon slot: the popup is too narrow for the
     // longest type with its count after it.
-    let each = Chip::ALL.into_iter().map(|chip| {
+    let each = issues.inbox.chips().map(|chip| {
         let count = Glyph::new(badge::count_label(chip_count(issues, chip)), Tone::Muted);
         MenuOption::new(chip.label(), chip.label())
             .icon(count)
@@ -230,7 +237,7 @@ fn open_types(issues: &mut Issues, window: &mut Window, cx: &mut Context<Issues>
 
 /// A picked type turns its chip on or off; All types clears them.
 pub(super) fn pick_type(issues: &mut Issues, value: &str, cx: &mut Context<Issues>) {
-    match Chip::ALL.into_iter().find(|chip| chip.label() == value) {
+    match issues.inbox.chips().find(|chip| chip.label() == value) {
         Some(chip) => issues.toggle_inbox_chip(chip, cx),
         None => issues.clear_inbox_chips(cx),
     }

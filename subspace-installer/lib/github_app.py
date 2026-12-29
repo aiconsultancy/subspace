@@ -2,10 +2,12 @@
 """Authenticate Git and gh as the GitHub App assigned to this Linux user."""
 
 import base64
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import ssl
 import stat
 import subprocess
 import sys
@@ -15,12 +17,20 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from agent_files import agent_directory
+from github_http import throttle_delay
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository, repository_name, workflow_permission
 
 
 class GitHubAppError(ValueError):
     pass
+
+
+class GitHubAppUnavailable(GitHubAppError):
+    """The App endpoint could not be reached or is temporarily unavailable."""
+
+    def __init__(self, message, *, retry_after=60):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -84,34 +94,71 @@ def app_jwt(metadata, key):
     return (signing_input + b"." + encode(result.stdout)).decode()
 
 
-def installation_token(directory, permissions, repositories=None, opener=None):
-    metadata = json.loads(private_read(directory / "github-app.json"))
-    key = directory / "github-app.pem"
-    private_read(key)
-    installation = metadata["installationId"]
+def app_material(directory, filenames, *, read=None):
+    """Check local material without a network request or signing."""
+    if read is None:
+        read = private_read
+    metadata_file, key_file = filenames
+    key = directory / key_file
+    try:
+        raw = read(directory / metadata_file)
+        read(key)
+    except OSError:
+        raise GitHubAppError("Could not read the GitHub App metadata or key.") from None
+    try:
+        metadata = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise GitHubAppError("Invalid GitHub App metadata JSON.") from None
+    installation = metadata.get("installationId") if isinstance(metadata, dict) else None
     if type(installation) is not int or installation < 1:
         raise GitHubAppError("Invalid GitHub App installation ID.")
+    if not isinstance(metadata.get("clientId"), str) or not metadata["clientId"]:
+        raise GitHubAppError("Invalid GitHub App client ID.")
+    return metadata, key
+
+
+def installation_token(directory, permissions, repositories=None, opener=None, *,
+                       filenames=("github-app.json", "github-app.pem"), repository_owner=None, read=None):
+    metadata, key = app_material(directory, filenames, read=read)
+    installation = metadata["installationId"]
     body = {"permissions": permissions}
     if repositories:
         body["repositories"] = repositories
-    request = Request(
-        f"https://api.github.com/app/installations/{installation}/access_tokens",
-        data=json.dumps(body).encode(), method="POST", headers={
-            "Authorization": "Bearer " + app_jwt(metadata, key),
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "subspace-fleet",
-        },
-    )
+    endpoint = f"https://api.github.com/app/installations/{installation}"
+    headers = {"Authorization": "Bearer " + app_jwt(metadata, key), "Accept": "application/vnd.github+json",
+               "Content-Type": "application/json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "subspace-fleet"}
+    client = opener or build_opener(NoRedirect())
     try:
-        with (opener or build_opener(NoRedirect())).open(request, timeout=20) as response:
+        if repository_owner is not None:
+            if not repositories:
+                raise GitHubAppError("A repository owner proof needs explicit repository scope.")
+            with client.open(Request(endpoint, headers=headers), timeout=20) as response:
+                account = json.load(response).get("account")
+            if not isinstance(account, dict) or str(account.get("login")).lower() != repository_owner.lower():
+                raise GitHubAppError("GitHub App installation owner does not match the publication scope.")
+        request = Request(f"{endpoint}/access_tokens", data=json.dumps(body).encode(), method="POST", headers=headers)
+        with client.open(request, timeout=20) as response:
             token = json.load(response).get("token")
     except HTTPError as error:
-        error.close()
-        raise GitHubAppError(f"GitHub App authentication returned HTTP {error.code}.") from None
-    except (URLError, OSError, ValueError):
-        raise GitHubAppError("GitHub App authentication failed.") from None
+        code = error.code
+        try:
+            delay = throttle_delay(code, error.headers, response=error)
+        finally:
+            error.close()
+        if delay is not None:
+            raise GitHubAppUnavailable(f"GitHub App authentication was rate limited (HTTP {code}).",
+                                       retry_after=delay) from None
+        failure = GitHubAppUnavailable if code >= 500 else GitHubAppError
+        raise failure(f"GitHub App authentication returned HTTP {code}.") from None
+    except GitHubAppError:
+        raise
+    except (OSError, http.client.HTTPException) as error:
+        reason = error.reason if isinstance(error, URLError) else error
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise GitHubAppError("GitHub App TLS certificate verification failed.") from None
+        raise GitHubAppUnavailable("GitHub App authentication could not reach the service.") from None
+    except (ValueError, AttributeError):
+        raise GitHubAppError("GitHub App authentication returned invalid data.") from None
     if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{10,4096}", token):
         raise GitHubAppError("GitHub returned an invalid installation token.")
     return token
@@ -130,6 +177,9 @@ def credential(directory, operation, read_only=False):
     if fields.get("protocol") == "https" and fields.get("host") == "github.com" and fields.get("path"):
         policy = active_policy(directory)
         repo = repository_name(fields["path"])
+        # GitHub scopes installation tokens by repository name within the fixed installation.
+        signed_repos = {name.rsplit("/", 1)[-1].lower() for name in policy.get("signedPublicationRepositories", [])}
+        read_only = read_only or repo.lower() in signed_repos
         permissions = {"contents": "read" if read_only else policy["contents"]}
         if not read_only and workflow_permission(fields["path"], policy):
             # Without it GitHub refuses a push that creates or changes .github/workflows.
@@ -151,6 +201,8 @@ def main(args):
     directory = Path.home() / ".config/subspace"
     command, *rest = args
     if command == "provision" and not rest:
+        from agent_files import agent_directory
+
         provision(agent_directory(".config", "subspace"), json.load(sys.stdin))
     elif command in {"credential", "credential-read"} and len(rest) == 1:
         credential(directory, rest[0], read_only=command == "credential-read")

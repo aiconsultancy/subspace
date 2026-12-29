@@ -34,6 +34,48 @@ function mediaType(request: Request) {
 }
 
 describe("a request sent with progressFetch", () => {
+  it("rejects a cancelled request before sending", async () => {
+    const signal = AbortSignal.abort();
+
+    const request = new Request("https://example.test/upload", {
+      method: "POST",
+      signal,
+    });
+
+    await expect(progressFetch()(request)).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
+
+  it("stops an active request and releases the signal listener", async () => {
+    const controller = new AbortController();
+
+    const request = new Request("https://example.test/upload", {
+      method: "POST",
+      signal: controller.signal,
+    });
+
+    const removed = vi.spyOn(request.signal, "removeEventListener");
+    const active = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+
+    server.use(
+      http.post(request.url, async () => {
+        active.resolve();
+        await finish.promise;
+
+        return HttpResponse.json({});
+      }),
+    );
+
+    const result = progressFetch()(request);
+    await active.promise;
+    controller.abort();
+    finish.resolve();
+    await expect(result).rejects.toMatchObject({ name: "AbortError" });
+    expect(removed).toHaveBeenCalledWith("abort", expect.any(Function));
+  });
+
   it("goes with the client's token and returns the typed answer", async () => {
     const seen =
       vi.fn<(authorization: string | null, type: string | undefined) => void>();

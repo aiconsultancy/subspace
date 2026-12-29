@@ -12,7 +12,9 @@ import {
   ne,
   or,
   sql,
+  type Column,
   type SQL,
+  type SQLWrapper,
 } from "drizzle-orm";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
@@ -30,12 +32,14 @@ import type { NotificationFilters, NotificationRow, NotificationType } from "./c
 type Inbox = typeof postgres.issueNotifications | typeof sqlite.issueNotifications;
 type Users = typeof postgres.users | typeof sqlite.users;
 type VisibleIds = (actor: AuditActor, policy: InitiativePolicy) => SQL;
+type VisibleExists = (actor: AuditActor, policy: InitiativePolicy, id: SQLWrapper) => SQL;
 
 export function inboxQueries(
   inbox: Inbox,
   users: Users,
   projects: VisibleIds,
-  issues: VisibleIds,
+  issueExists: VisibleExists,
+  documentExists: VisibleExists,
   milliseconds = sql`${inbox.createdAt}`,
 ) {
   const owned = (actor: AuditActor, id?: string) =>
@@ -46,9 +50,10 @@ export function inboxQueries(
     );
 
   const readableIssue = (actor: AuditActor, policy: InitiativePolicy) =>
-    inArray(inbox.issueId, issues(actor, policy));
+    issueExists(actor, policy, inbox.issueId);
 
-  // A decision notice follows its decision's project. Issue-only notices also follow the issue.
+  // A document notice follows its document. A decision notice follows its decision's project.
+  // Issue-only notices also follow the issue.
   const visibleIssueId = (actor: AuditActor, policy: InitiativePolicy | null) =>
     policy
       ? sql<string | null>`case when ${readableIssue(actor, policy)} then ${inbox.issueId} end`
@@ -56,8 +61,15 @@ export function inboxQueries(
   const visible = (actor: AuditActor, policy: InitiativePolicy | null, id?: string) =>
     and(
       owned(actor, id),
-      policy ? inArray(inbox.projectId, projects(actor, policy)) : undefined,
-      policy ? or(isNotNull(inbox.decisionId), readableIssue(actor, policy)) : undefined,
+      policy
+        ? or(
+            documentExists(actor, policy, inbox.documentId),
+            and(
+              inArray(inbox.projectId, projects(actor, policy)),
+              or(isNotNull(inbox.decisionId), readableIssue(actor, policy)),
+            ),
+          )
+        : undefined,
     );
   // Use the current actor record, including former members. A missing record has no kind.
   const actorKind = sql<NotificationRow["actorKind"]>`(
@@ -107,10 +119,14 @@ export function inboxQueries(
   };
 }
 
-type Subscriptions = typeof postgres.issueSubscriptions | typeof sqlite.issueSubscriptions;
+type IssueSubscriptions = typeof postgres.issueSubscriptions | typeof sqlite.issueSubscriptions;
+type Subscriptions =
+  | IssueSubscriptions
+  | typeof postgres.documentSubscriptions
+  | typeof sqlite.documentSubscriptions;
 
 export function subscriberQuery(
-  subscriptions: Subscriptions,
+  subscriptions: IssueSubscriptions,
   users: Users,
   organisationId: string,
   issueId: string,
@@ -126,15 +142,16 @@ export function subscriberQuery(
   };
 }
 
-/** One write reports whether an explicit subscription choice changed. */
+/** One write reports whether an explicit choice to follow the subject, an issue or a document, changed. */
 export function writeSubscription<E>(
   run: (statement: SQL) => Effect.Effect<readonly unknown[], E>,
   subscriptions: Subscriptions,
-  actor: AuditActor,
-  issueId: string,
+  subject: Column,
+  actor: Pick<AuditActor, "id" | "organisationId">,
+  subjectId: string,
   subscribed: boolean,
 ) {
-  const columns = [subscriptions.organisationId, subscriptions.issueId, subscriptions.userId];
+  const columns = [subscriptions.organisationId, subject, subscriptions.userId];
   const key = sql.join(
     columns.map((column) => sql.identifier(column.name)),
     sql`, `,
@@ -144,7 +161,7 @@ export function writeSubscription<E>(
   const values = sql.join(
     [
       sql.param(actor.organisationId, subscriptions.organisationId),
-      sql.param(issueId, subscriptions.issueId),
+      sql.param(subjectId, subject),
       sql.param(actor.id, subscriptions.userId),
       sql.param(subscribed, subscriptions.subscribed),
     ],

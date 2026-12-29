@@ -3,7 +3,6 @@
 //! page with nothing of the old ones.
 
 use gpui_kit::TestAppContext;
-use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 use subspace_api_client::model::NotificationFrom;
 use subspace_issues_core::inbox::Shown;
@@ -66,7 +65,7 @@ fn new_filters_list_no_row_read_under_the_old_ones(cx: &mut TestAppContext) {
     let offline = agents_listed_apart();
     let (board, cx) = opened(&offline, cx);
     // Grace's mention, read in Unread, stays put there.
-    cx.update(|window, cx| window.click(MENTION, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, MENTION, cx));
     cx.update(|_, cx| {
         assert!(
             board

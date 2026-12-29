@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { byKey, page } from "../../paging";
+import { byKey, page, readInboxCursor, cursorAfter } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull, isUuid } from "../../validation";
@@ -66,24 +66,37 @@ const revisionDto = (row: RevisionRow) => ({
   content: row.rev.content,
 });
 
-const documentKey = ({ doc }: DocumentMetadataRow) =>
+export const documentKey = ({ doc }: DocumentMetadataRow) =>
   `${String(Number.MAX_SAFE_INTEGER - doc.createdAt.valueOf()).padStart(16, "0")}:${doc.id}`;
 const revisionKey = ({ rev }: RevisionMetadataRow) =>
   String(2147483647 - rev.number).padStart(10, "0");
 
-export function requireDocument(store: DocumentReadStore, reference: string) {
+export const requireIssue = (store: Pick<DocumentReadStore, "issue">, reference: string) =>
+  Effect.flatMap(store.issue(reference), (issue) =>
+    issue ? Effect.succeed(issue) : Effect.fail(problem(404, "Issue not found.")),
+  );
+
+export function requireDocument(store: Pick<DocumentReadStore, "document">, reference: string) {
   return Effect.flatMap(store.document(reference), (row) =>
     row ? Effect.succeed(row) : Effect.fail(problem(404, "Document not found.")),
   );
 }
 
-export function requireRevision(store: DocumentReadStore, reference: string, number: number) {
+export function requireRevisionRow(
+  store: Pick<DocumentReadStore, "document" | "revisions">,
+  reference: string,
+  number: number,
+) {
   return Effect.gen(function* () {
     const { doc } = yield* requireDocument(store, reference);
     const [row] = yield* store.revisions(doc.id, number);
     if (!row) return yield* Effect.fail(problem(404, "Document revision not found."));
-    return revisionDto(row);
+    return { doc, row };
   });
+}
+
+export function requireRevision(store: DocumentReadStore, reference: string, number: number) {
+  return Effect.map(requireRevisionRow(store, reference, number), ({ row }) => revisionDto(row));
 }
 
 export function listDocumentsWith(
@@ -94,13 +107,13 @@ export function listDocumentsWith(
 ) {
   return Effect.gen(function* () {
     const includeArchived = Boolean(query.includeArchived);
-    const scoped = yield* store.issueDocuments(reference, { type: query.type, includeArchived });
-    if (!scoped) return yield* Effect.fail(problem(404, "Issue not found."));
+    const issue = yield* requireIssue(store, reference);
+    const rows = yield* store.issueDocuments(issue.id, { type: query.type, includeArchived });
     const result = yield* page(
-      [...scoped.rows].sort(byKey(documentKey)),
+      rows.sort(byKey(documentKey)),
       {
         org: organisationId,
-        documents: scoped.issueId,
+        documents: issue.id,
         type: query.type,
         includeArchived,
       },
@@ -134,6 +147,30 @@ export function listRevisionsWith(
     return {
       ...result,
       items: result.items.map(revisionMetadataDto),
+    };
+  });
+}
+
+export function listProjectIssueDocumentsWith(
+  store: DocumentReadStore,
+  organisationId: string,
+  reference: string,
+  query: RevisionListQuery & { readonly q?: string },
+) {
+  return Effect.gen(function* () {
+    const search = query.q?.trim() ?? "";
+    const scope = { org: organisationId, issueDocumentsFor: reference, search };
+    const anchor = yield* readInboxCursor(scope, query.cursor);
+    const limit = query.limit ?? 50;
+    const { rows } = yield* store.projectDocuments(reference, search, anchor, limit + 1);
+    const items = rows.slice(0, limit);
+    const last = items.at(-1);
+    return {
+      nextCursor: last && rows.length > limit ? cursorAfter(scope, documentKey(last)) : null,
+      items: items.map((row) => ({
+        ...documentMetadataDto(row),
+        issueReference: row.issueReference,
+      })),
     };
   });
 }

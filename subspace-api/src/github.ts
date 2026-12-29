@@ -1,8 +1,10 @@
+import { NoRelay } from "./crew";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import type { Database } from "./db";
+import { recordReview, GitSha } from "./stores/pull-reviews";
 import { onBackend } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
 import { fleetRepositories } from "./fleet-repositories";
@@ -15,6 +17,8 @@ import { Version } from "./initiative-contract";
 import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, Unauthorised } from "./problems";
+import { Repo, ProjectRepository, type PullRequestReference } from "./project-repositories";
+export { Repo } from "./project-repositories";
 import { Project, ProjectKey } from "./projects";
 import { pullRequestLinks } from "./schema";
 import { observePullWith, recordDeploymentWith } from "./stores/github-event-writes/policy";
@@ -29,6 +33,7 @@ import {
   listDeploymentStatusesWith,
   listPullRequestsWith,
   repoListWith,
+  resolvePullRequestsWith,
   setFleetCheckoutWith,
   setRepositoriesWith,
 } from "./stores/github-read-settings/policy";
@@ -45,22 +50,11 @@ export class GithubIntegration extends Context.Service<
   }
 >()("subspace/GithubIntegration") {}
 
-export const Repo = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}$/u),
-);
 const RepoList = Schema.Struct({
   project: Ref,
   version: Version,
   supportsFleetCheckout: Schema.Literal(true),
-  items: Schema.Array(
-    Schema.Struct({
-      repository: Repo,
-      githubRepositoryId: Schema.Null,
-      url: Schema.String,
-      archived: Schema.Null,
-      fleetCheckoutEnabled: Schema.Boolean,
-    }),
-  ),
+  items: Schema.Array(ProjectRepository),
 });
 const FleetRepository = Schema.Struct({
   repository: Repo,
@@ -71,17 +65,12 @@ const FleetRepository = Schema.Struct({
   ),
 }).annotate({ identifier: "FleetRepository" });
 export const SetRepos = Schema.Struct({
+  relayedCrew: NoRelay,
   version: Version,
   repositories: Schema.Array(Repo).check(Schema.isMaxLength(50)),
 });
-const PullRequest = Schema.Struct({
-  id: Uuid,
-  repository: Schema.Struct({
-    owner: Line(39),
-    name: Line(100),
-    fullName: Repo,
-    url: Schema.String,
-  }),
+/** What every view of an observed pull request shows. */
+export const pullRequestFields = {
   number: Schema.Int,
   url: Schema.String,
   title: Schema.String,
@@ -90,14 +79,24 @@ const PullRequest = Schema.Struct({
   isDraft: Schema.Boolean,
   headBranch: Schema.String,
   baseBranch: Schema.String,
+  githubUpdatedAt: Timestamp,
+  lastObservedAt: Timestamp,
+};
+const PullRequest = Schema.Struct({
+  id: Uuid,
+  repository: Schema.Struct({
+    owner: Line(39),
+    name: Line(100),
+    fullName: Repo,
+    url: Schema.String,
+  }),
+  ...pullRequestFields,
   referenceKind: Schema.Literals(["closes", "mentions"]),
   referenceSources: Schema.Array(Schema.String),
   referenceActive: Schema.Boolean,
   completion: Schema.String,
   mergedAt: Schema.NullOr(Timestamp),
   closedAt: Schema.NullOr(Timestamp),
-  githubUpdatedAt: Timestamp,
-  lastObservedAt: Timestamp,
 }).annotate({ identifier: "IssuePullRequest" });
 
 const PullObservation = Schema.Struct({
@@ -105,7 +104,7 @@ const PullObservation = Schema.Struct({
   title: Schema.String.check(Schema.isMaxLength(300)),
   body: Schema.NullOr(Schema.String.check(Schema.isMaxLength(100_000))),
   user: Schema.NullOr(Schema.Struct({ login: Line(80) })),
-  head: Schema.Struct({ ref: Line(1024) }),
+  head: Schema.Struct({ ref: Line(1024), sha: Schema.optional(GitSha) }),
   base: Schema.Struct({ ref: Line(1024) }),
   state: Schema.Literals(["open", "closed"]),
   draft: Schema.Boolean,
@@ -122,6 +121,24 @@ const Webhook = Schema.Struct({
   repository: Schema.Struct({ full_name: Repo }),
   pull_request: PullObservation,
 });
+const ReviewObservation = Schema.Struct({
+  id: GitHubId,
+  commit_id: GitSha,
+  user: Schema.Struct({ login: Line(80) }),
+  state: Line(80),
+  submitted_at: Schema.DateTimeUtcFromString,
+});
+export const decodeReviewObservation = Schema.decodeUnknownOption(ReviewObservation);
+const decodeReview = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      installation: Installation,
+      repository: Schema.Struct({ full_name: Repo }),
+      pull_request: Schema.Struct({ number: GitHubId }),
+      review: ReviewObservation,
+    }),
+  ),
+);
 export const decodePull = Schema.decodeUnknownOption(PullObservation);
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Webhook));
 
@@ -130,8 +147,12 @@ export { repositoryProjects, repositoryProjectReferences } from "./github-projec
 type Db = (typeof Database)["Service"];
 type Link = typeof pullRequestLinks.$inferSelect;
 
-const SingleRepo = Schema.Struct({ repository: Repo, version: Schema.optional(Version) });
-const RepositoryQuery = Schema.Struct({
+const SingleRepo = Schema.Struct({
+  relayedCrew: NoRelay,
+  repository: Repo,
+  version: Schema.optional(Version),
+});
+export const RepositoryQuery = Schema.Struct({
   repository: Repo,
   ...PageQuery,
   includeArchived: Schema.optional(Schema.Boolean),
@@ -154,6 +175,12 @@ export const setRepos = (member: Member, ref: string, payload: RepositoryChange)
   Effect.flatMap(GithubIntegration, (integration) =>
     readSettings((store) => setRepositoriesWith(store, integration, member, ref, payload)),
   );
+
+export const setProjectFleetCheckout = (
+  member: Member,
+  ref: string,
+  payload: typeof SetRepos.Type,
+) => readSettings((store) => setFleetCheckoutWith(store, member, ref, payload));
 
 function visible(tokens: Token[]): string {
   return tokens
@@ -213,7 +240,12 @@ export function extractLinks(pr: Pick<typeof PullObservation.Type, "title" | "bo
   return links;
 }
 
-export function recordPullRequest(db: Db, event: typeof Webhook.Type, organisationId: string) {
+export function recordPullRequest(
+  db: Db,
+  event: typeof Webhook.Type,
+  organisationId: string,
+  polledAt?: number,
+) {
   return db.transaction((tx) =>
     Effect.gen(function* () {
       const repository = event.repository.full_name.toLowerCase();
@@ -223,6 +255,7 @@ export function recordPullRequest(db: Db, event: typeof Webhook.Type, organisati
         repository,
         event.pull_request,
         () => extractLinks(event.pull_request),
+        polledAt,
       );
     }),
   );
@@ -303,6 +336,9 @@ export const listPullRequests = (
   reference: string,
   query: { includeInactive?: boolean; cursor?: string; limit?: number },
 ) => readSettings((store) => listPullRequestsWith(store, member, reference, query));
+
+export const resolvePullRequests = (member: Member, references: readonly PullRequestReference[]) =>
+  readSettings((store) => resolvePullRequestsWith(store, member, references));
 
 function listDeploymentStatuses(
   member: Member,
@@ -439,7 +475,7 @@ export const githubHandlers = (
     .handle("setFleetCheckout", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          readSettings((store) => setFleetCheckoutWith(store, member, params.reference, payload)),
+          setProjectFleetCheckout(member, params.reference, payload),
         ),
       ),
     )
@@ -502,6 +538,22 @@ export const githubEventHandlers = (
               problem(403, "Webhook installation does not match this integration."),
             );
           yield* recordPullRequestEvent(event.value, organisationId);
+        }
+        if (type === "pull_request_review") {
+          const event = decodeReview(body);
+          if (Option.isNone(event))
+            return yield* Effect.fail(problem(400, "Invalid pull request review."));
+          if (installationId && String(event.value.installation?.id) !== installationId)
+            return yield* Effect.fail(
+              problem(403, "Webhook installation does not match this integration."),
+            );
+          const { repository, pull_request, review } = event.value;
+          yield* recordReview(
+            organisationId,
+            repository.full_name.toLowerCase(),
+            pull_request.number,
+            review,
+          );
         }
         if (type === "deployment_status") {
           const event = decodeDeploymentBody(body);

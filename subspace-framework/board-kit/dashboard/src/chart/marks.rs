@@ -9,7 +9,7 @@ use gpui_kit::{App, Background, Corners, Hsla, Window, fill, px};
 use subspace_charts::{ChartKind, Series};
 
 use crate::chart::frame::{self, Canvas};
-use crate::chart::layout;
+use crate::chart::{layout, stack};
 
 /// A bar's corner radius, except on a stacked segment.
 const BAR_RADIUS: f32 = 2.;
@@ -164,26 +164,36 @@ fn lines(canvas: &Canvas, window: &mut Window) {
 /// An area per series. Stacked areas are drawn as running totals, largest
 /// first, so each one covers the band below it.
 fn areas(canvas: &Canvas, window: &mut Window) {
-    let opacity = match canvas.model.stacked {
-        true => STACKED_FILL,
-        false => FILL,
-    };
-    for (index, series) in canvas.model.series.iter().enumerate().rev() {
-        let color = color_of(canvas, index);
-        let marks = match canvas.model.stacked {
-            true => running_marks(canvas, index),
-            false => marks_of(canvas, series),
-        };
-        Area::new()
-            .data(marks)
-            .x(|mark: &Mark| Some(mark.x))
-            .y1(|mark: &Mark| Some(mark.y))
-            .y0(canvas.zero())
-            .fill(color.opacity(opacity))
-            .stroke(color)
-            .curve(Curve::Linear)
-            .paint(&canvas.bounds, window);
+    match canvas.model.stacked {
+        true => stacked_areas(canvas, window),
+        false => unstacked_areas(canvas, window),
     }
+}
+
+fn stacked_areas(canvas: &Canvas, window: &mut Window) {
+    let all_marks = stacked_area_marks(canvas);
+    for (index, marks) in all_marks.into_iter().enumerate().rev() {
+        paint_area(canvas, index, marks, STACKED_FILL, window);
+    }
+}
+
+fn unstacked_areas(canvas: &Canvas, window: &mut Window) {
+    for (index, series) in canvas.model.series.iter().enumerate().rev() {
+        paint_area(canvas, index, marks_of(canvas, series), FILL, window);
+    }
+}
+
+fn paint_area(canvas: &Canvas, index: usize, marks: Vec<Mark>, opacity: f32, window: &mut Window) {
+    let color = color_of(canvas, index);
+    Area::new()
+        .data(marks)
+        .x(|mark: &Mark| Some(mark.x))
+        .y1(|mark: &Mark| Some(mark.y))
+        .y0(canvas.zero())
+        .fill(color.opacity(opacity))
+        .stroke(color)
+        .curve(Curve::Linear)
+        .paint(&canvas.bounds, window);
 }
 
 /// A round mark on every point of a scatter plot.
@@ -230,38 +240,55 @@ fn marks_of(canvas: &Canvas, series: &Series) -> Vec<Mark> {
         .collect()
 }
 
-/// The running total up to and including one series, which a stacked area
-/// draws as its top line.
-fn running_marks(canvas: &Canvas, series: usize) -> Vec<Mark> {
+/// Running totals for every series in a stacked area chart, computed in one pass.
+fn stacked_area_marks(canvas: &Canvas) -> Vec<Vec<Mark>> {
     match canvas.model.is_point_chart() {
-        true => running_points(canvas, series),
-        false => running_categories(canvas, series),
+        true => stacked_point_marks(canvas),
+        false => stacked_category_marks(canvas),
     }
 }
 
-/// The running total at every category.
-fn running_categories(canvas: &Canvas, series: usize) -> Vec<Mark> {
-    (0..canvas.count())
-        .map(|category| {
-            let stack = layout::stack(&canvas.model.series, category);
-            let top = stack.get(series).map_or(0., |(base, top)| top.max(*base));
-            Mark {
-                x: canvas.centre_at(category),
-                y: canvas.value_at(top),
-            }
+fn stacked_category_marks(canvas: &Canvas) -> Vec<Vec<Mark>> {
+    let tops = stack::category_stack_tops(&canvas.model.series, canvas.count());
+    tops.into_iter()
+        .map(|row| {
+            row.into_iter()
+                .enumerate()
+                .map(|(category, top)| Mark {
+                    x: canvas.centre_at(category),
+                    y: canvas.value_at(top),
+                })
+                .collect()
         })
         .collect()
 }
 
-/// The running total at every x the point series share.
-fn running_points(canvas: &Canvas, series: usize) -> Vec<Mark> {
-    layout::x_positions(&canvas.model.series)
+fn stacked_point_marks(canvas: &Canvas) -> Vec<Vec<Mark>> {
+    let stacked = stack::StackedPoints::new(&canvas.model.series);
+    let xs: Vec<f32> = stacked.xs.iter().map(|x| canvas.x_at(*x)).collect();
+    stacked
+        .rows
         .into_iter()
-        .map(|x| Mark {
-            x: canvas.x_at(x),
-            y: canvas.value_at(layout::running_at(&canvas.model.series, series + 1, x)),
+        .map(|row| {
+            xs.iter()
+                .zip(row)
+                .map(|(x, total)| Mark {
+                    x: *x,
+                    y: canvas.value_at(total),
+                })
+                .collect()
         })
         .collect()
+}
+
+/// The running total up to and including one series, which a stacked area
+/// draws as its top line.
+#[cfg(test)]
+fn running_marks(canvas: &Canvas, series: usize) -> Vec<Mark> {
+    stacked_area_marks(canvas)
+        .into_iter()
+        .nth(series)
+        .unwrap_or_default()
 }
 
 /// The colour a series is drawn in.
@@ -356,5 +383,76 @@ mod tests {
             second[0].y < first[0].y,
             "the running total is higher up the chart"
         );
+    }
+
+    #[test]
+    fn stacked_point_area_marks_and_extent_match_running_totals_exactly() {
+        let model = ChartModel {
+            kind: subspace_charts::ChartKind::Area,
+            stacked: true,
+            series: vec![
+                Series {
+                    points: vec![
+                        subspace_charts::Point { x: 20., y: 15. },
+                        subspace_charts::Point { x: 10., y: 30. },
+                        subspace_charts::Point { x: 10., y: 999. },
+                    ],
+                    ..Series::new("alpha", Vec::new())
+                },
+                Series {
+                    points: vec![
+                        subspace_charts::Point { x: 10., y: 20. },
+                        subspace_charts::Point { x: 30., y: 5. },
+                    ],
+                    ..Series::new("beta", Vec::new())
+                },
+            ],
+            ..ChartModel::default()
+        };
+        let tokens = Tokens::one_dark();
+        let canvas = canvas_of(&model, &[], &tokens);
+        let xs = crate::chart::layout::x_positions(&model.series);
+        let precomputed = crate::chart::marks::stacked_area_marks(&canvas);
+
+        assert_eq!(crate::chart::layout::value_extent(&model), (0., 50.));
+        assert_eq!(precomputed.len(), 2);
+        for (series_idx, marks) in precomputed.iter().enumerate() {
+            assert_eq!(marks.len(), xs.len());
+            for (mark, x) in marks.iter().zip(&xs) {
+                let expected_y = canvas.value_at(crate::chart::layout::running_at(
+                    &model.series,
+                    series_idx + 1,
+                    *x,
+                ));
+                assert_eq!(mark.x, canvas.x_at(*x));
+                assert_eq!(mark.y, expected_y);
+            }
+        }
+    }
+
+    #[test]
+    fn stacked_category_area_marks_match_per_category_stack() {
+        let model = ChartModel {
+            kind: subspace_charts::ChartKind::Area,
+            stacked: true,
+            labels: vec!["Mon".into(), "Tue".into(), "Wed".into()],
+            series: vec![
+                Series::new("gain", vec![Some(10.0), None, Some(-5.0)]),
+                Series::new("extra", vec![Some(25.0), Some(4.0), Some(-3.0)]),
+            ],
+            ..ChartModel::default()
+        };
+        let tokens = Tokens::one_dark();
+        let canvas = canvas_of(&model, &[], &tokens);
+        let precomputed = crate::chart::marks::stacked_area_marks(&canvas);
+
+        for (series_idx, marks) in precomputed.iter().enumerate() {
+            for (category, mark) in marks.iter().enumerate() {
+                let stack = crate::chart::layout::stack(&model.series, category);
+                let expected_top = stack.get(series_idx).map_or(0., |(b, t)| t.max(*b));
+                assert_eq!(mark.x, canvas.centre_at(category));
+                assert_eq!(mark.y, canvas.value_at(expected_top));
+            }
+        }
     }
 }

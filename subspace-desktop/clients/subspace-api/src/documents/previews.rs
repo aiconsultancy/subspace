@@ -49,20 +49,6 @@ pub fn row(
     )
 }
 
-/// A card for the message that owns this reference in Channels.
-pub fn tile(
-    id: String,
-    link: DocumentLink,
-    open: impl Fn(&DocumentLink, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    Card {
-        id,
-        link,
-        open: Rc::new(open),
-    }
-    .into_any_element()
-}
-
 #[derive(Clone, IntoElement)]
 struct Card {
     id: String,

@@ -1,7 +1,16 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
-import { agentCredentials, agentTokenIds, fleets, organisations, ships, users } from "../../schema";
+import {
+  agentCredentials,
+  agentTokenIds,
+  fleets,
+  organisations,
+  serviceAgents,
+  serviceIdentitySwitch,
+  ships,
+  users,
+} from "../../schema";
 import * as schema from "../../schema";
 import { claimTokenPostgres } from "../token-replay/postgres";
 import type { KeyTokenStore } from "./store";
@@ -19,6 +28,8 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .innerJoin(organisations, query.organisationJoin)
         .leftJoin(fleets, query.fleetJoin)
         .leftJoin(ships, query.shipJoin)
+        .leftJoin(serviceAgents, query.serviceJoin)
+        .leftJoin(serviceIdentitySwitch, query.switchJoin)
         .where(query.where(fingerprint))
         .limit(2),
     findRevokedCredentials: (fingerprint) =>
@@ -29,6 +40,8 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .innerJoin(organisations, query.organisationJoin)
         .leftJoin(fleets, query.fleetJoin)
         .leftJoin(ships, query.shipJoin)
+        .leftJoin(serviceAgents, query.serviceJoin)
+        .leftJoin(serviceIdentitySwitch, query.switchJoin)
         .where(query.revoked(fingerprint))
         .limit(2),
     claim: (claim) => claimTokenPostgres(db, claim),

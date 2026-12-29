@@ -36,7 +36,7 @@ use crate::state::{Buffer, Entry, HistoryState};
 use crate::style;
 use crate::text;
 
-pub(crate) use line::{Claim, RowContext, displayed, named_issues, thread_message, tile_refs};
+pub(crate) use line::{Claim, RowContext, displayed, indexed_refs, named_issues, thread_message};
 pub(crate) use scroll::{Row, Scroller, identities, load_older, row_of};
 pub(crate) use targets::message_targets;
 pub(crate) use viewport::scroller;

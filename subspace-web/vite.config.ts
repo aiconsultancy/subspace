@@ -7,6 +7,9 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
 
+import { readDemoBase } from "./scripts/demo/base.ts";
+import { demoSite } from "./scripts/demo/vite-plugin.ts";
+
 import type { Plugin, PluginOption } from "vite";
 
 const apiOrigin = "http://127.0.0.1:3000";
@@ -98,10 +101,23 @@ const plugins: PluginOption[] = [
   tailwindcss(),
   mockServiceWorker(),
   mermaidRenderer(),
+  demoSite(),
 ];
 
-export default defineConfig({
-  plugins,
+// Build the tab separately so its SDK and chunks stay out of the web entry.
+export default defineConfig(({ mode }) => ({
+  // Only the demo sits in a folder of another site; the API serves the app at `/`.
+  base: mode === "demo" ? readDemoBase() : "/",
+  // Declared in `src/env.d.ts`. Vitest would hand them on as text, and "false"
+  // counts as true, so unit tests leave them unset.
+  define:
+    mode === "test"
+      ? {}
+      : {
+          "import.meta.env.MOCK_API": mode === "mock" || mode === "demo",
+          "import.meta.env.DEMO": mode === "demo",
+        },
+  plugins: mode === "teams-files" ? [react(), tailwindcss()] : plugins,
   resolve: {
     alias: { "@": fileURLToPath(new URL("src", import.meta.url)) },
   },
@@ -115,8 +131,14 @@ export default defineConfig({
     },
   },
   build: {
+    // Keep the main entry’s preload list compact as more routes share UI chunks.
+    rolldownOptions:
+      mode === "teams-files"
+        ? { input: fileURLToPath(new URL("teams-files.html", import.meta.url)) }
+        : { output: { chunkFileNames: "assets/[hash:7].js" } },
+    copyPublicDir: mode !== "teams-files",
     outDir: "dist",
-    emptyOutDir: true,
+    emptyOutDir: mode !== "teams-files",
     // The API's Content Security Policy allows fonts from the app's own
     // origin only (`font-src 'self'`), so a small font subset must stay a
     // file rather than become a `data:` URL.
@@ -125,24 +147,42 @@ export default defineConfig({
   test: {
     env: { TZ: "UTC" },
     restoreMocks: true,
-    projects: [
-      {
-        extends: true,
-        test: {
-          name: "app",
-          environment: "jsdom",
-          include: ["src/**/*.test.{ts,tsx}"],
-          setupFiles: ["./src/test/setup.ts"],
-        },
-      },
-      {
-        extends: true,
-        test: {
-          name: "scripts",
-          environment: "node",
-          include: ["scripts/**/*.test.ts"],
-        },
-      },
-    ],
+    projects:
+      mode === "irc"
+        ? [
+            {
+              extends: true,
+              test: {
+                name: "irc",
+                environment: "node",
+                include: ["src/lib/irc/server.live.test.ts"],
+                globalSetup: ["./scripts/irc-server.ts"],
+                setupFiles: ["./scripts/irc-page.ts"],
+              },
+            },
+          ]
+        : [
+            {
+              extends: true,
+              test: {
+                name: "app",
+                environment: "jsdom",
+                include: ["src/**/*.test.{ts,tsx}"],
+                // Needs Docker; `pnpm check:irc` runs it.
+                exclude: ["src/lib/irc/server.live.test.ts"],
+                setupFiles: ["./src/test/setup.ts"],
+                // Several times the wait in `src/test/setup.ts`.
+                testTimeout: 15_000,
+              },
+            },
+            {
+              extends: true,
+              test: {
+                name: "scripts",
+                environment: "node",
+                include: ["scripts/**/*.test.ts"],
+              },
+            },
+          ],
   },
-});
+}));

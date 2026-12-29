@@ -4,7 +4,7 @@ import { marked } from "marked";
 import { type Database } from "./db";
 import { type Member } from "./identity";
 import { problem } from "./problems";
-import { comments, documentRevisions, issueDocuments, uploads } from "./schema";
+import { comments, documentRevisions, documents, uploads } from "./schema";
 import {
   issueMediaPath,
   issueMediaQueries,
@@ -22,10 +22,11 @@ export type IssueForMediaRemoval = {
   organisationId: string;
   description: string | null;
   archivedAt: Date | null;
+  projectArchived?: boolean;
 };
 
 const media = issueMediaQueries(
-  { uploads, comments, issueDocuments, documentRevisions },
+  { uploads, comments, documents, documentRevisions },
   sql`${uploads.id}::text`,
   (body, target) => sql`position(${target} in lower(${body})) > 0`,
 );
@@ -45,7 +46,7 @@ export function mediaRemovalWith<E>(
   linkedMedia: (ids: readonly string[]) => Effect.Effect<readonly { id: string }[], E>,
 ) {
   return Effect.gen(function* () {
-    if (issue.archivedAt) return (_id: string): "archived" => "archived";
+    if (issue.archivedAt || issue.projectArchived) return (_id: string): "archived" => "archived";
     const rows = ids.length ? yield* linkedMedia(ids) : [];
     const linked = new Set(rows.map(({ id }) => id));
     return (id: string): "linked" | "available" => (linked.has(id) ? "linked" : "available");
@@ -79,6 +80,7 @@ export function mediaDescriptor(row: Row) {
     sha256: row.sha256,
     url: mediaUrl(row),
     mediaId: row.id,
+    ...(row.relayedCrew && { relayedCrew: row.relayedCrew }),
     markdownReference: issueMediaReference(row.id),
     version: 1,
     kind: row.kind === "image" ? ("image" as const) : ("file" as const),

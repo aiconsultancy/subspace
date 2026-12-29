@@ -202,3 +202,14 @@ test.describe("workstation pairing", () => {
     await expectNoViolations(page);
   });
 });
+
+test.describe("pairing by touch", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  test("fields are large enough that iOS does not zoom in", async ({
+    page,
+  }) => {
+    await page.goto("/pair?auth=pairing&latency=0");
+    await expect(page.getByLabel("Invite")).toHaveCSS("font-size", "16px");
+  });
+});

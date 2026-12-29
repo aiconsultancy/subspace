@@ -4,30 +4,32 @@ import {
 } from "@/components/patterns/classes.ts";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { StateIcon } from "@/components/patterns/StateIcon.tsx";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import { reviewHeadline } from "@/pages/documents/document-view.ts";
+import { ApprovalHistory } from "./ApprovalHistory.tsx";
 import { ApprovalLine } from "./ApprovalLine.tsx";
 import { RequiredReviews } from "./RequiredReviews.tsx";
 
 import type { DocumentPageState } from "@/pages/documents/use-document-page.ts";
 
 export interface ReviewPanelProps {
-  readonly reference: string;
   readonly shown: number;
-  readonly latest: number;
   readonly review: DocumentPageState["review"];
   readonly approvals: DocumentPageState["approvals"];
+  readonly history: DocumentPageState["history"];
+  readonly projectKey: string | null;
 }
 
-/** The required reviews of the revision on screen and, on the latest, its approval. */
+/** The required reviews of the revision on screen and its current approval rule. */
 export function ReviewPanel({
-  reference,
   shown,
-  latest,
   review,
   approvals,
+  history,
+  projectKey,
 }: ReviewPanelProps) {
-  const status = review.data;
+  const status = unlessGone(review.data, review.error);
 
   // The answer must be for the revision on screen.
   const matches =
@@ -45,31 +47,32 @@ export function ReviewPanel({
   );
 
   return (
-    <section aria-labelledby="document-reviews" className={panelClass}>
-      <h3 id="document-reviews" className={panelHeadingClass}>
-        Reviews and approval
-      </h3>
-      {matches ? (
-        <>
-          <p className="mt-2 flex items-center gap-2">
-            <StateIcon
-              type={status.allMet ? "completed" : "unstarted"}
-              name={status.allMet ? "Done" : "Todo"}
-            />
-            {reviewHeadline(status, shown)}
-          </p>
-          <RequiredReviews requirements={status.requirements} />
-        </>
-      ) : (
-        pending
-      )}
-      {shown === latest ? (
-        <ApprovalLine
-          reference={reference}
-          revision={shown}
-          status={approvals.data}
-        />
-      ) : null}
-    </section>
+    <>
+      <section aria-labelledby="document-reviews" className={panelClass}>
+        <h3 id="document-reviews" className={panelHeadingClass}>
+          Reviews and approval
+        </h3>
+        {matches ? (
+          <>
+            <p className="mt-2 flex items-center gap-2">
+              <StateIcon
+                type={status.allMet ? "completed" : "unstarted"}
+                name={status.allMet ? "Done" : "Todo"}
+              />
+              {reviewHeadline(status, shown)}
+            </p>
+            <RequiredReviews requirements={status.requirements} />
+          </>
+        ) : (
+          pending
+        )}
+        <ApprovalLine revision={shown} query={approvals} />
+      </section>
+      <ApprovalHistory
+        shown={shown}
+        history={history}
+        projectKey={projectKey}
+      />
+    </>
   );
 }

@@ -50,6 +50,7 @@ async fn client(reply: &'static [u8]) -> (IssuesClient, Arc<Mutex<Vec<Vec<u8>>>>
     (
         IssuesClient {
             client: Arc::new(client),
+            cached_groups: Arc::new(Mutex::new(HashMap::new())),
             logins: Mutex::new(HashMap::new()),
         },
         captured,
@@ -124,7 +125,7 @@ fn transport_failures_keep_their_user_visible_meaning() {
 
 #[tokio::test]
 async fn lists_and_loads_a_group_continuation() {
-    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":null}";
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":\"page-2\"}";
     let (client, captured) = client(response).await;
     let groups = client
         .list_issues(filters(), Cancellation::new())
@@ -144,9 +145,13 @@ async fn lists_and_loads_a_group_continuation() {
         .unwrap();
     assert_eq!(page.group_key, "started");
     assert!(page.items.is_empty());
-    assert!(page.next_cursor.is_none());
+    assert_eq!(page.next_cursor.as_deref(), Some("page-2"));
     let requests = captured.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests.len(),
+        2,
+        "pagination must reuse cached group descriptor without refetching issue_groups"
+    );
     let mut ids = std::collections::HashSet::new();
     for request in requests.iter() {
         let request = std::str::from_utf8(request).unwrap();
@@ -173,12 +178,170 @@ async fn lists_and_loads_a_group_continuation() {
         .unwrap();
     assert!(first.contains("assignee=me"));
     assert!(first.contains("stateType=started"));
-    let continuation = std::str::from_utf8(&requests[2])
+    let continuation = std::str::from_utf8(&requests[1])
         .unwrap()
         .lines()
         .next()
         .unwrap();
     assert!(continuation.contains("cursor=next"));
+}
+
+#[tokio::test]
+async fn cold_issue_page_fetches_groups_once_then_reuses_descriptor() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[{\"stateId\":null,\"stateType\":\"started\",\"count\":2,\"items\":[],\"nextCursor\":\"next\"}],\"items\":[],\"nextCursor\":\"page-3\"}";
+    let (client, captured) = client(response).await;
+    // Cold call without prior list_issues falls back to fetching groups once.
+    client
+        .issue_page(
+            filters(),
+            "started".into(),
+            Some("page-1".into()),
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 2);
+
+    // Subsequent non-terminal page for the same group reuses the cached descriptor (1 request).
+    client
+        .issue_page(
+            filters(),
+            "started".into(),
+            Some("page-2".into()),
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn cached_empty_page_revalidates_removed_group_with_or_without_cursor() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"stateType\",\"groups\":[],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    let stale_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": null, "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+
+    for cursor in [None, Some("page-2".to_owned())] {
+        client
+            .cached_groups
+            .lock()
+            .unwrap()
+            .insert((None, "started".into()), stale_group.clone());
+        assert!(matches!(
+            client
+                .issue_page(filters(), "started".into(), cursor, Cancellation::new())
+                .await,
+            Err(ServiceError::NotFound)
+        ));
+    }
+    // Each call fetched the empty page (1) and revalidated issue_groups (2).
+    assert_eq!(captured.lock().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn project_scoped_empty_page_revalidates_without_retrying_same_state_id() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"state\",\"groups\":[{\"stateId\":\"state-1\",\"stateType\":\"completed\",\"count\":0,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    let project_filters = || {
+        let mut f = filters();
+        f.project = Some("PRJ".into());
+        f
+    };
+    let cached_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-1", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    client
+        .cached_groups
+        .lock()
+        .unwrap()
+        .insert((Some("PRJ".into()), "state-1".into()), cached_group);
+
+    // State still exists with the same stateId selector: revalidates once without a duplicate
+    // third page fetch even when unused stateType metadata changed.
+    client
+        .issue_page(
+            project_filters(),
+            "state-1".into(),
+            None,
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(captured.lock().unwrap().len(), 2);
+
+    // A deleted project state fails with NotFound both with and without a cursor.
+    let deleted_group: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-deleted", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    for cursor in [None, Some("page-2".to_owned())] {
+        client.cached_groups.lock().unwrap().insert(
+            (Some("PRJ".into()), "state-deleted".into()),
+            deleted_group.clone(),
+        );
+        assert!(matches!(
+            client
+                .issue_page(
+                    project_filters(),
+                    "state-deleted".into(),
+                    cursor,
+                    Cancellation::new(),
+                )
+                .await,
+            Err(ServiceError::NotFound)
+        ));
+    }
+    assert_eq!(captured.lock().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn empty_page_retries_once_when_revalidated_group_selector_changes() {
+    let response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"groupBy\":\"state\",\"groups\":[{\"stateId\":\"state-new\",\"stateType\":\"started\",\"count\":0,\"items\":[],\"nextCursor\":null}],\"items\":[],\"nextCursor\":null}";
+    let (client, captured) = client(response).await;
+    let mut project_filters = filters();
+    project_filters.project = Some("PRJ".into());
+
+    // Cached entry holds an outdated stateId under the requested group key;
+    // revalidation observes fresh.state_id != group.state_id and retries once with state-new.
+    let stale_selector: subspace_api_client::model::IssueGroup = serde_json::from_value(
+        serde_json::json!({"stateId": "state-old", "stateType": "started", "count": 0, "items": [], "nextCursor": null}),
+    )
+    .unwrap();
+    client
+        .cached_groups
+        .lock()
+        .unwrap()
+        .insert((Some("PRJ".into()), "state-new".into()), stale_selector);
+
+    client
+        .issue_page(
+            project_filters,
+            "state-new".into(),
+            None,
+            Cancellation::new(),
+        )
+        .await
+        .unwrap();
+    let requests = captured.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        3,
+        "changed selector after empty page must trigger one retry fetch"
+    );
+    assert!(
+        std::str::from_utf8(&requests[0])
+            .unwrap()
+            .contains("stateId=state-old")
+    );
+    assert!(
+        std::str::from_utf8(&requests[2])
+            .unwrap()
+            .contains("stateId=state-new")
+    );
 }
 
 #[tokio::test]
@@ -252,6 +415,7 @@ async fn an_unreachable_api_is_offline_without_losing_the_identity() {
     .unwrap();
     let client = IssuesClient {
         client: Arc::new(client),
+        cached_groups: Arc::new(Mutex::new(HashMap::new())),
         logins: Mutex::new(HashMap::new()),
     };
     assert!(matches!(

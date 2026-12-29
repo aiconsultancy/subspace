@@ -49,6 +49,15 @@ final class DraftStore {
     var comments: [String: String] = [:]
     var newIssue = NewIssue()
 
+    /// Issue IDs with unsent edit or comment drafts whose cached details must not be evicted.
+    var protectedIssueIDs: Set<String> {
+        var ids = Set(edits.keys)
+        for (id, comment) in comments where !comment.isEmpty {
+            ids.insert(id)
+        }
+        return ids
+    }
+
     func beginEditing(_ detail: IssueDetail) {
         if edits[detail.id] == nil { edits[detail.id] = Edit(base: detail) }
     }

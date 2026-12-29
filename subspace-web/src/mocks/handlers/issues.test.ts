@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { call, request } from "@/test/mock-requests.ts";
 
-import { relateToWholeProject } from "@/test/issues.ts";
+import { relateToWholeProject, storedIssue } from "@/test/issues.ts";
 
 import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
+import { milestoneNamed } from "@/mocks/fixtures/milestones.ts";
 import { setPersona } from "@/mocks/state.ts";
 
 import type {
@@ -16,12 +17,24 @@ import type { Page as ApiPage } from "@/lib/api/pages.ts";
 interface Row {
   readonly identifier: string;
   readonly version: number;
+  readonly parentId: string | null;
   readonly state: { readonly name: string };
 }
 
 interface Page {
   readonly items: readonly Row[];
   readonly nextCursor: string | null;
+}
+
+interface Group extends Page {
+  readonly stateId: string;
+  readonly stateType: string;
+  readonly count: number;
+}
+
+/** The API gives a finished state's count without its issues. */
+function firstRows({ stateType }: Group, limit: number) {
+  return ["completed", "canceled", "duplicate"].includes(stateType) ? 0 : limit;
 }
 
 const keys = (page: Page) => page.items.map((item) => item.identifier);
@@ -44,6 +57,23 @@ function stateId(name: string, project = "PLAT") {
 }
 
 describe("the issue mock", () => {
+  it("applies project IDs before paging and grouping", async () => {
+    const mobile = "00000000-0000-4000-8000-000000000202";
+    const page = await call<Page>(`/issues?projectIds=${mobile}&limit=1`);
+    expect(keys(page.body)).toHaveLength(1);
+    expect(keys(page.body)[0]).toMatch(/^MOB-/u);
+    expect(page.body.nextCursor).not.toBeNull();
+
+    const counts = await call<{ groups: Group[] }>(
+      `/issues/groups?projectIds=${mobile}&groupBy=stateType&limitPerGroup=0`,
+    );
+
+    expect(
+      counts.body.groups.reduce((sum, group) => sum + group.count, 0),
+    ).toBe(10);
+    expect((await call("/issues?projectIds=invalid")).status).toBe(400);
+  });
+
   it("keeps issues to the persona's projects", async () => {
     setPersona("viewer");
 
@@ -91,15 +121,166 @@ describe("the issue mock", () => {
     expect(keys(none.body)).toStrictEqual(["PLAT-14"]);
   });
 
-  it("counts by state type for the tabs", async () => {
-    const { body } = await call<{ groups: { count: number }[] }>(
+  it("reads the parent filter as the API does: an issue, none, or missing", async () => {
+    const top = await call<Page>("/issues?project=PLAT&parent=none&limit=200");
+    const all = await call<Page>("/issues?project=PLAT&limit=200");
+
+    expect(keys(top.body)).toContain("PLAT-1");
+    expect(top.body.items).toStrictEqual(
+      all.body.items.filter(({ parentId }) => parentId === null),
+    );
+
+    const grouped = await call<{ groups: { count: number }[] }>(
+      "/issues/groups?project=PLAT&parent=none&groupBy=stateType&limitPerGroup=0",
+    );
+
+    expect(
+      grouped.body.groups.reduce((sum, group) => sum + group.count, 0),
+    ).toBe(top.body.items.length);
+
+    const children = await call<Page>("/issues?parent=PLAT-1&limit=200");
+
+    expect(keys(children.body)).toContain("PLAT-31");
+    expect(keys(children.body)).not.toContain("PLAT-1");
+
+    setPersona("viewer");
+
+    for (const parent of ["PLAT-999", "MOB-1"])
+      for (const path of ["/issues?", "/issues/groups?groupBy=stateType&"])
+        expect((await request(`${path}parent=${parent}`)).status).toBe(404);
+  });
+
+  it("counts by state type for the tabs, empty types included", async () => {
+    const { body } = await call<{ groups: Group[] }>(
       "/issues/groups?project=PLAT&groupBy=stateType&limitPerGroup=0",
     );
+
+    expect(body.groups.map(({ stateType }) => stateType)).toStrictEqual([
+      "triage",
+      "backlog",
+      "unstarted",
+      "started",
+      "completed",
+      "canceled",
+      "duplicate",
+    ]);
 
     const total = body.groups.reduce((sum, group) => sum + group.count, 0);
     const listed = await call<Page>("/issues?project=PLAT&limit=200");
 
     expect(total).toBe(listed.body.items.length);
+  });
+
+  it("lists the issues of a milestone, and those without one", async () => {
+    const milestone = milestoneNamed("WEB", "M1 Follow usage");
+    const inMilestone = await call<Page>(`/issues?milestone=${milestone?.id}`);
+    const without = await call<Page>("/issues?project=WEB&milestone=none");
+
+    expect(keys(inMilestone.body)).toStrictEqual([
+      "WEB-11",
+      "WEB-5",
+      "WEB-13",
+      "WEB-10",
+    ]);
+    expect(keys(without.body)).not.toHaveLength(0);
+    expect(keys(without.body)).not.toContain("WEB-11");
+  });
+
+  it("reads a project's workflow by its key or its ID", async () => {
+    const [byKey, byId] = await Promise.all(
+      ["PLAT", workflows["PLAT"]?.[0]?.projectId].map((project) =>
+        call(`/projects/${project}/workflow-states`),
+      ),
+    );
+
+    expect(byKey?.status).toBe(200);
+    expect(byId).toStrictEqual(byKey);
+  });
+
+  it("groups a project by its states, whose issues the list then gives", async () => {
+    const { body } = await call<{ groups: Group[] }>(
+      "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=2",
+    );
+
+    // Every state in the workflow's order, with those that hold no issue.
+    expect(
+      body.groups.map(({ stateId, stateType }) => [stateId, stateType]),
+    ).toStrictEqual(workflows["PLAT"]?.map(({ id, type }) => [id, type]));
+
+    for (const group of body.groups) {
+      const listed = await call<Page>(
+        `/issues?project=PLAT&stateId=${group.stateId}&limit=200`,
+      );
+
+      expect(listed.body.items).toHaveLength(group.count);
+      expect(group.items).toStrictEqual(
+        listed.body.items.slice(0, firstRows(group, 2)),
+      );
+    }
+  });
+
+  it("continues a state's issues from its group's cursor", async () => {
+    const { body } = await call<{ groups: Group[] }>(
+      "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=1",
+    );
+
+    const continued = body.groups.filter(({ nextCursor }) => nextCursor);
+
+    expect(continued).not.toHaveLength(0);
+
+    for (const { stateId, count, items, nextCursor } of continued) {
+      const rest = await call<Page>(
+        `/issues?project=PLAT&stateId=${stateId}&cursor=${nextCursor}`,
+      );
+
+      expect(
+        new Set([...keys({ items, nextCursor }), ...keys(rest.body)]).size,
+      ).toBe(count);
+    }
+  });
+
+  it("takes a project's ID in place of its key", async () => {
+    const projectId = workflows["PLAT"]?.[0]?.projectId;
+
+    for (const path of ["/issues?", "/issues/groups?groupBy=state&"])
+      await expect(call(`${path}project=${projectId}`)).resolves.toStrictEqual(
+        await call(`${path}project=PLAT`),
+      );
+  });
+
+  it("gives 25 issues of a group unless the request says how many", async () => {
+    const projectId = workflows["WEB"]?.[0]?.projectId;
+
+    await Promise.all(
+      Array.from({ length: 26 }, async (_, index) =>
+        call("/issues", {
+          method: "POST",
+          body: {
+            projectId,
+            title: `Issue ${String(index)}`,
+            summary: "Sample.",
+          },
+        }),
+      ),
+    );
+
+    const groups = "/issues/groups?project=WEB&groupBy=state";
+    const { body } = await call<{ groups: Group[] }>(groups);
+
+    expect(Math.max(...body.groups.map(({ items }) => items.length))).toBe(25);
+    await expect(call(`${groups}&limitPerGroup=25`)).resolves.toMatchObject({
+      body,
+    });
+  });
+
+  it.each([
+    "/issues/groups?groupBy=state",
+    "/issues/groups?project=PLAT",
+    "/issues/groups?project=PLAT&groupBy=owner",
+    "/issues/groups?project=PLAT&groupBy=state&limitPerGroup=26",
+    "/issues?project=PLAT&stateId=Todo",
+  ])("refuses %s, as the API does", async (path) => {
+    expect((await call(path)).status).toBe(400);
   });
 
   it("answers 404 for an issue in a project the persona can't read", async () => {
@@ -434,6 +615,7 @@ describe("the issue mock", () => {
     );
 
     const rootByRui = at(body.items, 0);
+    expect(rootByRui).toMatchObject({ kind: "comment", needsAttention: false });
 
     const asAdmin = await request(`/issues/PLAT-31/comments/${rootByRui.id}`, {
       method: "PUT",
@@ -462,5 +644,134 @@ describe("the issue mock", () => {
 
     expect(response.headers.get("Content-Type")).toBe("image/png");
     expect((await response.arrayBuffer()).byteLength).toBe(first.sizeBytes);
+  });
+});
+
+describe("issue positions", () => {
+  it("excludes unreadable children from both tracker progress and the ordered list", async () => {
+    const hidden = storedIssue("MOB-2");
+
+    hidden.parentId = storedIssue("PLAT-20").id;
+    const complete = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(complete.body.progress?.sample.map((child) => child.id)).toContain(
+      hidden.id,
+    );
+    setPersona("viewer");
+    const scoped = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(scoped.body.progress?.total).toBe(2);
+    expect(scoped.body.progress?.sample.map((child) => child.id)).not.toContain(
+      hidden.id,
+    );
+    expect(scoped.body.children?.items.map((child) => child.id)).not.toContain(
+      hidden.id,
+    );
+  });
+
+  it("keeps project and sibling positions independent through paging and rejects stale versions", async () => {
+    const path = "/issues/PLAT-22";
+    const sibling = { before: "PLAT-21" };
+
+    const edit = {
+      method: "PATCH",
+      body: { version: 1, subIssuePosition: sibling },
+    };
+
+    await call(path, edit);
+    await expect(call(path, edit)).resolves.toMatchObject({
+      status: 409,
+      body: { currentVersion: 2 },
+    });
+
+    const list = "/issues?parent=PLAT-20&order=manual&limit=1";
+    const first = await call<Page>(list);
+
+    expect(keys(first.body)).toStrictEqual(["PLAT-22"]);
+    expect(
+      keys(
+        (await call<Page>(list + "&cursor=" + String(first.body.nextCursor)))
+          .body,
+      ),
+    ).toStrictEqual(["PLAT-21"]);
+    const parent = await call<IssueDetail>("/issues/PLAT-20");
+
+    expect(
+      parent.body.children?.items.map((child) => child.identifier),
+    ).toStrictEqual(["PLAT-22", "PLAT-21"]);
+
+    const project = await call<Page>(
+      "/issues?project=PLAT&stateType=backlog&order=manual",
+    );
+
+    expect(keys(project.body)).toStrictEqual([
+      "PLAT-6",
+      "PLAT-20",
+      "PLAT-21",
+      "PLAT-22",
+    ]);
+  });
+
+  it.each([
+    { subIssuePosition: { before: "PLAT-31" } },
+    { projectPosition: { after: "MOB-1" } },
+    { projectPosition: { before: "PLAT-21" } },
+    { projectPosition: { at: "first", after: "PLAT-20" } },
+    {
+      projectPosition: { at: "first" },
+      subIssuePosition: { after: "PLAT-31" },
+    },
+  ])(
+    "rejects an invalid position without applying any part of the edit",
+    async (change) => {
+      const response = await call("/issues/PLAT-21", {
+        method: "PATCH",
+        body: { version: 1, ...change },
+      });
+
+      expect(response.status).toBe(400);
+      expect(storedIssue("PLAT-21")).toMatchObject({
+        projectRank: 21,
+        subIssueRank: 21,
+        version: 1,
+      });
+    },
+  );
+
+  it("requires access to edit the parent as well as the child", async () => {
+    const child = storedIssue("MOB-2");
+    const parent = storedIssue("PLAT-1");
+
+    child.parentId = parent.id;
+    setPersona("owner");
+
+    const result = await call("/issues/MOB-2", {
+      method: "PATCH",
+      body: { version: 1, subIssuePosition: { at: "first" } },
+    });
+
+    expect(result.status).toBe(403);
+    expect(child.version).toBe(1);
+  });
+
+  it("breaks priority ties by due date, then oldest creation, with undated work last", async () => {
+    const first = storedIssue("PLAT-6");
+    const last = storedIssue("PLAT-22");
+
+    first.priority = 3;
+    first.dueDate = "2026-12-03";
+    last.priority = 3;
+    last.dueDate = "2026-12-01";
+
+    const project = await call<Page>(
+      "/issues?project=PLAT&stateType=backlog&order=priority",
+    );
+
+    expect(keys(project.body)).toStrictEqual([
+      "PLAT-22",
+      "PLAT-6",
+      "PLAT-20",
+      "PLAT-21",
+    ]);
   });
 });

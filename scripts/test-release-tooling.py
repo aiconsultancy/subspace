@@ -189,7 +189,8 @@ class FakeStargate:
         self.failure = failure
         published = [release for release in releases if release[2] in ("lightweight", "annotated")]
         self.routes = {
-            "/releases/latest": {"tag_name": published[0][0], "html_url": f"https://example.com/{published[0][0]}"},
+            "/releases/latest": {"tag_name": published[0][0], "html_url": f"https://example.com/{published[0][0]}",
+                                 "draft": False, "prerelease": False},
             "/releases?per_page=100": [
                 {"tag_name": tag, "html_url": f"https://example.com/{tag}",
                  "draft": kind == "draft", "prerelease": kind == "prerelease"} for tag, _, kind in releases],
@@ -289,8 +290,8 @@ class StargatePinTests(unittest.TestCase):
     def test_a_pin_not_assigned_exactly_once_is_refused(self) -> None:
         for text in (RUNTIME.replace('STARGATE_RELEASE = "v0.43.0"\n', ""),
                      RUNTIME + f'STARGATE_REF = "{OLD}"\n', RUNTIME.replace(OLD, "main")):
-            with self.subTest(text=text), self.assertRaises(PIN.Invalid):
-                PIN.read_pin(text)
+            with self.subTest(text=text), self.assertRaises(PIN.PinError):
+                PIN.parse_pin(text)
 
     def write_hold(self, **changes) -> None:
         hold = {"pinned": "v0.43.0", "holding": "v0.44.1",
@@ -350,10 +351,10 @@ class StargatePinTests(unittest.TestCase):
         self.assertNotIn("v0.45.0", body)
 
     def test_the_repository_pin_and_hold_parse(self) -> None:
-        pin = PIN.read_pin((SCRIPTS.parent / "subspace-installer/lib/runtime.py").read_text())
-        self.assertIsNotNone(PIN.version(pin["release"]))
+        pin = PIN.parse_pin((SCRIPTS.parent / "subspace-installer/lib/runtime.py").read_text())
+        self.assertIsNotNone(PIN.version(pin.release))
         hold = SCRIPTS.parent / "subspace-installer/stargate-hold.json"
-        PIN.read_hold(hold.read_text() if hold.exists() else None)
+        PIN.parse_hold(hold.read_text() if hold.exists() else None)
 
 
 class ConfigTests(unittest.TestCase):

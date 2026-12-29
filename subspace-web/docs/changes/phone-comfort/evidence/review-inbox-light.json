@@ -1,0 +1,12 @@
+{
+  "title": "Inbox on a phone · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "inbox-light-before.png"
+    },
+    {
+      "image": "inbox-light-after.png"
+    }
+  ]
+}

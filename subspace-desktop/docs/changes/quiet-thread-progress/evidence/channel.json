@@ -1,0 +1,19 @@
+{
+  "title": "Reply counts in the channel",
+  "description": "The first request has three replies. The agent working on the next request has sent one reply.",
+  "crop": [
+    245,
+    516,
+    758,
+    667
+  ],
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ],
+  "layout": "side-by-side"
+}

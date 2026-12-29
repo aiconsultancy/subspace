@@ -190,6 +190,19 @@ export function answerArguments(
   };
 }
 
+export function pendingReviewers(decision: Decision) {
+  const members = decision.requiredApprovers;
+  if (!members?.length)
+    return decision.requiredApprover?.displayName ?? decision.assignee?.displayName;
+  const approved = new Set(decision.approvalProgress?.approvedBy);
+  const names = members
+    .filter((member) => !member.userId || !approved.has(member.userId))
+    .map((member) => member.displayName);
+  return new Intl.ListFormat("en", {
+    type: decision.approvalProgress?.mode === "any" ? "disjunction" : "conjunction",
+  }).format(names);
+}
+
 export type StatusLine = { text: string; tone: Tone };
 
 /** The card's status line: what happened, or what the reader can do now. */
@@ -198,9 +211,9 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
   switch (decision.status) {
     case "proposed": {
       if (!mayAnswer(decision)) {
-        const waiting = decision.requiredApprover ?? decision.assignee;
+        const waiting = pendingReviewers(decision);
         return {
-          text: joinParts(["Proposed", waiting ? `Waiting for ${waiting.displayName}` : null]),
+          text: joinParts(["Proposed", waiting ? `Waiting for ${waiting}` : null]),
           tone: "warning",
         };
       }
@@ -238,6 +251,13 @@ export function statusLine(decision: Decision, clock: Clock): StatusLine {
     default:
       return { text: humanise(decision.status), tone: "neutral" };
   }
+}
+
+/** The day the decision was made, as a timestamp or a calendar date. Null for a proposal still open or withdrawn. */
+export function decidedAt(decision: Pick<Decision, "status" | "answeredAt" | "decidedOn">) {
+  return ["proposed", "withdrawn"].includes(decision.status)
+    ? null
+    : (decision.answeredAt ?? decision.decidedOn);
 }
 
 /** Short status for list rows. */

@@ -12,7 +12,7 @@ use crate::{Irc, initiatives, toolbar};
 pub(super) fn conversations_pane(
     board: &mut Irc,
     pane: workspace::Pane,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<Irc>,
 ) -> workspace::Pane {
     let content = div()
@@ -28,7 +28,7 @@ pub(super) fn conversations_pane(
 /// The pane's toolbar: the conversation in front on the leading side, the
 /// network and channel actions on the trailing side. While the navigator is
 /// hidden a menu of the conversations leads it, and names the one in front.
-fn pane_toolbar(board: &mut Irc, window: &Window, cx: &mut Context<Irc>) -> workspace::Toolbar {
+fn pane_toolbar(board: &mut Irc, window: &mut Window, cx: &mut Context<Irc>) -> workspace::Toolbar {
     let navigator_open = board.dock.buffers_open();
     // The conversations' tabs are the dock area's, under the toolbar, so the
     // toolbar is the pane's strip, level with the docks' headers.
@@ -41,7 +41,7 @@ fn pane_toolbar(board: &mut Irc, window: &Window, cx: &mut Context<Irc>) -> work
     if let Some(heading) = heading(board, navigator_open, cx) {
         bar = bar.leading(heading);
     }
-    match toolbar::render(board, cx) {
+    match toolbar::render(board, window, cx) {
         Some(actions) => bar.trailing(actions),
         None => bar,
     }
@@ -61,6 +61,7 @@ fn leading_pickers(
     let units: Vec<_> = conversations
         .into_iter()
         .chain(contexts.into_iter().flatten())
+        .chain((!navigator_open).then(|| crate::view::drafts::unit(board)))
         .collect();
     if units.is_empty() {
         drop_pickers(board, window, cx);
@@ -74,6 +75,7 @@ fn leading_pickers(
 fn pickers_row(board: &mut Irc, units: Vec<OverflowUnit>, cx: &mut Context<Irc>) -> AnyElement {
     let leading = OverflowToolbar::sync(&mut board.leading, units, cx);
     initiatives::set_toolbar(board, &leading);
+    board.drafts.anchors.set_toolbar(&leading);
     div()
         .min_w_0()
         .max_w_full()

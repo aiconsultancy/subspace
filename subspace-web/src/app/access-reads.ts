@@ -5,26 +5,84 @@
  * record the person can no longer read never renders from the cache. An
  * ordinary refresh still keeps the last good data.
  */
-import { decisionKeys } from "@/integrations/decisions/keys.ts";
-import { documentKeys } from "@/integrations/documents/keys.ts";
-import { issueKeys } from "@/integrations/issues/keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { channelKeys } from "@/integrations/channels/keys.ts";
+import { decisionReads } from "@/integrations/decisions/read-keys.ts";
+import { documentReads } from "@/integrations/documents/read-keys.ts";
+import { crewReads } from "@/integrations/fleets/read-keys.ts";
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
+import { issueReads } from "@/integrations/issues/read-keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
+import { clearMermaidCache } from "@/lib/markdown/mermaid-reset.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 
 const recordReads = [
+  initiativeKeys.all,
   // Resolved key tiles, with the records they name.
   refKeys.all,
-  issueKeys.details,
-  decisionKeys.details,
-  documentKeys.issueDocuments,
+  issueReads,
+  channelKeys.all,
+  crewReads,
+  decisionReads,
+  documentReads,
   // A project's own reads, its documents among them.
-  projectKeys.perProject,
+  projectReads.perProject,
+  projectReads.documentTypes,
 ] as const;
 
 /** Forgets every record read under the access that just changed. */
 export function forgetRecordReads(queryClient: QueryClient) {
   for (const queryKey of recordReads)
     void queryClient.resetQueries({ queryKey });
+
+  clearMermaidCache();
+}
+
+/** Keep the last 100 catalogue steps, and the pages whose child pages show, across visits to the document reader. */
+export function createCatalogueTrail() {
+  const pages = new Map<string, string | null>();
+  const open = new Set<string>();
+  const listeners = new Set<() => void>();
+
+  function notify() {
+    for (const listener of listeners) listener();
+  }
+
+  return {
+    /** Undefined means unknown, null means first page, a string is an opaque cursor. */
+    previous: (key: string) => pages.get(key),
+    remember(key: string, previous: string | null) {
+      pages.delete(key);
+      pages.set(key, previous);
+
+      if (pages.size > 100) {
+        const oldest = pages.keys().next();
+
+        if (!oldest.done) pages.delete(oldest.value);
+      }
+
+      notify();
+    },
+    /** Whether a document's child pages show in the tree. */
+    isOpen: (documentId: string) => open.has(documentId),
+    setOpen(documentId: string, next: boolean) {
+      if (next) open.add(documentId);
+      else open.delete(documentId);
+
+      notify();
+    },
+    clear: () => {
+      pages.clear();
+      open.clear();
+      notify();
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
 }

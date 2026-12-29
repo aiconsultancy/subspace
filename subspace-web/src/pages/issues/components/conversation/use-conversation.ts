@@ -13,17 +13,15 @@ import {
   useThreads,
 } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeProblem } from "@/lib/api/messages.ts";
+import { commentProblem } from "@/lib/comment-problem.ts";
 
-import type { Thread } from "@/integrations/issues/api.ts";
+import { findComment, useThreadArchive } from "./use-thread-archive.ts";
+
 import type {
   Comment,
   IssueDetail,
   WorkflowState,
 } from "@/integrations/issues/types.ts";
-
-const conflictText =
-  "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
 
 /**
  * The comment being edited: the version the person started from (sent with
@@ -45,21 +43,6 @@ interface Draft {
 const replyTarget = (rootId: string) => `reply:${rootId}`;
 const editTarget = (commentId: string) => `edit:${commentId}`;
 
-function findComment(
-  threads: readonly Thread[] | undefined,
-  id: string,
-): Comment | undefined {
-  for (const thread of threads ?? []) {
-    if (thread.root.id === id) return thread.root;
-
-    const reply = thread.replies.find((comment) => comment.id === id);
-
-    if (reply) return reply;
-  }
-
-  return undefined;
-}
-
 /**
  * The Activity panel's data and state: activity lines, comment threads,
  * the new comment's text, which comment is being replied to or edited and
@@ -78,6 +61,7 @@ export function useConversation(
   const key = issue.identifier;
   const { queryClient } = useServices();
   const threads = useThreads(key, true);
+  const archive = useThreadArchive(issue, threads.data?.items);
   const activity = useActivity(issue, true);
   const entries = activity.data?.items ?? [];
   const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
@@ -92,7 +76,7 @@ export function useConversation(
     const problem = toApiError(error);
     const conflict = problem.kind === "versionConflict";
 
-    setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
+    setNotice(commentProblem(problem));
 
     if (conflict || problem.kind === "forbidden") {
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
@@ -129,12 +113,8 @@ export function useConversation(
   // After a conflict: read the comments again, and edit on top of the
   // newer comment, which is shown above the person's kept text.
   const rebaseEdit = async (id: string) => {
-    await queryClient.refetchQueries({ queryKey: issueKeys.threads(key) });
-
-    const latest = findComment(
-      queryClient.getQueryData<readonly Thread[]>(issueKeys.threads(key)),
-      id,
-    );
+    const { data } = await threads.refetch();
+    const latest = findComment(data?.items, id);
 
     if (latest)
       setEditing((current) =>
@@ -154,7 +134,7 @@ export function useConversation(
             decisionKeys,
           }),
     moreActivity: (activity.data?.nextCursor ?? null) !== null,
-    threads: threads.data,
+    threads: archive.active,
     problem:
       (threads.data === undefined || activity.data === undefined) &&
       failed !== null
@@ -164,14 +144,21 @@ export function useConversation(
       void threads.refetch();
       void activity.refetch();
     },
-    busy: writes.busy,
+    busy: writes.busy || archive.busy,
+    archive,
+    refreshFailed: threads.isRefetchError,
     notice,
     /** The text in the new comment box. */
     projectKey: issue.projectKey,
     newComment,
     handleNewCommentChange: setNewComment,
+    sendingNewComment: writes.postingTo === null,
     /** The text of the reply or edit being written. */
     draft: draft?.target === target ? draft.text : "",
+    sendingDraft:
+      editing === null
+        ? replyTo !== null && writes.postingTo === replyTo
+        : writes.saving === editing.id,
     handleDraftChange: (text: string) => {
       if (target !== null) setDraft({ target, text });
     },
@@ -198,13 +185,11 @@ export function useConversation(
       );
     },
     /**
-     * Posts the new comment's text. Once posted it clears the box, unless
-     * the person has since written something else there; a refused post
-     * keeps the text.
+     * Posts the new comment's text. Once posted it clears the box; a refused
+     * post keeps the text.
      */
     comment: async () => {
-      const sent = newComment;
-      const body = sent.trim();
+      const body = newComment.trim();
 
       if (body === "") {
         setNotice("Write a comment first.");
@@ -216,7 +201,7 @@ export function useConversation(
         onPosted(await writes.post(body, null));
       });
 
-      if (posted) setNewComment((current) => (current === sent ? "" : current));
+      if (posted) setNewComment("");
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {

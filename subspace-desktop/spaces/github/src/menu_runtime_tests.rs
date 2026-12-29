@@ -77,10 +77,8 @@ fn setup(cx: &mut TestAppContext, width: f32) -> (Entity<Github>, &mut VisualTes
 }
 
 fn settle(cx: &mut VisualTestContext) {
-    for _ in 0..4 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
 }
 
 fn assert_menu_edge(window: &mut Window, trigger: Bounds<Pixels>) {
@@ -296,4 +294,18 @@ fn the_navigator_switches_views_and_the_view_menu_stands_in_while_it_is_hidden(
     settle(cx);
     use_dock_switch(&board, cx, SpaceDock::Navigator);
     cx.update(|window, _| assert!(window.try_find("workspace-navigator").is_some()));
+}
+
+#[gpui_kit::test]
+fn the_status_menu_filters_by_keyboard_and_returns_focus(cx: &mut TestAppContext) {
+    let (board, cx) = setup(cx, 1280.);
+    cx.update(|window, cx| window.click("gh-status-button", cx));
+    settle(cx);
+    cx.simulate_keystrokes("f a i l enter");
+    settle(cx);
+    board.read_with(cx, |board, _| {
+        assert!(board.status_filter == crate::status_filter::Filter::Failing);
+        assert!(board.menu.is_none());
+    });
+    cx.update(|window, _| assert_eq!(window.find("gh-status-button").focused(), Some(true)));
 }

@@ -138,6 +138,8 @@ button.crumb:hover { background: var(--hair); color: var(--strong); }
 .t-muted { --tone: var(--muted); color: var(--muted); }
 .t-fg { --tone: var(--fg); color: var(--fg); }
 .t-magenta { --tone: var(--magenta); }
+.t-green { --tone: var(--green); color: var(--green); }
+.tag.tone { color: var(--tone); }
 .chip { display: inline-flex; align-items: center; gap: 5px; font: 600 11px var(--ui); color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent); border-radius: 999px; padding: 2px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
 .chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--tone, var(--muted)); flex: none; }

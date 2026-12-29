@@ -8,6 +8,9 @@ the fleet's IRC channels. Install them as a plugin in Claude Code or Codex
 which also covers OpenCode and can connect Claude Desktop to the same MCP
 server, without the skills ([Install with the skills installer](#install-with-the-skills-installer)).
 
+For optional Suco access, see [Use Subspace with Suco](../abilities/README.md)
+for installation, sign-in and migration of CLI, MCP and TypeScript callers.
+
 | Path | What it is |
 | --- | --- |
 | [`skills/subspace-tracker/`](skills/subspace-tracker/SKILL.md) | The tracker through MCP, for the plugin in any client. |
@@ -20,6 +23,7 @@ server, without the skills ([Install with the skills installer](#install-with-th
 | [`bin/subspace_token.mjs`](bin/subspace_token.mjs) | Signs in with a paired Desktop device, WorkOS, Microsoft Entra or development sign-in, finds the method from the API's `/config.json`, and bridges stdio MCP to the API. |
 | [`bin/subspace_evidence.mjs`](bin/subspace_evidence.mjs) | Puts local screenshots and Capn cards on an issue as evidence, updating the entry for the same pull request in place (`add`, `list`), and checks the tools capturing evidence needs (`doctor`). It uses only the entry's own routes, never the issue's attachments. |
 | [`bin/subspace_irc.mjs`](bin/subspace_irc.mjs) | A small IRC client that signs in as you and marks every message as from your agent. With a hosted API it signs in with a short-lived IRC password the API issues to your account. |
+| [`bin/subspace_fleets.mjs`](bin/subspace_fleets.mjs) | The IRC client's list of your initiatives' fleets, their channels and their IRC servers. |
 | [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), [`plugin.json`](plugin.json), [`mcp.json`](mcp.json) | The plugin's manifests for Claude Code and for Codex. |
 
 The helpers run on Node.js 22 or later and need nothing else installed.

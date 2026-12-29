@@ -62,6 +62,7 @@ export function sqliteInitiativeAuthorisation(db: Reader) {
 export const {
   readableProjects: readableProjectIdsSqlite,
   readableIssues: readableIssueIdsSqlite,
+  readableIssueExists: readableIssueExistsSqlite,
 } = readableIds(projects, issues);
 
 export function lookupReadableIssueSqlite(

@@ -1,6 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
-import { type IssueEvidence, issueEvidenceImageMaximum } from "../src/issue-evidence-model";
-import { maxImageBytes } from "../src/media";
+import {
+  type IssueEvidence,
+  issueEvidenceImageMaximum,
+  type IssueEvidenceImageUpload,
+} from "../src/issue-evidence-model";
+import { maxImageBytes } from "../src/file-validation";
 import type { Attachment, ChatUpload } from "../src/media-contract";
 import type { ProjectEvidence } from "../src/project-evidence-model";
 import type { ProjectState } from "../src/projects";
@@ -127,6 +131,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
         token,
       );
 
+    function uploadImage(issue: string, evidenceId: string, fields: Record<string, string> = {}) {
+      const body = new FormData();
+      body.set("file", new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }));
+      for (const [field, value] of Object.entries(fields)) body.set(field, value);
+      return fetch(`${api.origin}/api/v1/issues/${issue}/evidence/${evidenceId}/images`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${person}` },
+        body,
+      });
+    }
+
     beforeAll(async () => {
       api = await mcpEvidenceFixture(engine);
       admin = await signIn("owner@example.test");
@@ -157,12 +172,197 @@ for (const engine of ["sqlite", "postgres"] as const) {
     afterEach(() => mock.restore());
     afterAll(async () => api?.close());
 
-    test("advertises all five tools to a captain and gives the evidence instruction", async () => {
-      const { result } = await rpc<{ tools: { name: string; annotations: object }[] }>(
-        "tools/list",
-        {},
+    test("a PR preview guards creates, text edits and media-only replacements", async () => {
+      const issue = await request<Issue>("/issues", 201, "POST", {
+        projectId,
+        title: "Review",
+        summary: "Test evidence.",
+      });
+      const path = "/issues/" + issue.id + "/evidence/for-pr";
+      const { guardedActorId: expectedActorId } = await request<{ guardedActorId: string }>(
+        "/issues/" + issue.id + "/evidence",
+        200,
+        "GET",
+        undefined,
+        person,
+      );
+      const fields = {
+        expectedActorId,
+        title: "Checks",
+        note: "Passed",
+        commitSha: "a".repeat(40),
+        pullRequestUrl: "https://github.com/example/app/pull/42",
+        removeMediaIds: [],
+        expected: null,
+      };
+      const initial = { ...fields, idempotencyKey: "create-pr-42" };
+      const entry = await request<Evidence>(path, 200, "POST", initial, person);
+      await request(path, 409, "POST", { ...fields, note: "Changed" }, person);
+      await request(path, 409, "POST", fields, admin);
+      const owner = await request<{ userId: string }>("/me");
+      await request(path, 409, "POST", { ...fields, expectedActorId: owner.userId }, admin);
+      expect(
+        (await uploadImage(issue.id, entry.id, { expectedActorId: owner.userId })).status,
+      ).toBe(409);
+      const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision };
+      const image = await json<typeof IssueEvidenceImageUpload.Type>(
+        await uploadImage(issue.id, entry.id),
+        201,
+      );
+      await request(path, 409, "POST", { ...fields, expected }, person);
+      const changed = {
+        ...fields,
+        expected: { ...expected, mediaRevision: image.mediaRevision },
+        note: "Updated",
+      };
+      const edited = await request<Evidence>(path, 200, "POST", changed, person);
+      const remove = { ...changed, removeMediaIds: [image.id] };
+      await request(path, 409, "POST", remove, person);
+      const result = await request<Evidence>(
+        path,
+        200,
+        "POST",
+        { ...remove, expected: { ...changed.expected, version: edited.version } },
+        person,
+      );
+      expect(result.media).toEqual([]);
+      expect(result.id).toBe(entry.id);
+      await request(
+        path,
+        409,
+        "POST",
+        { ...initial, pullRequestUrl: fields.pullRequestUrl + "0" },
+        person,
+      );
+      await value("remove_issue_evidence", {
+        issue: issue.id,
+        evidenceId: entry.id,
+        version: result.version,
+      });
+      await request(path, 410, "POST", initial, person);
+    });
+
+    test("media keeps the officer and original crew while auditing each later action separately", async () => {
+      const { id: issue } = await createIssue("Attach crew work");
+      const relayedCrew = { name: "Analyst", model: "Example 1" };
+      const editor = { name: "Editor", model: "Example 2" };
+      const file = {
+        fileName: "draft.md",
+        contentType: "text/markdown",
+        base64: Buffer.from("# Draft").toString("base64"),
+        relayedCrew,
+      };
+      for (const token of [person, crew])
+        await refusal("create_attachment", { issue, ...file }, 400, token);
+      const upload = await value<typeof Attachment.Type>(
+        "create_attachment",
+        { issue, ...file },
         captain,
       );
+      const { mediaId } = upload;
+      expect(upload.relayedCrew).toEqual(relayedCrew);
+      expect(await value("create_attachment", { issue, ...file }, captain)).toEqual(upload);
+      const other = await value<typeof Attachment.Type>(
+        "create_attachment",
+        { issue, ...file, relayedCrew: editor },
+        captain,
+      );
+      expect(other.mediaId).not.toBe(mediaId);
+      expect(other.relayedCrew).toEqual(editor);
+      await refusal("delete_attachment", { mediaId, relayedCrew }, 400, person);
+      await request(
+        `/issues/attachments/${mediaId}/remove`,
+        200,
+        "POST",
+        { relayedCrew: editor },
+        captain,
+      );
+      expect(
+        (await tool("restore_attachment", { issue, mediaId, relayedCrew: editor }, captain))
+          .isError,
+      ).toBe(false);
+      expect(await value("read_attachment", { mediaId })).toMatchObject({ relayedCrew });
+      await request(
+        `/issues/attachments/${mediaId}`,
+        200,
+        "DELETE",
+        { relayedCrew: editor },
+        captain,
+      );
+      type Event = {
+        action: string;
+        actorRank: string;
+        relayedCrewName: string;
+        relayedCrewModel: string;
+      };
+      const events = await request<Page<Event>>(
+        "/audit?entityType=IssueAttachment&entityId=" + mediaId,
+      );
+      expect(events.items).toHaveLength(4);
+      for (const event of events.items) {
+        const { name, model } = event.action === "issue.attachmentAdded" ? relayedCrew : editor;
+        expect(event).toMatchObject({
+          actorRank: "captain",
+          relayedCrewName: name,
+          relayedCrewModel: model,
+        });
+      }
+
+      const projectFile = await value<{ id: string }>(
+        "create_project_attachment",
+        { project: projectId, ...file },
+        captain,
+      );
+      expect(await value("get_project_attachment", { attachment: projectFile.id })).toMatchObject({
+        relayedCrew,
+      });
+      await request(
+        `/projects/${projectId}/attachments/${projectFile.id}`,
+        200,
+        "DELETE",
+        { relayedCrew: editor },
+        captain,
+      );
+      const projectEvents = await request<Page<Event>>(
+        "/audit?entityType=ProjectAttachment&entityId=" + projectFile.id,
+      );
+      expect(projectEvents.items).toContainEqual(
+        expect.objectContaining({
+          action: "project.attachmentDeleted",
+          actorRank: "captain",
+          relayedCrewName: editor.name,
+        }),
+      );
+    });
+
+    test("multipart relay needs a complete crew pair from an officer", async () => {
+      const { id: issue } = await createIssue("Upload a screenshot");
+      const relayedCrew = { name: "Designer", model: "Example 1" };
+      const body = new FormData();
+      body.set("file", new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }));
+      body.set("relayedCrewName", relayedCrew.name);
+      const send = (token: string, path = `issues/${issue}/images`) =>
+        fetch(`${api.origin}/api/v1/${path}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          body,
+        });
+      await json(await send(captain), 400);
+      await json(await send(captain, `projects/${projectId}/attachments`), 400);
+      body.set("relayedCrewModel", relayedCrew.model);
+      await json(await send(person), 400);
+      const image = await json<{ id: string }>(await send(captain), 201);
+      expect(image).toMatchObject({ relayedCrew });
+      expect(await request(`/issues/${issue}/images`)).toMatchObject({ items: [image] });
+      expect(
+        (await tool("delete_issue_image", { mediaId: image.id, relayedCrew }, captain)).isError,
+      ).toBe(false);
+    });
+
+    test("advertises all five tools to a captain and gives the evidence instruction", async () => {
+      const { result } = await rpc<{
+        tools: { name: string; annotations: object; inputSchema: object }[];
+      }>("tools/list", {}, captain);
       const hints = new Map(result.tools.map(({ name, annotations }) => [name, annotations]));
       for (const [name, readOnlyHint] of [
         ["subspace_list_issue_evidence", true],
@@ -173,6 +373,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ] as const) {
         expect(hints.get(name)).toMatchObject({ readOnlyHint });
       }
+      const update = result.tools.find(({ name }) => name === "subspace_update_issue_evidence");
+      expect(update?.inputSchema).toMatchObject({
+        properties: { expectedMediaRevision: { type: "integer", minimum: 0 } },
+      });
+      const features = { features: expect.arrayContaining(["projectEvidenceMediaPrecondition"]) };
+      expect(await request("/me")).toMatchObject(features);
+      expect(await value("whoami", {}, captain)).toMatchObject(features);
       const hello = await rpc<{ instructions: string }>("initialize", {}, captain);
       expect(hello.result.instructions).toContain("with screenshots for UI changes");
     });
@@ -198,9 +405,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const listing = await list(id);
       expect(listing).toEqual({ items: [entry], nextCursor: null });
-      expect(listing).toEqual(
-        await request(`/issues/${id}/evidence`, 200, "GET", undefined, person),
-      );
+      expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toEqual({
+        ...listing,
+        guardedActorId: expect.any(String),
+      });
       const updated = await value<Evidence>("update_issue_evidence", {
         ...target,
         version: entry.version,
@@ -553,22 +761,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const { reference } = await stage();
       const entry = await add(issue, "Proof");
       const key = "scope:repeat";
-      const postImage = async (uploadKey = key) => {
-        const form = new FormData();
-        form.set(
-          "file",
-          new File([Buffer.from(png, "base64")], "before.png", { type: "image/png" }),
-        );
-        form.set("idempotencyKey", uploadKey);
-        return json<{ id: string }>(
-          await fetch(`${api.origin}/api/v1/issues/${issue}/evidence/${entry.id}/images`, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${person}` },
-            body: form,
-          }),
-          201,
-        );
-      };
+      const postImage = async () =>
+        json<{ id: string }>(await uploadImage(issue, entry.id, { idempotencyKey: key }), 201);
       const rest = await postImage();
       const edit = { issue, evidenceId: entry.id, version: entry.version, addUploads: [reference] };
       const updated = await value<Evidence>("update_issue_evidence", {
@@ -577,6 +771,128 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       expect(updated.media).toHaveLength(2);
       expect((await postImage()).id).toBe(rest.id);
+    });
+
+    test("checks independent media and entry revisions on REST writes and replays", async () => {
+      const { identifier: issue, id } = await createIssue("Check REST evidence preconditions");
+      const entry = await add(issue, "Proof");
+      const path = `/issues/${issue}/evidence/${entry.id}`;
+      const fields = {
+        idempotencyKey: "upload:guarded",
+        version: String(entry.version),
+        expectedMediaRevision: "0",
+      };
+      for (const expectedMediaRevision of ["", "-1", "1.5", "1e2", "9007199254740992"]) {
+        await json(await uploadImage(issue, entry.id, { ...fields, expectedMediaRevision }), 400);
+      }
+      for (const expectedMediaRevision of [null, -1, 0.5, "0"]) {
+        await request(path, 400, "PATCH", {
+          version: entry.version,
+          title: "Bad",
+          expectedMediaRevision,
+        });
+      }
+      const upload = () => uploadImage(issue, entry.id, fields);
+      const saved = await json<typeof IssueEvidenceImageUpload.Type>(await upload(), 201);
+      expect(saved.mediaRevision).toBe(1);
+      expect(await json(await upload(), 201)).toEqual(saved);
+      const staleMedia = { status: 409, currentMediaRevision: saved.mediaRevision };
+      expect(
+        await json(await uploadImage(issue, entry.id, { ...fields, idempotencyKey: "fresh" }), 409),
+      ).toMatchObject(staleMedia);
+      const edit = { version: entry.version, title: "Edited", expectedMediaRevision: 0 };
+      expect(await request(path, 409, "PATCH", edit)).toMatchObject(staleMedia);
+      expect(await request(path)).toMatchObject({ title: entry.title, version: entry.version });
+      const changed = await request<Evidence>(path, 200, "PATCH", {
+        ...edit,
+        expectedMediaRevision: saved.mediaRevision,
+      });
+      expect(changed).toMatchObject({
+        title: edit.title,
+        version: entry.version + 1,
+        mediaRevision: 1,
+      });
+      const staleVersion = { status: 409, currentVersion: changed.version };
+      expect(await json(await upload(), 409)).toMatchObject(staleVersion);
+      expect(await request(path, 409, "PATCH", edit)).toMatchObject(staleVersion);
+      expect(await reservations(id)).toHaveLength(1);
+    });
+
+    test("publishes only one REST screenshot against a shared media revision", async () => {
+      const { identifier: issue, id } = await createIssue("Check concurrent REST uploads");
+      const entry = await add(issue, "Proof");
+      const fields = { expectedMediaRevision: "0", idempotencyKey: "upload:second" };
+      const before = await activity(id);
+      const blobs = await api.blobNames();
+      const put = api.store.put;
+      spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        await json(await uploadImage(issue, entry.id, fields), 201);
+        return put(...args);
+      });
+      const rejected = await uploadImage(issue, entry.id, {
+        ...fields,
+        idempotencyKey: "upload:first",
+      });
+      expect(await json(rejected, 409)).toMatchObject({ currentMediaRevision: 1 });
+      expect(await api.blobNames()).toHaveLength(blobs.length + 1);
+      const saved = await reservations(id);
+      expect(saved.filter(({ state }) => state === "ready")).toHaveLength(1);
+      expect(saved.filter(({ state }) => state === "deleted")).toHaveLength(1);
+      expect(await activity(id)).toHaveLength(before.length + 1);
+      expect((await list(issue)).items[0]).toMatchObject({
+        mediaRevision: 1,
+        media: [{ idempotencyKey: fields.idempotencyKey }],
+      });
+    });
+
+    test("rejects a stale MCP edit before copying or publishing and allows a guarded retry", async () => {
+      const { identifier: issue, id } = await createIssue("Check concurrent MCP edits");
+      const { reference } = await stage();
+      const entry = await add(issue, "Proof", { uploads: [reference] });
+      const edit = {
+        issue,
+        evidenceId: entry.id,
+        version: entry.version,
+        expectedMediaRevision: entry.mediaRevision,
+        title: "Replace the screenshot",
+        removeMediaIds: [entry.media[0]!.id],
+        addUploads: [reference],
+        idempotencyKey: "edit:replace",
+      };
+      await refusal("update_issue_evidence", { ...edit, expectedMediaRevision: -1 }, 400);
+      const before = await activity(id);
+      const blobs = await api.blobNames();
+      const put = api.store.put;
+      const writes = spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
+        await json(await uploadImage(issue, entry.id), 201);
+        return put(...args);
+      });
+      const conflict = { currentMediaRevision: entry.mediaRevision + 1 };
+      expect(await refusal("update_issue_evidence", edit, 409)).toMatchObject(conflict);
+      expect(await refusal("update_issue_evidence", edit, 409)).toMatchObject(conflict);
+      expect(writes).toHaveBeenCalledTimes(2);
+      expect(await api.blobNames()).toHaveLength(blobs.length + 1);
+      expect((await reservations(id)).filter(({ state }) => state === "deleted")).toHaveLength(1);
+      expect(await activity(id)).toHaveLength(before.length + 1);
+      const current = (await list(issue)).items[0]!;
+      expect(current).toMatchObject({
+        mediaRevision: conflict.currentMediaRevision,
+        title: entry.title,
+        version: entry.version,
+      });
+      expect(current.media).toHaveLength(2);
+      expect(current.media[0]!.id).toBe(entry.media[0]!.id);
+
+      const retry = { ...edit, expectedMediaRevision: current.mediaRevision };
+      const saved = await value<Evidence>("update_issue_evidence", retry);
+      expect(saved).toMatchObject({
+        title: edit.title,
+        version: current.version + 1,
+        mediaRevision: current.mediaRevision + 2,
+      });
+      expect(saved.media.map(({ id }) => id)).not.toContain(entry.media[0]!.id);
+      expect(await value<Evidence>("update_issue_evidence", retry)).toEqual(saved);
+      expect(writes).toHaveBeenCalledTimes(3);
     });
 
     test("replays keyed MCP adds and screenshot edits and returns typed refusals", async () => {

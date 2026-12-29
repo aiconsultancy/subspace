@@ -1,0 +1,12 @@
+{
+  "title": "Fleet access, under Admin and Fleets · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "fleets-dark-before.png"
+    },
+    {
+      "image": "fleets-dark-after.png"
+    }
+  ]
+}

@@ -101,29 +101,78 @@ impl Styled for Shortened {
     }
 }
 
+struct ShortenedState {
+    cut: bool,
+    cached_text: SharedString,
+    cached_font_size: Pixels,
+    cached_font: gpui_kit::Font,
+    cached_width: Pixels,
+    has_width: bool,
+}
+
+impl ShortenedState {
+    fn new() -> Self {
+        Self {
+            cut: false,
+            cached_text: SharedString::default(),
+            cached_font_size: px(0.),
+            cached_font: gpui_kit::Font::default(),
+            cached_width: px(0.),
+            has_width: false,
+        }
+    }
+
+    fn cached_width(&self, text: &str, font_size: Pixels, font: &gpui_kit::Font) -> Option<Pixels> {
+        (self.has_width
+            && self.cached_text.as_ref() == text
+            && self.cached_font_size == font_size
+            && &self.cached_font == font)
+            .then_some(self.cached_width)
+    }
+
+    fn store_width(
+        &mut self,
+        text: SharedString,
+        font_size: Pixels,
+        font: gpui_kit::Font,
+        width: Pixels,
+    ) {
+        self.cached_text = text;
+        self.cached_font_size = font_size;
+        self.cached_font = font;
+        self.cached_width = width;
+        self.has_width = true;
+    }
+}
+
 impl RenderOnce for Shortened {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let cut = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let full = self.full.unwrap_or_else(|| self.text.clone());
-        let offers = !self.wrap && (*cut.read(cx) || full != self.text);
-        let wrap = self.wrap;
-        let width = shaped_width(window, &self.text);
         let shown_text = self
             .child
             .unwrap_or_else(|| self.text.clone().into_any_element());
+        if self.wrap {
+            let mut shown = div()
+                .id(self.id)
+                .relative()
+                .min_w_0()
+                .whitespace_normal()
+                .child(shown_text);
+            shown.style().refine(&self.style);
+            return shown;
+        }
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| ShortenedState::new());
+        let full = self.full.unwrap_or_else(|| self.text.clone());
+        let offers = state.read(cx).cut || full != self.text;
+        let width = resolve_shaped_width(&state, window, cx, &self.text);
         let mut shown = div()
             .id(self.id)
             .relative()
             .min_w_0()
-            .map(|shown| {
-                if wrap {
-                    shown.whitespace_normal()
-                } else {
-                    shown.overflow_hidden().whitespace_nowrap().text_ellipsis()
-                }
-            })
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
             .child(shown_text)
-            .when(!wrap, |shown| shown.child(measure(width, cut)))
+            .child(measure(width, state))
             .when(offers, |shown| {
                 shown
                     .tooltip(move |window, cx| wrapped(full.clone(), window, cx))
@@ -134,15 +183,34 @@ impl RenderOnce for Shortened {
     }
 }
 
+fn resolve_shaped_width(
+    state: &Entity<ShortenedState>,
+    window: &Window,
+    cx: &mut App,
+    text: &SharedString,
+) -> Pixels {
+    let style = window.text_style();
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let font = style.font();
+    if let Some(width) = state.read(cx).cached_width(text, font_size, &font) {
+        return width;
+    }
+    let width = shaped_width(window, text);
+    state.update(cx, |entry, _| {
+        entry.store_width(text.clone(), font_size, font, width);
+    });
+    width
+}
+
 /// Records whether the text was cut in the width it was given. It sits over
 /// the text, so it changes no layout.
-fn measure(width: Pixels, cut: Entity<bool>) -> impl IntoElement {
+fn measure(width: Pixels, state: Entity<ShortenedState>) -> impl IntoElement {
     canvas(
         move |bounds, _, cx| {
             let measured = is_cut(f32::from(width), f32::from(bounds.size.width));
-            cut.update(cx, |cut, cx| {
-                if *cut != measured {
-                    *cut = measured;
+            state.update(cx, |entry, cx| {
+                if entry.cut != measured {
+                    entry.cut = measured;
                     cx.notify();
                 }
             });
@@ -184,7 +252,20 @@ fn wrapped(full: SharedString, window: &mut Window, cx: &mut App) -> AnyView {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_line, is_cut};
+    use super::{ShortenedState, first_line, is_cut};
+    use gpui_kit::{Font, SharedString, px};
+
+    #[test]
+    fn shortened_state_reuses_width_until_text_or_font_size_changes() {
+        let mut state = ShortenedState::new();
+        let font = Font::default();
+        assert_eq!(state.cached_width("hello", px(13.), &font), None);
+
+        state.store_width(SharedString::from("hello"), px(13.), font.clone(), px(42.));
+        assert_eq!(state.cached_width("hello", px(13.), &font), Some(px(42.)));
+        assert_eq!(state.cached_width("world", px(13.), &font), None);
+        assert_eq!(state.cached_width("hello", px(15.), &font), None);
+    }
 
     #[test]
     fn only_text_wider_than_its_row_is_cut() {

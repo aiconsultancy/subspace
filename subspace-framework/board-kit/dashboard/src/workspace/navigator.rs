@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, Window,
+    TestSupportExt as _, Window, px,
 };
 use subspace_lucide::SvgIcon;
 
@@ -36,7 +36,7 @@ mod overflow;
 mod row_render;
 mod sections;
 mod top;
-use row_render::leading_mark;
+use row_render::{ROW_GAP_PX, chevron, leading_mark};
 pub use sections::nav_section;
 
 /// The leading dock: a header naming the Space, a scrolling body of sections
@@ -229,6 +229,7 @@ pub struct NavRow {
     quiet: bool,
     strong: bool,
     indent: u8,
+    expanded: Option<bool>,
     on_click: Option<ClickHandler>,
     menu: Option<MenuBuilder>,
     side_only: bool,
@@ -250,6 +251,7 @@ impl NavRow {
             quiet: false,
             strong: false,
             indent: 0,
+            expanded: None,
             on_click: None,
             menu: None,
             side_only: false,
@@ -304,6 +306,15 @@ impl NavRow {
         self
     }
 
+    /// A parent row that shows or hides the rows under it: a chevron leads
+    /// the row, down while `expanded`, and the tree item says which. The Space
+    /// draws the rows under it, one level in, only while it is expanded. The
+    /// navigator at the top is flat, so it draws no chevron there.
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = Some(expanded);
+        self
+    }
+
     pub fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -350,17 +361,19 @@ impl RenderOnce for NavRow {
             .aria_label(self.label.clone())
             .aria_selected(self.selected)
             .aria_level(usize::from(self.indent) + 1)
+            .when_some(self.expanded, |row, expanded| row.aria_expanded(expanded))
             .relative()
             .w_full()
             .flex_shrink_0()
             .h(tokens.row_height)
-            .gap_2()
+            .gap(px(ROW_GAP_PX))
             .pl(edge + tokens.indent * f32::from(self.indent))
             .pr(edge)
             .text_size(tokens.row_font)
             .text_color(colour)
             .when(self.strong, |row| row.font_weight(FontWeight::SEMIBOLD))
             .child(fill(group, self.selected, ring, &tokens))
+            .children(self.expanded.map(|expanded| chevron(expanded, &tokens)))
             .children(leading)
             .child(truncated::text(title_id, self.label).flex_1())
             .children(self.count.map(|count| count_mark(count, mono, &tokens)))

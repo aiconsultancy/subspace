@@ -69,6 +69,32 @@ impl Area {
     }
 }
 
+/// Model-derived axis extents and ticks, computed once per chart render.
+#[derive(Debug, Clone)]
+pub(crate) struct ChartMetrics {
+    pub extent: (f64, f64),
+    pub x_extent: (f64, f64),
+    pub ticks: Vec<f64>,
+}
+
+impl ChartMetrics {
+    pub fn from_model(model: &ChartModel) -> Self {
+        let extent = layout::value_extent(model);
+        Self {
+            extent,
+            x_extent: x_extent(&model.series),
+            ticks: layout::ticks(extent, layout::TICK_COUNT),
+        }
+    }
+}
+
+/// Element bounds paired with measured tick gutters.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameBox {
+    pub bounds: Bounds<Pixels>,
+    pub gutters: Gutters,
+}
+
 /// One chart, ready to paint: its model, its colours and its geometry.
 pub(crate) struct Canvas<'a> {
     pub model: &'a ChartModel,
@@ -85,6 +111,7 @@ pub(crate) struct Canvas<'a> {
 }
 
 impl<'a> Canvas<'a> {
+    #[cfg(test)]
     pub fn new(
         model: &'a ChartModel,
         colors: &'a [Hsla],
@@ -92,16 +119,32 @@ impl<'a> Canvas<'a> {
         bounds: Bounds<Pixels>,
         gutters: Gutters,
     ) -> Self {
-        let extent = layout::value_extent(model);
+        let metrics = ChartMetrics::from_model(model);
+        Self::from_metrics(
+            model,
+            colors,
+            tokens,
+            &metrics,
+            FrameBox { bounds, gutters },
+        )
+    }
+
+    pub fn from_metrics(
+        model: &'a ChartModel,
+        colors: &'a [Hsla],
+        tokens: &'a Tokens,
+        metrics: &ChartMetrics,
+        frame: FrameBox,
+    ) -> Self {
         Self {
             model,
             colors,
             tokens,
-            bounds,
-            area: Area::new(bounds.size, gutters),
-            extent,
-            x_extent: x_extent(&model.series),
-            ticks: layout::ticks(extent, layout::TICK_COUNT),
+            bounds: frame.bounds,
+            area: Area::new(frame.bounds.size, frame.gutters),
+            extent: metrics.extent,
+            x_extent: metrics.x_extent,
+            ticks: metrics.ticks.clone(),
         }
     }
 

@@ -19,13 +19,15 @@ import {
   sampleLog,
   sampleMarkdown,
   samplePdf,
-  samplePng,
   sampleSvg,
   sampleText,
   sampleXlsx,
 } from "./files-bytes.ts";
+import { picture } from "./pictures.ts";
+import { webFiles } from "./web/files.ts";
 
 import type { Attachment } from "@/components/content/types.ts";
+import type { PictureName } from "./pictures.ts";
 
 export interface SampleFile {
   readonly id: string;
@@ -38,7 +40,7 @@ export interface SampleFile {
   /**
    * The size the attachment declares. It matches the bytes except for the
    * oversized file, which claims more so the viewer shows its too-big card;
-   * the Word and Excel sizes are checked against the built bytes in tests.
+   * the Word, Excel and picture sizes are checked against the bytes in tests.
    */
   readonly sizeBytes: number;
   readonly bytes: () => Uint8Array | Promise<Uint8Array>;
@@ -58,7 +60,7 @@ function sample(
   return { ...fields, id: fileId(sequence), sizeBytes: fields.bytes().length };
 }
 
-/** A file whose size is declared: a package, or one that claims another size. */
+/** A file whose size is declared: a package, a picture, or one that claims another size. */
 function declared(
   sequence: number,
   fields: Omit<SampleFile, "id">,
@@ -70,14 +72,68 @@ function declared(
 export const SAMPLE_DOCX_BYTES = 1434;
 export const SAMPLE_XLSX_BYTES = 3202;
 
+/** A file that shows one of the drawn screenshots. */
+function pictured(
+  sequence: number,
+  fields: Pick<SampleFile, "projectKey" | "area" | "fileName">,
+  name: PictureName,
+) {
+  return declared(sequence, { ...fields, ...picture(name) });
+}
+
+function sessionImage(
+  sequence: number,
+  name: "sessions-draft.png" | "sessions.png" | "session-detail.png",
+) {
+  return pictured(
+    sequence,
+    { projectKey: "PLAT", area: "media", fileName: name },
+    name,
+  );
+}
+
+/**
+ * PLAT-12 has two versions of the session list and a session detail. Each shows
+ * the page on the day its revision was saved: 28 November for revision 4 and
+ * 30 November for revision 5.
+ */
+export const designScreenshots = [
+  { revision: 4, image: sessionImage(14, "sessions-draft.png") },
+  { revision: 5, image: sessionImage(15, "sessions.png") },
+  { revision: 5, image: sessionImage(16, "session-detail.png") },
+];
+
+export const designImages = designScreenshots.map(({ image }) => image);
+
+/** The pictures of an issue's design documents, by issue key. */
+export const documentImages: Readonly<Record<string, readonly SampleFile[]>> = {
+  "PLAT-12": designImages,
+  "WEB-3": webFiles,
+};
+
+const inDocuments = new Set(Object.values(documentImages).flat());
+
+/** The pictures of a project that are not in a design document. */
+export function looseImages(projectKey: string | undefined) {
+  return sampleFiles.filter(
+    (file) =>
+      file.area === "media" &&
+      file.projectKey === projectKey &&
+      !inDocuments.has(file),
+  );
+}
+
 export const sampleFiles: readonly SampleFile[] = [
-  sample(1, {
-    projectKey: "PLAT",
-    area: "attachments",
-    fileName: "dashboard-mock-up.png",
-    contentType: "image/png",
-    bytes: samplePng,
-  }),
+  ...designImages,
+  pictured(
+    1,
+    {
+      projectKey: "PLAT",
+      area: "attachments",
+      fileName: "dashboard-mock-up.png",
+    },
+    "overview.png",
+  ),
   sample(2, {
     projectKey: "PLAT",
     area: "attachments",
@@ -152,20 +208,25 @@ export const sampleFiles: readonly SampleFile[] = [
     sizeBytes: 48_213,
     bytes: corruptDocx,
   }),
-  sample(12, {
-    projectKey: "PLAT",
-    area: "media",
-    fileName: "screenshot.png",
-    contentType: "image/png",
-    bytes: samplePng,
-  }),
-  sample(13, {
-    projectKey: "MOB",
-    area: "attachments",
-    fileName: "store-listing.png",
-    contentType: "image/png",
-    bytes: samplePng,
-  }),
+  pictured(
+    12,
+    {
+      projectKey: "PLAT",
+      area: "media",
+      fileName: "screenshot.png",
+    },
+    "board-after.png",
+  ),
+  pictured(
+    13,
+    {
+      projectKey: "MOB",
+      area: "attachments",
+      fileName: "store-listing.png",
+    },
+    "store-listing.png",
+  ),
+  ...webFiles,
 ];
 
 export function sampleFileUrl(file: SampleFile) {
@@ -201,9 +262,7 @@ export function sampleAttachments(projectKey = "PLAT"): Attachment[] {
 
 /** Markdown image lines for a project's sample images, for issue and comment bodies. */
 export function sampleImages(projectKey = "PLAT"): string[] {
-  return sampleFiles.flatMap((file) =>
-    file.projectKey === projectKey && file.area === "media"
-      ? [`![${file.fileName}](${sampleFileUrl(file)})`]
-      : [],
+  return looseImages(projectKey).map(
+    (file) => `![${file.fileName}](${sampleFileUrl(file)})`,
   );
 }

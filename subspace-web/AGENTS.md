@@ -96,6 +96,10 @@ mise run e2e        # when routes, the shell or the theme change
   request, embedded with commit-pinned URLs. Capture from mock mode
   (`mise run dev:mock`) only, in both themes, and keep the captures under
   `docs/changes/<slug>/`. Nothing checks image content for private terms.
+- Mock mode's data is the shared [sample data](docs/sample-data.md): the
+  public demo, the website and the desktop app's captures show it too. Show it
+  as it is. When a feature needs data it lacks, add it to `src/mocks/fixtures/`
+  in the same pull request, so that the demo shows the feature as well.
 - Capture needs Node 22 or later, Git, uv (for Capn) and Playwright's
   Chromium. Check them first with
   `node ~/.subspace/bin/subspace_evidence.mjs doctor --capture web` (the
@@ -136,7 +140,7 @@ mise run e2e        # when routes, the shell or the theme change
   their role line. `useProjectDirectory()` lists every project they can read.
 - **Page header.** Every shell page renders one `PageHeader` with its title
   (the top bar's `h1`), an optional description, actions (top right) and
-  width (`wide` for lists, `narrow` for detail and forms).
+  width (`full` by default, `narrow` for short forms and notices).
 - **Live updates.** Call `useLiveRefresh(projectKeys, refresh)` with the
   project keys the page shows; `refresh` gets the change, or null after a
   reconnection. `useOnAccessChange` runs after the person's access changed.

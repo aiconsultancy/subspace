@@ -1,6 +1,14 @@
+import { linkOptions } from "@tanstack/react-router";
+
 import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
+
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
+import {
+  useIssueOrigin,
+  useProjectIssueReturn,
+} from "@/pages/issues/use-issue-return.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -20,28 +28,56 @@ export function IssueNotices({
   viewer,
   notice,
 }: IssueNoticesProps) {
+  const search = useIssueReturnSearch();
+  const origin = useIssueOrigin(search);
+  const saved = useProjectIssueReturn(issue.projectKey);
+  const globalView = saved?.to === "/issues" ? saved : undefined;
+
+  const showProjectView =
+    origin &&
+    saved &&
+    origin.params?.["projectKey"] !== issue.projectKey &&
+    (origin.to !== "/issues" ||
+      origin.search?.["project"] !== issue.projectKey);
+
   const what = issue.type === "tracker" ? "tracker" : "issue";
 
   return (
     <div className="flex flex-col gap-3">
       <Breadcrumbs
         items={[
-          {
-            label: "Issues",
-            to: "/issues",
-            search: { project: issue.projectKey },
-          },
+          origin ??
+            globalView ?? {
+              label: "Issues",
+              to: "/issues",
+              search: { project: issue.projectKey },
+            },
           {
             label: project
               ? `${issue.projectKey} · ${project.name}`
               : issue.projectKey,
             to: `/projects/${issue.projectKey}`,
           },
+          ...(showProjectView
+            ? [
+                {
+                  ...saved,
+                  label:
+                    saved.search?.["layout"] === "board"
+                      ? "Issue board"
+                      : "Issue list",
+                },
+              ]
+            : []),
           ...(issue.parent
             ? [
                 {
                   label: issue.parent.identifier,
-                  to: `/issues/${issue.parent.identifier}`,
+                  ...linkOptions({
+                    to: "/issues/$issueKey",
+                    params: { issueKey: issue.parent.identifier },
+                    search: { ...search },
+                  }),
                 },
               ]
             : []),

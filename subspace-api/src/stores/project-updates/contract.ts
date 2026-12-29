@@ -1,6 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { Member } from "../../identity";
+import type { InboxCursorAnchor } from "../../paging";
 import type { projectUpdates, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
 import type { ProjectReads } from "../project-access/contract";
@@ -12,9 +13,19 @@ export type UpdateEntry = { readonly row: UpdateRow; readonly author: typeof use
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+export type ProjectUpdatePage = {
+  readonly updateId?: string;
+  readonly after?: InboxCursorAnchor;
+  readonly limit?: number;
+};
+
 /** The reads that listing and mention validation make. */
 export type ProjectUpdateReads = ProjectReads & {
-  readonly updates: (organisationId: string, projectId: string) => Query<readonly UpdateEntry[]>;
+  readonly updates: (
+    organisationId: string,
+    projectId: string,
+    page?: ProjectUpdatePage,
+  ) => Query<readonly UpdateEntry[]>;
   readonly mentionPeople: (member: Member, ids: string[]) => Query<readonly Member[]>;
 };
 

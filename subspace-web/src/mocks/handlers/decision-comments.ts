@@ -1,15 +1,23 @@
 import { HttpResponse, http } from "msw";
 
-import { isRecord } from "@/lib/is-record.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { decisionCommentSeeds } from "@/mocks/fixtures/decision-comments.ts";
+import { people } from "@/mocks/fixtures/people.ts";
+import {
+  inOrderMade,
+  mockRoute,
+  pageResponse,
+  problem,
+  readObject,
+} from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 import { onMockReset } from "@/mocks/state.ts";
 
 import { findReadable, projectOf } from "./decisions-store.ts";
 
 import type { DecisionComment } from "@/integrations/decisions/comments.ts";
+import type { FixtureDecision } from "@/mocks/fixtures/decision-seeds.ts";
 
-const rootsPath = "/api/v1/decisions/:id/comments";
+const rootsPath = "*/api/v1/decisions/:id/comments";
 const itemPath = `${rootsPath}/:commentId`;
 const store = new Map<string, DecisionComment[]>();
 
@@ -19,22 +27,44 @@ const reset = () => {
 
 onMockReset(reset);
 
-function comments(id: string) {
-  const prior = store.get(id);
+function seeded({ id, identifier }: FixtureDecision): DecisionComment[] {
+  const seeds = decisionCommentSeeds.filter(
+    ({ decision }) => decision === identifier,
+  );
 
-  if (prior) return prior;
+  return seeds.map((seed) => {
+    const author = people[seed.author];
 
-  const items: DecisionComment[] = [];
-
-  store.set(id, items);
-
-  return items;
+    return {
+      id: seed.id,
+      decisionId: id,
+      kind: seed.kind ?? "comment",
+      needsAttention: seed.needsAttention ?? false,
+      parentCommentId: seed.parent ?? null,
+      body: seed.body,
+      replyCount: seeds.filter(({ parent }) => parent === seed.id).length,
+      version: 1,
+      authorUserId: author.id,
+      author: {
+        userId: author.id,
+        displayName: author.displayName,
+        kind: author.kind,
+        available: true,
+      },
+      createdAt: seed.at,
+      editedAt: null,
+      deletedAt: null,
+      mentions: [],
+    };
+  });
 }
 
-async function parsed(request: Request) {
-  const body: unknown = await request.json().catch(() => null);
+function comments(decision: FixtureDecision) {
+  const items = store.get(decision.id) ?? seeded(decision);
 
-  return isRecord(body) ? body : {};
+  store.set(decision.id, items);
+
+  return items;
 }
 
 const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
@@ -42,7 +72,7 @@ const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
 
   if (decision === undefined) return problem(404, "Decision not found.");
 
-  const rows = comments(decision.id);
+  const rows = comments(decision);
   const parent = params.root ?? null;
 
   if (
@@ -52,19 +82,29 @@ const read = mockRoute<{ id: string; root?: string }>(({ request, params }) => {
     return problem(404, "Comment thread not found.");
 
   return pageResponse(
-    rows
-      .filter((row) => row.parentCommentId === parent)
-      .toSorted(
-        (left, right) =>
-          left.createdAt.localeCompare(right.createdAt) ||
-          left.id.localeCompare(right.id),
-      ),
+    rows.filter((row) => row.parentCommentId === parent).toSorted(inOrderMade),
     new URL(request.url),
   );
 });
 
 export const handlers = [
   http.get(rootsPath, read),
+  http.get<{ id: string; commentId: string }>(
+    itemPath,
+    mockRoute(({ params }) => {
+      const decision = findReadable(params.id);
+
+      if (decision === undefined) return problem(404, "Decision not found.");
+
+      const comment = comments(decision).find(
+        ({ id }) => id === params.commentId,
+      );
+
+      return comment
+        ? HttpResponse.json(comment)
+        : problem(404, "Comment not found.");
+    }),
+  ),
   http.get(`${rootsPath}/:root/replies`, read),
   http.post<{ id: string }>(
     rootsPath,
@@ -76,10 +116,10 @@ export const handlers = [
       if (projectOf(decision.projectKey)?.archived)
         return problem(409, "Unarchive the project before changing comments.");
 
-      const body = await parsed(request);
+      const body = await readObject(request);
       const text = body["body"];
       const parent = body["parentCommentId"] ?? null;
-      const rows = comments(decision.id);
+      const rows = comments(decision);
 
       const root = rows.find(
         (row) =>
@@ -99,6 +139,8 @@ export const handlers = [
       const item: DecisionComment = {
         id: crypto.randomUUID(),
         decisionId: decision.id,
+        kind: "comment",
+        needsAttention: body["needsAttention"] === true,
         parentCommentId: root?.id ?? null,
         authorUserId: id,
         author: { userId: id, displayName, kind: "human", available: true },
@@ -142,12 +184,12 @@ function change(remove: boolean) {
     if (projectOf(decision.projectKey)?.archived)
       return problem(409, "Unarchive the project before changing comments.");
 
-    const rows = comments(decision.id);
+    const rows = comments(decision);
     const prior = rows.find((row) => row.id === params.commentId);
 
     if (prior === undefined) return problem(404, "Comment not found.");
 
-    const body = await parsed(request);
+    const body = await readObject(request);
     const { id, isAdmin } = signedInPerson();
 
     if (prior.authorUserId !== id && (!remove || !isAdmin))

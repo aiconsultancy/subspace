@@ -1,6 +1,10 @@
 import { expect, test } from "@playwright/test";
 
-import { expectNoViolations } from "./helpers.ts";
+import {
+  expectBelowTopBar,
+  expectNoViolations,
+  pastePicture,
+} from "./helpers.ts";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -68,6 +72,32 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
+    test("fits the Add row on a small phone, without violations", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 640 });
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+
+      await expect(row.getByRole("button")).toHaveText([
+        "Add description",
+        "Add evidence",
+        "Add files",
+        "Show removed files",
+      ]);
+      await expect(
+        page.getByRole("region", { name: /^(?:Evidence|Attachments)/u }),
+      ).toHaveCount(0);
+      await expectNoViolations(page);
+
+      const overflow = await page
+        .locator("html")
+        .evaluate((root) => root.scrollWidth - root.clientWidth);
+
+      expect(overflow).toBe(0);
+    });
+
     test("has no violations while a property and the drawer are open", async ({
       page,
     }) => {
@@ -76,12 +106,12 @@ for (const theme of ["dark", "light"] as const) {
         .getByRole("button", { name: "Edit labels" })
         .click();
       await expect(
-        properties(page).getByRole("button", { name: "Save labels" }),
+        properties(page).getByRole("button", { name: "Close labels" }),
       ).toBeVisible();
       await expectNoViolations(page);
 
       await properties(page)
-        .getByRole("button", { name: "Discard labels change" })
+        .getByRole("button", { name: "Close labels" })
         .click();
       await page
         .getByRole("button", { name: "Edit", exact: true })
@@ -320,7 +350,7 @@ for (const theme of ["dark", "light"] as const) {
 }
 
 test.describe("the issue page by keyboard", () => {
-  test("edits a property with F2, saves with Enter, discards with Escape", async ({
+  test("edits a property with F2, saves the selection and closes with Escape", async ({
     page,
   }) => {
     await openIssue(page);
@@ -335,8 +365,7 @@ test.describe("the issue page by keyboard", () => {
     const select = properties(page).getByRole("combobox", { name: "Priority" });
 
     await expect(select).toBeFocused();
-    await select.selectOption("Low");
-    await page.keyboard.press("Enter");
+    await page.keyboard.press("l");
     await expect(pencil).toBeFocused();
     await expect(properties(page)).toContainText("Low");
 
@@ -344,6 +373,75 @@ test.describe("the issue page by keyboard", () => {
     await expect(select).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(pencil).toBeFocused();
+  });
+
+  test("types a due date before committing with Enter", async ({ page }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await page.keyboard.type("03032028");
+    await expect(date).toHaveValue("2028-03-03");
+    await page.keyboard.press("Enter");
+    await expect(edit).toBeFocused();
+    await expect(panel).toContainText("3 Mar 2028");
+  });
+
+  test("keeps an incomplete date and saves a finished date on blur", async ({
+    page,
+  }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await page.keyboard.press("Delete");
+    await page.keyboard.press("Enter");
+    await expect(date).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(panel).toContainText("12 Dec 2026");
+    await edit.click();
+    await page.keyboard.type("04042029");
+    await expect(date).toHaveValue("2029-04-04");
+    await date.blur();
+    await expect(panel).toContainText("4 Apr 2029");
+  });
+
+  test("saves only the last date from non-keyboard input", async ({ page }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await date.fill("2027-04-04");
+    await date.fill("2028-05-05");
+    await expect(date).toBeFocused();
+    await date.blur();
+    await expect(panel).toContainText("5 May 2028");
+  });
+
+  test("previews dates in the native picker and saves the accepted date without blur", async ({
+    page,
+  }) => {
+    await openIssue(page);
+    const panel = properties(page);
+    const edit = panel.getByRole("button", { name: "Edit due date" });
+    await edit.click();
+    const date = panel.getByLabel("Due date", { exact: true });
+    await expect(date).toBeFocused();
+    await date.evaluate((input: { showPicker: () => void }) => {
+      input.showPicker();
+    });
+    await page.keyboard.press("ArrowDown");
+    await expect(date).toHaveValue("2026-12-19");
+    await page.keyboard.press("ArrowDown");
+    await expect(date).toHaveValue("2026-12-26");
+    await page.keyboard.press("Enter");
+    await expect(edit).toBeFocused();
+    await expect(panel).toContainText("26 Dec 2026");
   });
 
   test("opens the Edit drawer on the title and closes it with Escape", async ({
@@ -361,6 +459,132 @@ test.describe("the issue page by keyboard", () => {
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: "Edit issue" })).toBeHidden();
     await expect(edit).toBeFocused();
+  });
+
+  test("adds a description and evidence from the Add row by keyboard", async ({
+    page,
+  }) => {
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const describe = row.getByRole("button", { name: "Add description" });
+    const prove = row.getByRole("button", { name: "Add evidence" });
+    const drawer = page.getByRole("dialog", { name: "Edit issue" });
+
+    await describe.focus();
+    await page.keyboard.press("Enter");
+    await expect(
+      drawer.getByRole("textbox", { name: "Description" }),
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(describe).toBeFocused();
+
+    await page.keyboard.press("Tab");
+    await expect(prove).toBeFocused();
+    await page.keyboard.press("Enter");
+
+    const form = page.getByRole("form", { name: "Add evidence" });
+
+    await expect(
+      form.getByRole("textbox", { name: "What does it show?" }),
+    ).toBeFocused();
+    await form.getByRole("button", { name: "Cancel" }).press("Enter");
+    await expect(form).toHaveCount(0);
+    await expect(prove).toBeFocused();
+  });
+
+  test("keeps the buttons that leave the Add row on a small screen", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 400 });
+    await openIssue(page, "PLAT-5");
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+    const files = page.getByRole("region", { name: "Attachments" });
+    const hide = files.getByRole("button", { name: "Hide removed files" });
+
+    await row
+      .getByRole("button", { name: "Show removed files" })
+      .press("Enter");
+    await expect(hide).toBeFocused();
+    await expect(hide).toBeInViewport({ ratio: 1 });
+    await hide.press("Enter");
+
+    const chooser = page.waitForEvent("filechooser");
+
+    await row.getByRole("button", { name: "Add files" }).press("Enter");
+    await (
+      await chooser
+    ).setFiles({
+      name: "archive.zip",
+      mimeType: "application/zip",
+      buffer: Buffer.from("PK"),
+    });
+
+    const add = files.getByRole("button", { name: "Add files" });
+
+    await expect(add).toBeFocused();
+    await expect(add).toBeInViewport({ ratio: 1 });
+  });
+
+  for (const { how, size, name, add } of [
+    {
+      how: "chosen",
+      size: { width: 320, height: 568 },
+      name: "notes.md",
+      add: async (page: Page, fileName: string) =>
+        page.getByLabel("Add files").setInputFiles({
+          name: fileName,
+          mimeType: "text/markdown",
+          buffer: Buffer.from("# Notes\n"),
+        }),
+    },
+    {
+      how: "pasted",
+      size: { width: 1440, height: 600 },
+      name: "design.png",
+      add: pastePicture,
+    },
+  ])
+    test(`keeps Add files in view under the tile of a ${how} file`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(size);
+      await openIssue(page, "PLAT-5");
+
+      const row = page.getByRole("group", { name: "Add to this issue" });
+      const files = page.getByRole("region", { name: /^Attachments/u });
+
+      await row.getByRole("button", { name: "Add files" }).focus();
+      await add(page, name);
+      await expect(
+        files.getByRole("list", { name: "Attachments" }),
+      ).toContainText(name);
+      await expect(files.getByRole("progressbar")).toHaveCount(0);
+
+      const button = files.getByRole("button", { name: "Add files" });
+
+      await expect(button).toBeFocused();
+      await expect(button).toBeInViewport({ ratio: 1 });
+    });
+
+  test("follows a link to evidence down the page", async ({ page }) => {
+    await openIssue(page, "PLAT-31", `${asAdmin}#issue-evidence`);
+    await expectBelowTopBar(page.getByRole("heading", { name: /^Evidence/u }));
+  });
+
+  test("follows a link to evidence to the Add row when there is none", async ({
+    page,
+  }) => {
+    // The row is below the fold here, so only the link brings it into view.
+    await page.setViewportSize({ width: 320, height: 568 });
+    await openIssue(page, "PLAT-5", `${asAdmin}#issue-evidence`);
+
+    const row = page.getByRole("group", { name: "Add to this issue" });
+
+    await expect(row).toHaveAttribute("id", "issue-evidence");
+    await expectBelowTopBar(row.getByRole("button", { name: "Add evidence" }));
   });
 
   test("ticks a to-do and posts a comment", async ({ page }) => {
@@ -407,15 +631,15 @@ test.describe("comments on the issue page by keyboard", () => {
     await expect(comment).toContainText("Nginx too.");
   });
 
-  test("shows people's comments first, and everyone's on request", async ({
-    page,
-  }) => {
+  test("opens on all comments and filters by people", async ({ page }) => {
     await openIssue(page);
 
     const activity = page.getByRole("region", { name: "Activity" });
     const whose = activity.getByRole("group", { name: "Whose comments" });
     const agentNote = activity.getByText(/sends a keepalive/u);
 
+    await expect(agentNote).toBeVisible();
+    await whose.getByRole("button", { name: /^People/u }).press("Enter");
     await expect(
       whose.getByRole("button", { name: /^People/u }),
     ).toHaveAttribute("aria-pressed", "true");
@@ -571,7 +795,9 @@ test.describe("adding and removing files on the issue page", () => {
 
     const panel = page.getByRole("region", { name: /^Attachments/u });
 
-    await panel.getByLabel("Add files").setInputFiles([
+    await expect(page.getByRole("button", { name: "Add files" })).toBeVisible();
+    await expect(panel).toHaveCount(0);
+    await page.getByLabel("Add files").setInputFiles([
       {
         name: "notes.md",
         mimeType: "text/markdown",
@@ -625,4 +851,58 @@ test.describe("references on the issue page by touch", () => {
     await sheet.getByRole("button", { name: "Close" }).tap();
     await expect(sheet).toHaveCount(0);
   });
+});
+
+test("archives and restores a conversation entirely by keyboard", async ({
+  page,
+}) => {
+  await openIssue(page);
+  const panel = page.getByRole("region", { name: "Activity" });
+  const heading = panel.getByRole("heading", { name: "Comments" });
+  const archive = panel.getByRole("button", { name: "Archive thread" }).first();
+  const archived = panel.getByRole("button", { name: "Archived" });
+
+  await archive.focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    panel.getByRole("button", { name: /^People\s*1$/u }),
+  ).toBeVisible();
+  await expect(heading).toBeFocused();
+  await archived.focus();
+  await page.keyboard.press("Space");
+  await expect(archived).toBeFocused();
+  const restore = panel.getByRole("button", { name: "Restore thread" });
+
+  await expect(restore).toBeVisible();
+  await restore.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByText("No archived threads.")).toBeVisible();
+  await expect(heading).toBeFocused();
+  await panel.getByRole("button", { name: "Active" }).press("Enter");
+  await expect(
+    panel.getByRole("button", { name: /^People\s*2$/u }),
+  ).toBeVisible();
+});
+
+test("keeps status replies visible and opens routine updates by keyboard", async ({
+  page,
+}) => {
+  await openIssue(page, "PLAT-3");
+  const panel = page.getByRole("region", { name: "Activity" });
+  const status = panel.getByRole("region", { name: "Status threads" });
+  await expect(status).toContainText("1 reply");
+  await expect(status).toContainText("Needs attention · 1");
+  const toggle = panel.getByRole("button", { name: /3 routine updates/u });
+
+  const update = panel.getByText("Paused the test connection for one minute.", {
+    exact: true,
+  });
+
+  await expect(update).toBeHidden();
+  await toggle.press("Enter");
+  await expect(update).toBeVisible();
+  await toggle.press("Space");
+  await expect(update).toBeHidden();
+  await expect(toggle).toBeFocused();
+  await expectNoViolations(page);
 });

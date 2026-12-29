@@ -1,8 +1,11 @@
+import { Panel } from "@/components/patterns/Panel.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
+import { Button } from "@/components/ui/button.tsx";
 import { useRelations } from "@/integrations/issues/queries.ts";
+import { isApiError } from "@/lib/api/errors.ts";
+import { mergeRelationPages } from "@/pages/issues/relations.ts";
 import { flatRow } from "@/pages/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
-
-import { Panel } from "@/components/patterns/Panel.tsx";
 
 import type { IssueDetail, RelationKind } from "@/integrations/issues/types.ts";
 
@@ -17,20 +20,28 @@ const kinds: readonly {
   { kind: "duplicatedBy", label: "Duplicated by" },
 ];
 
-/**
- * The issue's relations by kind: the detail's first page, then one more page
- * from the relations endpoint when the first has more.
- */
+/** Continue from the detail, preserving the first occurrence of overlapping rows. */
 export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
   const first = issue.relations;
   const rest = useRelations(issue.identifier, first.nextCursor);
-  const items = [...first.items, ...(rest.data?.items ?? [])];
 
-  const more =
-    first.nextCursor !== null &&
-    (rest.data === undefined ? rest.isError : rest.data.more);
+  if (
+    isApiError(rest.error, "forbidden") ||
+    isApiError(rest.error, "accessRequired") ||
+    isApiError(rest.error, "notFound") ||
+    isApiError(rest.error, "issueNotFound")
+  )
+    return (
+      <Panel title="Relations">
+        <p className="text-sm text-muted-foreground">
+          Relations are unavailable.
+        </p>
+      </Panel>
+    );
 
-  if (items.length === 0) return null;
+  const items = mergeRelationPages(first, rest.data?.pages);
+
+  if (items.length === 0 && first.nextCursor === null) return null;
 
   return (
     <Panel title="Relations">
@@ -54,10 +65,25 @@ export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
               </div>,
             ];
       })}
-      {more ? (
-        <p className="text-xs text-muted-foreground">
-          More relations are open in Subspace Desktop.
+      <RefreshNotice failed={rest.isRefetchError} />
+      {rest.isError && !rest.isRefetchError ? (
+        <p role="alert" className="text-sm text-muted-foreground">
+          Could not load all relations.
         </p>
+      ) : null}
+      {rest.hasNextPage || rest.isError ? (
+        <Button
+          className="self-center"
+          type="button"
+          variant="outline"
+          disabled={rest.isFetching}
+          onClick={() => {
+            if (rest.isError && !rest.isFetchNextPageError) void rest.refetch();
+            else void rest.fetchNextPage({ cancelRefetch: false });
+          }}
+        >
+          {rest.isError ? "Retry loading relations" : "Load more relations"}
+        </Button>
       ) : null}
     </Panel>
   );

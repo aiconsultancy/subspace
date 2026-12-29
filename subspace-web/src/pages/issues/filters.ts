@@ -8,14 +8,10 @@ export interface IssueFilters {
   readonly type?: IssueType | undefined;
   readonly hasEvidence?: boolean | undefined;
   readonly priority?: (typeof issuePriorities)[number] | undefined;
-  readonly assignee?: "me" | "none" | undefined;
-  /** "me", "none" (no owner), or a person's user id. */
-  readonly owner?: string | undefined;
+  /** Match any selected user ID, "me", or "none". */
+  readonly assignee?: readonly string[] | undefined;
+  readonly owner?: readonly string[] | undefined;
   readonly label?: string | undefined;
-}
-
-export function readIssueAssignee(value: unknown): IssueFilters["assignee"] {
-  return value === "me" || value === "none" ? value : undefined;
 }
 
 export function readIssuePriority(value: unknown): IssueFilters["priority"] {

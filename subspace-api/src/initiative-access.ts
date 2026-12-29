@@ -27,7 +27,7 @@ type InitiativeGrant = {
   fromInitiativeId: string | null;
 };
 
-const maxInitiativeDepth = 5;
+export const maxInitiativeDepth = 5;
 
 /** Start at the target, walking towards the root. Corrupt placements cannot grant access. */
 export function initiativeLineage(id: string, rows: ReadonlyMap<string, InitiativeScopeNode>) {

@@ -1,7 +1,8 @@
+import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
   liveProjectKeys,
-  useProjectDirectory,
+  projectByKey,
 } from "@/integrations/projects/directory.ts";
 import {
   useDecisionCounts,
@@ -19,6 +20,7 @@ import {
   viewOnlyInitiatives,
 } from "./access.ts";
 import { useDecisionFilters } from "./use-decision-filters.ts";
+import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
@@ -26,14 +28,35 @@ import { useDecisionFilters } from "./use-decision-filters.ts";
  */
 export function useDecisionLog() {
   const filterState = useDecisionFilters();
-  const { filters } = filterState;
+
   const identity = useIdentity();
   const { queryClient } = useServices();
-  const directory = useProjectDirectory();
+  const { project: asked } = filterState.filters;
+  const directory = useWorkDirectory(filterState.inProject, asked ?? undefined);
+  const projects = directory.data ?? [];
+
+  const filters = {
+    ...filterState.filters,
+    ...(directory.scoped && {
+      projectIds: projects.map(({ id }) => id).toSorted(),
+    }),
+  };
 
   const list = useDecisionList(filters);
   const counts = useDecisionCounts(filters);
-  const projects = directory.data ?? [];
+  const waiting = useWaitingOnPhone(filters.project === null);
+
+  const project =
+    filters.project === null
+      ? undefined
+      : projectByKey(projects, filters.project);
+
+  const choices = filterState.inProject
+    ? projects.filter((item) => item.key === project?.key)
+    : projects;
+
+  const unnamed =
+    filters.project !== null && project === undefined && !directory.isPending;
 
   const watched =
     filters.project === null
@@ -55,11 +78,20 @@ export function useDecisionLog() {
 
   return {
     ...filterState,
+    filters,
+    directory,
     list,
     counts,
-    loggable: loggableProjects(identity, projects),
+    /** The one project the log is filtered to, once the directory names it. */
+    project,
+    /** The project asked for is not in the directory, or that did not load. */
+    unnamed,
+    /** This person can open no such project. */
+    projectMissing: unnamed && directory.data !== undefined,
+    waiting,
+    loggable: loggableProjects(identity, choices),
     viewOnly: viewOnlyInitiatives(identity),
-    projectChoices: projectChoices(projects),
+    projectChoices: projectChoices(choices),
     severalProjects: projects.length > 1,
   };
 }

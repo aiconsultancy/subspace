@@ -1,9 +1,14 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import {
+  queryOptions,
+  useInfiniteQuery,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fetchPendingAccess, fetchUsers } from "./api.ts";
+import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
 import type { Identity } from "@/integrations/identity/identity.ts";
@@ -11,7 +16,7 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
- * The awaiting-access count for the People badge. Only administrators
+ * Who awaits access, for the Admin badge and Needs you. Only administrators
  * load it.
  */
 export function pendingAccessQuery(api: ApiClient, identity: Identity) {
@@ -36,9 +41,20 @@ export function usersQuery(api: ApiClient, query: UserQuery) {
   });
 }
 
-/** People only: the API lists agents too, and has no filter for kind. */
+/** Leave agents out of unfiltered directory responses. */
 function humans(items: readonly UserChoice[]) {
   return items.filter((person) => person.kind === "human");
+}
+
+/** Active members in the organisation directory, as seen by the current person. */
+export function useActivePeople(kind: UserQuery["kind"]) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, kind === undefined ? {} : { kind }),
+    // Recheck eligibility when the settings mount or the window regains focus.
+    staleTime: 0,
+  });
 }
 
 /** People and agents who can be assigned issues in a project. */
@@ -48,6 +64,20 @@ export function useAssignable(projectKey: string | null, enabled = true) {
   return useQuery({
     ...usersQuery(api, { project: projectKey ?? "" }),
     enabled: enabled && projectKey !== null,
+    staleTime: 5 * 60_000,
+  });
+}
+
+/**
+ * The people a comment can mention: those of its project, or with null, for
+ * a text in no project, everyone the person can see.
+ */
+export function useMentionable(project: string | null, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, project === null ? {} : { project }),
+    enabled,
     staleTime: 5 * 60_000,
   });
 }
@@ -74,15 +104,16 @@ export function useDecisionMakers(enabled: boolean) {
 }
 
 /**
- * The people, agents left out, who reach any of `projectKeys`, each once,
+ * The people and agents who reach any of `projectKeys`, each once,
  * while `enabled`. With scoped access the organisation-wide list leaves
  * out people whose only access is to a project, so it asks project by
  * project; with organisation-wide access the API lists everyone whatever
  * the project, so it asks once.
  */
-export function useProjectPeople(
+function useProjectDirectory(
   projectKeys: readonly string[],
   enabled: boolean,
+  kind?: UserChoice["kind"],
 ) {
   const { api } = useServices();
   const { me } = useIdentity();
@@ -101,14 +132,43 @@ export function useProjectPeople(
     combine: (results) => {
       const people = new Map<string, UserChoice>();
 
-      for (const person of humans(
-        results.flatMap((result) => result.data ?? []),
-      ))
-        people.set(person.id, person);
+      for (const person of results.flatMap((result) => result.data ?? []))
+        if (kind === undefined || person.kind === kind)
+          people.set(person.id, person);
 
-      return [...people.values()];
+      // Retrying a failed initial read sets it back to pending. Keep the
+      // warning and its focused retry button until the lookup succeeds.
+      const failed = results.filter(
+        (result) => result.isError || (result.isPending && result.isFetched),
+      );
+
+      return {
+        users: [...people.values()],
+        hasError: failed.length > 0,
+        retrying: failed.some((result) => result.isFetching),
+        retryFailed: () => {
+          for (const result of failed)
+            void result.refetch({ cancelRefetch: false });
+        },
+      };
     },
   });
+}
+
+/** People and agents available to the issue filters. */
+export function useProjectUsers(
+  projectKeys: readonly string[],
+  enabled: boolean,
+) {
+  return useProjectDirectory(projectKeys, enabled).users;
+}
+
+/** People who reach the projects, for workflows assigned only to humans. */
+export function useProjectPeople(
+  projectKeys: readonly string[],
+  enabled: boolean,
+) {
+  return useProjectDirectory(projectKeys, enabled, "human");
 }
 
 /**
@@ -119,9 +179,20 @@ export function useProjectPeople(
 export function usePeople() {
   const { api } = useServices();
 
-  return useQuery({
-    ...usersQuery(api, { view: "initiativeAccess" }),
-    select: humans,
+  return useInfiniteQuery({
+    queryKey: peopleKeys.access,
+    initialPageParam: null as string | null,
+    queryFn: async ({ pageParam }) =>
+      fetchUserBatch(api, { view: "initiativeAccess" }, pageParam ?? undefined),
+    getNextPageParam: (page) => page.nextCursor,
+    select: ({ pages }) => {
+      const people = new Map<string, UserChoice>();
+
+      for (const page of pages)
+        for (const person of humans(page.items)) people.set(person.id, person);
+
+      return [...people.values()];
+    },
     staleTime: 0,
   });
 }

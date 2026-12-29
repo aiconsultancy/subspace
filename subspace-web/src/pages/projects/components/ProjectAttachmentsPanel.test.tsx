@@ -10,17 +10,11 @@ import { renderApp } from "@/test/render.tsx";
 import type { ProjectAttachment } from "@/integrations/projects/types.ts";
 import type { Persona } from "@/mocks/state.ts";
 
-const firstLoadMs = 4000;
-
 async function filesOf(key: string, persona: Persona = "admin") {
   const user = userEvent.setup();
   const rendered = await renderApp(`/projects/${key}`, { persona });
 
-  const panel = await screen.findByRole(
-    "region",
-    { name: /^Files/u },
-    { timeout: firstLoadMs },
-  );
+  const panel = await screen.findByRole("region", { name: /^Files/u });
 
   return { user, panel, ...rendered };
 }
@@ -61,6 +55,14 @@ describe("a project's files", () => {
       within(panel).getByRole("button", { name: "Add files" }),
     ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
+  });
+
+  it("keeps its heading at the third level on the overview", async () => {
+    const { panel } = await filesOf("PLAT");
+
+    expect(
+      within(panel).getByRole("heading", { level: 3, name: /^Files/u }),
+    ).toBeVisible();
   });
 
   it("lets viewers read and copy references, but not add or delete", async () => {

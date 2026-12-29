@@ -1,18 +1,23 @@
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { FleetRole, FleetSubject } from "./fleet-access-schema";
+import { commandRoles, FleetRole, FleetSubject } from "./fleet-access-schema";
 import { CurrentMember } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
-import { getFleetAccess, updateFleetAccess } from "./stores/fleet-access";
-import { Uuid } from "./validation";
+import { getFleetAccess, listMyFleets, updateFleetAccess } from "./stores/fleet-access";
+import { ircGrants } from "./stores/irc-grants";
+import { Host, Port, Uuid } from "./validation";
 
 const path = "/fleets/:fleetId/access";
-const permissionFlags = { pairing: Schema.Boolean, providers: Schema.Boolean };
+const identity = { account: Schema.String, subjectId: Uuid };
+const permissionFlags = {
+  pairing: Schema.Boolean,
+  officerCode: Schema.Boolean,
+  providers: Schema.Boolean,
+};
 const version = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const services = Schema.Struct({
   ...permissionFlags,
-  officerCode: Schema.Boolean,
   stargate: Schema.NullOr(Schema.String),
   agentsview: Schema.NullOr(Schema.String),
 });
@@ -34,6 +39,51 @@ const access = Schema.Struct({
 
 export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
   .add(
+    HttpApiEndpoint.get("listMyFleets", "/me/fleets", {
+      success: Schema.Struct({
+        items: Schema.Array(
+          Schema.Struct({
+            id: Uuid,
+            name: Schema.String,
+            role: FleetRole,
+            canMessage: Schema.Boolean,
+          }),
+        ),
+      }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "Returns the caller's fleets and effective roles. Messaging requires a personal admiral or fleet administrator grant.",
+    ),
+    HttpApiEndpoint.get("getFleetIrcGrants", "/fleets/:fleetId/irc-grants", {
+      params: { fleetId: Uuid },
+      query: Schema.Struct({ nonce: Uuid }),
+      success: Schema.Struct({
+        fleetId: Uuid,
+        officerId: Uuid,
+        shipId: Schema.NullOr(Uuid),
+        nonce: Uuid,
+        server: Schema.Struct({ host: Host, port: Port, tls: Schema.Boolean }),
+        accounts: Schema.Array(
+          Schema.Union([
+            Schema.Struct({
+              ...identity,
+              authority: Schema.Literal("human"),
+              role: Schema.Literals(commandRoles),
+            }),
+            Schema.Struct({
+              ...identity,
+              authority: Schema.Literal("agent"),
+              role: Schema.Literals(["rearAdmiral", "captain"]),
+            }),
+          ]),
+        ),
+      }),
+      error: endpointErrors,
+    }).annotate(
+      OpenApi.Description,
+      "A signed officer reads the current fleet IRC roster for one request. Verify the nonce, officer, placement and server before use.",
+    ),
     HttpApiEndpoint.get("getFleetAccess", path, {
       params: { fleetId: Uuid },
       success: access,
@@ -44,12 +94,17 @@ export const fleetAccessGroup = HttpApiGroup.make("fleetAccess")
     ),
     HttpApiEndpoint.put("updateFleetAccess", `${path}/:subject`, {
       params: { fleetId: Uuid, subject: FleetSubject },
-      payload: Schema.Struct({ ...permissionFlags, role: Schema.NullOr(FleetRole), version }),
+      payload: Schema.Struct({
+        ...permissionFlags,
+        officerCode: Schema.optionalKey(Schema.Boolean),
+        role: Schema.NullOr(FleetRole),
+        version,
+      }),
       success: access,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
-      "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all.",
+      "Sets or removes a fleet grant at the supplied version. The subject is a person ID or all. Omitting officerCode preserves an existing opt-in for admirals and fleet administrators. New grants default to false.",
     ),
   )
   .prefix(versionedApi)
@@ -73,6 +128,10 @@ export const fleetAccessHandlers =
       },
     });
     return handlers
+      .handle("listMyFleets", () => handleDb(Effect.flatMap(CurrentMember, listMyFleets)))
+      .handle("getFleetIrcGrants", ({ params: { fleetId }, query: { nonce } }) =>
+        handleDb(Effect.flatMap(CurrentMember, (member) => ircGrants(member, fleetId, nonce))),
+      )
       .handle("getFleetAccess", ({ params: { fleetId } }) =>
         handleDb(
           Effect.flatMap(CurrentMember, (member) => getFleetAccess(member, fleetId)).pipe(

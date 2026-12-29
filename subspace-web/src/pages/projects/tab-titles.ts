@@ -3,13 +3,20 @@
  * the pages load the data, and `useTabTitle` reloads the route once it is
  * there.
  */
-import { documentKeys } from "@/integrations/documents/keys.ts";
+import {
+  documentPlaceKey,
+  projectDocumentKey,
+} from "@/integrations/documents/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type {
+  DocumentPlace,
+  ProjectDocument,
+} from "@/integrations/documents/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 /** The initiative's name, or "Projects". */
@@ -19,34 +26,49 @@ export function projectsTitle(
 ) {
   if (initiativeId === undefined) return "Projects";
 
-  const initiatives = queryClient.getQueryData<readonly Initiative[]>(
-    initiativeKeys.list,
+  const detail = queryClient.getQueryState<InitiativeDetail>(
+    initiativeKeys.detail(initiativeId),
   );
 
-  return (
-    initiatives?.find((initiative) => initiative.id === initiativeId)?.name ??
-    "Projects"
-  );
+  return unlessGone(detail?.data, detail?.error)?.name ?? "Projects";
 }
 
 /** The project's name, or its key in capitals. */
 export function projectTitle(queryClient: QueryClient, projectKey: string) {
   const project = queryClient.getQueryData<Project>(
-    projectKeys.detail(projectKey),
+    projectReads.detail(projectKey),
   );
 
   return project?.name ?? projectKey.trim().toUpperCase();
 }
 
-/** The project document's title, or "Document". */
+/** The project document's title, or "Document": also once it is gone. */
 export function projectDocumentTitle(
   queryClient: QueryClient,
   projectKey: string,
   documentId: string,
 ) {
-  const document = queryClient.getQueryData<ProjectDocument>(
-    documentKeys.projectDocument(projectKey.trim(), documentId),
+  const state = queryClient.getQueryState<ProjectDocument>(
+    projectDocumentKey(projectKey.trim(), documentId),
   );
 
-  return document?.title ?? "Document";
+  return unlessGone(state?.data, state?.error)?.title ?? "Document";
+}
+
+/** What the tab calls a document opened by its ID: an issue's goes by its key. */
+export function placeTitle(place: DocumentPlace | undefined) {
+  if (place === undefined) return "Document";
+
+  return place.kind === "issue"
+    ? place.document.reference
+    : place.document.title;
+}
+
+/** `placeTitle` of the document with this ID, gone after a 403 or 404. */
+export function documentTitle(queryClient: QueryClient, documentId: string) {
+  const state = queryClient.getQueryState<DocumentPlace>(
+    documentPlaceKey(documentId),
+  );
+
+  return placeTitle(unlessGone(state?.data, state?.error));
 }

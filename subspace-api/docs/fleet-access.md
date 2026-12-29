@@ -7,15 +7,67 @@ observer access for all current and future active humans in its organisation.
 | Fleet role          | Access                                                                      |
 | ------------------- | --------------------------------------------------------------------------- |
 | Observer            | Read registered Stargate and AgentsView services through the fleet gateway. |
-| Admiral             | Observer access and OfficerCode from an active paired workstation.          |
+| Admiral             | Observer access and eligibility for individual service permissions.         |
 | Fleet administrator | Admiral access and management of other people's grants.                     |
 
-Admirals and fleet administrators can receive separate opt-ins for native
-OpenCode desktop pairing and provider management. Both require an active paired
-workstation. Organisation administrators can inspect and recover fleet access.
-Their organisation role gives them no access to the fleet services. A manager
+Admirals and fleet administrators can receive separate opt-ins for OfficerCode,
+native OpenCode desktop pairing and provider management. Each requires an active
+paired workstation. Enabling OfficerCode in the service catalogue makes it
+available to the fleet. Only people with the `officerCode` grant can use its
+session endpoint.
+
+Apply the database migration before starting the updated API. It sets
+`officerCode` to true for existing admirals and fleet administrators to preserve
+their access. New grants default to false. Review migrated grants in Fleet
+access and turn off OfficerCode for anyone who does not need it.
+
+Active human organisation administrators inherit fleet administrator access to
+every fleet in their organisation, including channel status and registered service
+reads. No personal grant is written. Losing administrator status leaves only
+the access their existing grants provide. The individual opt-ins above still
+require an explicit grant. A manager
 cannot grant themselves a higher role or additional opt-ins, including granting
 all-members observer access when they would gain observer access themselves.
+
+`GET /api/v1/me/fleets` returns the signed-in person's fleets in their
+organisation, sorted by name and ID. Each entry in `items` contains `id`,
+`name`, the effective `role`, and `canMessage`. Only a personal admiral
+or fleet administrator grant sets `canMessage` to true. Fleets where the
+person has no role are omitted. Agents receive an empty list. An update stream
+sends `accessChanged` when the person's list changes, which includes a new or
+renamed fleet. Clients should then read the list again.
+
+## Managed IRC
+
+A compatible gateway can use fleet grants instead of a standalone account
+list. Use the main listener over a trusted connection and a fresh
+[agent token](../README.md#agent-tokens) with the `api` scope. The caller must
+be the active rear admiral for this fleet or a captain on one of its ships.
+The API checks the officer’s assignment and signing credential again in the
+same database snapshot as the grants.
+
+`GET /api/v1/fleets/{fleetId}/irc-grants?nonce={uuid}` takes the fleet UUID
+and a fresh random UUID for each read. A successful response contains
+`fleetId`, `officerId`, `shipId` (null for the rear admiral), `nonce`,
+`server` (host, port and TLS flag) and `accounts`. Each entry contains an
+IRC account name, a stable Subspace subject ID, authority and role.
+
+- A `human` needs a personal `admiral` or `fleetAdmin` grant for that fleet.
+  Neither observer access nor organisation administration admits a sender.
+- An `agent` must hold an unambiguous `captain` or `rearAdmiral` placement
+  and a live API key. Officers cannot give human approval.
+- Inactive users, unassigned officers and accounts without a usable username
+  are excluded. The response includes the calling officer.
+
+Read for each admission and repeat the check before acting on queued work.
+Verify the nonce, fleet, officer, ship and registered IRC server against
+local configuration. Match the server-authenticated account tag using ASCII
+case folding. Reject missing, stale or mismatched results and never fall
+back to a local list. A roster permits fleet contact only. Project access,
+action permissions, channel wake rules and officer capabilities still apply.
+
+The [installer](../../subspace-installer/README.md#managed-irc-permissions)
+continues to require compatible external services for managed IRC.
 
 ## Upgrade and register services
 
@@ -66,14 +118,50 @@ must be canonical HTTPS origins. The OpenCode roster requires OfficerCode and
 uses distinct service IDs and HTTPS origins. Crew names describe the service
 roster and have no effect on access.
 
+To add only the Stargate read service to an existing fleet, run the following
+command as root on the API host. The registered origin must serve the
+[managed Stargate read route](../../docs/headscale.md#fleet-service-access)
+and be reachable from the API host.
+
+```sh
+bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
+{"stargate":"https://stargate.example.com"}
+JSON
+```
+
+For the installer-managed Compose API, run this from a root shell on the
+API host with the same fleet UUID and origin.
+
+```sh
+docker compose --project-name subspace-api --project-directory /opt/subspace/api \
+  --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
+  -f /root/fleet/api.override.yaml exec -u 0 -T api \
+  bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
+{"stargate":"https://stargate.example.com"}
+JSON
+```
+
+The command takes a canonical, non-loopback HTTPS origin. It reports
+`registered: true` when it adds the origin and `registered: false` when the
+same origin is already registered. A different registered origin is refused.
+It preserves the other services, human grants and OpenCode pairings.
+
 The existing first-time `auth:provision-fleet` JSON specification also accepts
 an optional `fleetAccess` object. Its `services` field has the catalogue
 shape above. Its optional `bootstrapOwner`, `allMembersObserver`, and
 `grants` fields explicitly initialise human access when the fleet record is
-first created. The owner and personal grants use `role`, `pairing` and
-`providers`. Personal grants also require a `subject` with the internal user
+first created. The owner and personal grants use `role`, `pairing`,
+`officerCode` and `providers`. Personal grants also require a `subject` with the internal user
 UUID. Omitted opt-ins default to false. A provisioning rerun can update an
 explicit catalogue and preserves the current human grants.
+
+When `fleetAccess.services` is omitted, the root provisioning command uses an
+explicit `fleet.fleetApiUrl` that is a canonical, non-loopback HTTPS origin as
+the default Stargate read origin only if there is no service catalogue yet.
+An existing catalogue always wins, even when it omits Stargate. To continue using a desktop-only or legacy gateway,
+include `fleetAccess.services` with the services you intend to publish and
+omit `stargate`. An HTTP address, a URL with a path, or an address already
+stored on a fleet record does not become a managed read origin by default.
 
 For an existing fleet that has never had human grants, root can initialise
 access by internal fleet ID. This is separate from service registration. The
@@ -93,6 +181,7 @@ For a single owner, use that person's internal ID from `GET /api/v1/me`.
       "subject": "11111111-1111-4111-8111-111111111111",
       "role": "fleetAdmin",
       "pairing": true,
+      "officerCode": true,
       "providers": false
     }
   ]
@@ -180,21 +269,50 @@ the receipt. Review the saved grants against the current member list.
   the fleet service catalogue's availability and the current version. Managers
   also receive the managed grants and a list of eligible people.
 - `PUT /api/v1/fleets/{fleetId}/access/{subject}` requires the current version,
-  a role or null to remove it, and both opt-ins. The subject is a person ID
-  or `all`. A stale version returns `409` with `currentVersion`.
+  a role or null to remove it, `pairing` and `providers`. Send `officerCode` to
+  set or revoke that permission. Omitting it preserves an existing opt-in while
+  the person remains an admiral or fleet administrator. Demotion to observer or
+  removal clears it. The subject is a person ID or `all`. A stale version
+  returns `409` with `currentVersion`.
 - `POST /api/v1/fleets/{fleetId}/service-read-session` accepts
   `{"service":"stargate"}` or `{"service":"agentsview"}`. The fleet gateway
   checks the returned session at `GET .../service-read-session/check/{service}`
   using the bearer session and the registered
   `X-Subspace-Service-Origin` for that gateway. Sessions expire after five
   minutes and are scoped to one fleet, service and origin. A workstation-issued
-  session also ends if that workstation credential is revoked.
+  session also ends if that workstation credential is revoked. For inherited
+  reads the gateway rechecks administrator status on every request.
 - Provider management and OfficerCode retain their session endpoints and
   response fields. Each check requires a current grant and an active paired device.
   Native OpenCode pairing checks the grant, device and roster at issue,
   redemption and gateway use. The person who created a pairing can revoke it.
   Revoking that person's pairing opt-in deletes their outstanding links and
-  credentials for the fleet. A catalogue change invalidates existing pairings.
+  credentials for the fleet. A full replacement that changes the service
+  catalogue invalidates existing pairings. Adding the Stargate read origin
+  with `--stargate-for` preserves them.
 
 Grant and catalogue changes are audited and use the same transaction as the
 change. Gateway checks deny access when the database cannot confirm a session.
+
+## Remember a crew member
+
+A catalogue may supply `crewIds` alongside `crew` on each officer. Supply
+one canonical member ID per name in the same order, for example
+`"crew": ["Navigator"], "crewIds": ["navigator"]`. Keep IDs stable when
+renaming members. Each ID uses up to 32 lowercase letters, digits, hyphens
+or underscores, starting with a letter or digit. Older catalogues continue
+to show the roster without a preference control.
+
+An operator with pairing enabled can send
+`PUT /api/v1/fleets/{fleetId}/opencode-pairings/preference` from their
+paired device with this body.
+
+```json
+{ "preferred": { "officerId": "officer-code-vireo", "crewId": "navigator" } }
+```
+
+Send `{"preferred":null}` to clear the selection. The response and the
+pairing offer include the full roster and an optional `preferred` field.
+A member missing from the current roster is omitted. The preference
+belongs to the operator across their paired devices and disappears when
+their grant is deleted. It never changes access, routing or authorisation.

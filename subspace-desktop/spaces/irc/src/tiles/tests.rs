@@ -1,23 +1,23 @@
-//! The "tiles once" rule: ordering, history loaded above, re-render
+//! First mentions: ordering, history loaded above, re-render
 //! stability, the line cap, a new recognition and per-conversation scope.
 
 use std::collections::HashSet;
 
 use subspace_client_irc::{BufferKey, NetworkId, Target};
 
-use super::{Sessions, TileOwners, TileRef, Tiles, candidates};
+use super::{FirstMentions, ReferenceKey, Sessions, Tiles, candidates};
 use crate::markup::{PrRef, Ref};
 
-fn issue(id: &str) -> TileRef {
-    TileRef::Issue(id.to_owned())
+fn issue(id: &str) -> ReferenceKey {
+    ReferenceKey::Issue(id.to_owned())
 }
 
-fn pr(key: &str) -> TileRef {
-    TileRef::PullRequest(key.to_owned())
+fn pr(key: &str) -> ReferenceKey {
+    ReferenceKey::PullRequest(key.to_owned())
 }
 
 /// Reads `messages` into `tiles` as one sync that holds `held`.
-fn read(tiles: &mut Tiles, held: &[i64], messages: &[(i64, Vec<TileRef>)]) {
+fn read(tiles: &mut Tiles, held: &[i64], messages: &[(i64, Vec<ReferenceKey>)]) {
     let seqs: Vec<i64> = messages.iter().map(|(seq, _)| *seq).collect();
     let unread = tiles.unread(&seqs, 0);
     let found: Vec<_> = messages
@@ -32,13 +32,13 @@ fn shown(held: &[i64]) -> HashSet<i64> {
     held.iter().copied().collect()
 }
 
-fn shows(tiles: &Tiles, seq: i64, found: &TileRef) -> bool {
+fn shows(tiles: &Tiles, seq: i64, found: &ReferenceKey) -> bool {
     tiles.owners.shows(seq, found)
 }
 
 #[test]
-fn the_first_message_to_name_a_reference_keeps_its_tile() {
-    let mut owners = TileOwners::default();
+fn the_first_message_to_name_a_reference_owns_the_claim() {
+    let mut owners = FirstMentions::default();
     let nav = [issue("NAV-2")];
     let both = [issue("NAV-2"), pr("acme/web#492")];
     owners.claim([(1, &nav[..]), (2, &both[..]), (3, &nav[..])]);
@@ -53,7 +53,7 @@ fn the_first_message_to_name_a_reference_keeps_its_tile() {
 
 #[test]
 fn an_owner_is_never_replaced() {
-    let mut owners = TileOwners::default();
+    let mut owners = FirstMentions::default();
     let nav = [issue("NAV-2")];
     owners.claim([(5, &nav[..])]);
     // An older message read later, such as history loaded above.
@@ -80,7 +80,7 @@ fn messages_read_together_go_by_transcript_order() {
 }
 
 #[test]
-fn history_loaded_above_leaves_the_tile_where_it_was_first_shown() {
+fn history_loaded_above_preserves_the_original_claim() {
     let mut tiles = Tiles::default();
     read(
         &mut tiles,
@@ -95,14 +95,17 @@ fn history_loaded_above_leaves_the_tile_where_it_was_first_shown() {
         (11, vec![]),
     ];
     read(&mut tiles, &[8, 9, 10, 11], &messages);
-    assert!(shows(&tiles, 10, &issue("NAV-2")), "the shown tile stays");
+    assert!(
+        shows(&tiles, 10, &issue("NAV-2")),
+        "the original claim stays"
+    );
     assert!(
         !shows(&tiles, 8, &issue("NAV-2")),
         "the older mention is a chip"
     );
     assert!(
         shows(&tiles, 9, &issue("NAV-9")),
-        "a new reference gets its tile"
+        "a new reference gets a claim"
     );
 }
 
@@ -135,7 +138,7 @@ fn reading_again_changes_nothing() {
 }
 
 #[test]
-fn an_owner_no_longer_shown_lets_go_and_a_new_mention_takes_the_tile() {
+fn an_owner_no_longer_shown_lets_go_and_a_new_mention_takes_the_claim() {
     let mut tiles = Tiles::default();
     read(
         &mut tiles,
@@ -143,7 +146,7 @@ fn an_owner_no_longer_shown_lets_go_and_a_new_mention_takes_the_tile() {
         &[(1, vec![issue("NAV-2")]), (2, vec![issue("NAV-2")])],
     );
     // The cap drops message 1, or it folds into its request: message 2,
-    // already drawn as a chip, does not grow a tile.
+    // already drawn as a chip, does not gain a claim.
     read(&mut tiles, &[2], &[(2, vec![issue("NAV-2")])]);
     assert!(!shows(&tiles, 1, &issue("NAV-2")), "let go");
     assert!(
@@ -154,7 +157,7 @@ fn an_owner_no_longer_shown_lets_go_and_a_new_mention_takes_the_tile() {
         !tiles.read.contains(&1),
         "a dropped message is forgotten as read"
     );
-    // The next new message that names it shows the tile again.
+    // The next new message that names it claims it again.
     read(
         &mut tiles,
         &[2, 3],
@@ -213,7 +216,7 @@ fn a_sync_with_nothing_new_copies_nothing_and_a_removed_conversation_starts_afre
 }
 
 #[test]
-fn each_conversation_decides_its_own_tiles() {
+fn each_conversation_decides_its_own_claims() {
     let key = |name: &str| BufferKey {
         network: NetworkId("fixture".into()),
         target: Target::Channel(name.to_owned()),
@@ -224,7 +227,7 @@ fn each_conversation_decides_its_own_tiles() {
     let two = sessions.read(&key("#two"), 0, (&[9], &[(9, nav)]));
     let found = Ref::Issue("NAV-2".into());
     assert!(one.shows(7, &found));
-    assert!(two.shows(9, &found), "the same issue has a tile in each");
+    assert!(two.shows(9, &found), "the same issue is indexed in each");
     assert!(
         sessions.get(&key("#one")).shows(7, &found),
         "kept for the session"
@@ -250,14 +253,14 @@ fn candidates_keep_each_issue_pull_request_and_document_revision_once_in_order()
         Ref::Document(current.clone()),
         pr_ref("https://github.com/Acme/Web/pull/492"),
     ]);
-    let keys: Vec<_> = found.iter().filter_map(TileRef::of).collect();
+    let keys: Vec<_> = found.iter().filter_map(ReferenceKey::of).collect();
     assert_eq!(
         keys,
         vec![
             issue("NAV-7"),
-            TileRef::Document(pinned),
+            ReferenceKey::Document(pinned),
             pr("acme/web#492"),
-            TileRef::Document(current),
+            ReferenceKey::Document(current),
         ],
     );
 }
@@ -268,7 +271,7 @@ fn what_is_in_play_keeps_the_order_a_message_names_it() {
     // place under the inspector's cap of eight.
     let mut named = vec![pr("acme/web#492")];
     named.extend((1..=8).map(|n| issue(&format!("NAV-{n}"))));
-    let mut owners = TileOwners::default();
+    let mut owners = FirstMentions::default();
     owners.claim([(1, named.as_slice())]);
     let play = owners.in_play();
     assert_eq!(play.first(), Some(&pr("acme/web#492")));
@@ -281,9 +284,9 @@ fn what_is_in_play_keeps_the_order_a_message_names_it() {
 
 #[test]
 fn a_new_recognition_never_gives_an_issue_and_a_kept_pull_request_one_place() {
-    let pr = TileRef::PullRequest("acme/web#492".into());
-    let issue = TileRef::Issue("NAV-6".into());
-    let mut owners = TileOwners::default();
+    let pr = ReferenceKey::PullRequest("acme/web#492".into());
+    let issue = ReferenceKey::Issue("NAV-6".into());
+    let mut owners = FirstMentions::default();
     owners.claim([(1, std::slice::from_ref(&pr))]);
     // A new scope recognises the issue named first in the same message:
     // issues are let go and the message is read again.

@@ -181,6 +181,50 @@ A row with unread messages has a bold title and a small trailing number. When
 they mention you, an **@** mark comes before the number, which uses the accent
 colour. Joins, parts and other membership lines never count as unread.
 
+### Crew diffs
+
+On a ship with readable checkouts, choose **Crew diffs** in the channel
+toolbar. Each entry names a crew member, project and branch. Choose one to
+review the changes in PRs, including work that has not been pushed. With one
+checkout, **View diff** opens it directly. In a narrow window the same
+commands are in the toolbar overflow. Use Back to return to the conversation.
+
+### Channel status
+
+On a channel that publishes status, open **Status** for a short briefing,
+its author, the last update and your requests. Urgent requests come first.
+Up to three requests appear together. Use **View all** for longer lists.
+Open a decision, issue or pull request to act on it. For a channel question,
+use **Reply** in the originating channel. Check the draft before sending it.
+Each ship and Starbase shows its own unread requests. **Channels** and
+**Comms** count a shared request once. Opening Status leaves those counts
+alone. Opening the request or choosing **Mark all read** clears its badge
+for you on this device. The request remains on Status until resolved.
+An escalation alerts you again.
+
+On those channels and Command, people can get your attention with
+an explicit mention (such as **@yourname**) or a direct reply to your
+message. A matching keyword alone adds no badge. Officer and crew
+messages stay in **Messages**, even when they reply directly to you.
+Their requests appear on Status.
+The number beside **Messages** counts only mentions and replies that
+need your attention.
+
+**Messages** returns to the transcript and its composer. **Ask** prepares
+a question about the current revision when the composer is empty. Review the
+question before sending it. An existing draft stays intact.
+**Status history** lists prior revisions. Reading either status view leaves
+the transcript's read marker in place. Switching back to a managed
+channel or reconnecting opens Status again. Mention notifications take you
+straight to Messages.
+
+Routine changes keep the briefing and known requests visible without a
+warning. **Status overdue** means coverage has expired. **Status unverified**
+means Desktop could not verify the status. Only a current, confirmed officer
+briefing with no requests can say **Nothing needed from you**.
+Channels without a status publisher keep their transcript.
+The role labels and channel icons follow **Settings → Appearance → Fleet universe**.
+
 ### Transcript
 
 A message with replies shows their count and the last reply's local time
@@ -612,27 +656,8 @@ highlights identifiers with the loaded project keys, such as `SUB-827`.
 Lowercase identifiers (`sub-827`), `UTF-8`, text in code and URLs stay plain
 issue text or ordinary links. App links and Linear links are not issue references.
 
-The first message in a conversation to name an issue shows a tile for it
-underneath: the state dot and identifier, the title, then one line of what
-the tracker says (**Ready for agents**, **Tracker**, the state, who it is
-with and when it is due) and, for a tracker with sub-issues, a small bar
-such as **1 of 2**. Every later mention of that issue in the conversation is
-only the inline reference, so the transcript does not repeat it. A tile
-takes its place as soon as the message shows, as an outline with grey bars
-while the issue loads, so nothing below it moves when it arrives. An issue
-that cannot be shown settles to one grey line in the same box, such as
-**Unavailable**. If the message that first showed a tile scrolls out of the
-kept history, the next new mention shows it again. Click a tile, or press
-`Enter` on it, to open the same issue in Issues.
-
-Use the small chevron on a tile to show its summary under the tiles.
-Press it again to close the panel, or choose another tile’s chevron to switch
-the one panel for that message. This keeps you in Channels. Older issues show
-**No summary yet**. The panel grows and fades over 200 ms; reduced motion makes
-the change instant. A transcript at the bottom stays at the bottom.
-
-Point at a tile or an inline reference, or move the keyboard to a reference,
-to see the same floating card. An ordinary issue shows its identifier, urgent
+In channels and threads, issues stay inline. Point at an issue or move
+keyboard focus to it to see its floating card. An ordinary issue shows its identifier, urgent
 or high priority, title and coloured state badge. A supplied summary sits
 below the title in muted text, wrapped to at most three lines. When supplied, its footer
 shows the assignee (an anchor for an agent, initials for a person), agent rank,
@@ -640,6 +665,12 @@ a different owner and the latest activity time. A green dot marks activity
 within the last hour. Tracker cards show sub-issue progress, open pull requests
 and known checks, merged pull requests and a due date. Missing facts are omitted.
 The cards have no controls and do not take keyboard focus.
+
+From the reply input, press `Shift+Tab` to reach the first issue or
+pull request link in a reply shown only in **Thread**. Use `Tab` and `Shift+Tab` to reach
+issue and pull request links. Thread scrolls to show the focused link
+when needed. Press `Enter` to open the focused link or
+`Esc` to dismiss its preview. Moving focus also closes the preview.
 
 Once its summary arrives, an inline reference leads with a dot for its
 state, in the colour of its hover card's state icon: yellow while started,
@@ -684,17 +715,11 @@ Channels has no repository to read it in. A pull request inside code (between
 backticks or in a code block) stays text too. Other GitHub links stay ordinary
 links.
 
-The first message in a conversation to name a pull request shows a tile for
-it underneath: its glyph in its status colour and `#number`, the title, then
-its status when not open, the repository and the lines changed, and its
-checks as a small bar such as **4/5** when the PRs Space has read them.
-Later mentions show the chip. Grey bars hold the tile's place while it loads.
-If details are unavailable, the message keeps the inline chip. Click a tile
-or chip to open the pull request.
-
-Point at a chip, or move the keyboard to it with `Tab`, to see its card. It shows the state (open, draft, merged or
+Pull requests stay inline in channels and threads. Point at a chip or press
+`Tab` to focus it and see its card. It shows the state (open, draft, merged or
 closed), `repo#number`, the title, branches and changed lines when known, the
-author, the review and checks state and how long ago it changed. The PRs Space
+author, the review and checks state and how long ago it changed. When counts
+are available, it also shows how many checks passed. The PRs Space
 reads it with the GitHub account it uses, so you see only pull requests that
 account can read. Until it answers the card says `Loading api#421…`. When the
 account cannot read it, nobody is signed in, the PRs Space is off or the read
@@ -712,8 +737,9 @@ messages or searchable.
 
 ### Read notifications in Comms
 
-Open **Comms** at the top of the Channels navigator. It shows one row per
-thread with a mention or a reply after you posted in that thread.
+Open **Comms** at the top of the Channels navigator. It shows requests
+and one row per thread with a mention or direct reply. Outside status
+channels, replies in threads you joined also appear.
 Unread rows have an accent tint. The
 right-hand column counts unread activity, and **@** marks unread mentions.
 Hover over a row to read the latest message with its formatting. Scroll
@@ -722,7 +748,7 @@ or **Unread only** to narrow the list.
 
 Choose a row to read and reply in the **Thread** inspector. **Jump to
 message** opens the original in its channel. Choose **Mark all read** to
-clear the Comms count for the current session. Comms uses IRC message IDs
+acknowledge the unread notifications. Comms uses IRC message IDs
 to group activity and open threads.
 
 ### Open a linked thread
@@ -742,11 +768,16 @@ also opens the thread. With the keyboard, focus a message that has either
 and press `Enter`.
 
 The tab shows the message you chose, with its author, time and references.
-For a request to one agent it then lists **Status**: each step the agent reported, such as
-**Accepted**, **Working**, **Writing the reply** and **Done**, with when it
-began and how long it took, the last with how long the whole request took.
-These come only from the agent's own progress notices, the ones that also
-drive the status line; a notice from anyone else is a reply, never a step.
+For a request to one agent, the line below shows who is working and the
+latest step. Hover over the line to preview recent steps. Click it or focus
+it and press **Enter** or **Space** to show or hide **Status**. The list
+shows when each step started and how long it took. The final step gives
+the total time and shows whether the agent finished or failed.
+**Reply delayed** means delivery is still pending.
+**No output** means the agent finished without producing a reply.
+Verified progress notices do not add replies or notifications. A notice
+from another account remains a reply.
+
 Then come the **Replies**, grouped by author as in the transcript, or **No
 replies yet.** A reply belongs to the thread only when the IRC server's reply
 tag says so. New replies and steps appear as they arrive. The channel shows
@@ -755,9 +786,9 @@ the loaded history, **Replies to an earlier message** opens the thread.
 
 Each conversation remembers its thread while Subspace runs, also when you
 switch tabs or conversations. It goes once its first message is no longer
-loaded. If only the end of a request is loaded, the tab says the earlier
-steps are not, with **Load around this message** when the server keeps
-history.
+loaded. If only the end of a request is loaded, expand the status line
+and choose **Load around this message** to find earlier steps. This
+option is available when the server keeps history.
 
 The **Thread** inspector has its own reply box, pinned below the replies.
 Choose **Reply in thread** in the toolbar or right-click anywhere in a message
@@ -770,6 +801,14 @@ channel, Channels joins it before requesting older messages. The channel input
 keeps its draft, and each thread keeps its own draft when you switch threads,
 switch channels or hide the inspector. Choose **Thread draft** in the
 channel composer to return to the last open thread with a draft.
+
+Choose **Drafts** under **Comms**, or in the conversation toolbar when
+the navigator is hidden. It lists unsent messages and replies in open
+conversations, including drafts with only attachments. Type part of a name
+or preview to filter the list. Choose a row or press Enter to return to the
+same editor, cursor and files. A reply opens its pinned thread. **Resume
+draft…** in Commands opens the same list when it has drafts. Drafts exist
+only while their conversation stays open in this session.
 
 Use **Reply** or **Enter** to send. The inspector follows your reply when it appears.
 If the connection is down or the server lacks
@@ -855,7 +894,7 @@ command sent meanwhile stays in the message input with a note. While you write a
 reply, a command is kept with a note instead: cancel the reply to run it.
 A short note above the
 message input says what changed, or why the tracker refused; a refused
-command stays in the message input. The issue's tile and **In play here**
+command stays in the message input. The issue's hover card and **In play here**
 show the change once the Issues Space has read it again.
 
 The inspector's **Ship** tab shows the captain's configured model and reasoning
@@ -1024,6 +1063,7 @@ the message input is ordinary text input.
 | `Tab` in the message input | Complete a nick, or insert the highlighted choice |
 | `Esc` in the message input | Close the completion list, or leave reply mode |
 | `Esc` in **Join a channel** | Cancel |
+| `Shift+Tab` in the reply input | Focus the first issue or pull request link in a thread-only reply |
 | `Shift+Tab` in the message input | Move to the newest message |
 | `↑` / `↓` on a message | Previous or next message |
 | `Tab` / `Shift+Tab` on a message | Next or previous link or reference in it |
@@ -1153,7 +1193,7 @@ notification** follows the saved master choice.
   Temporary Subspace uploads use the authenticated API rather than IRC file transfer.
 - The channel list keeps the 500 busiest channels of each network and does
   not show topics.
-- An issue reference or preview tile opens in the Issues Space, including
+- An issue reference opens in the Issues Space, including
   while its summary is loading. Without an Issues
   scope, identifiers stay text and ordinary links open in your browser. Issue
   references in formatted messages (bold, code, lists and the like) are

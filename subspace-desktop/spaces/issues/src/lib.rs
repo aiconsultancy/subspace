@@ -28,6 +28,7 @@ mod pickers;
 mod project_move;
 mod requests;
 mod responder;
+mod saved_filters;
 mod seam;
 mod settings;
 mod view;
@@ -48,14 +49,13 @@ use subspace_api_client::model::Project;
 use subspace_framework::dashboard::menu::{Menu, MenuAnchors};
 use subspace_framework::dashboard::row_menu::MenuChat;
 use subspace_framework::dashboard::settings::{BoardSettings, SettingsEditorFactory};
-use subspace_framework::dashboard::workspace::{SpaceDock, SpaceDocks};
+use subspace_framework::dashboard::workspace::{Docks, SpaceDock, SpaceDocks};
 use subspace_framework::dashboard::{
     AgentContext, BoardArtwork, Dashboard, DashboardEvent, Detail, Group, KeyHelp, ListDashboard,
     ListState, Modal, Row, RowMenu,
 };
 use subspace_framework::lucide::IconName;
 
-use crate::lines::Folds;
 use crate::model::{ProjectScope, SubIssues, Tab};
 use crate::navigator::Pane;
 use crate::requests::Request;
@@ -98,6 +98,7 @@ pub struct Issues {
     tab: Tab,
     project: ProjectScope,
     sub_issues: SubIssues,
+    filter_menu_state: filter_menu::State,
     filters: subspace_issues_core::filters::Filters,
     search: Entity<InputState>,
     /// The search text the list was asked for.
@@ -109,8 +110,7 @@ pub struct Issues {
     /// Each issue row's group and position in the listing.
     index: HashMap<SharedString, (usize, usize)>,
     branch_guides: HashMap<SharedString, u8>,
-    folds: Folds,
-    search_folds: HashMap<String, bool>,
+    layout: board::ListLayout,
     search_pages: HashMap<String, usize>,
     /// What the board asked Subspace API for, oldest first, until a hub takes it.
     requests: Vec<Request>,
@@ -138,7 +138,7 @@ pub struct Issues {
     menu_anchors: MenuAnchors,
     menu: Option<Entity<Menu>>,
     /// Whether the navigator and the inspector are chosen to show.
-    docks: docks::Docks,
+    docks: Docks,
     /// The window's width at the last render, which decides which docks
     /// fit, and so the pane's width.
     width: f32,
@@ -249,6 +249,9 @@ impl Dashboard for Issues {
             warnings.push("Unsent or unconfirmed issue comment drafts will be discarded.".into());
         }
 
+        if self.inbox.replies.values().any(|draft| draft.unsent(cx)) {
+            warnings.push("Unsent Inbox replies will be discarded.".into());
+        }
         if self.issue_editor_dirty(cx) {
             warnings.push("Unsaved or unconfirmed issue edits will be discarded.".into());
         }
@@ -295,6 +298,18 @@ impl Dashboard for Issues {
 
     fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         self.open_document_link(url, cx) || self.open_issue_link(url, cx)
+    }
+
+    fn return_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.watch_inbox(cx);
+        if key != format!("inbox:{}", self.inbox.era())
+            || !self.inbox.available()
+            || self.inline_navigation_blocked(cx)
+        {
+            return false;
+        }
+        self.open_inbox(window, cx);
+        true
     }
 
     fn arrived_from(
@@ -366,7 +381,7 @@ impl Dashboard for Issues {
     }
 
     fn toggle_dock(&mut self, dock: SpaceDock, _window: &mut Window, cx: &mut Context<Self>) {
-        Issues::toggle_dock(self, dock.into(), cx);
+        Issues::toggle_dock(self, dock, cx);
     }
 
     fn busy(&self, _cx: &App) -> bool {
@@ -449,7 +464,7 @@ impl ListDashboard for Issues {
     }
 
     fn comfortable_rows(&self) -> bool {
-        !matches!(self.pane, Pane::Activity)
+        !self.layout.compact && !matches!(self.pane, Pane::Activity)
     }
 
     fn list(&self) -> &ListState {

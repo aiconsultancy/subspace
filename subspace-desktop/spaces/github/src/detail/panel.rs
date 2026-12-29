@@ -21,6 +21,8 @@ use super::Mode;
 use super::actions::{ActionSpec, footer_actions};
 
 mod activity;
+
+pub(crate) use activity::clear_comment_markdown_cache;
 mod page;
 
 pub use page::page_sections;

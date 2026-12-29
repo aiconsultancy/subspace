@@ -7,7 +7,11 @@ type Param = string | number | null;
 type Execute = (statement: string, values: Param[]) => Promise<unknown>;
 type Person = { id: string; token: string };
 
-export async function collaborationFixture(engine: "postgres" | "sqlite") {
+/** extraEnv adds API settings, such as an agent token audience for signed agent keys. */
+export async function collaborationFixture(
+  engine: "postgres" | "sqlite",
+  extraEnv: Record<string, string> = {},
+) {
   const postgres = engine === "postgres" ? await isolatedDatabase("decision_collaboration") : null;
   const sqlite = engine === "sqlite" ? await isolatedSqliteDatabase() : null;
   const connection = sqlite ? new Sqlite(sqlite.path) : null;
@@ -66,6 +70,7 @@ export async function collaborationFixture(engine: "postgres" | "sqlite") {
     const env = {
       ...tenant.env,
       ...(sqlite && { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: sqlite.path }),
+      ...extraEnv,
     };
     api = await startApi(postgres?.url, env, tenant.fetchRemote);
     const call = api.call;
@@ -125,6 +130,10 @@ export async function collaborationFixture(engine: "postgres" | "sqlite") {
       dispatcher,
       projectId: project.id,
       outsideId: outside.id,
+      /** The database settings a fixture helper outside the API needs (service-identity-stack.ts). */
+      databaseEnv: (sqlite
+        ? { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: sqlite.path }
+        : { DATABASE_URL: postgres?.url ?? "" }) as Record<string, string>,
       close: async () => {
         await api!.close();
         await closeDb();
@@ -151,6 +160,11 @@ export async function decisionStream(
     response = await fixture.call(`/api/v1/updates?project=${project}`, who.token);
   }
   expect(response.status).toBe(200);
+  return updateEvents(response);
+}
+
+/** Reads the events of an update stream one at a time. */
+export function updateEvents(response: Response) {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";

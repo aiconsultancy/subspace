@@ -60,7 +60,7 @@ recently recorded come first. A row shows the decision reference, such as
 `D-00042-EXA`, the title, a
 **supersedes** or **superseded** mark, the number of linked issues, who made
 the decision (a person's name, or an agent's name and rank), the assignee
-or required approver when available, and the date it was decided. Superseded and rejected titles read quietly. The detail page
+or required approver when available, and the proposal or decision date. Superseded and rejected titles read quietly. The detail page
 also shows the reference. Paste it into a Channels message to share the
 decision. **Back** returns to the channel or direct message it came from, or
 to the Decisions list when opened there.
@@ -120,12 +120,22 @@ references open in **Issues**, and decision references open in **Decisions**.
 A reference such as `[PR:example-org/tools#7]` opens in **PRs** when that
 Space is available, or on GitHub in your browser.
 
-Beside the page, the inspector shows the decision's facts: status, decided
-on, made by, recorded by, who is assigned, and the outcome. It also shows
+Beside the page, the inspector shows the decision's facts: status, date, made by, recorded by, who is assigned, and the outcome. It also shows
 the project, tags and revision, then supersession and linked issues.
 
 Choose the list's tab to see the list again; the decision's tab stays open.
 Close the decision's tab, or press Escape on the page, to close it.
+
+A proposal shows the time waiting since creation, in local calendar days.
+Read the context, reasons and implications before choosing an option. The
+description under each option explains the trade-off when the author supplied
+one. The bottom of the page keeps the recommendation or your selection and
+the answer buttons in view as you scroll. For a document it names the exact
+revision. Confirm the answer in the dialog. Past revisions are read-only.
+
+When none of the proposed choices fits, choose **Other answer…**.
+Enter up to 2,000 characters and confirm. This accepts the decision with
+your own answer. Document and design approvals keep their fixed options.
 
 ## Actions
 
@@ -181,7 +191,9 @@ Use **Change assignment** in the inspector to choose an eligible person or
 **Open to eligible people**. The assigned person, the primary issue owner,
 the project lead and administrators can change an ordinary proposal's
 assignment when they can edit work in the project. Named document approvals
-use their configured approvers.
+use their configured approvers. **Any can approve** means one named person
+can sign off the revision. **All must approve** means every named reviewer
+must sign off.
 
 The recording officer or an authorised administrator can use **Withdraw
 proposal** and enter a reason. Withdrawn proposals remain visible with their
@@ -202,6 +214,10 @@ change under **Answer changes**, newest first, with who made it, when and
 why.
 
 ### Comment on a decision
+
+Opening a comment from the Issues Inbox scrolls to the comment and
+expands its thread when needed. If the comment cannot be found, the
+decision stays open. Use **Back** to return to the Inbox.
 
 On a server that supports decision comments, the page ends with
 **Comments**: root comments oldest first, each with its replies under a

@@ -1,4 +1,18 @@
+import { chatOperationsGroup, chatOperationsHandlers } from "./chat-operations";
+import { chatQuestionsGroup, chatQuestionsHandlers } from "./chat-questions";
+import { chatRoutesGroup, chatRoutesHandlers } from "./chat-routes";
+import { chatLinksGroup, chatLinksHandlers } from "./chat-links";
+import { purgeChannelHistory } from "./stores/channel-status";
+import {
+  channelStatusEndpoints,
+  channelStatus,
+  channelStatuses,
+  reconcileChannelStatus,
+} from "./channel-status";
 import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
+import { documentCommentGroup, documentCommentHandlers } from "./document-comments";
+import { documentReviewGroup, documentReviewHandlers } from "./document-reviews";
+import { documentTransferGroup, documentTransferHandlers } from "./document-transfer";
 import {
   changeProjectMember,
   listProjectMembers,
@@ -28,6 +42,7 @@ import {
   enrolmentTokenGroup,
   enrolmentTokenHandlers,
 } from "./enrolment";
+import { serviceIdentityGroup, serviceIdentityHandlers } from "./service-identity";
 import { purgeAgentTokenIds } from "./agent-keys";
 import { bearerAuthLayer } from "./api-auth";
 import { agentGroup, agentHandlers } from "./agents";
@@ -44,13 +59,23 @@ import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
-import { appHeaders, clientConfigRoute, webAppRoutes } from "./web";
+import { clientConfigRoute, webAppRoutes } from "./web";
+import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
+import { documentDraftGroup, documentDraftHandlers } from "./document-drafts";
 import { documentGroup, documentHandlers } from "./documents";
+import { coreDocumentGroup, coreDocumentHandlers } from "./core-documents";
+import { issueDocumentGroup, issueDocumentHandlers } from "./issue-documents";
 import { projectDocumentGroup, projectDocumentHandlers } from "./project-documents";
 import { reviewGroup, reviewHandlers } from "./reviews";
 import { cycleGroup, cycleHandlers } from "./cycles";
 import { decisionGroup, decisionHandlers } from "./decisions";
+import {
+  chatTopicsGroup,
+  chatTopicsHandlers,
+  projectChatGroup,
+  projectChatHandlers,
+} from "./project-chat";
 import {
   SlackDecisionRelay,
   slackDecisionGroup,
@@ -65,6 +90,7 @@ import { databaseLayer } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import type { SqliteError } from "./db/sqlite";
 import { sqliteRuntimeLayer } from "./db/sqlite-runtime";
+import { teamsDesignGroup, teamsDesignHandlers } from "./teams-design";
 import { fleetAccessGroup, fleetAccessHandlers } from "./fleet-access";
 import { managementCheck, managementGroup, managementHandlers } from "./fleet-management";
 import {
@@ -111,17 +137,20 @@ import { createGitHubClient } from "./github-app";
 import { GithubPollState, githubPollState, pollGitHub } from "./github-poll";
 import { AgentRank, CurrentMember, localMember } from "./identity";
 import { ircAuthenticateLayer, ircCredentialGroup, ircCredentialHandlers } from "./irc";
+import { administerUsername, usernameGroup } from "./username-administration";
 import { ReservedUsernames } from "./usernames";
 import {
   ChannelChanges,
   ChannelConfiguration,
   CreateInitiative,
+  InitiativeVersion,
   InitiativeDetail,
   InitiativeFleetAssignments,
   InitiativeMemberChange,
   InitiativeMemberPage,
   SetInitiativeMember,
   InitiativePage,
+  InitiativeProjectsQuery,
   InitiativeQuery,
   MemberInitiative,
   UpdateInitiative,
@@ -145,7 +174,7 @@ import {
   updateChannels,
   updateInitiative,
 } from "./initiatives";
-import { endpointErrors, problem, problemTypes, Unavailable } from "./problems";
+import { endpointErrors, problem, sharedProblem, Unavailable } from "./problems";
 import { Email, Name, NullableString, PageQuery, pageOf, Slug, Uuid } from "./validation";
 
 import {
@@ -171,6 +200,7 @@ import {
   type AgentListener,
 } from "./agent-listener";
 import { notificationsGroup, notificationHandlers } from "./notifications";
+import { teamsFilesGroup, teamsFilesHandlers } from "./teams-files";
 import { mediaGroup, mediaHandlers } from "./media-http";
 import { purgeUploads } from "./media";
 import { stakeholderGroup, stakeholderHandlers } from "./stakeholders";
@@ -231,6 +261,7 @@ const identityGroup = HttpApiGroup.make("identity")
 const fleetParams = { reference: FleetRef };
 const fleetGroup = HttpApiGroup.make("fleets")
   .add(
+    ...channelStatusEndpoints,
     HttpApiEndpoint.get("fleets", "/fleets", {
       query: PageQuery,
       success: pageOf(Fleet),
@@ -338,13 +369,13 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
     ),
     HttpApiEndpoint.post("archiveInitiative", "/initiatives/:id/archive", {
       params: initiativeParams,
-      payload: versionPayload,
+      payload: InitiativeVersion,
       success: InitiativeDetail,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("unarchiveInitiative", "/initiatives/:id/unarchive", {
       params: initiativeParams,
-      payload: versionPayload,
+      payload: InitiativeVersion,
       success: InitiativeDetail,
       error: endpointErrors,
     }),
@@ -392,7 +423,7 @@ const initiativeGroup = HttpApiGroup.make("initiatives")
     }),
     HttpApiEndpoint.get("initiativeProjects", "/initiatives/:id/projects", {
       params: initiativeParams,
-      query: { ...PageQuery, scope: Schema.optional(Schema.Literals(["all", "direct"])) },
+      query: InitiativeProjectsQuery,
       success: Schema.Struct({
         items: Schema.Array(Project),
         nextCursor: NullableString,
@@ -485,6 +516,12 @@ const groups = [
   decisionGroup,
   decisionCommentGroup,
   documentGroup,
+  coreDocumentGroup,
+  documentCommentGroup,
+  documentReviewGroup,
+  documentTransferGroup,
+  issueDocumentGroup,
+  documentDraftGroup,
   projectDocumentGroup,
   reviewGroup,
   githubGroup,
@@ -507,15 +544,28 @@ const api = HttpApi.make("subspace")
     searchGroup,
     commentGroup,
     updatesGroup,
+    teamsFilesGroup,
     mediaGroup,
     decisionGroup,
     decisionCommentGroup,
     documentGroup,
+    coreDocumentGroup,
+    documentCommentGroup,
+    documentReviewGroup,
+    documentTransferGroup,
+    issueDocumentGroup,
+    documentDraftGroup,
     projectDocumentGroup,
     reviewGroup,
     githubGroup,
     githubEventGroup,
     slackDecisionGroup,
+    chatRoutesGroup,
+    chatLinksGroup,
+    chatQuestionsGroup,
+    chatOperationsGroup,
+    projectChatGroup,
+    chatTopicsGroup,
     todoGroup,
     issueEvidenceGroup,
     mcpGroup,
@@ -523,10 +573,13 @@ const api = HttpApi.make("subspace")
     agentCredentialGroup,
     enrolmentTokenGroup,
     enrolmentGroup,
+    serviceIdentityGroup,
     pairingGroup,
     deviceGroup,
     inviteGroup,
+    usernameGroup,
     linkedIdentityGroup,
+    teamsDesignGroup,
     fleetAccessGroup,
     managementGroup,
     openCodePairingGroup,
@@ -572,6 +625,21 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
 
 const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
   handlers
+    .handle("channelStatuses", ({ params }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => channelStatuses(member, params.fleetId))),
+    )
+    .handle("channelStatus", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => channelStatus(member, params.fleetId, query)),
+      ),
+    )
+    .handle("reconcileChannelStatus", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          reconcileChannelStatus(member, params.fleetId, payload),
+        ),
+      ),
+    )
     .handle("fleets", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listFleets(member, query))),
     )
@@ -802,13 +870,15 @@ const sharedProblems = (unauthorised: string) =>
         );
         // The enrolment routes' own refusals say which enrolment token was refused, and why.
         const keepDetail = path === enrolmentPath || path === enrolmentCheckPath;
+        const shared = sharedProblem(request.method, path, status, type);
+        // Clients can act on a definitive conflict without waiting for its optional body.
+        const headers = shared.publish
+          ? HttpServerResponse.setHeader(withCorrelation, "Subspace-Problem-Type", shared.type)
+              .headers
+          : withCorrelation.headers;
         return HttpServerResponse.jsonUnsafe(
           {
-            type:
-              (status === 404 && path.startsWith("/api/v1/decisions/")) ||
-              type === problemTypes.initiativeAccessRequired
-                ? type
-                : `https://httpstatuses.com/${status}`,
+            type: shared.type,
             title,
             status,
             detail: status === 401 && !keepDetail ? unauthorised : detail,
@@ -819,7 +889,7 @@ const sharedProblems = (unauthorised: string) =>
           },
           {
             status: response.status,
-            headers: withCorrelation.headers,
+            headers,
             contentType: "application/problem+json",
           },
         );
@@ -846,7 +916,9 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
     database.backend === "sqlite"
       ? sqliteRuntimeLayer(database.path)
       : postgresChangeSourceLayer().pipe(
-          Layer.provideMerge(databaseLayer(database.url, database.poolSize)),
+          Layer.provideMerge(
+            databaseLayer(database.url, database.poolSize, database.applicationName),
+          ),
         );
   return Layer.mergeAll(
     Layer.succeed(Storage, store),
@@ -889,6 +961,12 @@ function handlerLayers(hiddenTools: ReadonlySet<string>) {
     HttpApiBuilder.group(api, "decisions", decisionHandlers),
     HttpApiBuilder.group(api, "decisionComments", decisionCommentHandlers),
     HttpApiBuilder.group(api, "documents", documentHandlers),
+    HttpApiBuilder.group(api, "coreDocuments", coreDocumentHandlers),
+    HttpApiBuilder.group(api, "documentComments", documentCommentHandlers),
+    HttpApiBuilder.group(api, "documentReviews", documentReviewHandlers),
+    HttpApiBuilder.group(api, "documentTransfer", documentTransferHandlers),
+    HttpApiBuilder.group(api, "issueDocuments", issueDocumentHandlers),
+    HttpApiBuilder.group(api, "documentDrafts", documentDraftHandlers),
     HttpApiBuilder.group(api, "projectDocuments", projectDocumentHandlers),
     HttpApiBuilder.group(api, "reviews", reviewHandlers),
     HttpApiBuilder.group(api, "github", githubHandlers),
@@ -932,9 +1010,25 @@ function routes(
   const common = Layer.mergeAll(
     handlerLayers(new Set()),
     HttpApiBuilder.group(api, "ircCredentials", ircCredentialHandlers(options.irc)),
+    HttpApiBuilder.group(api, "usernames", (handlers) =>
+      handlers
+        .handle("readUsername", ({ params }) =>
+          handleDb(
+            Effect.flatMap(CurrentMember, (member) => administerUsername(member, params.userId)),
+          ),
+        )
+        .handle("changeUsername", ({ params, payload }) =>
+          handleDb(
+            Effect.flatMap(CurrentMember, (member) =>
+              administerUsername(member, params.userId, payload),
+            ),
+          ),
+        ),
+    ),
     HttpApiBuilder.group(api, "agentCredentials", agentCredentialHandlers),
     HttpApiBuilder.group(api, "enrolmentTokens", enrolmentTokenHandlers),
     HttpApiBuilder.group(api, "enrolment", enrolmentHandlers),
+    HttpApiBuilder.group(api, "serviceIdentities", serviceIdentityHandlers),
     HttpApiBuilder.group(
       api,
       "pairing",
@@ -946,6 +1040,7 @@ function routes(
         headscale: options.headscale,
       }),
     ),
+    HttpApiBuilder.group(api, "teamsDesign", teamsDesignHandlers(options.teamsDesignRelay)),
     HttpApiBuilder.group(api, "devices", deviceHandlers),
     HttpApiBuilder.group(
       api,
@@ -959,7 +1054,14 @@ function routes(
         headscale: options.headscale,
       }),
     ),
+    HttpApiBuilder.group(api, "teamsFiles", teamsFilesHandlers(options.teamsFiles)),
     HttpApiBuilder.group(api, "linkedIdentities", linkedIdentityHandlers(verify)),
+    HttpApiBuilder.group(api, "chatRoutes", chatRoutesHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatLinks", chatLinksHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatQuestions", chatQuestionsHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatOperations", chatOperationsHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "projectChat", projectChatHandlers(options.projectChatRelay)),
+    HttpApiBuilder.group(api, "chatTopics", chatTopicsHandlers),
     HttpApiBuilder.group(
       api,
       "fleetAccess",
@@ -1001,12 +1103,14 @@ function routes(
         )
   ).pipe(
     HttpRouter.provideRequest(resources),
+    HttpRouter.provideRequest(Layer.succeed(TeamsAttachmentRelay, options.projectChatRelay)),
     // Hosted MCP clients' origins, on this listener only: the agent listener admits none.
     HttpRouter.provideRequest(Layer.succeed(McpAllowedOrigins, options.mcpAccess.allowedOrigins)),
     // The MCP Apps views, read once at start, on this listener only.
     HttpRouter.provideRequest(Layer.effect(McpViews, loadViews(options.mcpApps))),
   );
   const jobs = Layer.mergeAll(
+    cleanupJob(purgeChannelHistory, "1 hour", "The briefing history cleanup could not complete."),
     cleanupJob(purgeUploads, "1 minute", "The upload cleanup could not complete."),
     cleanupJob(purgeAgentTokenIds, "1 minute", "The agent token cleanup could not complete."),
     Layer.effectDiscard(pollGitHub(options.github)),
@@ -1026,7 +1130,9 @@ function routes(
   return Layer.mergeAll(
     endpoints,
     ircHook,
-    managementCheck(options.fleetManagement).pipe(HttpRouter.provideRequest(resources)),
+    managementCheck(options.fleetManagement, options.entra?.adminRole != null).pipe(
+      HttpRouter.provideRequest(resources),
+    ),
     openCodeGatewayCheck(options.providers.has("pairing")).pipe(
       HttpRouter.provideRequest(resources),
     ),
@@ -1036,7 +1142,7 @@ function routes(
     // The web app, behind every route above, and its sign-in settings, on this listener only.
     clientConfigRoute(options),
     options.web.directory
-      ? webAppRoutes(options.web.directory, appHeaders(options), options.web.pairingUrl !== null)
+      ? webAppRoutes(options.web.directory, options).pipe(Layer.provide(resources))
       : Layer.empty,
     jobs,
     sharedProblems("A valid Subspace access token is required."),
@@ -1060,11 +1166,12 @@ export function agentRoutes(
   listener: AgentListener,
   resources: Resources,
   rearAdmiralDocumentWrites: boolean,
+  entraAdminRole: string | null,
   directory: Layer.Layer<AgentDirectory, unknown> = agentDirectory(listener).pipe(
     Layer.provide(resources),
   ),
 ) {
-  const auth = agentAuth(rearAdmiralDocumentWrites).pipe(Layer.provide(directory));
+  const auth = agentAuth(rearAdmiralDocumentWrites, entraAdminRole).pipe(Layer.provide(directory));
   return Layer.mergeAll(
     HttpApiBuilder.layer(agentApi).pipe(
       Layer.provide(agentHandlerLayers()),
@@ -1107,7 +1214,13 @@ export function server(
   );
   if (!options.agent) return main.pipe(Layer.provide(resources));
   const agent = HttpRouter.serve(
-    agentRoutes(options.agent, resources, options.rearAdmiralDocumentWrites, overrides.directory),
+    agentRoutes(
+      options.agent,
+      resources,
+      options.rearAdmiralDocumentWrites,
+      options.entra?.adminRole ?? null,
+      overrides.directory,
+    ),
     {
       disableLogger: true,
     },

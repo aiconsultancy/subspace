@@ -21,6 +21,27 @@ export const fleetDirectoryQuery = (api: ApiClient) =>
     },
   });
 
+/** Every effective fleet role, including observers who can read crew changes. */
+export const fleetRolesQuery = (api: ApiClient) =>
+  queryOptions({
+    queryKey: ["fleets", "mine"],
+    queryFn: async () => {
+      const { items } = await api.unwrap(api.client.GET("/api/v1/me/fleets"));
+
+      return items;
+    },
+  });
+
+/** The fleets the person commands or administers, with permission to send messages. */
+export const operatedFleetsQuery = (api: ApiClient) =>
+  queryOptions({
+    ...fleetRolesQuery(api),
+    select: (items) =>
+      items.flatMap(({ id, role, canMessage }) =>
+        role === "observer" ? [] : [{ id, canMessage }],
+      ),
+  });
+
 export const fleetActivityQuery = (
   api: ApiClient,
   fleetId: string,

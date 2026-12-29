@@ -1,4 +1,5 @@
 [tools]
+bun = "1.4.4"
 rust = { version = "1.100.0", mr_boxington = true, components = "rustfmt,clippy", targets = ["aarch64-apple-ios", "aarch64-apple-ios-sim"] }
 mr-boxington = "2.0.0"
 "cargo:rustqual" = "1.8.3"

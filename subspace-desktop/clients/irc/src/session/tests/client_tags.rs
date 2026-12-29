@@ -11,7 +11,7 @@ use crate::model::{Event, Line};
 /// too long.
 const LIVE: &[&str] = &[
     "@msgid=n;account=astra;+draft/reply=root;+stargate/progress=tool;+example.org/other=1 :astra!a@h NOTICE #c :progress",
-    "@msgid=ml;+stargate/progress=completed :astra!a@h BATCH +m draft/multiline #c",
+    "@msgid=ml;+stargate/progress=completed;+stargate/result=no-output :astra!a@h BATCH +m draft/multiline #c",
     "@batch=m;+stargate/progress=wrong;+example.org/extra=1 :astra!a@h PRIVMSG #c :one",
     "@batch=m :astra!a@h PRIVMSG #c :two",
     ":astra!a@h BATCH -m",
@@ -22,7 +22,7 @@ const LIVE: &[&str] = &[
 /// A history page holding one tagged notice.
 const HISTORY: &[&str] = &[
     ":ergo.test BATCH +h draft/chathistory #c",
-    "@batch=h;msgid=old;+draft/reply=root;+stargate/progress=waiting;+example.org/other=2 :astra!a@h NOTICE #c :waiting",
+    "@batch=h;msgid=old;+draft/reply=root;+stargate/progress=completed;+stargate/result=no-output;+example.org/other=2 :astra!a@h NOTICE #c :waiting",
     ":ergo.test BATCH -h",
 ];
 
@@ -43,7 +43,7 @@ fn assert_live(held: &[&Line]) {
     assert_eq!(held[1].text, "one\ntwo");
     assert_eq!(
         client_tags(held[1]),
-        ["+stargate/progress=completed"],
+        ["+stargate/progress=completed", "+stargate/result=no-output"],
         "a multiline message takes the opening batch's tags alone"
     );
     assert!(held[2].client_tags.is_empty());
@@ -64,5 +64,11 @@ fn only_allowed_client_tags_are_kept_live_in_history_and_from_the_opening_batch(
         _ => None,
     });
     let tags = page.and_then(|page| page.first()).map(client_tags);
-    assert_eq!(tags, Some(vec!["+stargate/progress=waiting".to_owned()]));
+    assert_eq!(
+        tags,
+        Some(vec![
+            "+stargate/progress=completed".to_owned(),
+            "+stargate/result=no-output".to_owned()
+        ])
+    );
 }

@@ -5,13 +5,14 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fleet_records import normalize_web_address, require
+from fleet_sections import RUN_ROOT
 
 PORT = 8090
 USER = "ss-fleet-preview"
 # The publisher's home and store, under the fleet's state directory; the web server serves its files.
 STORE = "previews"
 HOST = "127.0.0.1"
-SOCKETS = Path("/run/subspace-fleet/previews")
+SOCKETS = RUN_ROOT / "previews"
 TMPFILES = Path("/etc/tmpfiles.d/subspace-fleet-previews.conf")
 SKILL = "fleet-mockup"
 MCP = "stargate_serve"

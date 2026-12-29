@@ -1,14 +1,19 @@
 /**
- * Issues: lists, counts, detail, create and edit, relations, and the
- * workflow states and labels issue forms choose from. Scope follows the
- * persona's projects; writes check edit rights and the record's version.
+ * Issues: lists, groups, detail, create and edit, relations, and the
+ * workflow states issue forms choose from. Scope follows the persona's
+ * projects; writes check edit rights and the record's version.
  */
 import { HttpResponse, http } from "msw";
 
 import { issuePullRequests } from "@/mocks/fixtures/issues-pull-requests.ts";
-import { issueLabels, workflows } from "@/mocks/fixtures/issues.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { readableProjects, signedInPerson } from "@/mocks/scope.ts";
+import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import {
+  readableProject,
+  readableProjects,
+  signedInPerson,
+} from "@/mocks/scope.ts";
+
+import { workflows } from "./project-store.ts";
 
 import {
   editProblem,
@@ -16,8 +21,10 @@ import {
   labelProblem,
   liveChange,
   liveTrackerEvidenceChange,
+  savePositionedIssue,
 } from "./issues-rules.ts";
 import { entries } from "./issues-evidence-store.ts";
+import { groupedIssues } from "./issues-groups.ts";
 import { detailOf, relationsOf, summaryOf } from "./issues-shapes.ts";
 import {
   canEdit,
@@ -34,6 +41,16 @@ import {
 import type { IssueRecord } from "./issues-store.ts";
 
 const priorityRank = [5, 1, 2, 3, 4];
+
+function compareDueDates(a: string | null, b: string | null) {
+  if (a === b) return 0;
+
+  if (a === null) return 1;
+
+  if (b === null) return -1;
+
+  return a.localeCompare(b);
+}
 
 function hasAny(values: readonly string[], value: string) {
   return values.length === 0 || values.includes(value);
@@ -55,17 +72,32 @@ function namesPerson(values: readonly string[], id: string | null, me: string) {
 function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
   const me = signedInPerson().id;
-  const project = params.get("project")?.toUpperCase() ?? null;
+  const asked = params.get("project");
+  const ids = params.getAll("projectIds").map((id) => id.toLowerCase());
 
-  if (
-    project !== null &&
-    !readableProjects().some((item) => item.key === project)
-  )
-    return problem(404, "Project not found.");
+  if (!ids.every((id) => isUuid(id)))
+    return problem(400, "Invalid project ID.");
+
+  const keys = new Set(
+    readableProjects()
+      .filter(({ id }) => ids.includes(id))
+      .map(({ key }) => key),
+  );
+
+  const project = asked === null ? null : readableProject(asked);
+
+  if (project === undefined) return problem(404, "Project not found.");
 
   const stateTypes = params.getAll("stateType");
+  const states = params.getAll("stateId");
+
+  // One state, by its ID.
+  if (states.length > 1 || !states.every((state) => isUuid(state)))
+    return problem(400, "The request contains invalid fields.");
+
   const priorities = params.getAll("priority");
   const labels = params.getAll("label");
+  const milestones = params.getAll("milestone");
   const assignees = params.getAll("assignee");
   const owners = params.getAll("owner");
   const type = params.get("type");
@@ -78,18 +110,27 @@ function matching(url: URL): IssueRecord[] | Response {
     [...entries.values()].map(({ issueId }) => issueId),
   );
 
-  const parent = params.get("parent")?.toUpperCase() ?? null;
-  const parentIssue = parent === null ? undefined : findIssue(parent);
+  // Like the API: "none" asks for the issues without a parent, and a parent
+  // that is missing or out of reach is an error, not an empty list.
+  const parent = params.get("parent") ?? "";
+  const named = parent !== "" && parent !== "none";
+  const parentIssue = named ? findIssue(parent) : undefined;
+
+  if (named && !parentIssue) return problem(404, "Issue not found.");
+
   const search = (params.get("q") ?? "").trim().toLocaleLowerCase("en-GB");
   const archived = params.get("includeArchived") === "true";
 
   const items = issueStore().issues.filter(
     (issue) =>
       canRead(issue) &&
-      (project === null || issue.projectKey === project) &&
+      (project === null || issue.projectKey === project.key) &&
+      (ids.length === 0 || keys.has(issue.projectKey)) &&
       (archived || issue.archivedAt === null) &&
       hasAny(stateTypes, stateOf(issue).type) &&
+      hasAny(states, stateOf(issue).id) &&
       hasAny(priorities, String(issue.priority)) &&
+      hasAny(milestones, issue.milestoneId ?? "none") &&
       (labels.length === 0 ||
         labels.some((label) => issue.labelIds.includes(label))) &&
       namesPerson(assignees, issue.assigneeId, me) &&
@@ -98,7 +139,7 @@ function matching(url: URL): IssueRecord[] | Response {
       (type === null || issue.type === type) &&
       (hasEvidence === null ||
         issuesWithEvidence.has(issue.id) === (hasEvidence === "true")) &&
-      (parent === null || issue.parentId === (parentIssue?.id ?? "")) &&
+      (parent === "" || issue.parentId === (parentIssue?.id ?? null)) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
           .toLocaleLowerCase("en-GB")
@@ -111,10 +152,18 @@ function matching(url: URL): IssueRecord[] | Response {
     return items.toSorted(
       (a, b) =>
         (priorityRank[a.priority] ?? 5) - (priorityRank[b.priority] ?? 5) ||
-        b.updatedAt.localeCompare(a.updatedAt),
+        compareDueDates(a.dueDate, b.dueDate) ||
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.id.localeCompare(b.id),
     );
 
-  if (order === "manual") return items.toSorted((a, b) => a.number - b.number);
+  if (order === "manual") {
+    const rank = parentIssue ? "subIssueRank" : "projectRank";
+
+    return items.toSorted(
+      (a, b) => a[rank] - b[rank] || a.id.localeCompare(b.id),
+    );
+  }
 
   return items.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -169,6 +218,8 @@ function createIssue(body: Record<string, unknown>) {
   const issue: IssueRecord = {
     id: nextId(),
     number,
+    projectRank: 0,
+    subIssueRank: 0,
     projectKey: project.key,
     type,
     title: String(body["title"]).trim(),
@@ -188,6 +239,7 @@ function createIssue(body: Record<string, unknown>) {
     dueDate: null,
     estimate: null,
     milestoneId: null,
+    cycleNumber: null,
     readyForAgents: false,
     createdAt: now,
     updatedAt: now,
@@ -201,41 +253,15 @@ function createIssue(body: Record<string, unknown>) {
     followChoiceIds: new Set(),
   };
 
-  issueStore().issues.push(issue);
+  const refusal = savePositionedIssue(issue, body);
+
+  if (refusal) return refusal;
   liveChange(issue, "issueCreated");
 
   return HttpResponse.json(detailOf(issue), { status: 201 });
 }
 
 export const handlers = [
-  http.get(
-    "*/api/v1/issues/groups",
-    mockRoute(({ request }) => {
-      const found = matching(new URL(request.url));
-
-      if (found instanceof Response) return found;
-
-      const groups = new Map<string, number>();
-
-      for (const issue of found) {
-        const { type } = stateOf(issue);
-
-        groups.set(type, (groups.get(type) ?? 0) + 1);
-      }
-
-      return HttpResponse.json({
-        groupBy: "stateType",
-        groups: [...groups].map(([stateType, count]) => ({
-          stateId: null,
-          stateType,
-          count,
-          items: [],
-          nextCursor: null,
-        })),
-      });
-    }),
-  ),
-
   http.get(
     "*/api/v1/issues",
     mockRoute(({ request }) => {
@@ -260,6 +286,19 @@ export const handlers = [
         return problem(400, "Send a JSON object.");
 
       return createIssue({ ...body });
+    }),
+  ),
+
+  // Before `/issues/:reference`, which would look for an issue named "groups".
+  http.get(
+    "*/api/v1/issues/groups",
+    mockRoute(({ request }) => {
+      const url = new URL(request.url);
+      const found = matching(url);
+
+      return found instanceof Response
+        ? found
+        : groupedIssues(found, url.searchParams);
     }),
   ),
 
@@ -294,9 +333,16 @@ export const handlers = [
       const previousTitle = issue.title;
       const previousType = issue.type;
 
-      Object.assign(issue, applyChange(issue, change));
-      issue.version += 1;
-      issue.updatedAt = new Date().toISOString();
+      const next = {
+        ...issue,
+        ...applyChange(issue, change),
+        version: issue.version + 1,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const placementProblem = savePositionedIssue(next, change, issue);
+
+      if (placementProblem) return placementProblem;
 
       const data: Record<string, unknown> = { fields };
 
@@ -346,27 +392,11 @@ export const handlers = [
   http.get(
     "*/api/v1/projects/:reference/workflow-states",
     mockRoute(({ params, request }) => {
-      const key = String(params["reference"]).toUpperCase();
+      const project = readableProject(String(params["reference"]));
 
-      if (!readableProjects().some((project) => project.key === key))
-        return problem(404, "Project not found.");
+      if (!project) return problem(404, "Project not found.");
 
-      return pageResponse(workflows[key] ?? [], new URL(request.url));
-    }),
-  ),
-
-  http.get(
-    "*/api/v1/labels",
-    mockRoute(({ request }) => {
-      const url = new URL(request.url);
-      const archived = url.searchParams.get("includeArchived") === "true";
-
-      return pageResponse(
-        Object.values(issueLabels).filter(
-          (label) => archived || label.state === "active",
-        ),
-        url,
-      );
+      return pageResponse(workflows[project.key] ?? [], new URL(request.url));
     }),
   ),
 ];
@@ -391,8 +421,7 @@ function applyChange(
   if ("priority" in change && typeof change["priority"] === "number")
     next.priority = change["priority"];
 
-  if ("ownerId" in change && text(change["ownerId"]) !== null)
-    next.ownerId = text(change["ownerId"]);
+  if ("ownerId" in change) next.ownerId = text(change["ownerId"]);
 
   if ("assigneeId" in change) {
     next.assigneeId = text(change["assigneeId"]);

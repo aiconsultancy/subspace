@@ -9,6 +9,7 @@ import type {
   pullRequests,
 } from "../../schema";
 import type { Member } from "../../identity";
+import type { PullRequestReference } from "../../project-repositories";
 import type {
   InitiativeAccessMode,
   InitiativeCaller,
@@ -16,6 +17,7 @@ import type {
   InitiativePolicy,
 } from "../initiative-access/policy";
 import type { ProjectLookup } from "../project-lookup/lookup";
+import type { PullReview } from "../pull-reviews";
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type IssueRow = typeof issues.$inferSelect;
@@ -40,6 +42,18 @@ export type RepositoryMapping = {
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+export type DeploymentStatusCursor = {
+  readonly occurredAt: Date;
+  readonly repository: string;
+  readonly deploymentId: string;
+  readonly statusId: string;
+};
+
+export type DeploymentStatusPage = {
+  readonly after?: DeploymentStatusCursor;
+  readonly limit?: number;
+};
+
 /** The reads of one request. PostgreSQL runs them directly; SQLite runs them in one snapshot. */
 export type GithubReadReads = {
   /** The caller's scope; `null` for administrators and for organisations that do not scope initiatives. */
@@ -60,9 +74,15 @@ export type GithubReadReads = {
     includeInactive: boolean,
     scoped: boolean,
   ) => Query<LinkedPullRequest[]>;
+  readonly pullsByReference: (
+    organisationId: string,
+    policy: InitiativePolicy | null,
+    references: readonly PullRequestReference[],
+  ) => Query<{ pr: PullRequestRow; review: PullReview }[]>;
   readonly deploymentStatuses: (
     organisationId: string,
     projectId: string,
+    page?: DeploymentStatusPage,
   ) => Query<DeploymentStatusRow[]>;
   /** The project's repositories in repository order. */
   readonly repositories: (organisationId: string, projectId: string) => Query<RepositoryMapping[]>;

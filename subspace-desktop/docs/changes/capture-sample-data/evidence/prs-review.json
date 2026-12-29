@@ -1,0 +1,12 @@
+{
+  "title": "PRs: the fixture, then the shared sample data",
+  "description": "The same capture without and with CAPTURE_SAMPLE_DATA=1. The app is unchanged.",
+  "panels": [
+    {
+      "image": "prs-before.png"
+    },
+    {
+      "image": "prs-after.png"
+    }
+  ]
+}

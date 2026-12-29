@@ -282,6 +282,25 @@ function auditStoreTests(open: () => Promise<Store>) {
     await store.close();
   });
 
+  test("keeps the authenticated officer and relayed crew on the same audit row", async () => {
+    const entityId = id();
+    const relayedCrew = { name: "Tern", model: "example-model" };
+    await store.record(
+      { ...fixture.agent, relayedCrew },
+      fields(fixture, { entityId, changes: { subscribed: true } }),
+    );
+    const page = await store.list(fixture.human, { entityId });
+    expect(page.items).toMatchObject([
+      {
+        actorId: fixture.agent.id,
+        actorRank: "captain",
+        relayedCrewName: relayedCrew.name,
+        relayedCrewModel: relayedCrew.model,
+        changes: { subscribed: true },
+      },
+    ]);
+  });
+
   test("lists only the viewer's organisation", async () => {
     const entityId = id();
     await store.record(fixture.human, fields(fixture, { entityId, action: "shared.event" }));

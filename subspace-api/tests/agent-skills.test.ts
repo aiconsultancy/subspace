@@ -161,7 +161,11 @@ test("agents comment only when a person needs to read or act", () => {
     subspace_create_comment: mcpTools.subspace_create_comment.description,
   };
   for (const [owner, text] of Object.entries(texts)) {
-    for (const rule of ["a person needs to read or act", "status comment", "subspace_edit_comment"])
+    for (const rule of [
+      "a person needs to read or act",
+      "status comment",
+      "subspace_set_status_comment",
+    ])
       expect([owner, rule, text.includes(rule)]).toEqual([owner, rule, true]);
     // A change with no text of its own is recorded by the issue's activity, not a comment.
     expect([owner, text.includes("one-line comment")]).toEqual([owner, false]);

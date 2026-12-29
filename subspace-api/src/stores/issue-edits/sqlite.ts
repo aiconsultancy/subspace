@@ -55,6 +55,7 @@ export function issueEditsSqlite(
       );
   };
   const {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,
@@ -66,11 +67,13 @@ export function issueEditsSqlite(
     media,
     relations,
     mentionPeople,
+    addWorker,
     recordActivity,
     trackers,
     fleet,
   } = issueCreateSqlite(tx, member, append);
   return {
+    allocateRank,
     activeUsers,
     requirePeople,
     state,
@@ -82,6 +85,7 @@ export function issueEditsSqlite(
     media,
     relations,
     mentionPeople,
+    addWorker,
     recordActivity,
     trackers,
     fleet,

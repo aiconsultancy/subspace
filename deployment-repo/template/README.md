@@ -16,7 +16,7 @@ repository never holds a secret.
 | `.claude/skills/`, `.agents/skills/`, `agent-kit/bin/` | The Subspace skills and helpers for local agents, copied from the Subspace pin |
 | `.mcp.json`, `.codex/config.toml`, `opencode.json` | The Subspace API's MCP server for Claude Code, Codex and OpenCode in this repository |
 | `agent-kit/agent.json` | The API's address (a public setting, not a secret); the helpers read its sign-in settings from the API |
-| `scripts/` | `update-pins.py`, `agent-kit.py` and its tests |
+| `scripts/` | Update pins, sync the agent kit and check API rollout evidence |
 
 ## Working with the fleet from your own machine
 

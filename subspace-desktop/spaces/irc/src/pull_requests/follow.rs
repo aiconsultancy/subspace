@@ -24,6 +24,7 @@ pub(crate) fn attach(hub: &Entity<Hub>, cx: &mut App) {
         ID,
         hub,
         |hub: &mut Hub, _: &AccessChanged, cx| {
+            hub.briefings.source_changed();
             hub.pull_requests.changed();
             cx.notify();
         },
@@ -33,6 +34,7 @@ pub(crate) fn attach(hub: &Entity<Hub>, cx: &mut App) {
         ID,
         hub,
         |hub: &mut Hub, _: &Changed, cx| {
+            hub.briefings.source_changed();
             if hub.pull_requests.refreshed() {
                 cx.notify();
             }
@@ -62,6 +64,10 @@ fn resolve_wanted(hub: &mut Hub, cx: &mut Context<Hub>) {
 /// Selects the pull request in the running PRs Space, or opens the link as
 /// written in the browser. A disabled Space is never enabled for it.
 pub(crate) fn open(found: &PrRef, from: &BufferKey, cx: &mut Context<Irc>) {
+    open_from(found, Some(from), cx)
+}
+
+pub(crate) fn open_from(found: &PrRef, from: Option<&BufferKey>, cx: &mut Context<Irc>) {
     let navigation = navigation_url(found)
         .and_then(|url| contracts::github::pull_request_navigation(&url))
         .filter(|navigation| contracts::navigation_target(ID, navigation.responder, cx).is_some());
@@ -69,7 +75,7 @@ pub(crate) fn open(found: &PrRef, from: &BufferKey, cx: &mut Context<Irc>) {
         Some(navigation) => cx.emit(DashboardEvent::Navigate(
             subspace_framework::dashboard::BoardNavigation {
                 // The conversation clicked, not the one last focused.
-                origin: back::place(from),
+                origin: from.and_then(back::place),
                 ..navigation
             },
         )),

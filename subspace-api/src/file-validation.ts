@@ -6,6 +6,11 @@ const slides = "application/vnd.openxmlformats-officedocument.presentationml.pre
 export const pdf = "application/pdf";
 export const mermaid = "text/vnd.mermaid";
 
+/** Files use decimal MB. Issue and evidence images use binary MiB. */
+export const maxChatBytes = 25_000_000;
+export const maxIssueBytes = 10_000_000;
+export const maxImageBytes = 10 * 1024 * 1024;
+
 export const imageTypes = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
 export const fileTypes = [
   "text/plain",

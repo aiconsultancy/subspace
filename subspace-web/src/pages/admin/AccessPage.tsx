@@ -1,16 +1,15 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { AccessGrid } from "./AccessGrid.tsx";
+import { AdminHeader } from "./AdminHeader.tsx";
 import { AdminTop } from "./AdminTop.tsx";
-import { InitiativeFleetSettings } from "./InitiativeFleetSettings.tsx";
 import { GrantDrawer } from "./GrantDrawer.tsx";
 import { useAccessPage } from "./use-access-page.ts";
 
 /**
- * Initiatives and access: the initiative tree, and for the selected
+ * Access: the initiative tree, and for the selected
  * initiative who reaches it, with which role, and from where.
  */
 export function AccessPage() {
@@ -19,10 +18,9 @@ export function AccessPage() {
 
   return (
     <>
-      <PageHeader
-        title="Initiatives and access"
+      <AdminHeader
+        title="Access"
         description="Who can see each initiative’s projects, and whether they can change them."
-        width="narrow"
       />
 
       <div className="flex flex-col gap-4">
@@ -43,9 +41,6 @@ export function AccessPage() {
         ) : null}
 
         {initiatives.data === undefined ? null : <AccessGrid page={page} />}
-        {selected?.fleetIds === undefined ? null : (
-          <InitiativeFleetSettings key={selected.id} initiative={selected} />
-        )}
       </div>
 
       {grant === null || selected === null ? null : (

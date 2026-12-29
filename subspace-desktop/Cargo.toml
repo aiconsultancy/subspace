@@ -19,7 +19,7 @@ markdown = { path = "../subspace-framework/vendor/markdown" }
 nsh-platform-gpui = { path = "vendor/nsh-platform-gpui" }
 
 [workspace.package]
-version = "0.15.0"
+version = "0.20.1"
 publish = false
 edition = "2024"
 rust-version = "1.100.0"
@@ -30,7 +30,7 @@ crc32fast = "1"
 uuid = { version = "=1.29.2", features = ["v4"] }
 unicode-general-category = "=1.1.0"
 # The one Framework crate. Deleting `path` switches to crates.io.
-subspace-framework = { path = "../subspace-framework", version = "0.21.0", default-features = false }
+subspace-framework = { path = "../subspace-framework", version = "0.23.0", default-features = false }
 subspace-client-irc = { path = "clients/irc" }
 subspace-client-route = { path = "clients/route" }
 subspace-api-client = { path = "clients/subspace-api" }
@@ -40,6 +40,7 @@ subspace-issues-core = { path = "spaces/issues/crates/core" }
 # build links it. See docs/ways-of-working.md.
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "0ec1fd441f5b0ab795ccaf195c20804da3d31a1a" }
 subspace-client-fleet = { path = "clients/fleet" }
+gpui-flow = { git = "https://github.com/aiconsultancy/gpui-flow", rev = "a604839585dfef152ffdb50496ece998b23ce3f6" }
 regex = "1"
 subspace-descriptor = { path = "products/descriptor" }
 
@@ -90,6 +91,7 @@ rand = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
 serde = { version = "1", features = ["derive"] }
+rustix = { version = "1", features = ["fs"] }
 serde_json = "1"
 sha2 = "0.11"
 # Word-level changes in the GitHub diff view.

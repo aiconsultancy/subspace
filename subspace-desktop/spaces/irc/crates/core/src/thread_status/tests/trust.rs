@@ -92,6 +92,25 @@ fn a_request_without_an_addressee_or_a_notice_without_an_account_folds_nothing()
 #[test]
 fn explicit_mentions_and_bare_leading_nicks_address_their_accounts() {
     for (text, astra, nova) in [
+        (
+            "On behalf of Test Person (GPT-6): ASTRA, please ask @nova",
+            true,
+            false,
+        ),
+        ("[on behalf of Mira] astra: please ask @nova", true, false),
+        (
+            "On behalf of Mira (GPT-6): @astra and @nova please help",
+            true,
+            true,
+        ),
+        ("On behalf of Mira: astra, please help", false, false),
+        ("On behalf of Mira (): astra, please help", false, false),
+        ("On behalf of Mira (GPT-6) astra, please help", false, false),
+        (
+            "On behalf of Mira (GPT-6): see https://example.org/astra",
+            false,
+            false,
+        ),
         ("Could you check this, @ASTRA?", true, false),
         ("Thanks, @astra. Could you check this?", true, false),
         ("@astra. Please ask @nova to confirm.", true, false),
@@ -154,6 +173,29 @@ fn label_in(state: &IrcState, buffer: &BufferKey, request: &str) -> Option<&'sta
 }
 
 #[test]
+fn attributed_requests_keep_lookalikes_and_dont_notify_for_trusted_progress() {
+    let mut state = joined(vec![ship()]);
+    let mut ask = request(&room(), "first", 1);
+    ask.text = "On behalf of Test Person (GPT-6): astra, please help".into();
+    live(&mut state, [ask]);
+    let mut trusted = progress(&room(), "first", "tool", 2);
+    trusted.highlight = true;
+    trusted.text = "subspace: Progress: tool".into();
+    assert_eq!(state.apply(Event::Line(trusted), at(2)), None);
+    assert_eq!(state.buffer(&room()).unwrap().unread, 0);
+    assert!(is_folded(&state, &room(), "astra-first-2"));
+
+    let impostor = notice_from(("astra", Some("other")), &room(), "first", "completed", 3);
+    let mut untagged = progress(&room(), "first", "tool", 4);
+    untagged.client_tags.clear();
+    untagged.text = "subspace: Progress: tool".into();
+    let missing = notice_from(("astra", None), &room(), "first", "completed", 5);
+    live(&mut state, [impostor, untagged, missing]);
+    assert_eq!(state.buffer(&room()).unwrap().unread, 3);
+    assert_eq!(label(&state, "first"), Some("Using a tool"));
+}
+
+#[test]
 fn history_progress_is_taken_out_of_unread_as_it_folds() {
     let mut state = joined(vec![member("astra", "+")]);
     state.apply(
@@ -163,11 +205,13 @@ fn history_progress_is_taken_out_of_unread_as_it_folds() {
         },
         at(0),
     );
+    let mut ask = request(&room(), "first", 1);
+    ask.text = "On behalf of Test Person (GPT-6): astra, please help".into();
     state.apply(
         Event::History {
             buffer: room(),
             lines: vec![
-                request(&room(), "first", 1),
+                ask,
                 progress(&room(), "first", "tool", 2),
                 notice_from(("nova", Some("nova")), &room(), "first", "completed", 3),
             ],

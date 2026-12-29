@@ -73,6 +73,7 @@ fn card(found: &PrRef, hub: &WeakEntity<Hub>, cx: &mut App) -> AnyElement {
         Some(ResolutionState::Available(details)) => {
             super::tile::hover_card(details, found.label(), hub.now, &tokens, cx)
                 .id("irc-pr-hover-card")
+                .aria_label(super::tile::label(details))
                 .role(gpui_kit::Role::Tooltip)
                 .test_support()
                 .into_any_element()

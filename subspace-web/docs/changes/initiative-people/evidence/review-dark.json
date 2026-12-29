@@ -1,0 +1,14 @@
+{
+  "title": "Initiative people · dark theme",
+  "description": "The People panel shows the current owner, ownership transfer and stakeholder contacts in initiative settings.",
+  "issue": "SUB-360",
+  "crop": [210, 32, 1360, 524],
+  "panels": [
+    {
+      "image": "dark-before.png"
+    },
+    {
+      "image": "dark-after.png"
+    }
+  ]
+}

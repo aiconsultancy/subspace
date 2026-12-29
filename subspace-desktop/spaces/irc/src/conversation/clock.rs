@@ -127,7 +127,7 @@ fn expire(conversation: &mut Conversation, now: DateTime<Utc>, cx: &mut Context<
     expire_groups(Rc::make_mut(&mut conversation.statuses.shown), now);
     let changed = conversation.changed_reply_rows(
         conversation.scroll.rows(),
-        (&conversation.replies, &previous),
+        (&conversation.synced.replies, &previous),
         cx,
     );
     conversation.scroll.remeasure(&changed, cx);

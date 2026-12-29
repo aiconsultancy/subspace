@@ -9,16 +9,49 @@ const pages = [
   ["/sign-in", "/sign-in", "Sign in"],
   ["/awaiting-access", "/awaiting-access", "Waiting for access"],
   ["/problem", "/problem", "Problem"],
+  ["/inbox", "/_shell/inbox", "Inbox"],
+  ["/channels", "/_shell/channels/", "Channels"],
+  ["/channels/comms", "/_shell/channels/comms", "Comms"],
+  [
+    "/channels/fleet-1/starbase",
+    "/_shell/channels/$fleet/$channel",
+    "Channels",
+  ],
   ["/issues/mine", "/_shell/issues/mine", "My issues"],
   ["/issues?project=SUB&view=board", "/_shell/issues/", "Issues"],
   ["/issues/WEB-1", "/_shell/issues/$issueKey", "WEB-1"],
+  ["/trackers?project=PLAT", "/_shell/trackers", "Trackers"],
   [
     "/project-evidence?project=PLAT",
     "/_shell/project-evidence/",
     "Project evidence",
   ],
+  ["/initiatives", "/_shell/initiatives/", "Initiatives"],
+  ["/initiatives/core", "/_shell/initiatives/$id", "Projects"],
   ["/projects?initiative=core", "/_shell/projects/", "Projects"],
+  ["/documents", "/_shell/documents/", "Documents"],
+  [
+    "/projects/SUB/settings",
+    "/_shell/projects/$projectKey/settings",
+    "Project settings",
+  ],
   ["/projects/SUB", "/_shell/projects/$projectKey/", "SUB"],
+  ["/projects/PLAT/issues", "/_shell/projects/$projectKey/issues", "Issues"],
+  [
+    "/projects/PLAT/decisions",
+    "/_shell/projects/$projectKey/decisions",
+    "Decisions",
+  ],
+  [
+    "/projects/PLAT/documents",
+    "/_shell/projects/$projectKey/documents/",
+    "Documents",
+  ],
+  [
+    "/projects/PLAT/evidence",
+    "/_shell/projects/$projectKey/evidence",
+    "Project evidence",
+  ],
   [
     "/projects/SUB/documents/doc-1",
     "/_shell/projects/$projectKey/documents/$documentId",
@@ -32,13 +65,10 @@ const pages = [
   ["/decisions?status=open", "/_shell/decisions/", "Decisions"],
   ["/decisions/D-00042-PLAT", "/_shell/decisions/$decisionId", "D-00042-PLAT"],
   ["/admin/people", "/_shell/admin/people", "People"],
-  [
-    "/admin/access?initiative=core",
-    "/_shell/admin/access",
-    "Initiatives and access",
-  ],
+  ["/admin/access?initiative=core", "/_shell/admin/access", "Access"],
   ["/admin/fleet-access", "/_shell/admin_/fleet-access", "Fleet access"],
   ["/admin/fleet-activity", "/_shell/admin/fleet-activity", "Fleet activity"],
+  ["/admin/document-types", "/_shell/admin/document-types", "Organisation"],
   ["/admin/unknown", "/_shell/admin/$", "Page not found"],
   ["/no/such/page", "/_shell/$", "Page not found"],
 ] as const;
@@ -54,8 +84,20 @@ function personaFor(routeId: string) {
 const pairPage = "/pair";
 
 /** Routes that only redirect or pass through, and the layouts. */
-const redirects = ["/_shell/", "/_shell/admin/", "/auth/callback"];
-const layouts: readonly string[] = ["__root__", "/_shell", "/_shell/admin"];
+const redirects = [
+  "/_shell/",
+  "/_shell/admin/",
+  "/auth/callback",
+  "/_shell/documents/project/$projectKey/$documentId",
+];
+
+const layouts: readonly string[] = [
+  "__root__",
+  "/_shell",
+  "/_shell/admin",
+  "/_shell/channels",
+  "/_shell/projects/$projectKey",
+];
 
 describe("routes", () => {
   it.each(pages)("%s sets the tab title", async (path, routeId, title) => {
@@ -130,15 +172,13 @@ describe("routes", () => {
     });
   });
 
-  it("sends / to My issues", async () => {
+  it("shows Needs you at /", async () => {
     const { router } = await renderApp("/");
 
-    await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/issues/mine");
-    });
     await expect(
-      screen.findByRole("heading", { level: 1, name: "My issues" }),
+      screen.findByRole("heading", { level: 1, name: "Needs you" }),
     ).resolves.toBeVisible();
+    expect(router.state.location.pathname).toBe("/");
   });
 
   it("parses known search values to their types", async () => {

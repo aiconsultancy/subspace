@@ -1,29 +1,41 @@
 /**
- * Project documents (`/projects/{project}/documents…`), issue documents
- * (`/documents/{reference}…`) and an issue's document approvals
- * (`/issues/{reference}/human-approval-status`): readable when their
- * project is, revisions newest first, review status by revision.
+ * Documents (`/documents/{reference}…`), of issues by key and of projects and
+ * initiatives by ID, and a project's list of its issues': readable when their
+ * project or initiative is, revisions newest first, review status by revision.
  */
 import { HttpResponse, http } from "msw";
 
-import {
-  issueDocuments,
-  projectDocuments,
-} from "@/mocks/fixtures/documents.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
-import { mockRoute, pageResponse, paginate, problem } from "@/mocks/http.ts";
+import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
-import { findIssue } from "./issues-store.ts";
+import { subscriptionTo } from "./document-comments-store.ts";
+import {
+  activeChildren,
+  ancestorsOf,
+  issueDocuments,
+  readableSavedDocument,
+  revisionId,
+} from "./documents-store.ts";
+import { findIssue, keyOf } from "./issues-store.ts";
 
+import type {
+  ProjectDocument,
+  ProjectRevision,
+  ProjectRevisionDetail,
+} from "@/integrations/documents/types.ts";
 import type {
   FixtureIssueDocument,
   FixtureRevision,
-} from "@/mocks/fixtures/documents.ts";
+  FixtureSavedDocument,
+} from "@/mocks/fixtures/document-seeds.ts";
 
-function readableDocument(reference: string) {
+function readableIssueDocument(reference: string) {
   const wanted = reference.toUpperCase();
-  const document = issueDocuments.find((item) => item.reference === wanted);
+
+  const document = issueDocuments.find(
+    (item) => item.reference === wanted || item.id.toUpperCase() === wanted,
+  );
 
   return document && findIssue(document.issueId) ? document : undefined;
 }
@@ -57,7 +69,7 @@ function detail(document: FixtureIssueDocument) {
     reference: document.reference,
     type: document.type,
     subtype: document.subtype,
-    documentTypeId: null,
+    documentTypeId: document.documentTypeId ?? null,
     title: latest.title,
     revision: latest.number,
     authorUserId: latest.author.id,
@@ -70,97 +82,211 @@ function detail(document: FixtureIssueDocument) {
   };
 }
 
+/** Every revision of a project's or an initiative's document, newest first. */
+function savedRevisions(
+  document: FixtureSavedDocument,
+): readonly ProjectRevisionDetail[] {
+  const documentId = document.id;
+  const saves = [document, ...document.earlier];
+
+  const ids = saves.map((save) => revisionId(documentId, save.revisionNumber));
+
+  return saves.map((save, index) => ({
+    id: revisionId(documentId, save.revisionNumber),
+    number: save.revisionNumber,
+    savedAt: save.lastSavedAt,
+    savedBy: save.lastSavedBy,
+    isCurrent: index === 0,
+    restoredFromRevisionId: null,
+    restoredFromRevisionNumber: null,
+    title: save.title,
+    content: save.content,
+    mentions: [],
+    media: [],
+    documentId,
+    documentVersion: document.version,
+    currentRevisionNumber: document.revisionNumber,
+    isArchived: document.archivedAt !== null,
+    olderRevisionId: ids[index + 1] ?? null,
+    newerRevisionId: ids[index - 1] ?? null,
+  }));
+}
+
+function savedMetadata(revision: ProjectRevisionDetail): ProjectRevision {
+  return {
+    id: revision.id,
+    number: revision.number,
+    savedAt: revision.savedAt,
+    savedBy: revision.savedBy,
+    isCurrent: revision.isCurrent,
+    restoredFromRevisionId: revision.restoredFromRevisionId,
+    restoredFromRevisionNumber: revision.restoredFromRevisionNumber,
+  };
+}
+
+/** A project's or an initiative's document as the API answers with it. */
+export function savedDocumentDetail(
+  documentId: string,
+): ProjectDocument | undefined {
+  const found = readableSavedDocument(documentId);
+
+  if (!found) return;
+
+  const {
+    projectKey: _key,
+    initiativeId: _initiative,
+    linkedProjectKeys: _linked,
+    earlier: _earlier,
+    ...body
+  } = found.document;
+
+  return {
+    ...body,
+    home: found.home,
+    subscription: subscriptionTo(documentId),
+    childCount: activeChildren(documentId).length,
+    path: ancestorsOf(body).map(({ id, title }) => ({ id, title })),
+  };
+}
+
+function includesSearch(search: string, values: readonly (string | null)[]) {
+  return values.some((value) => value?.toLowerCase().includes(search));
+}
+
 export const handlers = [
-  http.get<{ project: string }>(
-    "*/api/v1/projects/:project/documents",
+  http.get<{ reference: string }>(
+    "*/api/v1/projects/:reference/issue-documents",
     mockRoute(({ params, request }) => {
-      const project = readableProject(params.project);
+      const project = readableProject(params.reference);
 
       if (!project) return problem(404, "Project not found.");
 
-      const items = projectDocuments
-        .filter((document) => document.projectKey === project.key)
-        .map(({ projectKey: _key, content: _content, ...summary }) => summary);
+      const url = new URL(request.url);
+      const q = url.searchParams.get("q")?.trim().toLowerCase() ?? "";
 
-      const page = paginate(items, new URL(request.url));
+      const items = issueDocuments
+        .flatMap((document) => {
+          const issue = findIssue(document.issueId);
 
-      if (page instanceof Response) return page;
+          if (issue?.projectKey !== project.key) return [];
 
-      return HttpResponse.json({
-        version: 1,
-        canChangeReferences: false,
-        canCreate: false,
-        ...page,
-      });
+          const { content: _content, ...row } = detail(document);
+          const issueReference = keyOf(issue);
+
+          return includesSearch(q, [
+            row.title,
+            row.reference,
+            issueReference,
+            row.type,
+            row.subtype,
+          ])
+            ? [{ ...row, issueReference }]
+            : [];
+        })
+        .toSorted(
+          (left, right) =>
+            right.createdAt.localeCompare(left.createdAt) ||
+            left.id.localeCompare(right.id),
+        );
+
+      return pageResponse(items, url);
     }),
   ),
+  http.get<{ reference: string }>(
+    "*/api/v1/issues/:reference/documents",
+    mockRoute(({ params, request }) => {
+      const issue = findIssue(params.reference);
 
-  http.get<{ project: string; documentId: string }>(
-    "*/api/v1/projects/:project/documents/:documentId",
-    mockRoute(({ params }) => {
-      const project = readableProject(params.project);
+      if (!issue) return problem(404, "Issue not found.");
 
-      const document = projectDocuments.find(
-        (item) =>
-          item.id === params.documentId && item.projectKey === project?.key,
-      );
+      const url = new URL(request.url);
+      const type = url.searchParams.get("type");
+      const archives = url.searchParams.get("includeArchived") === "true";
 
-      if (!document) return problem(404, "Document not found.");
+      const items = issueDocuments
+        .filter(
+          (item) =>
+            item.issueId === issue.id &&
+            (type === null || item.type === type) &&
+            (archives || item.archivedAt === null),
+        )
+        .map((item) => {
+          const { content: _content, ...metadata } = detail(item);
 
-      const { projectKey: _key, ...body } = document;
+          return metadata;
+        });
 
-      return HttpResponse.json(body);
+      return pageResponse(items, url);
     }),
   ),
-
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference",
     mockRoute(({ params }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
 
-      if (!document) return problem(404, "Document not found.");
+      if (document) return HttpResponse.json(detail(document));
 
-      return HttpResponse.json(detail(document));
+      const found = savedDocumentDetail(params.reference);
+
+      return found
+        ? HttpResponse.json(found)
+        : problem(404, "Document not found.");
     }),
   ),
 
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference/revisions",
     mockRoute(({ params, request }) => {
-      const document = readableDocument(params.reference);
+      const saved = readableSavedDocument(params.reference);
 
-      if (!document) return problem(404, "Document not found.");
+      const items =
+        readableIssueDocument(params.reference)
+          ?.revisions.toReversed()
+          .map((revision) => revisionMetadata(revision)) ??
+        (saved &&
+          savedRevisions(saved.document).map((item) => savedMetadata(item)));
 
-      const items = document.revisions
-        .toReversed()
-        .map((revision) => revisionMetadata(revision));
-
-      return pageResponse(items, new URL(request.url));
+      return items
+        ? pageResponse(items, new URL(request.url))
+        : problem(404, "Document not found.");
     }),
   ),
 
   http.get<{ reference: string; number: string }>(
     "*/api/v1/documents/:reference/revisions/:number",
     mockRoute(({ params }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
+      const asked = Number(params.number);
 
       const revision = document?.revisions.find(
-        (item) => String(item.number) === params.number,
+        ({ number }) => number === asked,
       );
 
-      if (!revision) return problem(404, "Revision not found.");
+      if (revision)
+        return HttpResponse.json({
+          ...revisionMetadata(revision),
+          content: revision.content,
+        });
 
-      return HttpResponse.json({
-        ...revisionMetadata(revision),
-        content: revision.content,
-      });
+      const found = readableSavedDocument(params.reference);
+
+      // As in the API, a saved document's revision goes by its number or its ID.
+      const saved =
+        found &&
+        savedRevisions(found.document).find(
+          ({ number, id }) => number === asked || id === params.number,
+        );
+
+      return saved
+        ? HttpResponse.json(saved)
+        : problem(404, "Document revision not found.");
     }),
   ),
 
   http.get<{ reference: string }>(
     "*/api/v1/documents/:reference/review-status",
     mockRoute(({ params, request }) => {
-      const document = readableDocument(params.reference);
+      const document = readableIssueDocument(params.reference);
 
       if (!document) return problem(404, "Document not found.");
 
@@ -180,45 +306,6 @@ export const handlers = [
         documentId: document.id,
         documentRevision: number,
         subject: document.reference,
-      });
-    }),
-  ),
-
-  http.get<{ reference: string }>(
-    "*/api/v1/issues/:reference/human-approval-status",
-    mockRoute(({ params }) => {
-      const issue = findIssue(params.reference);
-
-      if (!issue)
-        return problem(
-          404,
-          "This issue isn't available. It doesn't exist, or you don't have access to it.",
-        );
-
-      const items = issueDocuments.flatMap((document) => {
-        const latest = document.revisions.at(-1);
-
-        return document.issueId === issue.id &&
-          document.archivedAt === null &&
-          document.approval !== null &&
-          latest
-          ? [
-              {
-                documentId: document.id,
-                documentReference: document.reference,
-                documentType: document.type,
-                title: latest.title,
-                revision: latest.number,
-                ...document.approval,
-              },
-            ]
-          : [];
-      });
-
-      return HttpResponse.json({
-        items,
-        allMet: items.every((item) => item.status === "approved"),
-        frontendDesignRequired: false,
       });
     }),
   ),

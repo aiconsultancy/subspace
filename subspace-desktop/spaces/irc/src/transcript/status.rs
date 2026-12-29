@@ -95,6 +95,7 @@ fn settled_line(status: &Shown, settled: Settled, tokens: &Tokens) -> (String, M
 pub(crate) fn settled_glyph(settled: Settled) -> (IconName, Tone) {
     match settled.outcome {
         Some(Outcome::Failed) => (IconName::CircleX, Tone::Red),
+        Some(Outcome::NoOutput) => (IconName::Circle, Tone::Muted),
         Some(Outcome::Completed) => (IconName::CircleCheck, Tone::Muted),
         None => (IconName::Circle, Tone::Muted),
     }
@@ -115,6 +116,7 @@ fn settled_spoken(agent: &str, text: &str) -> String {
 pub(crate) fn settled_text(settled: Settled) -> String {
     let (word, joint) = match settled.outcome {
         Some(Outcome::Completed) => ("Done", "in"),
+        Some(Outcome::NoOutput) => ("No output", "after"),
         Some(Outcome::Failed) => ("Failed", "after"),
         None => ("Ended", "after"),
     };
@@ -156,7 +158,7 @@ fn status_icon(id: &str, status: &Shown) -> AnyElement {
                 .child(ActivityMark::new(id, px(ACTIVITY_SIZE)))
                 .into_any_element();
         }
-        (None, false, Stage::Waiting | Stage::Working) => IconName::Pause,
+        (None, false, Stage::Waiting | Stage::Working | Stage::Delayed) => IconName::Pause,
         _ => IconName::Bot,
     };
     Icon::from(glyph).xsmall().into_any_element()

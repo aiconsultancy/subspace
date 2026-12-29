@@ -1,3 +1,4 @@
+import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { and, eq, sql } from "drizzle-orm";
@@ -452,7 +453,7 @@ function seedSqlite(db: SqliteDatabase) {
     yield* db
       .insert(sqlite.issues)
       .values(issueRows.map((row) => ({ ...row, ...issueTextValues(row) })));
-    yield* db.insert(sqlite.issueDocuments).values(documentRows);
+    yield* insertIssueDocumentsSqlite(db, documentRows);
     yield* db.insert(sqlite.comments).values(commentRows);
   });
 }
@@ -465,7 +466,7 @@ function seedPostgres(db: PgDb) {
     yield* db.insert(postgres.projects).values(projectRows);
     yield* db.insert(postgres.states).values(stateRows);
     yield* db.insert(postgres.issues).values(issueRows);
-    yield* db.insert(postgres.issueDocuments).values(documentRows);
+    yield* insertIssueDocumentsPostgres(db, documentRows);
     yield* db.insert(postgres.comments).values(commentRows);
   });
 }
@@ -638,9 +639,9 @@ function sqliteBackend(db: SqliteDatabase, published: string[]): Backend {
         .pipe(Effect.asVoid),
     setRevision: (documentId, revision) =>
       db
-        .update(sqlite.issueDocuments)
-        .set({ currentRevision: revision })
-        .where(eq(sqlite.issueDocuments.id, documentId))
+        .update(sqlite.documents)
+        .set({ revisionNumber: revision, version: revision })
+        .where(eq(sqlite.documents.id, documentId))
         .pipe(Effect.asVoid),
   };
 }
@@ -805,9 +806,9 @@ function postgresBackend(db: PgDb): Backend {
         .pipe(Effect.asVoid),
     setRevision: (documentId, revision) =>
       db
-        .update(postgres.issueDocuments)
-        .set({ currentRevision: revision })
-        .where(eq(postgres.issueDocuments.id, documentId))
+        .update(postgres.documents)
+        .set({ revisionNumber: revision, version: revision })
+        .where(eq(postgres.documents.id, documentId))
         .pipe(Effect.asVoid),
   };
 }
@@ -838,6 +839,35 @@ const postgresHarness: Harness = (use) =>
   withPostgres((db) => seedPostgres(db).pipe(Effect.andThen(use(postgresBackend(db), []))));
 
 function contract(harness: Harness) {
+  test("stores an alternative as the answer without selecting a predefined option", () =>
+    harness((b) =>
+      Effect.gen(function* () {
+        const owner = yield* b.member(ids.owner);
+        const captain = yield* b.member(ids.captain);
+        const choice = yield* b.create(captain, notesProposal);
+        expect(
+          yield* Effect.flip(
+            b.change(
+              yield* b.member(ids.owner, "mcp"),
+              choice.id,
+              { status: "accepted", customAnswer: "Alternative", version: choice.version },
+              { channel: "mcpAgent", onBehalf: { agentModel: "Fixture 1" } },
+            ),
+          ),
+        ).toMatchObject({ status: 403 });
+        yield* b.change(owner, choice.id, {
+          status: "accepted",
+          customAnswer: "  Combine both routes  ",
+          version: choice.version,
+        });
+        expect(yield* b.decision(choice.id)).toMatchObject({
+          status: "accepted",
+          selectedOptionId: null,
+          customAnswer: "Combine both routes",
+        });
+      }),
+    ));
+
   test("write lookups share canonical decision references and ordered issue links", () =>
     harness((b) =>
       Effect.gen(function* () {
@@ -1017,7 +1047,11 @@ function contract(harness: Harness) {
         ).toMatchObject({ status: 404, detail: "Project not found." });
         expect(
           yield* Effect.flip(b.create(captain, proposal({ projectId: ids.old }))),
-        ).toMatchObject({ status: 409, detail: "Unarchive the project before logging decisions." });
+        ).toMatchObject({
+          status: 409,
+          type: "urn:subspace:problem:decision-project-archived",
+          detail: "Unarchive the project before logging decisions.",
+        });
         expect(
           yield* Effect.flip(b.create(owner, proposal({ issueIds: [ids.arcIssue] }))),
         ).toMatchObject({ status: 400, detail: "Decision issues must belong to its project." });

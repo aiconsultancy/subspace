@@ -1,0 +1,16 @@
+{
+  "title": "Canary halted after a failed check",
+  "background": "#212730",
+  "layout": "stacked",
+  "crop": [
+    1184,
+    790,
+    1598,
+    1350
+  ],
+  "panels": [
+    {
+      "image": "halted.png"
+    }
+  ]
+}

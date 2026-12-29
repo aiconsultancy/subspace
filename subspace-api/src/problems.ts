@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiSchema } from "effect/http-api";
-import { Uuid } from "./validation";
+import { MediaRevision, Uuid } from "./validation";
 
 const titles = {
   400: "Bad Request",
@@ -47,7 +47,11 @@ export const BearerUnauthorised = problemSchema(401, {}).annotate({
 });
 export const Forbidden = problemSchema(403, {});
 export const Missing = problemSchema(404, {});
-export const Conflict = problemSchema(409, { memberId: Schema.optional(Uuid) });
+export const Conflict = problemSchema(409, {
+  memberId: Schema.optional(Uuid),
+  currentRevision: Schema.optional(Schema.Int),
+  currentMediaRevision: Schema.optionalKey(MediaRevision),
+});
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
 export const InternalError = problemSchema(500, {});
@@ -63,18 +67,43 @@ export const endpointErrors = [
   InternalError,
 ] as const;
 
+function problemDetails<Status extends ProblemStatus>(status: Status, detail: string) {
+  return { type: "about:blank", title: titles[status], status, detail, errors: {} };
+}
+
+/** Only a stale edit has a revision the client can use to recover. */
+export function documentConflict(currentRevision?: number) {
+  return currentRevision === undefined
+    ? problemDetails(409, "Unarchive the document before editing.")
+    : { ...problem(409, "The document revision is stale.", currentRevision), currentRevision };
+}
+
 export function problem<Status extends ProblemStatus>(
   status: Status,
   detail: string,
   currentVersion?: number,
 ) {
-  return { type: "about:blank", title: titles[status], status, detail, currentVersion, errors: {} };
+  return { ...problemDetails(status, detail), currentVersion };
 }
+
+export const staleMediaRevision = (currentMediaRevision: number) => ({
+  ...problemDetails(409, "The evidence screenshots changed. Reload the evidence and retry."),
+  currentMediaRevision,
+});
+
+/** A change made against an older version of a resource (409), naming the current one. */
+export const staleVersion = (resource: string, version: number) =>
+  problem(
+    409,
+    `The ${resource} changed. Reload it and retry. Current version is ${version}.`,
+    version,
+  );
 
 /**
  * Stable problem types a client may branch on, in a problem's `type`. Every other problem is
  * `about:blank`, and its title and status are all it promises.
  */
+
 export const problemTypes = {
   /** The request's body or fields are malformed (400). */
   invalidRequest: "urn:subspace:problem:invalid-request",
@@ -87,6 +116,10 @@ export const problemTypes = {
   uploadInProgress: "urn:subspace:problem:upload-in-progress",
   /** A caller's idempotency key that already added evidence to a different issue (409). */
   idempotencyKeyReused: "urn:subspace:problem:idempotency-key-reused",
+  /** The project cannot accept new decisions while archived (409). */
+  decisionProjectArchived: "urn:subspace:problem:decision-project-archived",
+  /** Neither the service assignee nor its enrolling administrator can answer (409). */
+  decisionServiceAssigneeUnavailable: "urn:subspace:problem:decision-service-assignee-unavailable",
   legacyDecisionMissing: "https://httpstatuses.com/404",
 
   /** A pairing invite that is unknown, malformed, expired, revoked or already used (401). */
@@ -114,6 +147,23 @@ export const problemTypes = {
   /** The ordered result changed since the cursor was issued (409). */
   staleCursor: "urn:subspace:problem:stale-cursor",
 } as const;
+
+/** Only the two typed proposal conflicts publish a header alongside the problem document. */
+export function sharedProblem(method: string, path: string, status: number, type: string) {
+  if (
+    method === "POST" &&
+    path === "/api/v1/decisions" &&
+    status === 409 &&
+    (type === problemTypes.decisionProjectArchived ||
+      type === problemTypes.decisionServiceAssigneeUnavailable)
+  )
+    return { type, publish: true };
+  const preserve =
+    (status === 404 && path.startsWith("/api/v1/decisions/")) ||
+    type === problemTypes.initiativeAccessRequired;
+  return { type: preserve ? type : `https://httpstatuses.com/${status}`, publish: false };
+}
+
 type ProblemType = (typeof problemTypes)[keyof typeof problemTypes];
 const knownTypes: ReadonlySet<string> = new Set(Object.values(problemTypes));
 

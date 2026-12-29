@@ -20,7 +20,7 @@ use crate::view::lanes::{OPEN_ROW_ID, lead_id};
 
 fn click(cx: &mut VisualTestContext, id: &str) {
     let id = id.to_owned();
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, id, cx));
     render(cx);
 }
 

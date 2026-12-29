@@ -1,0 +1,14 @@
+{
+  "title": "Sub-issue order",
+  "description": "PLAT-3 moves above PLAT-2. Both keep their original workflow states.",
+  "background": "#f3f5f8",
+  "crop": [220, 345, 1015, 652],
+  "panels": [
+    {
+      "image": "siblings-light-before.png"
+    },
+    {
+      "image": "siblings-light-after.png"
+    }
+  ]
+}

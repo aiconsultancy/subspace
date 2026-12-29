@@ -49,7 +49,14 @@ type Milestone = {
   readonly completedAt: string | null;
   readonly completedBy: { readonly userId: string } | null;
 };
-type Page = { readonly items: readonly Milestone[]; readonly nextCursor: string | null };
+type Page = {
+  readonly items: readonly Milestone[];
+  readonly nextCursor: string | null;
+  readonly totalCount: number;
+  readonly doneCount: number;
+  readonly today: string;
+  readonly timeZone: string;
+};
 type Published = { readonly action: string; readonly unlinked: boolean | null };
 type MilestoneSeed = {
   readonly name: string;
@@ -559,14 +566,32 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           stateId: b.states.open,
           milestoneId: later,
         });
+        yield* b.seedIssue({
+          projectId: web,
+          number: 7,
+          stateId: b.states.canceled,
+          milestoneId: launch,
+        });
 
         const listed = yield* b.list(admin, "WEB");
         expect(listed.items.map(({ id }) => id)).toEqual([launch, later]);
+        expect(listed).toMatchObject({
+          totalCount: 2,
+          doneCount: 0,
+          today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
+          timeZone: "UTC",
+        });
+        expect(yield* b.list(admin, "WEB", { milestoneId: later, limit: 1 })).toMatchObject({
+          items: [{ id: later, status: "unstarted" }],
+          totalCount: 2,
+          doneCount: 0,
+          nextCursor: null,
+        });
         expect(listed.items[0]).toMatchObject({
           name: "Launch",
           description: "Ship it",
           contentIncluded: true,
-          issueProgress: { total: 2, done: 1 },
+          issueProgress: { total: 2, done: 1, canceled: 2, duplicate: 1 },
           status: "next",
           completionSource: null,
           version: 1,
@@ -582,6 +607,65 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
         const archived = yield* b.list(admin, "OLD");
         expect(archived.items).toMatchObject([{ id: old, name: "Old launch" }]);
         expect(archived.items[0]?.issueProgress).toBeUndefined();
+      }),
+    ));
+
+  test("ranges are inclusive and date pages keep the project totals, next status and tied rows", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const { admin } = b.members;
+        const projectId = b.projects.web;
+        const first = yield* b.seedMilestone({ projectId, name: "Manual first", sortOrder: 1 });
+        const later = yield* b.seedMilestone({
+          projectId,
+          name: "Late",
+          sortOrder: 2,
+          targetDate: future,
+        });
+        const from = "2999-01-01";
+        const a = yield* b.seedMilestone({ projectId, name: "A", sortOrder: 3, targetDate: from });
+        const bId = yield* b.seedMilestone({
+          projectId,
+          name: "B",
+          sortOrder: 4,
+          targetDate: from,
+        });
+        const last = yield* b.seedMilestone({
+          projectId,
+          name: "Manual last",
+          sortOrder: 5,
+          completedAt: new Date(),
+        });
+        const range = { sort: "date", from, through: future } as const;
+        const dated = yield* b.list(admin, "WEB", range);
+        expect(dated).toMatchObject({ totalCount: 5, doneCount: 1 });
+        const tied = [a, bId].sort();
+        expect(dated.items.map(({ id }) => id)).toEqual([...tied, later]);
+        expect(dated.items.every(({ status }) => status === "unstarted")).toBe(true);
+        const manual = yield* b.list(admin, "WEB", { from, through: future });
+        expect(manual.items.map(({ id }) => id)).toEqual([later, a, bId]);
+        expect((yield* b.list(admin, "WEB", { ...range, milestoneId: first })).items).toEqual([]);
+        let cursor: string | undefined;
+        const ids: string[] = [];
+        do {
+          const part = yield* b.list(admin, "WEB", { sort: "date", limit: 1, cursor });
+          const row = part.items[0]!;
+          ids.push(row.id);
+          if (row.id === first) expect(row.status).toBe("next");
+          cursor = part.nextCursor ?? undefined;
+        } while (cursor && ids.length <= 5);
+        expect(ids).toEqual([...tied, later, ...[first, last].sort()]);
+        const page = yield* b.list(admin, "WEB", { ...range, limit: 1 });
+        for (const query of [
+          { from },
+          { through: future },
+          { from: future, through: from },
+          { cursor: page.nextCursor! },
+          { ...range, through: from, cursor: page.nextCursor! },
+          { ...range, includeContent: false, cursor: page.nextCursor! },
+        ]) {
+          expect(yield* Effect.flip(b.list(admin, "WEB", query))).toMatchObject({ status: 400 });
+        }
       }),
     ));
 
@@ -678,6 +762,11 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           milestoneId: shipped,
         });
         const manual = yield* b.seedMilestone({ name: "Manual", projectId: web, sortOrder: 2 });
+        expect(yield* b.list(admin, "WEB", { milestoneId: manual, limit: 1 })).toMatchObject({
+          items: [{ id: manual }],
+          totalCount: 2,
+          doneCount: 1,
+        });
 
         expect(
           yield* b.change(admin, "WEB", shipped, { version: 1, completed: true }),

@@ -7,6 +7,16 @@ superseded it. The [in-app guide](../spaces/decisions/help.md)
 covers the controls, and the [change record](changes/decisions-space/intent.md)
 the owner's request and the checks.
 
+## Opening a comment
+
+The existing decision navigation request accepts a validated comment
+reference. A jump belongs to the current page. If the first page of
+comments does not include the target, Decisions reads it by ID to find
+its root and follows at most four additional root or reply pages. The
+same account, project and draft rules apply to these reads. The
+[Inbox change record](changes/inbox-comment-actions/README.md) covers
+navigation, failure handling and verification.
+
 ## Ownership and structure
 
 `clients/subspace-api` owns the wire models (`DecisionListItem`,

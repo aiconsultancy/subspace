@@ -4,11 +4,13 @@ import { notesLimit } from "../../decision-constants";
 import type { Controller, Frame, State } from "./controller";
 import {
   contextExcerpt,
+  decidedAt,
   decisionActions,
   decisionHeading,
   linkedIssue,
   numberedOptions,
   outcomeNotes,
+  pendingReviewers,
   provenance,
   recordedBy,
   statusLabel,
@@ -509,13 +511,10 @@ function decisionCard(state: State, frame: Frame, decision: Decision, ctx: Rende
         decision.status === "proposed"
           ? assignedToYou
             ? h("strong", null, "You")
-            : (decision.requiredApprover?.displayName ?? decision.assignee?.displayName)
+            : pendingReviewers(decision)
           : null,
       ),
-      fact(
-        "Decided",
-        decision.status !== "proposed" ? time(decision.decidedOn, clock, false) : null,
-      ),
+      fact("Decided", time(decidedAt(decision), clock, false)),
     ),
     context ? h("p", { class: "context" }, context) : null,
     options.length

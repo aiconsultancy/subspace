@@ -24,6 +24,7 @@ import type { CheckedFile } from "@/lib/files/attachment-rules.ts";
  */
 export type UploadDestination = (
   progress: UploadProgress,
+  signal?: AbortSignal,
 ) => Promise<() => void | Promise<void>>;
 
 export type UploadJob =
@@ -62,8 +63,8 @@ export function destinationFor(
     }
 
     case "project": {
-      return async (progress) => {
-        await uploadProjectAttachment(api, key, file, progress);
+      return async (progress, signal) => {
+        await uploadProjectAttachment(api, key, file, progress, signal);
 
         return async () =>
           queryClient.invalidateQueries({
@@ -73,8 +74,8 @@ export function destinationFor(
     }
 
     case "attachment": {
-      return async (progress) => {
-        await uploadAttachment(api, key, file, progress);
+      return async (progress, signal) => {
+        await uploadAttachment(api, key, file, progress, signal);
 
         return async () =>
           queryClient.invalidateQueries({

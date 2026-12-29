@@ -7,9 +7,11 @@
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;
+pub(crate) mod comments;
 pub(crate) mod keys;
 mod reads;
 mod records;
+mod replies;
 mod watch;
 mod writes;
 
@@ -19,7 +21,9 @@ use std::time::Instant;
 use gpui_kit::{Context, ScrollHandle, Task, Window};
 use subspace_api_client::hub::Hub;
 use subspace_api_client::model::{Actor, Notification};
-use subspace_issues_core::inbox::{Counts, Day, InboxFilter, Line, Rows, Selection, Shown, lines};
+use subspace_issues_core::inbox::{
+    Chip, Counts, Day, InboxFilter, Line, Rows, Selection, Shown, lines,
+};
 
 pub(crate) use reads::PageRead;
 pub(crate) use records::{Record, Records, Target, sender, sender_name};
@@ -39,9 +43,14 @@ pub(crate) struct Inbox {
     /// change or a reconnect.
     missing: Option<(String, u64)>,
     pub(crate) filter: InboxFilter,
+    pub(crate) preview: Option<comments::Preview>,
+    pub(crate) replies: HashMap<comments::Source, replies::Draft>,
     pub(crate) rows: Rows,
     pub(crate) selection: Selection,
     pub(crate) counts: Option<Counts>,
+    /// Whether the service has comments on documents, and so notifications
+    /// about them, once it has said.
+    documents: Option<bool>,
     /// Where the next page starts, while there is one.
     pub(crate) next: Option<String>,
     pub(crate) loading: bool,
@@ -99,6 +108,13 @@ impl Inbox {
     /// capability list names it, until its routes say otherwise.
     pub(crate) fn available(&self) -> bool {
         self.missing.is_none() && subspace_api_client::capabilities().notifications
+    }
+
+    /// The type chips that the service has notifications for.
+    pub(crate) fn chips(&self) -> impl Iterator<Item = Chip> + use<> {
+        let documents = self.documents == Some(true);
+        let chips = Chip::ALL.into_iter();
+        chips.filter(move |chip| documents || *chip != Chip::Documents)
     }
 
     /// The important unread notifications: the badge's count.

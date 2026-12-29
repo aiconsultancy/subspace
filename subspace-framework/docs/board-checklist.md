@@ -72,6 +72,8 @@ Communicating with other boards
 - [ ] Framework state it writes or follows (globals); no dependency on another board's crate, globals or stored choices
 
 Links, logging and diagnostics
+- [ ] Decision links use the contract helpers and route only validated
+  references. Comment targets are read under the receiver’s account.
 - [ ] URLs opened through `links`; citations through `SearchNavigation`
 - [ ] Writes and failures logged without content or secrets; `diagnostic_config_path` if the board has a config file
 

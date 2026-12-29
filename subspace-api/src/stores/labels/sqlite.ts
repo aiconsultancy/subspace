@@ -1,3 +1,4 @@
+import { sqliteRawLiteralSearch } from "../../db/literal-search";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { labels, projects } from "../../db/sqlite-schema";
@@ -17,8 +18,17 @@ export function labelInventorySqlite(
   db: Pick<SqliteDatabase, "select" | "insert">,
 ): LabelInventory {
   return {
-    list: (organisationId, includeArchived) =>
-      db.select().from(labels).where(queries.list(organisationId, includeArchived)),
+    list: (organisationId, state, q) =>
+      db
+        .select()
+        .from(labels)
+        .where(
+          queries.list(
+            organisationId,
+            state,
+            q ? sqliteRawLiteralSearch(q)(labels.name) : undefined,
+          ),
+        ),
     create: (organisationId, fields) =>
       db
         .insert(labels)

@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { REF_GROUP_CLASS } from "@/lib/refs/ref-dom.ts";
+
 import { renderContent } from "./content-test-render.tsx";
 import { RefText } from "./RefText.tsx";
 
@@ -42,6 +44,32 @@ describe("RefText", () => {
     );
     expect(screen.queryByRole("link", { name: "PLAT-999" })).toBeNull();
     expect(container).toHaveTextContent("and PLAT-999, see");
+  });
+
+  it("opens a pull request on GitHub and leaves an unknown one as text", async () => {
+    const { container } = await renderText(
+      "In https://github.com/marsh/tracker/pull/43, not marsh/tracker#99.",
+    );
+
+    await expect(
+      screen.findByRole("link", { name: "marsh/tracker#43" }),
+    ).resolves.toHaveAttribute(
+      "href",
+      "https://github.com/marsh/tracker/pull/43",
+    );
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(container).toHaveTextContent("not marsh/tracker#99.");
+  });
+
+  it("lets an unknown pull request wrap, but not another key", async () => {
+    const { container } = await renderText("PLAT-999, marsh/tracker#99.");
+
+    await screen.findByText("PLAT-999,");
+    expect(
+      [...container.querySelectorAll(`.${REF_GROUP_CLASS}`)].map(
+        ({ textContent }) => textContent,
+      ),
+    ).toStrictEqual(["PLAT-999,"]);
   });
 
   it("opens the card on hover and closes it with Escape", async () => {

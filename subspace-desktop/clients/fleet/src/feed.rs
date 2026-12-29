@@ -47,6 +47,25 @@ pub struct FleetSnapshot {
     pub activity: VecDeque<ActivityEvent>,
 }
 
+impl FleetSnapshot {
+    /// Check the capability against the same snapshot as the selected checkout.
+    pub fn supports_crew_diffs(&self) -> bool {
+        self.has_gateway_feature("api.crewDiffs")
+    }
+
+    fn has_gateway_feature(&self, key: &str) -> bool {
+        self.overview
+            .as_ref()
+            .and_then(|fleet| fleet.gateway.as_ref())
+            .is_some_and(|gateway| {
+                gateway
+                    .features
+                    .iter()
+                    .any(|feature| feature.key == key && feature.enabled)
+            })
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     state: Mutex<FleetSnapshot>,
@@ -90,17 +109,11 @@ impl Feed {
     }
 
     pub(crate) fn supports_crew_diffs(&self) -> bool {
-        let snapshot = lock(&self.0.state);
-        snapshot
-            .overview
-            .as_ref()
-            .and_then(|fleet| fleet.gateway.as_ref())
-            .is_some_and(|gateway| {
-                gateway
-                    .features
-                    .iter()
-                    .any(|feature| feature.key == "api.crewDiffs" && feature.enabled)
-            })
+        lock(&self.0.state).supports_crew_diffs()
+    }
+
+    pub(crate) fn supports_session_flow(&self) -> bool {
+        lock(&self.0.state).has_gateway_feature("api.sessionFlow")
     }
 
     pub(crate) fn crew_fingerprint(

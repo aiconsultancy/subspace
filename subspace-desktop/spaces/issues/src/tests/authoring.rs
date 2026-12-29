@@ -21,11 +21,9 @@ fn detail_exposes_comment_attachment_intake_without_issue_editing(cx: &mut TestA
 
 /// Opens the root composer from its compact line at the end of the page.
 fn open_composer(board: &Entity<crate::Issues>, cx: &mut VisualTestContext) {
-    use gpui_kit::test::TestWindowExt as _;
     cx.update(|_, cx| board.read(cx).issue_view.scroll.scroll_to_bottom());
     render(cx);
-    cx.update(|window, cx| window.click("issue-comment-start", cx));
-    render(cx);
+    cx.update(|window, cx| crate::tests::click_id_current(window, "issue-comment-start", cx));
 }
 
 #[gpui_kit::test]
@@ -106,14 +104,13 @@ fn submit_text(
     parent: Option<String>,
     text: &str,
 ) {
-    use gpui_kit::test::TestWindowExt as _;
     if parent.is_none() {
         open_composer(board, cx);
     }
     cx.update(|window, cx| {
         board.update(cx, |board, cx| board.focus_comment(parent, window, cx));
-        window.input(text, cx);
-        window.press("secondary-enter", cx);
+        crate::tests::commit_text(window, text, cx);
+        crate::tests::press_key(window, "secondary-enter", cx);
     });
 }
 fn posted_comment(parent: Option<&str>, body: &str) -> serde_json::Value {
@@ -234,10 +231,9 @@ fn click_composer_action(
     cx: &mut VisualTestContext,
     id: &'static str,
 ) {
-    use gpui_kit::test::TestWindowExt as _;
     cx.update(|_, cx| board.read(cx).issue_view.scroll.scroll_to_bottom());
     render(cx);
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, id, cx));
 }
 
 /// The root editor's typed text and the names its mention list shows.
@@ -252,7 +248,6 @@ fn mention_state(
 fn typing_at_offers_the_people_who_can_see_the_project_and_inserts_a_mention(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::test::TestWindowExt as _;
     let fixture = super::offline::offline_with(|request| {
         if request.path.starts_with("/api/v1/users?") {
             let people = serde_json::json!({"nextCursor": null, "items": [
@@ -267,7 +262,7 @@ fn typing_at_offers_the_people_who_can_see_the_project_and_inserts_a_mention(
     open_composer(&board, cx);
     cx.update(|window, cx| {
         board.update(cx, |board, cx| board.focus_comment(None, window, cx));
-        window.input("Thanks @sa", cx);
+        crate::tests::commit_text(window, "Thanks @sa", cx);
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while mention_state(&board, cx).1.is_empty() {
@@ -287,7 +282,7 @@ fn typing_at_offers_the_people_who_can_see_the_project_and_inserts_a_mention(
         .map(|request| request.path)
         .collect();
     assert_eq!(reads, ["/api/v1/users?limit=200&project=project-SUB"]);
-    cx.update(|window, cx| window.press("enter", cx));
+    cx.update(|window, cx| crate::tests::press_key(window, "enter", cx));
     render(cx);
     let (text, shown) = mention_state(&board, cx);
     assert_eq!(text, "Thanks @[Sam](member:user-sam) ");

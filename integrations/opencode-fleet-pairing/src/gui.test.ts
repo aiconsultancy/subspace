@@ -26,6 +26,7 @@ test("a locked keyring preserves server identities and unlock refreshes the inve
   type State = { officers: typeof inventory.officers; fleets: (typeof fleet)[] | null };
   let provider!: { state(): State; unlock(): boolean; pair(link: string): Promise<number> };
   const fixture = {
+    id: "subspace-fleet-opencode-pairing",
     storage: { store: () => ({ value: inventory, set: write }) },
     provide: (_contract: unknown, handlers: typeof provider) => {
       provider = handlers;

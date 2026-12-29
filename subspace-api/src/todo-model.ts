@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { RelayedCrew } from "./crew";
 import { type Database } from "./db";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
@@ -20,8 +21,8 @@ export const Todo = Schema.Struct({
   createdBy: Person,
   updatedBy: Schema.NullOr(Person),
   doneBy: Schema.NullOr(Person),
-  relayedCrew: Schema.Null,
-  updatedRelayedCrew: Schema.Null,
+  relayedCrew: Schema.NullOr(RelayedCrew),
+  updatedRelayedCrew: Schema.NullOr(RelayedCrew),
   version: Version,
   createdAt: Timestamp,
   updatedAt: Timestamp,

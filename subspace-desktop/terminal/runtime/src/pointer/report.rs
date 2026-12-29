@@ -25,7 +25,7 @@ pub(super) fn report(
     event: PointerEvent,
 ) -> bool {
     let viewport = state.viewport;
-    let pressed = pointer.pressed;
+    let pressed = pointer.pressed.any();
     let TerminalState { session, .. } = state;
     let encoded = pointer
         .mouse

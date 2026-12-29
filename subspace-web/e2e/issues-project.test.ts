@@ -81,15 +81,18 @@ test.describe("project issues by keyboard", () => {
     await openProject(page);
     await page.getByRole("button", { name: /^Filters/u }).click();
 
-    const owner = page.getByRole("combobox", { name: "Owner" });
+    const owner = page.getByRole("button", { name: /^Owner/u });
     // A row's name also names its parent, so find each row by its address.
     const row = (key: string) => page.locator(`a[href="/issues/${key}"]`);
 
-    await owner.selectOption({ label: "Owned by me" });
+    await owner.click();
+    const mine = page.getByRole("menuitemcheckbox", { name: "Owned by me" });
+    await mine.click();
     await expect(row("PLAT-4")).toBeHidden();
     await expect(row("PLAT-1")).toBeVisible();
 
-    await owner.selectOption({ label: "Rui Barros" });
+    await mine.click();
+    await page.getByRole("menuitemcheckbox", { name: "Rui Barros" }).click();
     await expect(row("PLAT-4")).toBeVisible();
     await expect(row("PLAT-1")).toBeHidden();
   });

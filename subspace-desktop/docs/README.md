@@ -99,10 +99,11 @@ then fill in its [board checklist](../../subspace-framework/docs/board-checklist
 | Copilot Agents | [Copilot agent tasks](../spaces/github-copilot-agents/help.md) | [Copilot Agents dashboard](github-copilot-agents.md) |
 | Channels | [IRC networks, channels and private messages](../spaces/irc/help.md) | [Channels](irc.md): configuration, protocol support, initiatives and fleets, agent tools |
 | Issues | [Subspace API issues and comments](../spaces/issues/help.md) | [Issues and Subspace API](issues.md): connection, shared hub and offline fixtures |
-| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Project evidence](changes/project-evidence/README.md) |
+| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Catalogue](changes/document-catalogue/README.md), [Project evidence](changes/project-evidence/README.md), [Sections and document tabs](changes/project-document-tabs/README.md), [Reading and editing documents](changes/document-editing/README.md), [Pages, templates and favourites](changes/document-pages/README.md), [Document conversations](changes/document-comments/README.md) |
 | Decisions | [Subspace API decisions](../spaces/decisions/help.md) | [Decisions](decisions.md): reads, stored choices and opening linked issues |
 | Space Lab | [Native dashboards and managed environments](../spaces/space-lab/help.md) | [Space Lab](space-lab.md): enablement and safety; [design evidence](agents/space-lab/README.md): retired harness history |
 | Actions | [GitHub Actions](../spaces/actions/help.md) | [Actions board](actions.md) |
+| Session Flow | [Fleet sessions and conversation flow](../spaces/session-flow/help.md) | [Change record](changes/session-flow-space/intent.md): live Stargate session flow graph, durable transcripts, file diffs, and Channels thread links |
 | Component gallery | [Shared UI components](../../subspace-framework/spaces/component-gallery/help.md) | |
 | TSX Spaces | [Signed TSX packages as native Spaces](../spaces/tsx/help.md) | [Change record](changes/tsx-spaces/delivery.md): design, GPUI Fast and QuickJS decisions (experimental) |
 | Web Spaces | [Websites and installed web Spaces](../spaces/web/help.md) | [Web Space reference](web-spaces-reference.md): manifest, install sources, package rules, bridge, native sessions; [authoring guide](web-spaces-guide.md) |
@@ -182,6 +183,9 @@ shared quick-start fragments live in `subspace/includes/`.
 
 ## Change records
 
+- [Desktop document pages and conversations](changes/document-pages-client/README.md)
+  records the page tree, comment and template operations, favourites and live updates.
+
 - [Read issue evidence](changes/issue-evidence/README.md) records the issue
   section, inspector count and entry-scoped screenshot viewer.
 
@@ -191,8 +195,11 @@ shared quick-start fragments live in `subspace/includes/`.
 - [Read issue relations](changes/issue-relations-read/README.md) records
   first-page compatibility, with retry when the relations route is unavailable.
 
+- [Review a proposal](changes/proposal-review/README.md) covers waiting time, options and persistent review actions.
 - [Decision assignment and comments](changes/decision-assignment/README.md)
   records decision assignment, responses and withdrawal.
+
+- [Other answer](changes/alternative-answers/README.md) covers alternatives on choice decisions.
 
 - [Decision answer changes, comments and mentions](changes/decision-answer-changes-and-comments/README.md)
   records Change answer, the page's answer changes and comments, and
@@ -250,6 +257,7 @@ shared quick-start fragments live in `subspace/includes/`.
 If you want to know why something was built the way it was, read its change
 record. [Change records](changes/README.md) explains the convention.
 
+- [Pull request status filters](changes/pr-status-filters/README.md) explains review and check labels and local filtering.
 - [Links in PRs and Decisions](changes/pr-and-decision-links/README.md)
   covers screenshot labels, clickable decision references and wider side docks.
 - [Public repository examples](changes/public-repository-examples/README.md):
@@ -319,11 +327,15 @@ record. [Change records](changes/README.md) explains the convention.
   the fleet's one event stream, with paged items loaded in full.
 - [Officer model and reasoning](changes/channels-officer-model/README.md)
   shows the captain's configured model and reasoning in the Ship tab.
+- [Channels drafts](changes/channels-drafts/README.md) lists unfinished
+  messages and thread replies across open conversations.
 - [Channels Thread tab](changes/channels-thread-tab/README.md): the
   inspector's Thread tab with a request's status timeline and its replies,
   reply counts and status lines that open it, and reply mode.
 - [Comms, reference tiles and window dragging](changes/comms-reference-tiles/README.md)
   covers formatted previews, unread rows and the macOS toolbar.
+- [Channel status and personal requests](changes/channel-status/README.md)
+  covers the briefing, status history and shared requests in Comms.
 - [Channels threads and Comms](changes/channels-comms/README.md): thread links,
   the Comms inbox and fleet navigator grouping.
 - [Channels reactions](changes/channels-reactions/README.md): message
@@ -332,6 +344,12 @@ record. [Change records](changes/README.md) explains the convention.
 - [Channels preview status colour](changes/irc-preview-status-colour/README.md)
   keeps issue and pull request status in their badges.
 - [Channels draft keys and reference cards](changes/channels-composer-and-reference-library/README.md): keyboard navigation and gallery examples.
+- [Keeping thread links visible](changes/thread-link-scroll/README.md) covers
+  scrolling to the focused issue or pull request in long threads.
+- [Keyboard access in Thread](changes/thread-reference-keys/README.md) covers
+  inline issue and pull request links in replies and check counts in previews.
+- [Channels inline references](changes/channels-inline-references/README.md):
+  issue and pull request previews on hover and keyboard focus.
 - [Channels tiles once](changes/channels-tiles-once/README.md): an issue or
   pull request tile only under the first message that names it, and fuller
   two-line tiles of a fixed size for both.
@@ -353,6 +371,11 @@ record. [Change records](changes/README.md) explains the convention.
 - [Fleet Console officer activity](changes/fleet-console-officer-activity/README.md):
   the rear admiral's and captains' turns, tool calls and replies in full,
   live on the fleet's one event stream.
+- [Fleet Console Engineer status](changes/fleet-console-engineer/README.md):
+  the Chief Engineer's health, work, rollout and revisions for a fleet,
+  read-only, from the fleet document's optional `engineer` field.
+- [Crew changes in Channels](changes/crew-diff-toolbar/README.md)
+  opens a checkout from the ship toolbar.
 - [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
   View diff on each crew project opens the worktree's changes in full, with
   paged patches and a hex view of binary files.
@@ -371,3 +394,6 @@ record. [Change records](changes/README.md) explains the convention.
 - [Twilight Two for new installs](changes/default-twilight-two/README.md): a
   new install opens in Twilight Two, recorded at its first start, while an
   existing install keeps the theme it shows.
+- [Parallel desktop script fixtures](changes/desktop-script-test-runner/README.md):
+  four parallel fixture groups that keep coverage, platform skips and failure
+  reporting.

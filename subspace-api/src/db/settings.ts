@@ -1,10 +1,11 @@
 import { isAbsolute } from "node:path";
+import { apiApplicationName, commitRevision } from "./api-revision";
 
 type PostgresSelection = { readonly backend: "postgres"; readonly url: string };
 type SqliteSelection = { readonly backend: "sqlite"; readonly path: string };
 export type DatabaseSelection = PostgresSelection | SqliteSelection;
 export type DatabaseSettings =
-  | (PostgresSelection & { readonly poolSize: number })
+  | (PostgresSelection & { readonly poolSize: number; readonly applicationName?: string })
   | SqliteSelection;
 
 /** Validate one backend's settings without opening a connection or file. */
@@ -34,5 +35,9 @@ export function databaseSettings(env: NodeJS.ProcessEnv): DatabaseSettings {
   const poolSize = Number(env.DATABASE_POOL_SIZE ?? 10);
   if (!Number.isInteger(poolSize) || poolSize < 2 || poolSize > 1000)
     throw new Error("DATABASE_POOL_SIZE must be an integer between 2 and 1000");
-  return { ...selection, poolSize };
+  const revision = env.SUBSPACE_API_REVISION;
+  if (revision === undefined) return { ...selection, poolSize };
+  if (!commitRevision.test(revision))
+    throw new Error("SUBSPACE_API_REVISION must be a full lowercase commit SHA.");
+  return { ...selection, poolSize, applicationName: apiApplicationName(revision) };
 }

@@ -1,11 +1,9 @@
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 
-import { homePath } from "@/lib/auth/return-url.ts";
 import { titleHead } from "@/lib/page-title.ts";
+import { LandingPage } from "@/pages/shell/LandingPage.tsx";
 
 export const Route = createFileRoute("/_shell/")({
-  head: () => titleHead("My issues"),
-  beforeLoad: () => {
-    throw redirect({ to: homePath, replace: true });
-  },
+  head: () => titleHead("Home"),
+  component: LandingPage,
 });

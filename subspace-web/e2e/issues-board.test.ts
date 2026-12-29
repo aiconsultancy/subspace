@@ -66,6 +66,67 @@ test.describe("list or board", () => {
 });
 
 test.describe("the issue board", () => {
+  test("combines multi-person filters, shows parent context and reloads the same board", async ({
+    page,
+  }) => {
+    await openProject(page, "&layout=board");
+    await page.getByRole("button", { name: /^Filters/u }).click();
+
+    const assignee = page.getByRole("button", { name: /^Assignee/u });
+    await assignee.focus();
+    await page.keyboard.press("Enter");
+    const rui = page.getByRole("menuitemcheckbox", { name: "Rui Barros" });
+    await rui.focus();
+    await page.keyboard.press("Space");
+    await expect(rui).toHaveAttribute("aria-checked", "true");
+
+    const agent = page.getByRole("menuitemcheckbox", {
+      name: "Perseus (agent)",
+    });
+
+    await agent.focus();
+    await page.keyboard.press("Space");
+    await expect(agent).toHaveAttribute("aria-checked", "true");
+    await expectNoViolations(page);
+    await page.keyboard.press("Escape");
+    await expect(assignee).toBeFocused();
+
+    const owner = page.getByRole("button", { name: /^Owner/u });
+    await owner.click();
+    await page.getByRole("menuitemcheckbox", { name: "No owner" }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Rui Barros" }).click();
+    await page.keyboard.press("Escape");
+
+    const card = (key: string) =>
+      page.getByRole("link", { name: new RegExp(`^${key}:`, "u") });
+
+    await expect(card("PLAT-10")).toBeVisible();
+    await expect(
+      page
+        .getByRole("listitem")
+        .filter({ has: card("PLAT-9") })
+        .getByTitle("Sub-issue of PLAT-7: Issue tracker API, version 1"),
+    ).toBeVisible();
+    await expect(card("PLAT-8")).toBeHidden();
+    await expect(card("PLAT-24")).toBeHidden();
+    await expect(card("PLAT-14")).toBeHidden();
+
+    const shared = new URL(page.url());
+    expect(
+      JSON.parse(shared.searchParams.get("assignee") ?? "null"),
+    ).toHaveLength(2);
+    expect(JSON.parse(shared.searchParams.get("owner") ?? "null")).toHaveLength(
+      2,
+    );
+    await page.reload();
+    await expect(card("PLAT-9")).toBeVisible();
+    await expect(card("PLAT-10")).toBeVisible();
+    await expect(card("PLAT-24")).toBeHidden();
+    await page.getByRole("button", { name: /^Filters/u }).click();
+    await expect(assignee).toHaveAccessibleName("Assignee 2 selected");
+    await expect(owner).toHaveAccessibleName("Owner 2 selected");
+  });
+
   test("moves a card from the keyboard menu", async ({ page }) => {
     await openProject(page, "&layout=board");
 
@@ -105,6 +166,27 @@ test.describe("the issue board", () => {
     await expect(preview).toBeVisible();
     await expect(preview).toContainText("Index issue titles and summaries");
     await expect(preview).toContainText("Ready for agents");
+  });
+
+  test("shows a preview's words in a window too short for all of it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 320 });
+    await openProject(page, "&layout=board");
+
+    const card = page.getByRole("link", { name: /^PLAT-31:/u });
+    const words = page.getByRole("tooltip").getByText(/^Pages poll today/u);
+
+    // Scrolling the card into view stops a preview that is about to open.
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await card.hover();
+      await expect(words).toBeAttached({ timeout: 1000 });
+    }).toPass();
+
+    expect(
+      await words.evaluate((text) => text.scrollHeight - text.clientHeight),
+    ).toBe(0);
   });
 
   test("keeps a card's preview when the pointer moves onto it", async ({

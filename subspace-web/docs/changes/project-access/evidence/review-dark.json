@@ -1,0 +1,7 @@
+{
+  "title": "People by project · dark theme",
+  "description": "Choose a project to see direct and inherited roles, including the role left after removal.",
+  "issue": "SUB-377",
+  "crop": [212, 32, 1360, 908],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

@@ -20,7 +20,7 @@ mod decision_references;
 mod focus;
 mod formatting;
 mod hidden_navigator;
-mod initiatives;
+pub(crate) mod initiatives;
 mod issues;
 mod items;
 mod keys;

@@ -3,6 +3,7 @@
 //! scroll position and composer draft, follows the hub itself, and tells its
 //! host about navigation through [`ConversationEvent`]s.
 
+pub(crate) mod briefings;
 mod clock;
 #[cfg(test)]
 pub(crate) use clock::ticking;
@@ -46,8 +47,12 @@ use crate::transcript::{self, Claim, Row, RowContext, Scroller};
 pub(crate) enum ConversationEvent {
     /// A `#channel` or member reference was chosen.
     Open(Ref),
+    OpenRequest(Box<crate::hub::attention::Request>),
     /// Focus moved into the conversation, such as its composer.
     Focused,
+    ViewChanged,
+    /// A message or reply changed the navigator draft count.
+    DraftsChanged,
     /// Its dock panel was closed.
     Closed,
     /// The displayed local-find document changed.
@@ -64,11 +69,13 @@ pub(crate) enum ConversationEvent {
 }
 
 pub(crate) struct Conversation {
+    pub(crate) brief: briefings::Panel,
     me: WeakEntity<Self>,
     pub(crate) buffer: BufferKey,
     pub(crate) hub: Entity<Hub>,
     scroll: Scroller,
-    replies: Rc<transcript::replies::Counts>,
+    /// Per-sync derived caches (replies, mention targets, hub stamp).
+    synced: SyncCache,
     statuses: clock::Lines,
     /// Reactions on the held messages and what reacting waits to hear.
     pub(crate) reacting: reacting::Reacting,
@@ -97,6 +104,12 @@ pub(crate) struct Conversation {
     _subscriptions: Vec<Subscription>,
 }
 
+#[derive(Default)]
+struct SyncCache {
+    replies: Rc<transcript::replies::Counts>,
+    mentions: Rc<Mentions>,
+}
+
 impl EventEmitter<ConversationEvent> for Conversation {}
 
 impl Conversation {
@@ -120,6 +133,8 @@ impl Conversation {
             cx.observe_in(&hub, window, |this: &mut Self, _, window, cx| {
                 this.sync(window, cx);
             }),
+            cx.subscribe_in(&hub, window, on_hub_event),
+            cx.observe(&draft.entity, compose::presence),
             cx.subscribe_in(&draft.entity, window, |this, _, event, window, cx| {
                 compose::handle(this, event, window, cx);
             }),
@@ -129,15 +144,15 @@ impl Conversation {
             .reactions
             .refusal(&buffer)
             .map_or(0, |refusal| refusal.serial);
-        let reacting = reacting::Reacting::new(seen_refusal, cx);
         let mut conversation = Self {
+            brief: Default::default(),
             me: cx.entity().downgrade(),
             buffer,
             hub,
             scroll: Scroller::new(cx),
-            replies: Rc::default(),
+            synced: SyncCache::default(),
             statuses: clock::Lines::default(),
-            reacting,
+            reacting: reacting::Reacting::new(seen_refusal, cx),
             roster: Rc::default(),
             tiles: Rc::default(),
             decision_questions: Default::default(),
@@ -166,6 +181,10 @@ impl Conversation {
 
     /// Puts the keyboard in the composer.
     pub fn focus_composer(&self, window: &mut Window, cx: &mut App) {
+        if self.reading_status(cx) {
+            self.focus.focus(window, cx);
+            return;
+        }
         self.draft
             .entity
             .update(cx, |input, cx| input.focus(window, cx));
@@ -197,6 +216,7 @@ impl Conversation {
     /// Shows the buffer from its latest line.
     fn show_latest(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.refresh_roster(cx);
+        refresh_mentions(self, cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         reacting::refresh(self, cx);
@@ -229,6 +249,7 @@ impl Conversation {
         let (Some(index), Some((_, seq))) = (index, shown) else {
             return false;
         };
+        self.show_messages(cx);
         self.target = Some(seq);
         self.scroll
             .state
@@ -245,8 +266,10 @@ impl Conversation {
 
     /// Re-reads the buffer after the hub changed, keeping the reader's place.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let previous = (self.replies.clone(), self.statuses.shown.clone());
+        let previous = (self.synced.replies.clone(), self.statuses.shown.clone());
         let ranks_changed = self.refresh_roster(cx);
+        refresh_mentions(self, cx);
+        self.sync_briefing(cx);
         self.refresh_replies(cx);
         self.refresh_statuses(cx);
         let reactions_before = reacting::refresh(self, cx);
@@ -286,7 +309,7 @@ impl Conversation {
         crate::uploads::outgoing::follow(self, cx);
         crate::uploads::viewer::follow(self, cx);
         cx.notify();
-        if previous.0 != self.replies || previous.1 != self.statuses.shown {
+        if previous.0 != self.synced.replies || previous.1 != self.statuses.shown {
             // The thread inspector sits outside the dock's cached
             // transcript. Paint both from the updated buffer in one frame.
             window.refresh();
@@ -306,8 +329,12 @@ impl Conversation {
             .buffer(&self.buffer)
             .map(|held| {
                 let entries = &held.entries;
-                let mut changed =
-                    transcript::replies::changed_rows(rows, entries, replies, &*self.replies);
+                let mut changed = transcript::replies::changed_rows(
+                    rows,
+                    entries,
+                    replies,
+                    &*self.synced.replies,
+                );
                 changed.extend(transcript::replies::changed_rows(
                     rows,
                     entries,
@@ -341,7 +368,7 @@ impl Conversation {
             .buffer(&self.buffer)
             .map(|held| transcript::replies::counts(&self.buffer, held))
             .unwrap_or_default();
-        self.replies = Rc::new(counts);
+        self.synced.replies = Rc::new(counts);
     }
 
     /// Rebuilds the request status lines; markers held from before the
@@ -365,7 +392,8 @@ impl Conversation {
         RowContext {
             conversation: self.me.clone(),
             virtual_row: None,
-            mentions: mentions(self, cx),
+            reply_link: None,
+            mentions: Rc::clone(&self.synced.mentions),
             today: Local::now().date_naive(),
             claim: claim(self, cx),
             upload: crate::uploads::viewer::claim(&self.me),
@@ -376,7 +404,7 @@ impl Conversation {
             card: self.keyboard.at.and(self.keyboard.card.clone()),
             upload_focus: keys::focused_upload(self, cx),
             // Shared counts, not copies: each row takes a reference.
-            replies: Rc::clone(&self.replies),
+            replies: Rc::clone(&self.synced.replies),
             statuses: Rc::clone(&self.statuses.shown),
             now: chrono::Utc::now(),
             roster: Rc::clone(&self.roster),
@@ -504,6 +532,26 @@ impl Conversation {
     }
 }
 
+fn on_hub_event(
+    this: &mut Conversation,
+    _: &Entity<Hub>,
+    event: &crate::hub::HubEvent,
+    window: &mut Window,
+    cx: &mut Context<Conversation>,
+) {
+    let crate::hub::HubEvent::Buffers(buffers) = event;
+    if buffers.contains(&this.buffer) {
+        this.sync(window, cx);
+    }
+}
+
+fn refresh_mentions(this: &mut Conversation, cx: &App) {
+    let next = mentions_in(this.hub.read(cx), &this.buffer, cx);
+    if *this.synced.mentions != next {
+        this.synced.mentions = Rc::new(next);
+    }
+}
+
 /// Opens message `seq`'s thread and asks the inspector to focus its editor.
 pub(crate) fn reply_in_thread(
     this: &mut Conversation,
@@ -559,14 +607,35 @@ fn claim(conversation: &Conversation, cx: &App) -> Claim {
     })
 }
 
+fn frame(
+    conversation: &mut Conversation,
+    cx: &mut Context<Conversation>,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let tokens = Tokens::current(cx);
+    let header = conversation.standalone_header(&tokens, cx);
+    let tabs = conversation.status_tabs(cx);
+    v_flex()
+        .id("irc-conversation")
+        .track_focus(&conversation.focus)
+        .size_full()
+        .min_h_0()
+        .relative()
+        .bg(tokens.surface)
+        .children(header)
+        .children(tabs)
+}
+
 impl Render for Conversation {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.upload_viewer.is_some() {
             let content = crate::uploads::viewer::render(self, cx);
             return find::scope(self, content, cx);
         }
-        let tokens = Tokens::current(cx);
-        let header = self.standalone_header(&tokens, cx);
+        let frame = frame(self, cx);
+        if let Some(briefing) = self.status_body(cx) {
+            let content = frame.child(briefing).into_any_element();
+            return find::scope(self, content, cx);
+        }
         let transcript = keys::transcript(self, cx)
             .flex_1()
             .min_h_0()
@@ -577,18 +646,11 @@ impl Render for Conversation {
         let dialog = crate::tracker::message::render(self, cx);
         let uploads = !matches!(self.buffer.target, Target::Server)
             && subspace_api_client::capabilities().chat_uploads;
-        let content = v_flex()
-            .id("irc-conversation")
-            .track_focus(&self.focus)
+        let content = frame
             .key_context(keys::CONVERSATION)
             .on_action(cx.listener(|this, _: &keys::FocusTranscript, window, cx| {
                 keys::enter(this, window, cx);
             }))
-            .size_full()
-            .min_h_0()
-            .relative()
-            .bg(tokens.surface)
-            .children(header)
             .child(transcript)
             .child(
                 div()

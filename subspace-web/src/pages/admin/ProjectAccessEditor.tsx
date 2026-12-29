@@ -1,30 +1,42 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
 import { NativeSelect } from "@/components/ui/input.tsx";
-import { useProjectMemberChange } from "@/integrations/admin/mutations.ts";
+import {
+  useProjectMemberChange,
+  useProjectMemberSaving,
+} from "@/integrations/admin/mutations.ts";
 import { useProjectRoster } from "@/integrations/admin/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
+import { RoleSelect } from "./RoleSelect.tsx";
+
+import type { RolePanel } from "./RoleSelect.tsx";
+
 interface ProjectAccessEditorProps {
+  readonly initialProjectId?: string;
   readonly personId: string;
-  readonly onSaved: (message: string) => void;
+  readonly personName: string;
+  readonly panel: RolePanel;
 }
 
 /** Change one person's direct role on a project using its current roster version. */
 export function ProjectAccessEditor({
+  initialProjectId = "",
   personId,
-  onSaved,
+  personName,
+  panel,
 }: ProjectAccessEditorProps) {
   const identity = useIdentity();
   const directory = useProjectDirectory();
-  const [projectId, setProjectId] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [projectId, setProjectId] = useState(initialProjectId);
+  const openId = useRef(initialProjectId);
   const roster = useProjectRoster(projectId);
   const change = useProjectMemberChange();
+  const saving = useProjectMemberSaving(projectId, personId);
   const projectInput = useId();
   const roleInput = useId();
 
@@ -38,35 +50,24 @@ export function ProjectAccessEditor({
     roster.data?.members.find((member) => member.userId === personId)?.role ??
     "";
 
-  function setRole(value: string) {
-    const role = value === "viewer" || value === "contributor" ? value : null;
+  const project = selectedProject?.name ?? "the project";
 
-    if (
-      !roster.data ||
-      change.isPending ||
-      (role && !canAssign) ||
-      (role ?? "") === current
-    )
-      return;
+  async function setRole(
+    version: number,
+    role: "viewer" | "contributor" | null,
+  ) {
+    try {
+      await change.mutateAsync({ projectId, userId: personId, version, role });
+      panel.onSaved(
+        role
+          ? `Project access updated for ${project}.`
+          : `Direct access removed from ${project}.`,
+      );
 
-    setProblem(null);
-    change.mutate(
-      { projectId, userId: personId, version: roster.data.version, role },
-      {
-        onSuccess: () => {
-          const project = selectedProject?.name ?? "the project";
-
-          onSaved(
-            role
-              ? `Project access updated for ${project}.`
-              : `Direct access removed from ${project}.`,
-          );
-        },
-        onError: (error) => {
-          setProblem(writeProblem(toApiError(error), "change project access"));
-        },
-      },
-    );
+      return null;
+    } catch (error) {
+      return toApiError(error);
+    }
   }
 
   return (
@@ -86,8 +87,8 @@ export function ProjectAccessEditor({
           value={projectId}
           disabled={change.isPending}
           onChange={(event) => {
+            openId.current = event.currentTarget.value;
             setProjectId(event.currentTarget.value);
-            setProblem(null);
           }}
         >
           <option value="">Choose a project</option>
@@ -99,29 +100,38 @@ export function ProjectAccessEditor({
         </NativeSelect>
       </label>
       {projectId !== "" && roster.data ? (
-        <label htmlFor={roleInput} className="flex min-w-0 flex-col gap-1">
-          Direct project role
-          <NativeSelect
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor={roleInput}>Direct project role</label>
+          <RoleSelect
+            key={projectId}
             id={roleInput}
+            subject={`${personName}’s direct role in ${project}`}
             value={current}
-            disabled={
-              change.isPending ||
-              roster.isFetching ||
-              (!canAssign && current === "")
+            disabled={saving}
+            options={[
+              { value: "", label: "Use initiative access" },
+              { value: "viewer", label: "Viewer", withheld: !canAssign },
+              {
+                value: "contributor",
+                label: "Contributor",
+                withheld: !canAssign,
+              },
+            ]}
+            stale={roster.isRefetchError}
+            onSave={async (role) =>
+              setRole(roster.data.version, role === "" ? null : role)
             }
-            onChange={(event) => {
-              setRole(event.currentTarget.value);
+            explain={(error) =>
+              error.kind === "versionConflict"
+                ? "Someone else changed this project’s access while you were working. Check it and try again."
+                : writeProblem(error, "project")
+            }
+            panel={{
+              ...panel,
+              isOpen: () => openId.current === projectId && panel.isOpen(),
             }}
-          >
-            <option value="">Use initiative access</option>
-            {canAssign || current === "viewer" ? (
-              <option value="viewer">Viewer</option>
-            ) : null}
-            {canAssign || current === "contributor" ? (
-              <option value="contributor">Contributor</option>
-            ) : null}
-          </NativeSelect>
-        </label>
+          />
+        </div>
       ) : null}
       {projectId !== "" && !roster.data && roster.isError ? (
         <div>
@@ -142,11 +152,6 @@ export function ProjectAccessEditor({
           Reading project access…
         </output>
       ) : null}
-      {problem === null ? null : (
-        <p role="alert" className="text-destructive">
-          {problem}
-        </p>
-      )}
     </section>
   );
 }

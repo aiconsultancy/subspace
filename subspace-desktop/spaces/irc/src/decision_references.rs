@@ -108,7 +108,12 @@ pub(crate) fn available(hub: &Hub, cx: &App) -> bool {
         && contracts::navigation_target(ID, MessageKey::request::<OpenDecision>(), cx).is_some()
 }
 
-pub(crate) fn open(board: &Irc, identifier: &str, buffer: &BufferKey, cx: &mut Context<Irc>) {
+pub(crate) fn open(
+    board: &Irc,
+    identifier: &str,
+    buffer: Option<&BufferKey>,
+    cx: &mut Context<Irc>,
+) {
     if board
         .hub
         .as_ref()
@@ -118,7 +123,7 @@ pub(crate) fn open(board: &Irc, identifier: &str, buffer: &BufferKey, cx: &mut C
         cx.emit(DashboardEvent::Navigate(BoardNavigation {
             responder: MessageKey::request::<OpenDecision>(),
             url: url.into(),
-            origin: back::place(buffer),
+            origin: buffer.and_then(back::place),
         }));
     }
 }

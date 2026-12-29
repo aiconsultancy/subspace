@@ -1,4 +1,5 @@
 import { AuthenticationRequiredError } from "@/lib/auth/adapter.ts";
+import { backoffMs } from "@/lib/backoff.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
@@ -11,7 +12,8 @@ import type { UpdateTransport } from "./transport.ts";
  * - `connecting`: opening the first connection.
  * - `live`: connected.
  * - `reconnecting`: the stream ended; opening a new one.
- * - `unavailable`: the last attempt failed; retrying with back-off.
+ * - `unavailable`: an attempt failed, or ended before the server was ready.
+ *   It stays through each retry until the server is ready.
  */
 export type LiveStatus =
   | "connecting"
@@ -21,6 +23,30 @@ export type LiveStatus =
   | "reconnecting"
   | "unavailable";
 
+/**
+ * The API's names for what happened to an issue. The OpenAPI document gives
+ * them as text only, so this list follows `eventAction` in the API.
+ */
+export type IssueChangeAction =
+  | "commentCreated"
+  | "commentDeleted"
+  | "commentEdited"
+  | "commentResolutionChanged"
+  | "decisionLogged"
+  | "issueArchived"
+  | "issueCreated"
+  | "issueMoved"
+  | "issueTodoCompleted"
+  | "issueTodoCreated"
+  | "issueTodoDeleted"
+  | "issueTodoReopened"
+  | "issueTodosReordered"
+  | "issueTodoUpdated"
+  | "issueUnarchived"
+  | "issueUpdated"
+  | "pullRequestLinked"
+  | "pullRequestUpdated";
+
 /** The `issueChanged` payload: a hint to refetch, not the new state. */
 export interface IssueChange {
   readonly projectKey: string;
@@ -28,6 +54,7 @@ export interface IssueChange {
   readonly identifier: string;
   readonly parentIdentifier: string | null;
   readonly version: number;
+  /** One of `IssueChangeAction`, or a name that a newer API added. */
   readonly action: string;
   readonly actorType: string;
   readonly occurredAt: string;
@@ -37,7 +64,14 @@ export type LiveEvent =
   /** Connected. After a reconnection events may have been missed: refetch. */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | { readonly type: "issueChanged"; readonly change: IssueChange }
+  | { readonly type: "decisionChanged"; readonly decisionId: string | null }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
+  /** A comment on a project or initiative document, or without its ID a new revision of one. */
+  | {
+      readonly type: "documentChanged";
+      readonly documentId: string | null;
+      readonly commentId: string | null;
+    }
   /** Access changed; identity is already reloaded. Refetch everything. */
   | { readonly type: "accessChanged" };
 
@@ -45,7 +79,6 @@ export type LiveEvent =
 export const maxWatchedProjects = 64;
 
 const keyChangeDebounceMs = 250;
-const backoffFirstMs = 1000;
 const backoffMaxMs = 30_000;
 const unauthorisedLimit = 3;
 
@@ -311,7 +344,10 @@ export class LiveUpdates {
     const connection: Connection = { sawReady: false, keys };
 
     this.controller = controller;
-    this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+
+    if (this.status !== "unavailable")
+      this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+
     this.watchStall(controller);
 
     try {
@@ -329,8 +365,9 @@ export class LiveUpdates {
       if (controller.signal.aborted && this.controller !== controller) return;
 
       // The server ends every stream within three minutes; open the next one.
+      // One that hung or closed before it was ready has failed.
       this.controller = null;
-      this.setStatus("reconnecting");
+      this.setStatus(connection.sawReady ? "reconnecting" : "unavailable");
       this.schedule(connection.sawReady ? 0 : this.nextBackoff());
     } catch (error) {
       if (controller.signal.aborted && this.controller !== controller) return;
@@ -388,11 +425,32 @@ export class LiveUpdates {
         break;
       }
 
+      case "decisionChanged": {
+        const id = parseChange(event.data)?.["decisionId"];
+        this.emit({
+          type: "decisionChanged",
+          decisionId: typeof id === "string" ? id : null,
+        });
+
+        break;
+      }
+
       case "projectEvidenceChanged": {
         const key = parseChange(event.data)?.["projectKey"];
 
         if (typeof key === "string")
           this.emit({ type: "projectEvidenceChanged", projectKey: key });
+
+        break;
+      }
+
+      case "documentChanged": {
+        const { documentId, commentId } = parseChange(event.data) ?? {};
+        this.emit({
+          type: "documentChanged",
+          documentId: typeof documentId === "string" ? documentId : null,
+          commentId: typeof commentId === "string" ? commentId : null,
+        });
 
         break;
       }
@@ -525,12 +583,11 @@ export class LiveUpdates {
   }
 
   private nextBackoff() {
-    const base = Math.min(backoffMaxMs, backoffFirstMs * 2 ** this.failures);
-    const random = this.options.random ?? Math.random;
+    const wait = backoffMs(this.failures, backoffMaxMs, this.options.random);
 
     this.failures += 1;
 
-    return Math.round(base * (0.8 + random() * 0.4));
+    return wait;
   }
 
   private emit(event: LiveEvent) {

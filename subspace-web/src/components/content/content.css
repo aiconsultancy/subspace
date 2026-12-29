@@ -19,8 +19,38 @@
     margin-bottom: 0;
   }
 
-  .markdown :is(p, ul, ol, pre, blockquote, .markdown-table-scroll, hr) {
+  .markdown
+    :is(p, ul, ol, .code-block, blockquote, .markdown-table-scroll, hr) {
     margin-block: 0 0.75em;
+  }
+
+  .markdown p:not(:has(img)) {
+    max-inline-size: 78ch;
+  }
+
+  .document-prose .markdown-list-prose {
+    display: block;
+  }
+
+  .document-prose .markdown-list-prose:not(:has(img)) {
+    max-inline-size: 78ch;
+  }
+
+  /* Prose has a readable measure, while wide document blocks keep the whole pane. */
+  .document-prose
+    .markdown
+    li:not(:has(:is(.code-block, .markdown-table-scroll, figure, img, pre))),
+  .document-prose
+    .markdown
+    > :is(h3, h4, h5, h6, ul, ol, blockquote):not(
+      :has(:is(.code-block, .markdown-table-scroll, figure, img, pre))
+    ) {
+    max-inline-size: 78ch;
+  }
+
+  .document-prose .markdown-table-scroll,
+  .document-prose .markdown table {
+    width: 100%;
   }
 
   .markdown :is(h3, h4, h5, h6) {
@@ -80,7 +110,7 @@
     padding: 0.1em 0.35em;
   }
 
-  .markdown pre {
+  .markdown pre:not(.code-block pre) {
     overflow-x: auto;
     border: 1px solid var(--line);
     border-radius: 6px;
@@ -88,6 +118,54 @@
     font-family: var(--font-mono);
     font-size: var(--text-mono);
     padding: 10px 12px;
+  }
+
+  .code-block code[data-diff="false"] {
+    padding: 10px 12px;
+  }
+
+  .code-block .diff-row[data-kind="meta"] {
+    color: var(--muted-foreground);
+  }
+
+  .code-block .diff-row {
+    display: block;
+    padding-inline: 12px;
+  }
+
+  .code-block .diff-row[data-kind="file"] {
+    padding-block: 6px;
+    background: var(--muted);
+    color: var(--strong);
+    font-weight: 600;
+  }
+
+  .code-block .diff-row[data-kind="hunk"] {
+    background: var(--select);
+    color: var(--strong);
+  }
+
+  .code-block .diff-row[data-kind="added"] {
+    background: color-mix(in srgb, var(--success) 14%, var(--background));
+  }
+
+  .code-block .diff-row[data-kind="removed"] {
+    background: color-mix(in srgb, var(--danger) 14%, var(--background));
+  }
+
+  /* The gutter is outside the text so selections never include line numbers. */
+  .code-block .diff-row[data-line] {
+    position: relative;
+    padding-inline-start: calc(var(--diff-gutter-width) + 1ch);
+  }
+
+  .code-block .diff-row[data-line]::before {
+    content: attr(data-line);
+    position: absolute;
+    inset-inline-start: 0;
+    width: var(--diff-gutter-width);
+    text-align: right;
+    user-select: none;
   }
 
   .markdown blockquote {
@@ -133,6 +211,64 @@
   /* Header cells line up with their column, as body cells do, unless the table aligns them. */
   .markdown th:not([align]) {
     text-align: start;
+  }
+
+  /* An @mention of a member. */
+  .mention {
+    border-radius: 4px;
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+    font-weight: 500;
+    padding: 0 3px;
+    white-space: nowrap;
+  }
+
+  /* A link whose address is not allowed: its text stays, not as a link. */
+  .markdown-blocked-link {
+    color: var(--muted-foreground);
+    text-decoration: underline dotted;
+  }
+
+  /* Another site's image, shown as a link rather than loaded. */
+  .markdown-image-link {
+    color: var(--link);
+  }
+
+  .markdown-image-link:hover {
+    color: var(--link-hover);
+  }
+
+  /* An issue file's image, loaded with the sign-in token. */
+  .markdown-file-image {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin-block: 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background-color: var(--pane);
+    cursor: zoom-in;
+  }
+
+  /* A task list item's box; done tasks are ticked. */
+  .markdown-task {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-inline-end: 6px;
+    border: 1px solid var(--input);
+    border-radius: 3px;
+    font-size: 11px;
+    line-height: 1;
+    vertical-align: -2px;
+  }
+
+  .markdown-task-done {
+    border-color: var(--success);
+    background-color: var(--success);
+    color: var(--success-foreground);
   }
 
   /* A tile in a heading is smaller than the heading and sits a little higher. */

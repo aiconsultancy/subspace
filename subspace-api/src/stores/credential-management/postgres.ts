@@ -1,12 +1,19 @@
+import type { ServiceWrite } from "../service-switch/guard";
+import { reissueServiceCredential } from "./policy";
 import { and, asc, desc, eq, isNotNull } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { hasConstraint } from "../../fleets";
-import { lockOrganisation } from "../../organisation-lock";
-import { agentCredentials, users } from "../../schema";
+import { organisationTransaction } from "../../organisation-lock";
+import { agentCredentials, serviceAgents, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { activeCredentialFingerprint } from "../sign-in-queries";
-import type { CredentialEdits, CredentialReads, CredentialStore } from "./contract";
+import type {
+  CredentialEdits,
+  CredentialInsert,
+  CredentialReads,
+  CredentialStore,
+} from "./contract";
 
 export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
   return {
@@ -47,6 +54,19 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
           ),
         (rows) => rows.length > 0,
       ),
+    isServiceAgent: (organisationId, agentId) =>
+      Effect.map(
+        db
+          .select({ id: serviceAgents.userId })
+          .from(serviceAgents)
+          .where(
+            and(
+              eq(serviceAgents.organisationId, organisationId),
+              eq(serviceAgents.userId, agentId),
+            ),
+          ),
+        (rows) => rows.length > 0,
+      ),
     listCredentials: (organisationId, agentId) =>
       db
         .select()
@@ -65,18 +85,7 @@ export function credentialReadsPostgres(db: EffectPgDatabase): CredentialReads {
 export function credentialEditsPostgres(tx: EffectPgDatabase): CredentialEdits {
   return {
     ...credentialReadsPostgres(tx),
-    insert: (values) =>
-      tx
-        .insert(agentCredentials)
-        .values(values)
-        .returning()
-        .pipe(
-          Effect.map(([row]) => row),
-          Effect.catchIf(
-            (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
-            () => Effect.succeed(undefined),
-          ),
-        ),
+    insert: (values) => insertCredential(tx, values, "ordinary"),
     lockCredential: (organisationId, agentId, credentialId) =>
       Effect.map(
         tx
@@ -109,8 +118,33 @@ export function credentialStorePostgres(db: EffectPgDatabase): CredentialStore {
   return {
     reads: credentialReadsPostgres(db),
     transaction: (work, organisationId) =>
-      db.transaction((tx) =>
-        Effect.andThen(lockOrganisation(tx, organisationId), work(credentialEditsPostgres(tx))),
-      ),
+      organisationTransaction(db, organisationId, (tx) => work(credentialEditsPostgres(tx))),
   };
+}
+
+/** The trigger consumes the restoration mark in the same statement. Only the leased issuer gets this operation. */
+export function serviceReissuePostgres(tx: EffectPgDatabase, lease: ServiceWrite) {
+  return reissueServiceCredential(tx, lease, (locked) => ({
+    ...credentialReadsPostgres(locked),
+    audit: (actor, fields) => Effect.asVoid(recordAuditPostgres(locked, actor, fields)),
+    insertRestoration: (values) => insertCredential(locked, values, "restore"),
+  }));
+}
+
+function insertCredential(
+  tx: EffectPgDatabase,
+  values: CredentialInsert,
+  purpose: "ordinary" | "restore",
+) {
+  return tx
+    .insert(agentCredentials)
+    .values({ ...values, restoreService: purpose === "restore" })
+    .returning()
+    .pipe(
+      Effect.map(([row]) => row),
+      Effect.catchIf(
+        (error) => hasConstraint(error, "agent_credentials_active_fingerprint"),
+        () => Effect.succeed(undefined),
+      ),
+    );
 }

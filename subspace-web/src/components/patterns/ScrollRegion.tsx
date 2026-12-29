@@ -1,12 +1,13 @@
 import { cn } from "cn";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 
 export interface ScrollRegionProps {
   /** The region's accessible name, such as "Projects". */
   readonly label: string;
   /** Overflow, size and frame; the focus ring is built in. */
   readonly className?: string;
+  readonly ref?: Ref<HTMLElement>;
   readonly children: ReactNode;
 }
 
@@ -18,10 +19,12 @@ export interface ScrollRegionProps {
 export function ScrollRegion({
   label,
   className,
+  ref,
   children,
 }: ScrollRegionProps) {
   return (
     <section
+      ref={ref}
       aria-label={label}
       // A scrolling region the keyboard must reach; jsx-a11y does not know them.
       // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex

@@ -81,6 +81,13 @@ around the list and `view/issue.rs` around the issue page.
   example *Subspace API · Signed in as Ada Fixture · Live*, then the count
   and read time. The Space draws no heading, scope line or live indicator.
 
+The optional [compact list and saved filters](changes/compact-issue-filters/README.md)
+use the same list, filter menu and query builder. The compact layout
+preference applies to issue lists. Named filters are local to the verified
+account and current list scope.
+[People filters](changes/people-filters/README.md) combine multiple assignees and owners.
+[Trackers](changes/trackers-view/README.md) narrows the current list and remembers the previous type.
+
 One click on an issue row selects it and fills the peek
 (`ListDashboard::activates_on_click` is false for issue rows); a double
 click, Enter or the selected row's **Open** opens the page. Group headers,
@@ -100,7 +107,8 @@ are in `subspace-issues-core`'s `inbox` module (filters and chips, the
 unread counts, day groups, the rows a page adds and the selection); the
 board's `inbox/` reads and writes, and `view/inbox/` draws the toolbar, the
 rows, the inspector and the context menu. See the
-[change record](changes/desktop-notification-inbox/intent.md).
+[Inbox change record](changes/desktop-notification-inbox/intent.md) and
+[comment previews and replies](changes/inbox-comment-actions/README.md).
 
 - **Where it shows.** Only where `Capabilities::notifications` holds: the
   Subspace API always, NETT once its capability list names
@@ -586,7 +594,9 @@ route again after deployment. Issue content is not persisted by this board or su
 Open an issue and choose **Decisions** under **Activity** to read its linked
 decisions. Choose **Show more** for another page. The list shows all statuses
 in API order. Subspace API puts the most recently logged decision first.
-Each row shows its decided-on date and names the maker when available.
+Each row shows a date and names the maker when available. An answered proposal
+shows the day of its answer. Any other decision, including an open proposal,
+shows the date it was logged with.
 Open a decision here or from a **Decision logged** entry in **All** to read
 it in the same side panel. **All** records what happened;
 use **Decisions** to see which decisions are linked now. Opening another

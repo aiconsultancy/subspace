@@ -1,29 +1,31 @@
-import { useNavigate } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useEffect, useId, useState } from "react";
 
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useGlobalSearch } from "@/integrations/search/queries.ts";
-import { recentSearches, rememberSearch } from "@/lib/search-recents.ts";
 
 import { SearchField } from "./SearchField.tsx";
 import { SearchFilters } from "./SearchFilters.tsx";
 import { SearchRows } from "./SearchRows.tsx";
-import { resultGroups } from "./groups.ts";
+import { resultGroups, rowKey } from "./groups.ts";
+import { useOpenRow } from "./use-open-row.ts";
+import { usePaletteStart } from "./use-palette-start.ts";
 
 import type { KeyboardEvent } from "react";
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { SearchFilter, SearchRow } from "./groups.ts";
 
 interface SearchPaletteProps {
-  readonly user: string;
-  readonly projectEvidence: boolean;
+  readonly identity: Identity;
   readonly onClose: () => void;
+  /** Starts an issue in the project search names; empty when it names none. */
+  readonly onNewIssue: (project: string) => void;
   readonly restoreFocus: (event: Event) => void;
 }
 
 const types = {
   all: undefined,
   issue: "issues",
+  document: "documents",
   decision: "decisions",
   project: "projects",
 };
@@ -44,27 +46,23 @@ function searchStatus(
 }
 
 export function SearchPalette({
-  user,
-  projectEvidence,
+  identity,
   onClose,
+  onNewIssue,
   restoreFocus,
 }: SearchPaletteProps) {
-  const navigate = useNavigate();
+  const { openPage, openRecord, openAction, handleCloseAutoFocus } = useOpenRow(
+    { onNewIssue, restoreFocus },
+  );
+
   const id = useId();
   const [text, setText] = useState("");
   const [term, setTerm] = useState("");
   const [filter, setFilter] = useState<SearchFilter>("all");
   const [project, setProject] = useState("");
-  const [selected, setSelected] = useState(0);
+  const [chosen, setChosen] = useState<string>();
 
-  const projects = (useProjectDirectory().data ?? []).filter(
-    ({ archived }) => !archived,
-  );
-
-  const recent = recentSearches(user).filter((row) =>
-    projects.some((entry) => entry.key === row.projectKey),
-  );
-
+  const { projects, recent, remember, offers } = usePaletteStart(identity);
   const input = text.trim();
   const waiting = input !== term;
 
@@ -77,7 +75,7 @@ export function SearchPalette({
 
   if (kind !== undefined) query.types = kind;
 
-  const search = useGlobalSearch(user, query);
+  const search = useGlobalSearch(identity.me.userId, query);
 
   const results = waiting || search.isError ? undefined : search.data;
 
@@ -88,22 +86,21 @@ export function SearchPalette({
     project === ""
       ? recent
       : recent.filter((record) => record.projectKey === project),
-    projectEvidence,
-    project !== "",
+    offers,
+    project,
   );
 
   const rows = groups.flatMap((group) => group.rows);
-  const active = Math.min(selected, Math.max(0, rows.length - 1));
 
-  const resultCount = results
-    ? results.issues.items.length +
-      results.decisions.items.length +
-      results.projects.items.length
-    : 0;
+  // By its key, as a row that arrives later must not move the choice.
+  const active = Math.max(
+    0,
+    rows.findIndex((row) => rowKey(row) === chosen),
+  );
 
   const busy = input !== "" && (waiting || search.isFetching);
 
-  const status = searchStatus(input, busy, search.isError, resultCount);
+  const status = searchStatus(input, busy, search.isError, rows.length);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -115,36 +112,25 @@ export function SearchPalette({
     };
   }, [input]);
 
+  // Rows that arrive above the chosen one push it down.
+  useEffect(() => {
+    if (chosen === undefined) return;
+
+    document
+      .querySelector(`#${CSS.escape(`${id}-${String(active)}`)}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active, chosen, id]);
+
   function choose(row: SearchRow) {
     onClose();
 
-    if (row.type === "page") {
-      void navigate({ to: row.to });
+    if (row.type === "page") void openPage(row);
+    else if (row.type === "action") openAction(row);
+    else {
+      if (row.type === "record") remember(row.record);
 
-      return;
+      void openRecord(row.record);
     }
-
-    const { record } = row;
-
-    if (row.type === "record") rememberSearch(user, record);
-
-    if (record.kind === "issue")
-      void navigate({
-        to: "/issues/$issueKey",
-        params: { issueKey: record.key },
-      });
-
-    if (record.kind === "decision")
-      void navigate({
-        to: "/decisions/$decisionId",
-        params: { decisionId: record.key },
-      });
-
-    if (record.kind === "project")
-      void navigate({
-        to: "/projects/$projectKey",
-        params: { projectKey: record.key },
-      });
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
@@ -164,10 +150,9 @@ export function SearchPalette({
         (active + (event.key === "ArrowDown" ? 1 : -1) + rows.length) %
         rows.length;
 
-      setSelected(next);
-      document
-        .querySelector(`#${CSS.escape(`${id}-${String(next)}`)}`)
-        ?.scrollIntoView({ block: "nearest" });
+      const row = rows[next];
+
+      if (row) setChosen(rowKey(row));
     }
   }
 
@@ -176,7 +161,7 @@ export function SearchPalette({
       <Dialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
       <Dialog.Content
         aria-describedby={undefined}
-        onCloseAutoFocus={restoreFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
         className="fixed inset-x-3 top-[8dvh] z-50 mx-auto flex max-h-[84dvh] max-w-xl flex-col rounded-lg border border-line bg-card text-foreground shadow-2xl outline-none sm:inset-x-6"
       >
         <Dialog.Title className="sr-only">Global search</Dialog.Title>
@@ -186,21 +171,23 @@ export function SearchPalette({
           active={rows.length > 0 ? active : null}
           onText={(next) => {
             setText(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onKeyDown={onKeyDown}
         />
         <SearchFilters
+          // The API learned to search documents in the same release.
+          documents={identity.me.features.includes("documentIssueLinks")}
           filter={filter}
           project={project}
           projects={projects}
           onFilter={(next) => {
             setFilter(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
           onProject={(next) => {
             setProject(next);
-            setSelected(0);
+            setChosen(undefined);
           }}
         />
         <SearchRows

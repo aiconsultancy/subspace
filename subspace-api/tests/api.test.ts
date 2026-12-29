@@ -201,6 +201,24 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
     });
     expect(noop).toEqual(attached);
     expect(await json<Document>(200, `${targetPath}/${doc.id}`, ordinary)).toEqual(doc);
+    const history = `${targetPath}/${doc.id}/revisions`;
+    const revisions = await json<Page<{ number: number }>>(200, history, ordinary);
+    expect(revisions).toMatchObject({
+      items: [
+        { number: 1, title: doc.title, latestRevisionNumber: 1, createdAt: expect.any(String) },
+      ],
+      nextCursor: null,
+    });
+    expect(revisions.items[0]).not.toHaveProperty("content");
+    expect(await json<Document>(200, `${history}/1`, ordinary)).toMatchObject({
+      ...doc,
+      latestRevisionNumber: 1,
+      createdAt: expect.any(String),
+    });
+    await json(400, `${history}/0`, ordinary);
+    await json(404, `${history}/2`, ordinary);
+    await json(404, history, other);
+    await json(404, `${history}/1`, other);
 
     const retired = await json<Type>(200, `${types}/${type.id}`, admin, "PUT", {
       version: type.version,
@@ -605,8 +623,11 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
         )
       ).items[0]?.id,
     ).toBe(milestone.id);
-    expect(await json<Page<Item>>(200, `/issue-cycles?project=${key}`, admin)).toEqual({
+    expect(
+      await json<Page<Item> & { total: number }>(200, `/issue-cycles?project=${key}`, admin),
+    ).toEqual({
       items: [],
+      total: 0,
       nextCursor: null,
     });
   });
@@ -658,7 +679,12 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
   });
 
   test("issue SQL continuations preserve cursor order across all four sort modes", async () => {
-    type Row = Issue & { priority: number; createdAt: string; lastActivityAt: string };
+    type Row = Issue & {
+      projectRank: number;
+      priority: number;
+      createdAt: string;
+      lastActivityAt: string;
+    };
     const search = "Cursor fixture %_";
     const fixtures: Row[] = [];
     for (const priority of [2, 1, 0, 1]) {
@@ -671,6 +697,10 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
         }),
       );
     }
+    await json(400, `/issues/${fixtures[0]!.id}`, admin, "PATCH", {
+      version: fixtures[0]!.version,
+      projectPosition: { at: "first", before: fixtures[1]!.id },
+    });
     await createIssue("Cursor fixture should not match the literal punctuation");
     await json(201, `/issues/${fixtures[0]!.id}/comments`, admin, "POST", {
       body: "Refresh activity order",
@@ -681,13 +711,15 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
       Date.parse(b.createdAt) - Date.parse(a.createdAt) || a.id.localeCompare(b.id);
     const millisecondsKey = (time: string) =>
       String(Number.MAX_SAFE_INTEGER - Date.parse(time)).padStart(16, "0");
-    const numeric = ({ identifier }: Row) => Number(identifier.split("-").at(-1));
     const orders = {
       created,
-      priority: (a: Row, b: Row) => (a.priority || 5) - (b.priority || 5) || created(a, b),
+      priority: (a: Row, b: Row) =>
+        (a.priority || 5) - (b.priority || 5) ||
+        Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+        a.id.localeCompare(b.id),
       activity: (a: Row, b: Row) =>
         Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt) || created(a, b),
-      manual: (a: Row, b: Row) => numeric(a) - numeric(b),
+      manual: (a: Row, b: Row) => a.projectRank - b.projectRank,
     };
     for (const order of Object.keys(orders) as (keyof typeof orders)[]) {
       const query = `/issues?project=${key}&q=${encodeURIComponent(search)}&order=${order}&limit=1`;
@@ -706,9 +738,9 @@ describe.skipIf(!baseUrl)("desktop API over HTTP", () => {
           order === "activity"
             ? `${millisecondsKey(row.lastActivityAt)}:${tie}`
             : order === "priority"
-              ? `${row.priority || 5}:${tie}`
+              ? `${row.priority || 5}:4000000:${Date.parse(row.createdAt)}:${row.id}`
               : order === "manual"
-                ? `${String(numeric(row)).padStart(12, "0")}:${row.id}`
+                ? `${row.projectRank}:${row.id}`
                 : tie;
         const [, anchor] = JSON.parse(Buffer.from(cursor!, "base64url").toString("utf8"));
         expect(anchor).toBe(expectedAnchor);

@@ -222,21 +222,25 @@ the registrations differ.
 | `irc` | requests | `github@1/open-pull-request` |
 | `irc` | requests | `decisions@1/open` |
 | `irc` | requests | `crew-diff@1/open-crew-diff` |
+| `irc` | requests | `session-flow@1/open-thread` |
 | `issues` | responds | `issues@1/current-scope` |
 | `issues` | responds | `issues@1/resolve` |
 | `issues` | responds | `issues@1/refresh` |
 | `issues` | publishes | `issues@1/changed` |
+| `issues` | requests | `documents@1/open` |
 | `issues` | requests | `github@1/open-pull-request` |
 | `issues` | requests | `decisions@1/open` |
 | `decisions` | requests | `issues@1/current-scope` |
 | `decisions` | requests | `github@1/open-pull-request` |
 | `decisions` | responds | `decisions@1/open` |
+| `projects` | responds | `documents@1/open` |
 | `projects` | requests | `issues@1/current-scope` |
 | `github` | responds | `github@1/open-pull-request` |
 | `github` | responds | `crew-diff@1/open-crew-diff` |
 | `github` | responds | `github@1/resolve-pull-requests` |
 | `github` | publishes | `github@1/changed` |
 | `github` | publishes | `github@1/access-changed` |
+| `session-flow` | responds | `session-flow@1/open-thread` |
 
 Configured web Spaces are not in the product registrations this test reads:
 each one declares the same three roles as `irc` under its own configured ID

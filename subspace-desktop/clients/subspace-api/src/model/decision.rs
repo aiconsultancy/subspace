@@ -1,5 +1,5 @@
 //! Read-only decision projections from the API's Decisions/Shared contract.
-use chrono::NaiveDate;
+use chrono::{DateTime, Local, NaiveDate};
 use serde::Deserialize;
 use std::ops::Deref;
 
@@ -33,9 +33,16 @@ pub struct DecisionListItem {
     pub can_change_answer: Option<bool>,
     pub assignee_id: Option<String>,
     pub assignee: Option<DecisionMember>,
+    #[serde(default)]
+    pub required_approvers: Option<Vec<DecisionMember>>,
     pub required_approver: Option<DecisionMember>,
     pub primary_issue_id: Option<String>,
+    /// The date given when the decision was logged; answering keeps it.
     pub decided_on: String,
+    /// When the proposal was answered. Empty for a decision logged as
+    /// already decided, and from an API that does not send it.
+    #[serde(default)]
+    pub answered_at: Option<String>,
     pub project_id: String,
     pub project_key: String,
     #[serde(default)]
@@ -85,8 +92,17 @@ pub struct ApprovalProgress {
 }
 
 impl DecisionListItem {
+    /// The day to show for the decision: when its proposal was answered, in
+    /// the viewer's time zone, or else the `decided_on` it was logged with.
     /// An unset API DateOnly is not a real decision date.
-    pub fn decided_on(&self) -> Option<NaiveDate> {
+    pub fn decision_day(&self) -> Option<NaiveDate> {
+        let answered = self
+            .answered_at
+            .as_deref()
+            .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok());
+        if let Some(stamp) = answered {
+            return Some(stamp.with_timezone(&Local).date_naive());
+        }
         NaiveDate::parse_from_str(&self.decided_on, "%Y-%m-%d")
             .ok()
             .filter(|date| Some(*date) != NaiveDate::from_ymd_opt(1, 1, 1))
@@ -106,6 +122,8 @@ pub struct DecisionDetail {
     pub alternatives: String,
     pub choices: Option<DecisionChoices>,
     pub selected_option_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_answer: Option<String>,
     pub answer_notes: Option<String>,
     pub chat_expires_at: Option<chrono::DateTime<chrono::Utc>>,
     pub chat_answer_source: Option<DecisionChatSource>,

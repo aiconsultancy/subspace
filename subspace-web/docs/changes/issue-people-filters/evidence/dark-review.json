@@ -1,0 +1,6 @@
+{
+  "title": "Select several assignees on the issue list",
+  "description": "Two assignees selected alongside an owner in the dark theme.",
+  "crop": [210, 94, 1350, 495],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

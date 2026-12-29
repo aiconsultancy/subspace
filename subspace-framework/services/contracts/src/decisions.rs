@@ -44,15 +44,65 @@ pub fn link(identifier: &str) -> Option<String> {
     is_identifier(identifier).then(|| format!("{LINK_PREFIX}{identifier}"))
 }
 
-// qual:api - The answering Space validates navigation received through the broker.
 pub fn from_link(link: &str) -> Option<&str> {
     link.strip_prefix(LINK_PREFIX)
         .filter(|identifier| is_identifier(identifier))
 }
 
+const COMMENT: &str = "#comment=";
+const COMMENT_ID_LENGTH: std::ops::RangeInclusive<usize> = 1..=128;
+
+fn valid_comment(id: &str) -> bool {
+    COMMENT_ID_LENGTH.contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A navigation reference only. The receiver reads the comment under its own account.
+// qual:api - Calling Spaces build this link through the Framework facade.
+pub fn comment_link(identifier: &str, id: &str) -> Option<String> {
+    let base = link(identifier)?;
+    valid_comment(id).then(|| format!("{base}{COMMENT}{id}"))
+}
+
+/// Accepts a single comment fragment on a valid decision reference.
+// qual:api - The answering Space validates a comment target through the facade.
+pub fn from_comment_link(url: &str) -> Option<(&str, &str)> {
+    let (base, id) = url.split_once(COMMENT)?;
+    let identifier = from_link(base)?;
+    valid_comment(id).then_some((identifier, id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comment_links_are_distinct_from_plain_references_and_reject_extra_segments() {
+        let reference = "D-00002-EX";
+        let url = comment_link(reference, "a1-b_2").unwrap();
+        assert_eq!(from_comment_link(&url), Some((reference, "a1-b_2")));
+        assert!(from_link(&url).is_none());
+        assert!(from_comment_link(&link(reference).unwrap()).is_none());
+        assert!(comment_link("bad", "ok").is_none());
+        assert!(comment_link(reference, &"x".repeat(129)).is_none());
+        for id in [
+            "",
+            "/",
+            "../other",
+            "x%2fy",
+            "a#comment=b",
+            "a?b",
+            "a b",
+            "a\nb",
+        ] {
+            assert!(comment_link(reference, id).is_none());
+            assert!(
+                from_comment_link(&format!("subspace-decision:{reference}#comment={id}")).is_none()
+            );
+        }
+    }
 
     #[test]
     fn references_round_trip_without_accepting_extra_segments() {

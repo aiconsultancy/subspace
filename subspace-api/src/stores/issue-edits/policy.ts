@@ -1,3 +1,4 @@
+import { issuePlacement } from "../issue-page/ranks";
 import { Effect } from "effect";
 import { withCrew } from "../../crew";
 import { estimatePoints } from "../../estimates";
@@ -12,7 +13,6 @@ import { hasFrontendLabelWith, requireHumanApprovalsWith } from "../human-approv
 import {
   activePeopleWith,
   isTerminalState,
-  linkParentWith,
   planningRefsWith,
   readyForAgentsAfter,
   validateStateWith,
@@ -23,6 +23,7 @@ import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
 import type { IssueEditRow, IssueEditStore, TrackerMoveType } from "./contract";
 
 import { requireFleetOfferWith } from "./fleet-offers";
+import { requireIssueActive, requireIssueVersion } from "./versioned";
 
 type TrackerMove = { readonly id: string; readonly type: TrackerMoveType };
 
@@ -119,7 +120,9 @@ function applyTrackerChildren(
         version: issue.version + 1,
       });
 
+      const worker = assign && assignee?.agent && (yield* store.addWorker(issue.id, assign));
       yield* store.recordActivity(actor, issue.id, "issue.changed", {
+        ...(worker && { workedBy: assign.toLowerCase() }),
         fields: [
           ...(assign ? ["assigneeId", ...(issue.readyForAgents ? ["readyForAgents"] : [])] : []),
           ...(stateId ? ["stateId"] : []),
@@ -149,6 +152,8 @@ export function editIssueWith(
       primaryFleetDispatch,
       labelIds,
       parentId,
+      projectPosition,
+      subIssuePosition,
       relations,
       assignUnassignedChildren,
       moveOpenChildren,
@@ -157,14 +162,14 @@ export function editIssueWith(
     const actor = yield* withCrew(member, payload.relayedCrew);
     const issue = yield* requireIssue(store, reference);
     const { project } = yield* readIssueProjectForWriteWith(store, member, issue);
-    if (issue.archivedAt || project.archivedAt)
-      return yield* Effect.fail(problem(409, "Unarchive the issue and project before editing."));
-    if (version !== issue.version)
-      return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
+    yield* requireIssueActive(issue, project);
+    yield* requireIssueVersion(issue, version);
     if (
       Object.keys(editable).length === 0 &&
       labelIds === undefined &&
       parentId === undefined &&
+      projectPosition === undefined &&
+      subIssuePosition === undefined &&
       relations === undefined
     ) {
       return yield* Effect.fail(problem(400, "Supply an issue field to update."));
@@ -256,11 +261,18 @@ export function editIssueWith(
         yield* requireHumanApprovalsWith(store.approvals, issue, project, labelIds);
     }
     yield* planningRefsWith(store, issue.projectId, editable);
-    const parent = yield* linkParentWith(store, member, parentId, issue.id);
+    const placement = yield* issuePlacement(store, member, {
+      projectId: project.id,
+      parentId,
+      projectPosition,
+      subIssuePosition,
+      moving: issue,
+    });
     const updated = yield* store.updateIssue(
       issue.id,
       {
         ...editable,
+        ...placement,
         ...(tracker && { stateId: undefined }),
         ...(editable.cycleId !== undefined && editable.cycleId !== issue.cycleId
           ? { cycleJoinedAt: editable.cycleId ? new Date() : null }
@@ -268,7 +280,6 @@ export function editIssueWith(
         ...(!tracker && state ? datesForState(state, issue) : {}),
         readyForAgents: ready.readyForAgents,
         fleetOffer: issue.readyForAgents && ready.readyForAgents ? undefined : null,
-        parentId: parent,
         version: version + 1,
       },
       version,
@@ -278,16 +289,17 @@ export function editIssueWith(
       return yield* Effect.fail(problem(409, "The issue version is stale.", current.version));
     }
     yield* store.media(issue.id, editable.description);
-    yield* writeLabelsWith(store, issue.id, labelIds);
-    if (relations)
-      yield* replaceIssueRelationsWith(
-        store.relations,
-        member,
-        updated,
-        relations.add,
-        relations.remove,
-        relations.duplicateOf,
-      );
+    const labels = yield* writeLabelsWith(store, issue.id, labelIds);
+    const relationActivity = relations
+      ? yield* replaceIssueRelationsWith(
+          store.relations,
+          member,
+          updated,
+          relations.add,
+          relations.remove,
+          relations.duplicateOf,
+        )
+      : {};
     const fields = Object.keys(payload).filter(
       (field) =>
         field !== "version" &&
@@ -298,8 +310,17 @@ export function editIssueWith(
     if (move || assignUnassignedChildren) fields.push("children");
     // An assignment that clears the flag records it as changed although the caller did not send it.
     if (ready.changed && !fields.includes("readyForAgents")) fields.push("readyForAgents");
+    const worker =
+      changesAgent && updated.assigneeId && (yield* store.addWorker(issue.id, updated.assigneeId));
     yield* store.recordActivity(actor, issue.id, "issue.changed", {
+      ...(worker && { workedBy: updated.assigneeId }),
       fields,
+      ...(placement.parentId !== undefined && {
+        parentId: placement.parentId,
+        previousParentId: issue.parentId,
+      }),
+      ...(labels && { labelIds: labels }),
+      ...relationActivity,
       ...(issue.assigneeId !== updated.assigneeId ? { previousAssigneeId: issue.assigneeId } : {}),
       mentionUserIds: yield* validatedMentionsWith(
         (ids) => store.mentionPeople(ids),
@@ -347,8 +368,7 @@ export function setIssueArchivedWith(
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
     yield* readIssueProjectForWriteWith(store, member, issue);
-    if (version !== undefined && issue.version !== version)
-      return yield* Effect.fail(problem(409, "The issue version is stale.", issue.version));
+    if (version !== undefined) yield* requireIssueVersion(issue, version);
     if (archive !== Boolean(issue.archivedAt)) {
       const cleared = clearReadyForAgents(issue, archive);
       yield* store.updateLockedIssue(issue.id, {

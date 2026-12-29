@@ -51,6 +51,13 @@ pub(super) fn apply(board: &mut Irc, hub: &Entity<Hub>, cx: &mut Context<Irc>) {
     {
         layout.scope_fleets(initiative, state);
     }
+    for row in layout.groups.iter_mut().flat_map(|group| &mut group.rows) {
+        if let Some(key) = layout.buffers.get(&row.key)
+            && let Some((count, mentions)) = held.channel_attention(key, cx)
+        {
+            row.trailing = rows::attention_glyphs(count, mentions);
+        }
+    }
     layout.groups.sort_by_key(|group| {
         !layout.fleets.contains_key(&group.key) && layout.networks.contains_key(&group.key)
     });
@@ -122,6 +129,12 @@ pub(super) fn unread(board: &Irc, row: &Row, cx: &App) -> bool {
         return false;
     }
     let held = board.buffers.get(&row.key);
+    if let Some(key) = held
+        && let Some(hub) = board.hub.as_ref()
+        && let Some((count, _)) = hub.read(cx).channel_attention(key, cx)
+    {
+        return count > 0;
+    }
     let state = board.hub.as_ref().map(|hub| &hub.read(cx).state);
     held.zip(state)
         .and_then(|(key, state)| state.buffer(key))

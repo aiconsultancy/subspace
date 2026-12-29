@@ -48,7 +48,7 @@ pub(crate) enum LogState {
     #[default]
     None,
     Loading,
-    Loaded(String),
+    Loaded(SharedString),
     Failed(String),
 }
 

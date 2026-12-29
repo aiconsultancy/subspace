@@ -1,0 +1,12 @@
+{
+  "title": "The channel list on a short phone screen, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "list-dark-before.png"
+    },
+    {
+      "image": "list-dark-after.png"
+    }
+  ]
+}

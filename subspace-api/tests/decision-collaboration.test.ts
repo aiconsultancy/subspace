@@ -8,6 +8,10 @@ type Decision = {
   version: number;
   canChangeAnswer: boolean;
   status: string;
+  decidedOn: string;
+  answeredAt: string | null;
+  acceptedAt: string | null;
+  rejectedAt: string | null;
 };
 type Comment = { id: string; body: string; version: number; replyCount: number };
 type Notice = {
@@ -214,6 +218,61 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
       });
 
+      test("dates an answer apart from the date given when the decision was logged", async () => {
+        const { admin, lead, json, run } = fixture;
+        /** The decision's dates, which its detail, list item and search hit must agree on. */
+        const dates = async (decision: Decision) => {
+          const [detail, list, found] = await Promise.all([
+            json<Decision>(200, admin, path(decision)),
+            json<Page<Decision>>(200, admin, "/decisions?project=ACME"),
+            json<{ decisions: Page<Decision> }>(200, admin, `/search?q=${decision.identifier}`),
+          ]);
+          const [expected, ...others] = [
+            detail,
+            list.items.find(({ id }) => id === decision.id),
+            found.decisions.items[0],
+          ].map((read) => ({ decidedOn: read?.decidedOn, answeredAt: read?.answeredAt }));
+          for (const other of others) expect(other).toEqual(expected!);
+          return expected!;
+        };
+        const given = "2026-01-01";
+
+        const proposal = await create();
+        expect(await dates(proposal)).toEqual({ decidedOn: given, answeredAt: null });
+        const answer = await accepted(proposal);
+        expect(answer.acceptedAt).toEqual(expect.any(String));
+        expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
+        // An answer saved before provenances were still answered a proposal.
+        await run("update project_decisions set answer_provenance = null where id = $1", [
+          answer.id,
+        ]);
+        expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
+
+        const rejected = await change(answer, { status: "rejected", reason: "Reconsider" });
+        expect(await dates(rejected)).toEqual({
+          decidedOn: given,
+          answeredAt: rejected.rejectedAt,
+        });
+        const reopened = await change(rejected, { status: "proposed", reason: "Ask again" });
+        expect(await dates(reopened)).toEqual({ decidedOn: given, answeredAt: null });
+
+        for (const status of ["accepted", "rejected"]) {
+          const logged = await create({ status });
+          expect(logged[status === "accepted" ? "acceptedAt" : "rejectedAt"]).not.toBeNull();
+          expect(await dates(logged)).toEqual({ decidedOn: given, answeredAt: null });
+        }
+
+        const predecessor = await create({ status: "accepted" });
+        const changed = await change(
+          predecessor,
+          { status: "accepted", reason: "Confirmed" },
+          lead,
+        );
+        expect(await dates(changed)).toEqual({ decidedOn: given, answeredAt: changed.acceptedAt });
+        await create({ status: "accepted", supersedesId: predecessor.id });
+        expect(await dates(changed)).toEqual({ decidedOn: given, answeredAt: changed.acceptedAt });
+      });
+
       test("requeues outcomes with the new version and notifies the other decision participants", async () => {
         const {
           admin,
@@ -312,6 +371,84 @@ for (const engine of ["sqlite", "postgres"] as const) {
         } finally {
           await run("update users set active = true where id = $1", [recorder.id]);
         }
+      });
+
+      test("classifies discussion on create and edit without hiding requests for a person", async () => {
+        const { recorder, dispatcher, reader, json, mcp } = fixture;
+        const decision = await create();
+        const discussion = `${path(decision)}/comments`;
+        const body = "Two checks passed.";
+        const routine = (await mcp(recorder, "subspace_create_decision_comment", {
+          decisionId: decision.identifier,
+          body,
+        })) as Comment;
+        expect(routine).toMatchObject({ kind: "update", needsAttention: false });
+        const item = `${discussion}/${routine.id}`;
+        const edit = (version: number, fields: object, code = 200) =>
+          json<Comment>(code, recorder, item, "PUT", { version, body, ...fields });
+        expect(await edit(1, { needsAttention: true })).toMatchObject({
+          kind: "comment",
+          needsAttention: true,
+          version: 2,
+        });
+        expect(await edit(2, {})).toMatchObject({ version: 2, needsAttention: true });
+        await edit(1, { needsAttention: false }, 409);
+        await edit(2, { needsAttention: "yes" }, 400);
+        expect(await edit(2, { body: "Please review." })).toMatchObject({
+          version: 3,
+          kind: "comment",
+          needsAttention: true,
+        });
+        expect(
+          await edit(3, {
+            needsAttention: false,
+            body: `@[Alex](member:${reader.id}) please review.`,
+          }),
+        ).toMatchObject({
+          kind: "comment",
+          needsAttention: false,
+          version: 4,
+        });
+        expect(
+          await edit(4, { body: `@[Recorder](member:${dispatcher.id}) completed.` }),
+        ).toMatchObject({
+          kind: "update",
+          needsAttention: false,
+          version: 5,
+        });
+        expect(await json(200, reader, item)).toMatchObject({ kind: "update", version: 5 });
+        const person = await json<Comment>(201, reader, discussion, "POST", { body });
+        expect(person).toMatchObject({ kind: "comment", needsAttention: false });
+        const reply = await json<Comment>(201, recorder, discussion, "POST", {
+          body,
+          parentCommentId: person.id,
+        });
+        expect(reply).toMatchObject({ kind: "comment" });
+        expect(
+          await json(200, recorder, `${discussion}/${reply.id}`, "PUT", {
+            body: "Updated.",
+            version: 1,
+          }),
+        ).toMatchObject({ kind: "comment", version: 2 });
+        expect(
+          await json(201, dispatcher, discussion, "POST", { body, parentCommentId: routine.id }),
+        ).toMatchObject({ kind: "update" });
+        expect(
+          await mcp(recorder, "subspace_create_decision_comment", {
+            decisionId: decision.id,
+            body,
+            needsAttention: true,
+          }),
+        ).toMatchObject({ kind: "comment", needsAttention: true });
+        expect(
+          await mcp(reader, "subspace_list_decision_comments", { decisionId: decision.id }),
+        ).toMatchObject({
+          items: [
+            { kind: "update", replyCount: 1 },
+            { kind: "comment", replyCount: 1 },
+            { kind: "comment", needsAttention: true },
+          ],
+        });
       });
 
       test("threads comments, preserves versions and sends only new mentions on edit", async () => {
@@ -516,6 +653,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
           allMet: false,
           items: [{ revision: 2, status: "proposed" }],
         });
+
+        const evidence = (revision: number) =>
+          `/documents/${document.reference}/revisions/${revision}/human-approval-evidence`;
+        expect(await json(200, lead, evidence(1))).toMatchObject({
+          items: [
+            {
+              decisionId: approved.id,
+              currentStatus: "proposed",
+              outcomes: [
+                {
+                  answer: "changesRequested",
+                  answeredByUserId: lead.id,
+                  revisionNotes: "Review the evidence.",
+                },
+                { answer: "approved", answeredByUserId: lead.id },
+              ],
+            },
+          ],
+          nextCursor: null,
+        });
+        expect(await json(200, lead, evidence(2))).toMatchObject({
+          items: [{ currentStatus: "proposed", outcomes: [] }],
+        });
+        await json(404, lead, evidence(3));
       });
     },
   );

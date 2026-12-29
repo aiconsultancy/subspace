@@ -12,6 +12,7 @@ import { reconcileHeadscale } from "../src/headscale";
 import { problemTypes } from "../src/problems";
 import { mintPairingInvite, pairingInvitePrefix, readPairingInvite } from "../src/pairing-invites";
 import { bootstrapOwner, BootstrapRefused, deviceChoice } from "../src/pairing-owner";
+import { registerStargateRead } from "../src/stores/fleet-access";
 import fixture from "../docs/changes/workstation-pairing/device-token-fixture.json";
 import { agentKey, agentToken, deviceToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -171,7 +172,10 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     id: `officer-code-${name}`,
     name,
     origin: `https://${name}.fleet.example.test`,
-    ...(name === "aster" && { crew: ["Aster Pilot", "Aster Engineer"] }),
+    ...(name === "aster" && {
+      crew: ["Aster Pilot", "Aster Engineer"],
+      crewIds: ["pilot", "engineer"],
+    }),
     ...(name === "birch" && { crew: ["Birch Navigator"] }),
   }));
   const logged: string[] = [];
@@ -1127,12 +1131,32 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       [managedFleet, ownerId],
     );
 
-  test("fleet sessions use current fleet grants independently of the organisation role", async () => {
+  test("fleet reads follow organisation admin status while service opt-ins require grants", async () => {
     const { key, owner } = await pairDevice();
     await seedManagedFleet(owner.id);
     const path = `/api/v1/fleets/${managedFleet}/management-session`;
     expect((await api.call(path, undefined, "POST")).status).toBe(401);
     expect((await api.call(path, await deviceToken(key, deviceAudience), "POST")).status).toBe(403);
+    const inheritedPath = `/api/v1/fleets/${managedFleet}/service-read-session`;
+    const issueRead = async () =>
+      api.call(inheritedPath, await deviceToken(key, deviceAudience), "POST", {
+        service: "stargate",
+      });
+    const inherited = await issueRead();
+    expect(inherited.status).toBe(200);
+    const { session: inheritedSession } = (await inherited.json()) as { session: string };
+    const checkRead = () =>
+      api.call(`${inheritedPath}/check/stargate`, inheritedSession, "GET", undefined, {
+        "X-Subspace-Service-Origin": "https://stargate.example.com",
+      });
+    expect((await checkRead()).status).toBe(204);
+    await database.client.query("UPDATE users SET role = 'member' WHERE id = $1", [owner.id]);
+    try {
+      expect((await checkRead()).status).toBe(403);
+      expect((await issueRead()).status).toBe(403);
+    } finally {
+      await database.client.query("UPDATE users SET role = 'admin' WHERE id = $1", [owner.id]);
+    }
     await grantFleetOperator(owner.id);
     const issued = await api.call(path, await deviceToken(key, deviceAudience), "POST");
     expect(issued.status).toBe(200);
@@ -1141,14 +1165,23 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     expect((await api.call(`${path}/check`, session)).status).toBe(204);
     const officerPath = `/api/v1/fleets/${managedFleet}/officer-code-session`;
     expect((await api.call(officerPath, undefined, "POST")).status).toBe(401);
-    const officerIssued = await api.call(
-      officerPath,
-      await deviceToken(key, deviceAudience),
-      "POST",
-    );
+    const issueOfficer = async () =>
+      api.call(officerPath, await deviceToken(key, deviceAudience), "POST");
+    expect((await issueOfficer()).status).toBe(403);
+    const setOfficer = (enabled: boolean) =>
+      database.client.query(
+        "UPDATE fleet_access_grants SET officer_code = $1 WHERE fleet_id = $2 AND user_id = $3",
+        [enabled, managedFleet, owner.id],
+      );
+    await setOfficer(true);
+    const officerIssued = await issueOfficer();
     expect(officerIssued.status).toBe(200);
     const { session: officerSession } = (await officerIssued.json()) as { session: string };
     expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(204);
+    await setOfficer(false);
+    expect((await api.call(`${officerPath}/check`, officerSession)).status).toBe(403);
+    expect((await api.call(`${path}/check`, session)).status).toBe(204);
+    await setOfficer(true);
     expect((await api.call(`${officerPath}/check`, session)).status).toBe(401);
     expect((await api.call(`${path}/check`, officerSession)).status).toBe(401);
     const [payload, signature] = session.split(".");
@@ -1228,6 +1261,15 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const path = `/api/v1/fleets/${fleetId}/service-read-session`;
     const issue = () => unpairing.call(path, browser, "POST", { service: "stargate" });
     expect((await issue()).status).toBe(403);
+    const shipPath = `/api/v1/fleets/${fleetId}/ships/example-ship`;
+    const diffPath = `${shipPath}/crew/worker/diff`;
+    for (const route of [
+      `${shipPath}/checkouts`,
+      `${diffPath}?mode=branch`,
+      `${diffPath}/file?mode=branch&path=file.txt&at=${"a".repeat(32)}`,
+    ]) {
+      expect((await unpairing.call(route, browser)).status).toBe(403);
+    }
     await database.client.query(
       "INSERT INTO fleet_access (fleet_id, all_members_observer) VALUES ($1, true)",
       [fleetId],
@@ -1254,6 +1296,18 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const signed = () => deviceToken(key, deviceAudience);
     const offer = await api.call(route, await signed());
     expect(await offer.json()).toEqual({ officers: pairingRoster });
+    const set = async (crewId: string | null) =>
+      api.call(`${route}/preference`, await signed(), "PUT", {
+        preferred: crewId ? { officerId: "officer-code-aster", crewId } : null,
+      });
+    expect((await set("unknown")).status).toBe(400);
+    for (const crewId of ["pilot", "engineer", null]) {
+      expect((await set(crewId)).status).toBe(200);
+      expect(await (await api.call(route, await signed())).json()).toEqual({
+        officers: pairingRoster,
+        ...(crewId && { preferred: { officerId: "officer-code-aster", crewId } }),
+      });
+    }
     expect((await api.call(route, undefined, "POST", {})).status).toBe(401);
     const expiring = await api.call(route, await signed(), "POST", {});
     const expired = (await expiring.json()) as { code: string };
@@ -1278,6 +1332,24 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       api.call(`${route}/check/${id}`, undefined, "GET", undefined, {
         Authorization: `Basic ${Buffer.from(`opencode:${value}`).toString("base64")}`,
       });
+    for (const { id, password } of paired.servers)
+      expect((await check(id, password)).status).toBe(204);
+    const management = `/api/v1/fleets/${managedFleet}/management-session`;
+    const grantIssued = await api.call(management, await signed(), "POST");
+    expect(grantIssued.status).toBe(200);
+    const { session } = (await grantIssued.json()) as { session: string };
+    await database.client.query(
+      "UPDATE fleet_service_catalogue SET stargate_origin = NULL WHERE fleet_id = $1",
+      [managedFleet],
+    );
+    expect(
+      await Effect.runPromise(
+        registerStargateRead(managedFleet, "https://stargate.example.com").pipe(
+          Effect.provide(databaseLayer(database.url)),
+        ),
+      ),
+    ).toMatchObject({ registered: true });
+    expect((await api.call(`${management}/check`, session)).status).toBe(204);
     for (const { id, password } of paired.servers)
       expect((await check(id, password)).status).toBe(204);
     const [first, second] = paired.servers;

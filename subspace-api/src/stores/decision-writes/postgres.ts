@@ -13,6 +13,7 @@ import {
   users,
 } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
+import { callerRecheckPostgres } from "../people/postgres";
 import { decisionApprovalReadsPostgres } from "../decision-access/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
@@ -41,6 +42,7 @@ export function decisionWritesPostgres(db: Db, member: Member): DecisionWriteSto
   return {
     lockIssues: () => lockIssues(db, member).pipe(Effect.asVoid),
     authorisation,
+    recheck: callerRecheckPostgres(db),
     approvals: decisionApprovalReadsPostgres(db, member),
     project: (reference) =>
       Effect.gen(function* () {

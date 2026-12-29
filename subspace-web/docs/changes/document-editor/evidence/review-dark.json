@@ -1,0 +1,12 @@
+{
+  "title": "Edit a private Markdown draft",
+  "crop": [196, 32, 1360, 748],
+  "panels": [
+    {
+      "image": "issue-dark-before.png"
+    },
+    {
+      "image": "issue-dark-after.png"
+    }
+  ]
+}

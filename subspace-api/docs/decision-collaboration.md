@@ -3,6 +3,15 @@
 Decision paths accept a UUID or a full identifier such as `D-00042-ACME`.
 The examples below use the `/api/v1` prefix.
 
+## Alternative answers
+
+A person can accept a choice-based proposal with a non-blank `customAnswer`
+instead of `selectedOptionId`. Send the current version and up to 2,000
+UTF-16 code units. Only direct responses support this field. Document and
+design approvals require their original options. Changing or reopening
+the decision replaces or clears the answer and records the previous value
+in the answer history. The same visibility rules as answer notes apply.
+
 ## Change an answer
 
 Use `PUT /api/v1/decisions/{id}/status` for the first answer to a proposal.
@@ -35,16 +44,67 @@ A version mismatch receives 409 and leaves the queued outcome pending.
 An acknowledgement without `version` retains its existing behaviour.
 Reopening removes a pending outcome. The in-app inbox reports the reopen.
 
+## Current approval status for a document revision
+
+Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-status`
+to compare a published issue document revision with the current project rule.
+The API reads the rule, eligible reviewers, decision and screenshot evidence
+in the same snapshot as the authorised revision. An inaccessible or unknown
+revision returns 404.
+
+- `required` describes the type under the current project settings and issue
+  labels. `appliesToCurrentRevision` is true only for the latest required
+  revision of an active document, issue and project.
+- `status` describes the visible decision for that exact revision. It can be
+  `missing`, `proposed`, `approved` or `changesRequested`. The current project
+  takes precedence. A visible decision from a previous project sets
+  `previousProject` and cannot satisfy the current rule.
+- `satisfiesCurrentRule` is null when the rule does not apply to this revision.
+  Otherwise it reports whether the approved decision meets the current
+  reviewer rule and any required screenshot is ready. `missingScreenshot`
+  identifies a frontend Design revision that lacks a ready embedded image.
+- `approvers` lists the configured reviewers, their current eligibility and
+  recorded votes. An empty list means no named reviewer is required. A
+  group vote counts only for the matching rule version and `mode` determines
+  whether one or all must approve. A named single reviewer must have made the
+  approval. An unrestricted rule accepts any valid human approval.
+
+This comparison does not change completed decisions or issue readiness.
+
+## Human approval evidence for a document revision
+
+Use `GET /api/v1/documents/{reference}/revisions/{number}/human-approval-evidence`
+to read human approval decisions for one published issue document revision.
+A document UUID or full reference is accepted. An unavailable document or
+revision returns 404. The caller must be able to read the document and
+the project of each decision returned. Moving an issue can change which
+decision projects a caller can see.
+
+The response pages decisions by ID. Use `limit` and continue with the
+`nextCursor` for the same document revision. Each decision reports its
+`currentStatus` and the recorded `outcomes`, newest first. An outcome says
+who answered, when, and whether they approved or requested changes.
+`approvalProgress` contains the rule and votes saved with that outcome
+when available. The read applies the decision's answer-note visibility
+rules. An unresolved decision or a record without a provable human
+answer has an empty `outcomes` list.
+
+Reopening or superseding a decision preserves the evidence already
+recorded for that revision. The evidence does not establish whether the
+current issue meets its approval requirements. Use
+`GET /api/v1/issues/{reference}/human-approval-status` for that check.
+Model reviews have their own records.
+
 ## Discuss a decision
 
-| Method and path                                           | Behaviour                                                                       |
-| --------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| `GET /api/v1/decisions/{id}/comments`                     | Lists root comments oldest first, with each root's `replyCount`.                |
-| `GET /api/v1/decisions/{id}/comments/{root}/replies`      | Lists the root's replies oldest first.                                          |
-| `POST /api/v1/decisions/{id}/comments`                    | Creates a comment with `body` and an optional `parentCommentId` for a reply.    |
-| `GET /api/v1/decisions/{id}/comments/{commentId}`         | Reads one comment.                                                              |
-| `PUT /api/v1/decisions/{id}/comments/{commentId}`         | Edits a comment with `body` and `version`. An unchanged body keeps the version. |
-| `POST /api/v1/decisions/{id}/comments/{commentId}/delete` | Soft-deletes the comment with `version`, leaving its replies readable.          |
+| Method and path                                           | Behaviour                                                                    |
+| --------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /api/v1/decisions/{id}/comments`                     | Lists root comments oldest first, with each root's `replyCount`.             |
+| `GET /api/v1/decisions/{id}/comments/{root}/replies`      | Lists the root's replies oldest first.                                       |
+| `POST /api/v1/decisions/{id}/comments`                    | Creates a comment with `body` and an optional `parentCommentId` for a reply. |
+| `GET /api/v1/decisions/{id}/comments/{commentId}`         | Reads one comment.                                                           |
+| `PUT /api/v1/decisions/{id}/comments/{commentId}`         | Edits a comment with `body` and `version`. Unchanged edits keep the version. |
+| `POST /api/v1/decisions/{id}/comments/{commentId}/delete` | Soft-deletes the comment with `version`, leaving its replies readable.       |
 
 Both lists take `limit` and `cursor`. Continue with the page's `nextCursor`
 in the same list. Anyone who can read a decision can comment while its
@@ -54,6 +114,18 @@ deletion receives 409 and the current comment version. Deleted comments have
 an empty `body` and a `deletedAt` timestamp. Comment writes appear in the
 audit log as `decision.comment-added`, `decision.comment-edited` and
 `decision.comment-deleted`.
+
+Decision comments return `kind` and `needsAttention`. A person's post is a
+`comment`. An agent's post is an `update` unless it mentions a person,
+replies to a person or sets `needsAttention` to true. Use that flag when a
+person needs to respond. Existing comments keep `kind: "comment"` when
+the database is upgraded. Group only explicit updates.
+
+Create and edit accept the optional boolean `needsAttention`. It defaults
+to false on creation. Omitting it on edit keeps its saved value. Changing
+the flag alone increments the version. The API classifies the saved text
+again after an edit. The same rules apply to `subspace_create_decision_comment`.
+These labels do not change decision visibility or inbox delivery.
 
 ## Inbox and live updates
 

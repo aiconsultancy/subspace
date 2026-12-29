@@ -31,11 +31,11 @@ type Db = (typeof Database)["Service"];
 export function postgresIssueEvidenceReadStore(db: Db): IssueEvidenceReadStore {
   return {
     ...issueScopeReadsPostgres(db),
-    entries: (organisationId, issueId, limit, after) =>
+    entries: (organisationId, issueId, limit, after, pullRequestUrl) =>
       db
         .select()
         .from(issueEvidence)
-        .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after))
+        .where(liveEvidenceFilter(issueEvidence, organisationId, issueId, after, pullRequestUrl))
         .orderBy(...newestEvidenceFirst(issueEvidence))
         .limit(limit),
     images: (organisationId, evidenceIds) =>

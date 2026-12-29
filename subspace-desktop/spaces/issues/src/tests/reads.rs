@@ -41,7 +41,7 @@ fn unfolding_done_reads_its_rows_and_remembers_the_fold(cx: &mut TestAppContext)
     cx.update(|_, cx| {
         let board = board.read(cx);
         assert!(!board.list().is_folded("group:state-done"));
-        assert_eq!(board.folds.unfolded, ["state-done"]);
+        assert_eq!(board.layout.folds.unfolded, ["state-done"]);
         assert_eq!(
             subspace_framework::dashboard::prefs::get_list(cx, "issues.unfolded"),
             ["state-done"]

@@ -49,7 +49,13 @@ fn parse_header(line: &str) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn annotate_words(patch: &mut Patch) {
-    for (del, add) in change_pairs(&patch.lines) {
+    annotate_words_from(patch, 0);
+}
+
+fn annotate_words_from(patch: &mut Patch, start: usize) {
+    for (del, add) in change_pairs(&patch.lines[start..]) {
+        let del = start + del;
+        let add = start + add;
         let old = code_without_cr(&patch.lines[del].text);
         let new = code_without_cr(&patch.lines[add].text);
         if let Some((old_words, new_words)) = word_ranges(old, new) {
@@ -57,6 +63,106 @@ fn annotate_words(patch: &mut Patch) {
             patch.lines[add].words = new_words;
         }
     }
+}
+
+/// Appends a new patch chunk to an already-parsed `patch` in O(chunk) time,
+/// handling lines or headers split across page boundaries identically to
+/// reparsing the combined text from byte 0.
+pub fn append_patch(patch: &mut Patch, existing: &str, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    if existing.is_empty() {
+        *patch = parse_patch(chunk);
+        return;
+    }
+    let tail = trailing_incomplete_line(existing);
+    if !tail.is_empty() {
+        rewind_tail(patch, tail);
+    }
+    let dirty_start = dirty_word_start(&patch.lines);
+    for line in &mut patch.lines[dirty_start..] {
+        line.words.clear();
+    }
+    let (old, new) = next_line_numbers(patch);
+    let mut parser = PatchParser {
+        out: std::mem::take(patch),
+        old,
+        new,
+    };
+    if tail.is_empty() {
+        chunk
+            .split_terminator('\n')
+            .for_each(|raw| parser.read_line(raw));
+    } else {
+        let combined = format!("{tail}{chunk}");
+        combined
+            .split_terminator('\n')
+            .for_each(|raw| parser.read_line(raw));
+    }
+    if let Some(last) = parser.out.hunks.last_mut() {
+        last.lines.end = parser.out.lines.len();
+    }
+    annotate_words_from(&mut parser.out, dirty_start);
+    *patch = parser.out;
+}
+
+fn trailing_incomplete_line(existing: &str) -> &str {
+    if existing.ends_with('\n') {
+        ""
+    } else {
+        existing.rsplit('\n').next().unwrap_or("")
+    }
+}
+
+fn rewind_tail(patch: &mut Patch, tail: &str) {
+    if parse_header(tail).is_some() {
+        patch.hunks.pop();
+        return;
+    }
+    if patch.hunks.is_empty() {
+        return;
+    }
+    match tail.as_bytes().first() {
+        Some(b'+' | b'-' | b' ') => {
+            patch.lines.pop();
+        }
+        Some(b'\\') => {
+            if let Some(last) = patch.lines.last_mut() {
+                last.no_newline = false;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn dirty_word_start(lines: &[DiffLine]) -> usize {
+    let mut start = lines.len();
+    while start > 0 && lines[start - 1].kind == LineKind::Add {
+        start -= 1;
+    }
+    while start > 0 && lines[start - 1].kind == LineKind::Del {
+        start -= 1;
+    }
+    start
+}
+
+fn next_line_numbers(patch: &Patch) -> (u32, u32) {
+    let Some(hunk) = patch.hunks.last() else {
+        return (0, 0);
+    };
+    let slice = &patch.lines[hunk.lines.start..];
+    let old = slice
+        .iter()
+        .rev()
+        .find_map(|line| line.old)
+        .map_or(hunk.old_start, |n| n + 1);
+    let new = slice
+        .iter()
+        .rev()
+        .find_map(|line| line.new)
+        .map_or(hunk.new_start, |n| n + 1);
+    (old, new)
 }
 
 /// The compact code rows lay out LF and CRLF endings the same way.
@@ -169,6 +275,32 @@ mod raw_line_tests {
             assert_eq!(line.words.len(), 1);
             assert_eq!(line.words[0], 7..10);
         }
+    }
+
+    #[test]
+    fn incremental_append_patch_matches_full_parse_at_every_split_boundary() {
+        let full = "@@ -1,4 +1,4 @@ fn demo() {\n context line\n-let old_val = 1;\r\n-let second_old = 2;\n+let new_val = 1;\r\n+let second_new = 2;\n tail\n\\ No newline at end of file\n@@ -20,2 +20,2 @@\n-alpha beta\n+alpha gamma\n";
+        let expected = parse_patch(full);
+
+        for split in 0..=full.len() {
+            if !full.is_char_boundary(split) {
+                continue;
+            }
+            let (first, second) = full.split_at(split);
+            let mut incremental = parse_patch(first);
+            super::append_patch(&mut incremental, first, second);
+            assert_eq!(incremental, expected, "mismatch at split offset {split}");
+        }
+
+        // Also test multi-page streaming in small 7-byte chunks.
+        let mut streamed = super::Patch::default();
+        let mut accumulated = String::new();
+        for chunk in full.as_bytes().chunks(7) {
+            let chunk = std::str::from_utf8(chunk).expect("ascii fixture");
+            super::append_patch(&mut streamed, &accumulated, chunk);
+            accumulated.push_str(chunk);
+        }
+        assert_eq!(streamed, expected);
     }
 }
 

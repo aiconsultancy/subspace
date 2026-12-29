@@ -1,0 +1,5 @@
+{
+  "title": "Select notifications and review unread counts",
+  "crop": [210, 0, 1360, 726],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

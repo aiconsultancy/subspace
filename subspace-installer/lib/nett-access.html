@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stargate · NETT access</title>
+  <style>
+    :root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101623; color: #edf2fb; }
+    body { margin: 0; }
+    main { max-width: 62rem; margin: auto; padding: 3rem 1.25rem 4rem; }
+    nav a, a { color: #adceff; text-underline-offset: .2em; }
+    header { display: flex; flex-wrap: wrap; align-items: end; gap: 1.25rem; justify-content: space-between;
+      margin: 2rem 0 1.5rem; }
+    h1 { margin: 0; font-size: clamp(2rem, 5vw, 2.6rem); letter-spacing: -.045em; }
+    p { margin: .55rem 0 0; line-height: 1.5; color: #b7c4d9; }
+    .officer { display: grid; grid-template-columns: minmax(9rem, 1fr) minmax(13rem, 1.3fr) 15rem;
+      align-items: center; gap: .75rem 1.25rem; padding: 1.1rem 1.25rem; background: #192233;
+      border: 1px solid #35445e; border-radius: .65rem; margin-top: .55rem; min-height: 2.5rem; }
+    strong { overflow-wrap: anywhere; }
+    .status { color: #c4d1e5; }
+    .verified { color: #9ce7cb; }
+    .approval, .expired, .failed { color: #ffd18e; }
+    .action { justify-self: end; white-space: nowrap; }
+    button, .approve { background: #243650; border: 1px solid #607a9d; border-radius: .45rem;
+      padding: .5rem .85rem; color: #f0f5ff; font: inherit; cursor: pointer; display: inline-block; }
+    #bulk { background: #b5d3ff; border-color: #b5d3ff; color: #122240; font-weight: 650; }
+    button:disabled { opacity: .6; cursor: default; }
+    :focus-visible { outline: 2px solid #e8bc78; outline-offset: 3px; }
+    code { margin-right: .65rem; font-size: .95em; color: #ffe4bb; }
+    @media (max-width: 45rem) {
+      main { padding-top: 1.5rem; }
+      .officer { grid-template-columns: 1fr; }
+      .action { justify-self: start; }
+    }
+  </style>
+  <script defer src="access.js"></script>
+</head>
+<body>
+  <main>
+    <nav aria-label="Stargate"><a href="/">Stargate</a></nav>
+    <header>
+      <div>
+        <h1>NETT access</h1>
+        <p>Approve each officer in WorkOS. Stargate then checks their NETT issue access.</p>
+      </div>
+      <button id="bulk" type="button" disabled>Start approvals</button>
+    </header>
+    <p id="feedback" role="status">Checking officer access…</p>
+    <section id="officers" aria-label="Officers"></section>
+  </main>
+</body>
+</html>

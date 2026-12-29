@@ -1,0 +1,10 @@
+{
+  "title": "A document edited as a private draft",
+  "description": "The toolbar says what the draft is based on, the status bar when it was saved. The type can be picked in the inspector.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "editing.png"
+    }
+  ]
+}

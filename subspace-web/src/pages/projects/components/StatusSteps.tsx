@@ -22,7 +22,7 @@ export function StatusSteps({ status }: StatusStepsProps) {
           key={step.id}
           aria-current={step.current ? "step" : undefined}
           className={cn(
-            "border-t-[3px] pt-1.5 text-xs",
+            "border-t-[3px] pt-1.5 text-xs break-words",
             step.past && "border-primary/45",
             step.current && "border-primary font-semibold text-strong",
             !step.past && !step.current && "border-line text-muted-foreground",

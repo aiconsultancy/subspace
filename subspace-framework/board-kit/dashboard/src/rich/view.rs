@@ -5,45 +5,21 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::base::{TextView, TextViewState, TextViewStyle};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StyleRefinement, Styled, Subscription, TestSupportExt as _,
-    WeakEntity, Window, div,
+    AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StyleRefinement, Styled, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::row_menu::MenuChat;
 use gpui_kit::base::StyledExt as _;
 
-use super::{menu, native_state};
+use super::{menu, native_state, passages::Passages, source_map::SourceMap};
 
 pub(super) type Claim = Arc<dyn Fn(&str, &mut Window, &mut App) -> bool + Send + Sync>;
 type Configure = Box<dyn FnOnce(TextView, RichTextContext) -> TextView>;
 type MenuHost = Box<dyn FnOnce(AnyElement, RichTextContext, menu::Options, bool) -> AnyElement>;
 
-struct Owner {
-    state: Entity<TextViewState>,
-    target: Arc<Mutex<Option<String>>>,
-    _subscription: Subscription,
-}
-impl Owner {
-    fn new(source: &str, supplied: Option<Entity<TextViewState>>, cx: &mut Context<Self>) -> Self {
-        let state = supplied.unwrap_or_else(|| super::native_state::create(source, cx));
-        let subscription = cx.observe(&state, |_, _, cx| cx.notify());
-        Self {
-            state,
-            target: Arc::default(),
-            _subscription: subscription,
-        }
-    }
-    fn adopt(&mut self, state: Entity<TextViewState>, cx: &mut Context<Self>) {
-        if self.state == state {
-            return;
-        }
-        self._subscription = cx.observe(&state, |_, _, cx| cx.notify());
-        self.state = state;
-        self.target = Arc::default();
-        cx.notify();
-    }
-}
+mod owner;
+use owner::retained_owner;
 
 /// The native view's context for owner-supplied inline plugins. It holds a
 /// weak view reference, so a plugin never retains the view which owns it.
@@ -144,6 +120,8 @@ impl RichTextContext {
 pub struct RichText {
     id: ElementId,
     source: SharedString,
+    map: SourceMap,
+    passages: Option<Passages>,
     claim: Claim,
     configure: Vec<Configure>,
     style: StyleRefinement,
@@ -160,6 +138,8 @@ impl RichText {
         Self {
             id,
             source,
+            map: SourceMap::default(),
+            passages: None,
             claim,
             configure: Vec::new(),
             style: StyleRefinement::default(),
@@ -169,6 +149,20 @@ impl RichText {
             fallback: None,
             state_provider: None,
         }
+    }
+
+    pub(super) fn made_from(mut self, map: SourceMap) -> Self {
+        self.map = map;
+        self
+    }
+
+    /// Marks passages of the text and offers something for the one that a
+    /// person selects. Only [`super::rich_text_prevalidated`] knows the way
+    /// from its text to the Markdown that passages are of. The marks show
+    /// where Find in page reaches the text, as it does in every Space.
+    pub fn passages(mut self, passages: Passages) -> Self {
+        self.passages = Some(passages);
+        self
     }
 
     /// Reuses native state retained by a virtualised view when its row remounts.
@@ -253,30 +247,33 @@ impl RenderOnce for RichText {
             });
         }
         state.update(cx, |state, cx| state.set_text(&self.source, cx));
+        let passages = self.passages.map(|passages| {
+            let text = super::passages::MappedText {
+                state: state.clone(),
+                source: self.source,
+                map: self.map,
+            };
+            passages.draw(&self.id, text, window, cx)
+        });
+        let highlights = highlighted(&self.id, scope.as_ref(), passages.as_ref(), cx);
         let context = RichTextContext {
             state: state.downgrade(),
             target: owner.read(cx).target.clone(),
             fallback: self.fallback,
             menu_options: self.menu_options.clone(),
-            highlights: scope.as_ref().map_or_else(Vec::new, |scope| {
-                scope
-                    .session
-                    .read(cx)
-                    .highlights(&self.id, scope.identity.as_ref(), cx)
-            }),
+            highlights,
         };
-        let mut view = TextView::new(&state);
-        if let Some(scroll) = scope.as_ref().and_then(|scope| scope.scroll.clone()) {
-            view = view.on_reveal(move |bounds, window, _| {
-                crate::find_in_page::scope::reveal(&scroll, bounds, window)
-            });
-        }
+        let view = native_view(&state, scope.as_ref(), passages.as_ref(), cx);
         let view = configure_view(view, self.configure, &context, self.claim);
         let root = div()
             .id(ElementId::Name(format!("rich-menu-{:?}", self.id).into()))
-            .test_support()
             .refine_style(&self.style)
             .child(view);
+        let root = match passages {
+            Some(passages) => passages.around(root, window, cx),
+            None => root,
+        }
+        .test_support();
         match self.menu_host {
             Some(host) => {
                 let text =
@@ -296,21 +293,36 @@ impl RenderOnce for RichText {
     }
 }
 
-fn retained_owner(
+fn highlighted(
     id: &ElementId,
-    source: &str,
-    pooled: Option<Entity<TextViewState>>,
-    window: &mut Window,
+    scope: Option<&crate::find_in_page::scope::Scope>,
+    passages: Option<&super::passages::Drawn>,
     cx: &mut App,
-) -> Entity<Owner> {
-    let initial = pooled.clone();
-    let owner = window.use_keyed_state((id.clone(), "rich-owner"), cx, |_, cx| {
-        Owner::new(source, initial, cx)
-    });
-    if let Some(state) = pooled {
-        owner.update(cx, |owner, cx| owner.adopt(state, cx));
+) -> Vec<(std::ops::Range<usize>, gpui_kit::Hsla)> {
+    scope.map_or_else(Vec::new, |scope| {
+        let marks = passages.map_or_else(Vec::new, |passages| passages.colors.clone());
+        scope.session.update(cx, |session, cx| {
+            session.mark(id, scope.identity.as_ref(), marks, cx)
+        })
+    })
+}
+
+fn native_view(
+    state: &Entity<TextViewState>,
+    scope: Option<&crate::find_in_page::scope::Scope>,
+    passages: Option<&super::passages::Drawn>,
+    cx: &App,
+) -> TextView {
+    let mut view = TextView::new(state);
+    if let Some(scroll) = scope.and_then(|scope| scope.scroll.clone()) {
+        view = view.on_reveal(move |bounds, window, _| {
+            crate::find_in_page::scope::reveal(&scroll, bounds, window)
+        });
     }
-    owner
+    if passages.is_some_and(|text| text.over_mark(cx)) {
+        view = view.cursor_pointer();
+    }
+    view
 }
 
 fn configure_view(

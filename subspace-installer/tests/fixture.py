@@ -2,26 +2,61 @@
 
 import base64
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import os
 import pwd
 import re
+import shutil
 import socket
 import socketserver
 import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 from threading import Thread
 from time import monotonic, sleep
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, url2pathname, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from standard_channels import command  # noqa: E402
+
+
+@contextmanager
+def passwd(accounts):
+    """passwd holding root and accounts, {name: UID}; a name that shares a UID is an alias of the first name."""
+    names = {**{uid: name for name, uid in reversed(accounts.items())}, 0: "root"}
+    with patch.object(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid={"root": 0, **accounts}[name])), \
+            patch.object(pwd, "getpwuid", lambda uid: SimpleNamespace(pw_name=names[uid])):
+        yield
+
+
+def this_account():
+    """A passwd entry for the test's own UID and GID, made up: a check user may have no passwd entry, and the
+    host's entry, its home included, is never the fixture's."""
+    return pwd.struct_passwd(("fixture-check", "x", os.getuid(), os.getgid(), "", "/nonexistent",
+                              "/usr/sbin/nologin"))
+
+
+def firewall_users(cfg, *, collector=False):
+    """The role map from provisioning, without touching host accounts or directories."""
+    import runtime
+    with patch.object(runtime, "directory"):
+        roles = runtime.provision_accounts(cfg, provision=lambda *_: None)
+    return runtime.FirewallUsers(**roles, collector=runtime.PROXY if collector else None)
+
+
+def firewall_names(users):
+    return (*users.officers.values(), *filter(None, (users.gateway, users.view, users.history, users.web,
+                                                    users.engineer, users.collector)))
 
 
 FLEET = "00000000-0000-0000-0000-000000000002"
@@ -36,6 +71,29 @@ MEMBERS = ["atlas", "ouzel"]
 CAPTAIN_HOME = Path("/var/lib/subspace-fleet/agents/ouzel")
 SENTRY_TOKEN = "fixture-sentry-read-token"
 MEDICAL_ACCOUNT = "example-medical"
+
+
+def run_plan(args):
+    import tempfile
+    import runtime
+
+    with tempfile.TemporaryDirectory() as stage:
+        return runtime.main(["plan", "--stage", stage, *args])
+def example_config():
+    # Most of these tests name the officers' accounts as a fleet installed before plain names did; PlainNamesTests
+    # covers plain names, the example's own.
+    config = legacy_names(json.loads((Path(__file__).resolve().parents[1] / "fleet.example.json").read_text()))
+    # These tests sign officers in with passwords; IrcCertificateTests covers the default, certificates.
+    config["irc"]["auth"] = "password"
+    config.update(mockupPreviews={"enabled": False}, impeccable=False)
+    return config
+
+
+def officer_secrets(*extra):
+    """Passwords for the example's rear admiral and captain, plus any extra accounts."""
+    return {"proxyKey": "fixture-model-proxy-key", "ircPasswords": {
+        account: "fixture-password" for account in ("example-atlas", "example-ouzel", *extra)
+    }}
 
 
 def legacy_names(config):
@@ -62,7 +120,7 @@ class IRC(socketserver.StreamRequestHandler):
             verb, *args = command
             match verb:
                 case "CAP" if args[0] == "LS":
-                    self.reply(f"CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
+                    self.reply("CAP * LS :sasl=PLAIN account-tag message-tags server-time echo-message")
                 case "CAP" if args[0] == "REQ":
                     self.reply("CAP * ACK " + " ".join(args[1:]))
                 case "AUTHENTICATE" if args[0] == "PLAIN":
@@ -666,6 +724,11 @@ def check_shape(phase):
         assert ({"action": "edit", "resource": "*", "effect": "allow"} in permissions) == (role == "captain" and not delegate)
         assert ({"action": "shell", "resource": "*", "effect": "allow"} in permissions) == delegate
         assert ({"action": "shell", "resource": "*git push *", "effect": "deny"} in permissions) == delegate
+        if delegate:
+            # fleet-job push runs git push for its caller, so the installed policy refuses it too; run stays.
+            push = f"/opt/subspace-fleet/bin/fleet-job push --repo sample --branch crew/example --head {'a' * 40}"
+            assert opencode_decision(permissions, "shell", [push]) == "deny"
+            assert opencode_decision(permissions, "shell", ["fleet-job run --label check:sample -- make test"]) == "allow"
     ref = Path("/var/lib/subspace-fleet/references/atlas/sample")
     assert subprocess.check_output(["runuser", "-u", "ss-atlas", "--", "git", "-C", ref, "show", "HEAD:README.md"], text=True).strip() == "sample"
     for user in ("ss-atlas", "ss-ouzel"):
@@ -804,6 +867,34 @@ def check_cloud():
             assert subprocess.run(["runuser", "-u", f"ss-{other}", "--", "test", "-r", str(file)]).returncode != 0
 
 
+def prepared_stage(config_path, secrets_path):
+    """A real prepared stage of config_path and secrets_path: install.sh prepare-stargate, from a clean checkout of the
+    installed Stargate generation, then published, as an install applies one, so render gets its generation."""
+    import runtime
+    import stargate_source
+
+    baseline = WORK / "local-installed-baseline.json"
+    runtime.write_private(baseline, json.dumps(runtime.installed_inputs()).encode())
+    generation = runtime.applied_stargate()
+    source = stargate_source.read_checkout(generation, stargate_source.engineer_trust.INSTALLER_OWNERS)
+    checkout, stage = WORK / "local-checkout", WORK / "local-stage"
+    for path in (checkout, stage):
+        subprocess.run(["rm", "-rf", "--", str(path)], check=True)
+    git = ["git", "-C", str(checkout)]
+    subprocess.run(["git", "init", "-q", str(checkout)], check=True)
+    subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), source.ref], check=True)
+    subprocess.run([*git, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach", source.ref], check=True)
+    if source.release:
+        tag = f"refs/tags/{source.release}"
+        subprocess.run([*git, "fetch", "-q", "--no-tags", "--depth", "1", generation.as_uri(), f"{tag}:{tag}"],
+                       check=True)
+    (checkout / stargate_source.RECEIPT).write_text(f"{source.repo}\n{source.ref}\n{source.release}\n")
+    subprocess.run(["/installer/install.sh", "prepare-stargate", str(checkout), str(stage), "--config",
+                    str(config_path), "--secrets", str(secrets_path), "--installed-baseline", str(baseline)], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "publish-stargate", str(stage)], check=True)
+    return stage
+
+
 def local():
     config = json.loads((WORK / "fleet.json").read_text())
     config["irc"] = {"mode": "local", "allowedAccounts": ["operator"],
@@ -821,11 +912,20 @@ def local():
     path = WORK / "local-fixture-secrets.json"
     path.write_text(json.dumps(source))
     path.chmod(0o600)
-    subprocess.run(
-        ["/opt/subspace-fleet/lib/runtime.py", "render", str(config_path), str(path)], check=True,
-    )
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--prepared-stage",
+                    str(prepared_stage(config_path, path)), "false"], check=True)
     subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     etc = Path("/etc/subspace-fleet")
+    with tempfile.TemporaryDirectory(dir=WORK) as directory:
+        stage = Path(directory)
+        for name, value in (("fleet.json", config), ("secrets.json", source)):
+            path = stage / name
+            path.write_text(json.dumps(value))
+            path.chmod(0o600)
+        shutil.copyfile(etc / "extra-secrets.json", stage / "extra-secrets.json")
+        (stage / "extra-secrets.json").chmod(0o600)
+        subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "render", "--stage", directory, "false"], check=True)
+    subprocess.run(["/opt/subspace-fleet/lib/runtime.py", "check"], check=True)
     expected = sorted([COMMAND, "#example-fleet-lark", "#example-fleet-ouzel", "#example-fleet-starbase", "#initiative"])
     assert json.loads((etc / "irc/channels.json").read_text()) == [{"name": name} for name in expected]
     compose = json.loads((etc / "irc/override.json").read_text())["services"]["irc"]
@@ -844,9 +944,8 @@ def local_routing():
     assert registrations[2]["channels"] == ["#example-fleet-lark", COMMAND, "#example-fleet-ouzel"]
     assert registrations[1]["access"]["humanWakeChannels"] == [{"channel": "#example-fleet-ouzel", "replies": "all"}]
     assert "example-lark" in registrations[1]["access"]["peerCaptains"]
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("routing.mjs"))], check=True,
-    )
+    gateway = json.loads(Path("/etc/subspace-fleet/gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("routing.mjs"))], check=True)
     print("Local mode generated and mounted the standard Starbase, command and ship channel seeds and an initiative channel.")
 
 
@@ -911,9 +1010,8 @@ def check_addons():
         else:
             raise AssertionError("Proxy exposed its management endpoint unauthenticated")
     retry(quota_api, "authenticated CLIProxyAPI quota management")
-    subprocess.run(
-        ["/opt/subspace-fleet/bin/bun", str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True,
-    )
+    gateway = json.loads((etc / "gateway.json").read_text())
+    subprocess.run([gateway["bun"], str(Path(__file__).with_name("quota.mjs")), str(WORK)], check=True)
     print("Claude SDK service isolation, rear-admiral-only Slack/Teams with its document host, and authenticated quota management passed.")
 
 

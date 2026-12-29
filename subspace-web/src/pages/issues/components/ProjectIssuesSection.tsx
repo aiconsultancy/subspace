@@ -5,8 +5,10 @@ import { ProjectSelectionProblem } from "@/pages/projects/ProjectSelectionProble
 
 import { ProjectTabs } from "./board/ProjectTabs.tsx";
 import { IssueListSection } from "./list/IssueListSection.tsx";
+import { ReadOnlyNote } from "./list/ReadOnlyNote.tsx";
 import { usePreviewGuards } from "./preview/use-preview-guards.ts";
 
+import type { IssueView } from "@/pages/issues/query.ts";
 import type { IssueLayout } from "@/lib/issue-layout.ts";
 import type { ProjectIssues } from "@/pages/issues/use-project-issues.ts";
 import type { IssueListSectionProps } from "./list/IssueListSection.tsx";
@@ -24,6 +26,7 @@ export interface ProjectIssuesSectionProps extends Pick<
 > {
   readonly page: ProjectIssues;
   readonly layout: IssueLayout;
+  readonly onViewChange: (view: IssueView) => void;
   readonly onLayoutChange: (layout: IssueLayout) => void;
 }
 
@@ -40,6 +43,7 @@ export function ProjectIssuesSection({
   layout,
   before,
   onLayoutChange,
+  onViewChange,
 }: ProjectIssuesSectionProps) {
   const { project } = page;
 
@@ -66,31 +70,39 @@ export function ProjectIssuesSection({
     ) : undefined;
 
   return (
-    <IssueListSection
-      controls={controls}
-      list={page.list}
-      tabs={
-        <ProjectTabs
-          view={page.view}
-          layout={layout}
-          canUseBoard={!page.all}
-          onLayoutChange={onLayoutChange}
-        />
-      }
-      before={before}
-      search={search}
-      searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
-      fields={page.fields}
-      filters={page.applied}
-      onChange={onChange}
-      filtered={page.filtered}
-      ownerProjects={page.ownerProjects}
-      instead={project || page.all ? board : problem}
-      what="project"
-      loadingLabel="Loading issues"
-      skeletonRows={8}
-      emptyText={page.emptyText}
-      onRetry={page.handleRetry}
-    />
+    <div className="flex flex-col gap-4">
+      {page.readOnly && project ? (
+        <ReadOnlyNote names={[project.name]} />
+      ) : null}
+      <IssueListSection
+        controls={controls}
+        list={page.list}
+        tabs={
+          <ProjectTabs
+            view={page.view}
+            onViewChange={onViewChange}
+            layout={layout}
+            canUseBoard={!page.all}
+            onLayoutChange={onLayoutChange}
+          />
+        }
+        before={before}
+        search={search}
+        searchPlaceholder={project ? `Search ${project.name}` : "Search issues"}
+        fields={page.fields}
+        trackersOnly={page.trackersOnly}
+        hideSubIssuesToggle={page.trackersOnly && board !== undefined}
+        filters={page.applied}
+        onChange={onChange}
+        filtered={page.filtered}
+        peopleProjects={page.peopleProjects}
+        instead={project || page.all ? board : problem}
+        what="project"
+        loadingLabel="Loading issues"
+        skeletonRows={8}
+        emptyText={page.emptyText}
+        onRetry={page.handleRetry}
+      />
+    </div>
   );
 }

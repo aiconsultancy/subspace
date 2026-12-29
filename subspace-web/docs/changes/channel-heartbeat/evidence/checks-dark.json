@@ -1,0 +1,12 @@
+{
+  "title": "When a channel was last checked (dark theme)",
+  "description": "The report keeps its publication time. The latest check appears beside it, with a note when the officer has confirmed the same work.",
+  "panels": [
+    {
+      "image": "checks-dark-before.png"
+    },
+    {
+      "image": "checks-dark-after.png"
+    }
+  ]
+}

@@ -11,6 +11,12 @@ export const DecisionMember = Schema.Struct({
   kind: Schema.Literals(["human", "agent"]),
 });
 
+/** As the decision reads and search hits return it, beside the `decidedOn` it takes precedence over. */
+export const AnsweredAt = Schema.NullOr(Timestamp).annotate({
+  description:
+    "When the proposal got its current answer, which is when it was decided. Null for a proposal without an answer, and for a decision logged once it was already decided: its decidedOn is the day it was made.",
+});
+
 export const ApprovalRuleVersion = Schema.optionalKey(Uuid).annotateKey({
   description:
     "For a design or document approval under a reviewer rule, the approvalProgress.ruleVersion the answer was given under. A changed rule receives 409, as a stale version does.",
@@ -23,6 +29,7 @@ const HistoryAnswer = Schema.Struct({
   status: Schema.Literals(["accepted", "rejected", "proposed"]),
   selectedOptionId: NullableString,
   optionLabel: NullableString,
+  customAnswer: Schema.optional(NullableString),
   answerNotes: NullableString,
 });
 export const AnswerHistory = Schema.Array(

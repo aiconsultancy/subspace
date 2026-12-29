@@ -5,7 +5,6 @@
 
 use gpui_kit::{App, Context, WeakEntity, Window};
 use subspace_framework::dashboard::{PaletteCommand, PaletteOption, SubList};
-use subspace_issues_core::inbox::Chip;
 
 use super::menu::{self, FollowChoice};
 use super::toolbar::{self, ALL_TYPES, FROM, SHOWN};
@@ -141,7 +140,7 @@ fn choice<T: Copy + PartialEq + 'static>(
 fn types(issues: &Issues, weak: &WeakEntity<Issues>) -> PaletteCommand {
     let chips = &issues.inbox.filter.chips;
     let every = PaletteOption::new(ALL_TYPES, "All types").checked(chips.is_empty());
-    let each = Chip::ALL.into_iter().map(|chip| {
+    let each = issues.inbox.chips().map(|chip| {
         let unread = format!("{} unread", toolbar::chip_count(issues, chip));
         PaletteOption::new(chip.label(), chip.label())
             .hint(unread)

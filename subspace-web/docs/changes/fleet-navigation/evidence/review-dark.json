@@ -1,0 +1,5 @@
+{
+  "title": "Keep fleet activity filters after a reload",
+  "crop": [210, 33, 1358, 251],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

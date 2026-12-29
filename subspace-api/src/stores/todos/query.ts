@@ -28,6 +28,12 @@ export const shiftTodoPositionsStatement = (todos: Todos, org: string, issue: st
 export function todoPlacementValues(todos: Todos, placement: TodoPlacement, clock: SQL) {
   const { position, changedById } = placement;
   return changedById
-    ? { position, version: sql`${todos.version} + 1`, updatedById: changedById, updatedAt: clock }
+    ? {
+        position,
+        version: sql`${todos.version} + 1`,
+        updatedById: changedById,
+        updatedRelayedCrew: placement.updatedRelayedCrew,
+        updatedAt: clock,
+      }
     : { position };
 }

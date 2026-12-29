@@ -1,0 +1,12 @@
+{
+  "title": "Issues on a phone turned sideways \u00b7 light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "sideways-light-before.png"
+    },
+    {
+      "image": "sideways-light-after.png"
+    }
+  ]
+}

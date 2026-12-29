@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
 import { holdRefusal } from "@/test/held-refusal.ts";
-import { server } from "@/test/msw-server.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { changeAnswer, server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 function failWith(status: number) {
@@ -50,7 +51,7 @@ describe("an issue document at its latest revision", () => {
       ),
     ).resolves.toBeVisible();
     expect(within(reviews).getByRole("listitem")).toHaveTextContent(
-      "claude-opus-5-5, high reasoningMet",
+      "Example reviewer, high reasoningMet",
     );
     await expect(
       within(reviews).findByText(/· Waiting for an answer$/u),
@@ -137,8 +138,8 @@ describe("an older revision", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toStrictEqual([
-      "claude-opus-5-5, high reasoningMet",
-      "gpt-6.2-sol, any reasoningMissing",
+      "Example reviewer, high reasoningMet",
+      "Example planner, any reasoningMissing",
     ]);
     expect(
       screen.getByText("Revision 4 is missing 1 required review."),
@@ -192,6 +193,7 @@ describe("an older revision", () => {
 
 describe("other documents and states", () => {
   it("shows an archived, empty document with no reviews required", async () => {
+    await changeAnswer("/documents/PLAT-DOC-2", () => ({ content: "" }));
     await renderApp("/documents/PLAT-DOC-2");
 
     await expect(
@@ -346,5 +348,64 @@ describe("other documents and states", () => {
     await expect(
       screen.findByText("Loading the document"),
     ).resolves.toBeInTheDocument();
+  });
+});
+
+describe("revision approval history", () => {
+  it("shows the older revision's approval and never applies it to new content", async () => {
+    const user = userEvent.setup();
+    await renderApp("/documents/PLAT-DOC-4?revision=3");
+
+    const old = within(
+      await screen.findByRole("region", {
+        name: "Human approval history · revision 3",
+      }),
+    );
+
+    await expect(
+      old.findByRole("link", { name: "D-00032-PLAT" }),
+    ).resolves.toBeVisible();
+    expect(old.getByText("Approval recorded")).toBeVisible();
+    expect(old.getByText(/Approved the session retention/u)).toBeVisible();
+
+    await user.click(screen.getByRole("link", { name: "Read revision 5" }));
+
+    const latest = within(
+      await screen.findByRole("region", {
+        name: "Human approval history · revision 5",
+      }),
+    );
+
+    await expect(
+      latest.findByText("No answer recorded."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByRole("link", { name: "D-00032-PLAT" })).toBeNull();
+  });
+
+  it("hides cached approval evidence when the evidence read is refused", async () => {
+    const { live } = await renderLive("/documents/PLAT-DOC-4?revision=3");
+    await screen.findByText("Approval recorded");
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+    });
+
+    const snapshots = countRequests(
+      server.events,
+      "/api/v1/documents/PLAT-DOC-4/revisions/3",
+    );
+
+    server.use(
+      http.get(
+        "*/api/v1/documents/PLAT-DOC-4/revisions/3/human-approval-evidence",
+        failWith(403),
+      ),
+    );
+    live.decisionChanged();
+
+    await expect(
+      screen.findByText("Approval history is unavailable for this revision."),
+    ).resolves.toBeVisible();
+    expect(screen.queryByText("Approval recorded")).toBeNull();
+    expect(snapshots()).toBe(0);
   });
 });

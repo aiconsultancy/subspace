@@ -1,12 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { dirname, join } from "node:path";
+import { Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { server } from "../src/api";
 import { config } from "../src/config";
 import { Database } from "../src/db";
-import { appHeaders, clientConfig } from "../src/web";
+import { openSqlite } from "../src/db/sqlite";
+import { fleets, organisations } from "../src/db/sqlite-schema";
+import { storage } from "../src/storage";
+import { FleetReads } from "../src/stores/fleet-reads/queries";
+import { appHeaders, clientConfig, fleetWebsocketOrigins, websocketOrigins } from "../src/web";
+import { isolatedSqliteDatabase } from "./local-sqlite";
 import { stubResources } from "./stub-resources";
 
 // Serves a small built app from WEB_DIR through the real `server()` and checks it stays behind
@@ -38,6 +44,7 @@ writeFileSync(join(directory, "index.html"), index);
 writeFileSync(join(directory, "assets", "index-C0ffee12.js"), script);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
+writeFileSync(join(directory, "manifest.webmanifest"), "{}");
 writeFileSync(join(directory, "nested", "file.txt"), "nested");
 // Outside WEB_DIR: no request may reach it.
 writeFileSync(join(root, "secret.txt"), "outside");
@@ -49,6 +56,19 @@ const base = {
   NODE_ENV: "development",
 };
 const withApp = freePort();
+const tabPort = freePort();
+const tab = "<html>Project files</html>";
+writeFileSync(join(directory, "teams-files.html"), tab);
+const tabConfig = {
+  tenantId: crypto.randomUUID(),
+  audience: crypto.randomUUID(),
+  clientSecret: crypto.randomUUID(),
+  organisationId: crypto.randomUUID(),
+  fleetId: crypto.randomUUID(),
+  officerId: crypto.randomUUID(),
+  projectId: crypto.randomUUID(),
+  chatId: "19:files@thread.v2",
+};
 const withoutApp = freePort();
 const withPairing = freePort();
 let scope: Scope.Closeable;
@@ -60,6 +80,7 @@ beforeAll(async () => {
   for (const [port, env] of [
     [withApp, { ...base, WEB_DIR: directory }],
     [withoutApp, base],
+    [tabPort, { ...base, WEB_DIR: directory, TEAMS_FILES: JSON.stringify(tabConfig) }],
     [
       withPairing,
       {
@@ -83,6 +104,31 @@ afterAll(async () => {
 
 const call = (port: number, path: string, init: RequestInit = {}) =>
   fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
+
+describe("Teams tab hosting", () => {
+  test("only the configured entry point accepts a Teams frame", async () => {
+    expect((await call(withApp, "/teams-files.html")).status).toBe(404);
+    const response = await call(tabPort, "/teams-files.html?configure=true");
+    expect(await response.text()).toBe(tab);
+    expect(response.headers.get("content-security-policy")).toContain(
+      "frame-ancestors https://teams.microsoft.com",
+    );
+    expect(response.headers.has("x-frame-options")).toBe(false);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    const main = await call(tabPort, "/issues");
+    expect(main.headers.get("content-security-policy")).toContain("frame-ancestors 'self'");
+    expect(main.headers.get("x-frame-options")).toBe("SAMEORIGIN");
+  });
+  test("the tab cannot reuse the API token audience", () => {
+    expect(() =>
+      config({
+        ...base,
+        TEAMS_FILES: JSON.stringify(tabConfig),
+        ENTRA_AUDIENCE: tabConfig.audience,
+      }),
+    ).toThrow("own Entra audience");
+  });
+});
 
 describe("WEB_DIR", () => {
   test("is off when unset and refused at start when it holds no app", () => {
@@ -131,6 +177,7 @@ describe("the web app", () => {
     for (const path of [
       "/theme-init.js",
       "/favicon.svg",
+      "/manifest.webmanifest",
       "/index.html",
       "/assets/mermaid/index.html",
       "/assets/mermaid/render.js",
@@ -143,6 +190,8 @@ describe("the web app", () => {
         "no-cache",
       ]);
     }
+    const manifest = await call(withApp, "/manifest.webmanifest");
+    expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
     const etag = asset.headers.get("etag");
     expect(etag).toBeTruthy();
     const unchanged = await call(withApp, "/assets/index-C0ffee12.js", {
@@ -387,11 +436,12 @@ describe("/config.json", () => {
   });
 });
 
-describe("the app's security headers", () => {
-  const policy = (env: NodeJS.ProcessEnv) =>
-    appHeaders(config({ DATABASE_URL: base.DATABASE_URL, ...env }))["Content-Security-Policy"] ??
-    "";
+const policy = (env: NodeJS.ProcessEnv, fleetOrigins?: readonly string[]) =>
+  appHeaders(config({ DATABASE_URL: base.DATABASE_URL, ...env }), fleetOrigins)[
+    "Content-Security-Policy"
+  ] ?? "";
 
+describe("the app's security headers", () => {
   test("allow only the sign-in hosts that are on", () => {
     expect(policy(base)).toBe(
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
@@ -409,6 +459,7 @@ describe("the app's security headers", () => {
   });
 
   test("are on the app's pages and files, not on the API's answers", async () => {
+    // The stub database is down, so the policy names no fleet and the app is still served.
     for (const path of ["/", "/issues/ABC-1", "/assets/index-C0ffee12.js", "/assets/missing.js"]) {
       const response = await call(withApp, path);
       expect([path, response.headers.get("content-security-policy")]).toEqual([path, policy(base)]);
@@ -421,6 +472,212 @@ describe("the app's security headers", () => {
     for (const path of ["/api/v1/me", "/openapi.json", "/config.json"]) {
       const response = await call(withApp, path);
       expect([path, response.headers.get("content-security-policy")]).toEqual([path, null]);
+    }
+  });
+});
+
+describe("the fleets' WebSocket origins", () => {
+  const invite = `spair1.${"a".repeat(64)}`;
+  const port = freePort();
+  let fleetScope: Scope.Closeable;
+  let database: Awaited<ReturnType<typeof isolatedSqliteDatabase>>;
+
+  beforeAll(async () => {
+    fleetScope = await Effect.runPromise(Scope.make());
+    database = await isolatedSqliteDatabase();
+    const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+    const fleet = (organisationId: string, slug: string, ircWebsocketUrl: string | null) => ({
+      organisationId,
+      slug,
+      name: slug,
+      ircWebsocketUrl,
+    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* openSqlite(database.path);
+          yield* db.insert(organisations).values([
+            { id: first, provider: "dev", externalId: "web-first" },
+            { id: second, provider: "dev", externalId: "web-second" },
+          ]);
+          yield* db
+            .insert(fleets)
+            .values([
+              fleet(first, "example-fleet", "wss://irc.alpha.example.com/webirc"),
+              fleet(first, "example-fleet-two", "wss://irc.alpha.example.com:443/other"),
+              fleet(first, "example-fleet-three", null),
+              fleet(first, "example-fleet-four", "wss://irc.example.com;script-src/webirc"),
+              fleet(second, "example-fleet", "wss://irc.bravo.example.com:8097/webirc"),
+              fleet(second, "example-fleet-two", "ws://irc.charlie.example.com/webirc"),
+            ]);
+        }),
+      ),
+    );
+    const options = config({
+      DATABASE_BACKEND: "sqlite",
+      SQLITE_DATABASE_PATH: database.path,
+      NODE_ENV: "development",
+      AUTH_PROVIDERS: "dev,pairing",
+      ENABLE_DEV_AUTH: "true",
+      DEVICE_TOKEN_AUDIENCE: "https://api.example.test",
+      WEB_PUBLIC_ORIGIN: "https://web.example.test",
+      WEB_DIR: directory,
+      TEAMS_FILES: JSON.stringify(tabConfig),
+      PORT: String(port),
+    });
+    await Effect.runPromise(
+      Layer.buildWithScope(
+        server(options, crypto.getRandomValues(new Uint8Array(32)), {
+          store: storage({ STORAGE_PATH: join(dirname(database.path), "blobs") }),
+        }),
+        fleetScope,
+      ),
+    );
+  });
+  afterAll(async () => {
+    await Effect.runPromise(Scope.close(fleetScope, Exit.void));
+    await database.drop();
+  });
+
+  const servedPolicy = async (path: string, init?: RequestInit) =>
+    (await call(port, path, init)).headers.get("content-security-policy");
+
+  test("are in connect-src on the app's pages and files only", async () => {
+    const expected = policy(base).replace(
+      "connect-src 'self';",
+      "connect-src 'self' wss://irc.alpha.example.com wss://irc.bravo.example.com:8097;",
+    );
+    for (const path of ["/", "/issues/ABC-1", "/assets/index-C0ffee12.js", "/assets/missing.js"]) {
+      expect([path, await servedPolicy(path)]).toEqual([path, expected]);
+    }
+    const paired = await servedPolicy("/pair", {
+      method: "POST",
+      body: `invite=${invite}`,
+      headers: {
+        Origin: "http://127.0.0.1:5555",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Dest": "document",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+    });
+    expect(paired).toBe(expected);
+    const tabPolicy = await servedPolicy("/teams-files.html");
+    expect(tabPolicy).toBe(
+      (await call(tabPort, "/teams-files.html")).headers.get("content-security-policy"),
+    );
+    expect(tabPolicy).not.toContain("wss:");
+    for (const path of ["/api/v1/me", "/openapi.json", "/config.json"]) {
+      expect([path, await servedPolicy(path)]).toEqual([path, null]);
+    }
+  });
+
+  test("follow the sign-in hosts in connect-src and stay out of frame-src", () => {
+    const both = policy(workos, ["wss://irc.alpha.example.com"]);
+    expect(both).toContain(
+      "connect-src 'self' https://api.workos.com wss://irc.alpha.example.com; frame-src 'self' blob: https://api.workos.com;",
+    );
+    expect(policy(workos, [])).toBe(policy(workos));
+  });
+
+  test("are scheme, host and port only, once each and in order", () => {
+    expect(
+      websocketOrigins([
+        "wss://irc.bravo.example.com:8097/webirc?x=1",
+        "wss://IRC.Alpha.example.com/webirc",
+        "wss://irc.alpha.example.com:443",
+        "wss://192.0.2.10:8097/",
+        "wss://[2001:DB8::1]:8097/",
+      ]),
+    ).toEqual([
+      "wss://192.0.2.10:8097",
+      "wss://[2001:db8::1]:8097",
+      "wss://irc.alpha.example.com",
+      "wss://irc.bravo.example.com:8097",
+    ]);
+  });
+
+  test("allow plain ws only on this machine", () => {
+    expect(
+      websocketOrigins([
+        "ws://localhost:8097/webirc",
+        "ws://127.0.0.1:8097",
+        "ws://[::1]:8097",
+        "ws://irc.alpha.example.com/webirc",
+        "ws://localhost.example.com",
+        "ws://192.0.2.10",
+      ]),
+    ).toEqual(["ws://127.0.0.1:8097", "ws://[::1]:8097", "ws://localhost:8097"]);
+  });
+
+  test("leave out an address that could add to the policy", () => {
+    for (const address of [
+      "wss://irc.example.com;script-src",
+      "wss://irc.example.com,default-src",
+      "wss://'unsafe-inline'",
+      "wss://*",
+      "wss://*.example.com",
+      "wss://irc_alpha.example.com",
+      "wss://-irc.example.com",
+      "wss://irc..example.com",
+      "https://irc.alpha.example.com",
+      "not an address",
+    ]) {
+      expect([address, websocketOrigins([address])]).toEqual([address, []]);
+    }
+  });
+
+  test("are read once a minute, and a failed read keeps the last known ones", async () => {
+    const alpha = Effect.succeed(["wss://irc.alpha.example.com/webirc"]);
+    const bravo = Effect.succeed(["wss://irc.bravo.example.com/webirc"]);
+    const failure = Effect.fail(new Error("wss://irc.alpha.example.com did not answer."));
+    const answers: Effect.Effect<string[], Error>[] = [
+      failure,
+      alpha,
+      failure,
+      Effect.never,
+      bravo,
+    ];
+    let reads = 0;
+    const websocketUrls = Effect.suspend(() => answers[reads++]!);
+    const warnings: string[] = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      warnings.push(`${logLevel} ${JSON.stringify(message)}`);
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const origins = yield* fleetWebsocketOrigins;
+        const expected = (host: string) => [`wss://irc.${host}.example.com`];
+        // Never read before: the app is served without a fleet.
+        expect(yield* origins).toEqual([]);
+        expect(yield* origins).toEqual([]);
+        expect([reads, warnings.length]).toEqual([1, 1]);
+        yield* TestClock.adjust("1 minute");
+        const shared = yield* Effect.all([origins, origins], { concurrency: "unbounded" });
+        expect(shared).toEqual([expected("alpha"), expected("alpha")]);
+        yield* TestClock.adjust("59 seconds");
+        expect(yield* origins).toEqual(expected("alpha"));
+        expect([reads, warnings.length]).toEqual([2, 1]);
+        yield* TestClock.adjust("1 second");
+        expect(yield* origins).toEqual(expected("alpha"));
+        expect([reads, warnings.length]).toEqual([3, 2]);
+        yield* TestClock.adjust("1 minute");
+        // A database that does not answer holds the app up for five seconds at most.
+        const waiting = yield* Effect.forkChild(origins);
+        yield* TestClock.adjust("5 seconds");
+        expect(yield* Fiber.join(waiting)).toEqual(expected("alpha"));
+        expect([reads, warnings.length]).toEqual([4, 3]);
+        yield* TestClock.adjust("1 minute");
+        expect(yield* origins).toEqual(expected("bravo"));
+      }).pipe(
+        Effect.provideService(FleetReads, {
+          websocketUrls,
+        } as unknown as (typeof FleetReads)["Service"]),
+        Effect.provide(Layer.merge(TestClock.layer(), Logger.layer([logger]))),
+      ),
+    );
+    for (const warning of warnings) {
+      expect(warning).toStartWith("Warn ");
+      expect(warning).not.toContain("example.com");
     }
   });
 });

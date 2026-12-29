@@ -100,6 +100,7 @@ pub struct Irc {
     /// The captain whose turns the Ship tab shows, while they are open.
     inspector_activity: Option<view::inspector::activity::Selection>,
     inspector_activity_action: gpui_kit::FocusHandle,
+    inspector_thread_status: gpui_kit::FocusHandle,
     /// The thread chosen in each conversation, for the inspector's Thread
     /// tab.
     threads: thread::Threads,
@@ -109,7 +110,7 @@ pub struct Irc {
     /// folded group the selection moves into opens.
     selection_group: Option<SharedString>,
     hub: Option<Entity<hub::Hub>>,
-    hub_subscription: Option<Subscription>,
+    hub_subscriptions: Vec<Subscription>,
     /// The networks as last synced, for panels that read without a context.
     networks: Vec<state::Network>,
     active: bool,
@@ -120,6 +121,9 @@ pub struct Irc {
     dock: dock::IrcDock,
     join: Option<join::Dialog>,
     initiative_menu: initiatives::Picker,
+    crew_diff_menu: Option<WeakEntity<subspace_framework::dashboard::anchored::Anchor>>,
+    crew_diff_key: Option<SharedString>,
+    drafts: view::drafts::Picker,
     toolbar: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
     /// The pane toolbar's leading pickers, which overflow into a menu.
     leading: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
@@ -270,6 +274,12 @@ impl Dashboard for Irc {
     }
 
     fn open_notification(&mut self, target: u64, _window: &mut Window, cx: &mut Context<Self>) {
+        if target == hub::briefings::COMMS_TARGET {
+            self.active = true;
+            self.comms = Default::default();
+            view::show_comms(self, cx);
+            return;
+        }
         let buffer = self
             .hub
             .as_ref()
@@ -366,6 +376,7 @@ impl Dashboard for Irc {
         }
         let mut commands = commands::commands(self, cx);
         commands.extend(initiatives::commands(self, cx));
+        commands.extend(view::drafts::command(self, cx));
         commands
     }
 
@@ -401,7 +412,10 @@ impl Dashboard for Irc {
             Some(Modal::Dialog)
         } else {
             // Open from its own button or the overflow menu's chevron.
-            self.initiative_menu.is_open().then_some(Modal::Menu)
+            (self.initiative_menu.is_open()
+                || self.drafts.menu.is_some()
+                || toolbar::crew_menu_open(self, cx))
+            .then_some(Modal::Menu)
         }
     }
 
@@ -560,10 +574,15 @@ impl Irc {
         });
     }
 
-    /// A row's buffer state, copied out of the hub for list hooks.
-    fn buffer_state(&self, key: &str, cx: &App) -> Option<state::Buffer> {
+    /// A row's unread and mention counts, borrowed from the hub for list hooks.
+    fn buffer_counts(&self, key: &str, cx: &App) -> Option<(usize, usize)> {
         let buffer = self.buffers.get(key)?;
-        self.hub.as_ref()?.read(cx).state.buffer(buffer).cloned()
+        let hub = self.hub.as_ref()?.read(cx);
+        if let Some(counts) = hub.channel_counts(buffer, cx) {
+            return Some(counts);
+        }
+        let buffer = hub.state.buffer(buffer)?;
+        Some((buffer.unread, buffer.highlights))
     }
 
     /// The network's display name as last synced, else its id.

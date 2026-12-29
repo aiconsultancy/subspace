@@ -1,0 +1,12 @@
+{
+  "title": "The account menu beside a long action, 320 px · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "account-menu-light-before.png"
+    },
+    {
+      "image": "account-menu-light-after.png"
+    }
+  ]
+}

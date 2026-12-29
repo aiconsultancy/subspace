@@ -8,14 +8,17 @@ const access = "/admin/access?as=admin&latency=0";
 
 async function openPayments(page: Page) {
   await page.goto(access);
-  await page.getByRole("button", { name: /^Payments/u }).click();
+  await page
+    .getByRole("main")
+    .getByRole("button", { name: /^Payments/u })
+    .click();
   await expect(
     page.getByRole("region", { name: "Members of Payments" }),
   ).toBeVisible();
 }
 
 for (const theme of ["dark", "light"] as const) {
-  test.describe(`Initiatives and access in the ${theme} theme`, () => {
+  test.describe(`Access in the ${theme} theme`, () => {
     test.beforeEach(async ({ page }) => {
       await page.addInitScript((stored) => {
         globalThis.localStorage.setItem("subspace.theme", stored);
@@ -24,7 +27,7 @@ for (const theme of ["dark", "light"] as const) {
 
     test("has no accessibility violations", async ({ page }) => {
       await openPayments(page);
-      await expect(page).toHaveTitle("Initiatives and access · Subspace");
+      await expect(page).toHaveTitle("Access · Subspace");
 
       await expectNoViolations(page);
     });
@@ -48,18 +51,19 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test.describe("Initiatives and access by keyboard", () => {
+test.describe("Access by keyboard", () => {
   test("chooses an initiative from the tree", async ({ page }) => {
     await page.goto(access);
 
-    const mobile = page.getByRole("button", { name: /^Mobile client/u });
+    const main = page.getByRole("main");
+    const mobile = main.getByRole("button", { name: /^Mobile client/u });
 
     await expect(mobile).toHaveAttribute("aria-pressed", "true");
     await mobile.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(
-      page.getByRole("button", { name: /^Payments/u }),
+      main.getByRole("button", { name: /^Payments/u }),
     ).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/initiative=/u);
@@ -97,6 +101,7 @@ test.describe("Initiatives and access by keyboard", () => {
 
     await role.focus();
     await role.selectOption("viewer");
+    await page.getByRole("button", { name: "Change", exact: true }).click();
     await expect(
       page.getByText("Noor Haddad is now a viewer in Payments."),
     ).toBeVisible();

@@ -1,25 +1,38 @@
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { awaitingAccessSearch } from "@/app/landing-state.ts";
 import { useServices } from "@/app/services-context.ts";
+import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useLiveConnection,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
+import { usePullRequestRefresh } from "@/integrations/refs/pull-request-refresh.ts";
 
 /**
- * Keeps the shell in step with the person's access: holds the live
- * connection open, refetches everything and re-runs the route guards when
- * access changes, and leaves for the waiting page when the person waits.
+ * Keeps the shell in step with the server and the person's access: holds the
+ * live connection open, refreshes pull requests, refetches everything and
+ * re-runs the route guards when access changes, and leaves for the waiting
+ * page when the person waits.
  */
 export function useShellSync() {
-  const { queryClient } = useServices();
+  const { accessResets, queryClient } = useServices();
   const identity = useIdentity();
   const router = useRouter();
   const navigate = useNavigate();
 
   useLiveConnection();
+  usePullRequestRefresh();
+
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        void queryClient.resetQueries({ queryKey: notificationKeys.all });
+      }),
+    [accessResets, queryClient],
+  );
 
   useOnAccessChange(() => {
     void queryClient.invalidateQueries();
@@ -27,6 +40,11 @@ export function useShellSync() {
   });
 
   useEffect(() => {
-    if (identity.waiting) void navigate({ to: "/awaiting-access" });
-  }, [identity.waiting, navigate]);
+    if (identity.waiting)
+      void navigate({
+        to: "/awaiting-access",
+        search: awaitingAccessSearch(router.state.location),
+        replace: true,
+      });
+  }, [identity.waiting, navigate, router]);
 }

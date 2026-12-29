@@ -310,6 +310,8 @@ fn all_board_registrations() -> Vec<BoardRegistration> {
                 subspace_framework::core::config::path()
                     .map(|config| subspace_tsx_board::settings_fields(&config))
             }),
+        BoardRegistration::new::<subspace_session_flow_board::SessionFlow>()
+            .description("Read-only fleet session and thread flow graph"),
         #[cfg(feature = "component-gallery")]
         BoardRegistration::new::<subspace_framework::component_gallery::ComponentGallery>()
             .description("Shared UI components in their states (developer)"),
@@ -432,6 +434,7 @@ mod tests {
             #[cfg(feature = "component-gallery")]
             ("icons/component.svg", 0xbc92e6d849ce1ea8),
             ("icons/decisions.svg", 0x5942352d2116e424),
+            ("icons/session-flow.svg", 0xb34c9c55fdffdea6),
         ];
         for (path, fingerprint) in expected {
             let bytes = source.load(path).unwrap().unwrap();
@@ -728,6 +731,7 @@ mod tests {
             ids.contains(&"component-gallery"),
             cfg!(feature = "component-gallery")
         );
+        assert!(ids.contains(&"session-flow"));
     }
 
     #[cfg(feature = "component-gallery")]

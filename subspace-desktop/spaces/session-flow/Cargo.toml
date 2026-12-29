@@ -1,0 +1,21 @@
+[package]
+name = "subspace-session-flow-board"
+description = "Subspace dashboard: read-only fleet session and conversation flow graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-flow.workspace = true
+gpui-kit.workspace = true
+subspace-client-fleet.workspace = true
+subspace-framework = { workspace = true, features = ["space"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+subspace-client-fleet = { workspace = true, features = ["test-support"] }
+subspace-framework = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

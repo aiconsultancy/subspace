@@ -70,8 +70,12 @@ pub(crate) async fn connect(
     }
     if !agents.is_empty() {
         let mut query = url.query_pairs_mut();
-        for agent in agents {
-            query.append_pair("agent", agent);
+        for subject in agents {
+            if subject.contains('/') {
+                query.append_pair("crew", subject);
+            } else {
+                query.append_pair("agent", subject);
+            }
         }
     }
     let mut request = http.get(url).header(ACCEPT, MEDIA_TYPE);

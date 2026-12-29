@@ -263,6 +263,9 @@ test("closing the poller's scope interrupts its in-flight GitHub request", () =>
       const started = yield* Deferred.make<string>();
       let aborted = false;
       const client = {
+        async requestEvidence() {
+          throw new Error("No active requests.");
+        },
         async installedRepositories() {
           throw new Error("Polling does not check installation permissions.");
         },

@@ -74,8 +74,9 @@ fn recovery(
         "Discard draft",
     )
     .on_click(move |_, window, cx| {
-        _ = conversation.update(cx, |conversation, _| {
-            conversation.reply_drafts.remove(&root)
+        _ = conversation.update(cx, |conversation, cx| {
+            conversation.reply_drafts.remove(&root);
+            cx.emit(crate::conversation::ConversationEvent::DraftsChanged);
         });
         window.refresh();
     });

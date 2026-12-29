@@ -19,7 +19,8 @@ spec = importlib.util.spec_from_file_location("agent_kit", SCRIPT)
 kit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kit)
 SETTINGS = {"api_url": "https://api.example.com"}
-HELPERS = ("subspace_token.mjs", "subspace_irc.mjs", "subspace_workos.mjs", "subspace_evidence.mjs")
+HELPERS = ("subspace_token.mjs", "subspace_irc.mjs", "subspace_fleets.mjs", "subspace_workos.mjs",
+           "subspace_evidence.mjs")
 
 
 def git(*args, cwd):

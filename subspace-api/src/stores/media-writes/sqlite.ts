@@ -20,7 +20,7 @@ import {
 import { publishProjectMedia, removeProjectMedia, reserveProjectMedia } from "./project-policy";
 
 // The write transaction's BEGIN IMMEDIATE already holds the write lock, so the upload needs no row lock.
-function mediaWriteOpsSqlite(
+export function mediaWriteOpsSqlite(
   db: Pick<SqliteDatabase, "select" | "insert" | "update" | "run">,
 ): MediaWriteOps {
   return {
@@ -62,16 +62,26 @@ function mediaWriteOpsSqlite(
 
 export function mediaWriteStoreSqlite(db: SqliteDatabase): MediaWriteStore {
   return {
-    reserve: (member, reference, kind, file, reuseOriginal) =>
+    reserve: (member, reference, kind, file, reuseOriginal, projectAttachmentId) =>
       db.transaction((tx) =>
-        reserveIssueMedia(mediaWriteOpsSqlite(tx), member, reference, kind, file, reuseOriginal),
+        reserveIssueMedia(
+          mediaWriteOpsSqlite(tx),
+          member,
+          reference,
+          kind,
+          file,
+          reuseOriginal,
+          projectAttachmentId,
+        ),
       ),
     reserveProject: (member, reference, file, reuseOriginal) =>
       db.transaction((tx) =>
         reserveProjectMedia(mediaWriteOpsSqlite(tx), member, reference, file, reuseOriginal),
       ),
-    publish: (member, row) =>
-      db.transaction((tx) => publishIssueMedia(mediaWriteOpsSqlite(tx), member, row)),
+    publish: (member, row, projectAttachmentId) =>
+      db.transaction((tx) =>
+        publishIssueMedia(mediaWriteOpsSqlite(tx), member, row, projectAttachmentId),
+      ),
     publishProject: (member, row) =>
       db.transaction((tx) => publishProjectMedia(mediaWriteOpsSqlite(tx), member, row)),
     cleanup: uploadCleanupSqlite(db),

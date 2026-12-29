@@ -2,9 +2,9 @@
 #[cfg(test)]
 mod tests;
 
-use super::{MediaView, Preview, PreviewKey, key};
+use super::{MediaView, Preview, PreviewKey, key, retire_previews};
 use crate::Issues;
-use gpui_kit::{AppContext as _, Context};
+use gpui_kit::{App, AppContext as _, Context};
 use subspace_api_client::uploads::{
     MAX_IMAGE_BYTES as MAX_ENCODED_BYTES, MAX_IMAGE_EDGE, MAX_IMAGE_PIXELS,
 };
@@ -12,9 +12,12 @@ use subspace_api_client::{
     hub::{Hub, ScopeGeneration},
     model::IssueMedia,
 };
-use subspace_framework::dashboard::images::{DecodeLimits, decode_with_limits};
+use subspace_framework::dashboard::images::{DecodeLimits, decode_thumbnail, decode_with_limits};
 
 const BYTES_PER_PIXEL: usize = 4;
+/// Longest edge for 7-rem inline/gallery tiles (covers up to 4.5x HiDPI while
+/// capping decoded VRAM at ~1 MiB instead of 64 MiB).
+const THUMBNAIL_MAX_EDGE: u32 = 512;
 
 struct Request {
     issue: String,
@@ -31,9 +34,10 @@ impl MediaView {
     fn can_request(&self, id: &PreviewKey) -> bool {
         let viewer = self.viewer_key().as_ref() == Some(id);
         self.tasks.can_start(id, viewer)
-            && match self.cache.get(id) {
+            && match self.cache.peek(id) {
                 None => true,
                 Some(Preview::Evicted) => viewer,
+                Some(Preview::Ready(_)) => viewer && !self.full_res.contains_key(id),
                 _ => false,
             }
     }
@@ -50,11 +54,20 @@ impl MediaView {
         })
     }
 
-    fn record(&mut self, request: &Request, preview: Preview) {
+    fn record(&mut self, request: &Request, preview: Preview, full_res: bool, cx: &mut App) {
         let keep = self.viewer_key();
         let bytes = preview_bytes(&preview);
-        self.cache
-            .insert(&request.id, &request.issue, (preview, bytes), keep.as_ref());
+        if full_res && matches!(preview, Preview::Ready(_)) {
+            self.full_res.insert(request.id.clone(), true);
+        } else {
+            self.full_res.remove(&request.id);
+        }
+        let dropped =
+            self.cache
+                .insert(&request.id, &request.issue, (preview, bytes), keep.as_ref());
+        retire_previews(dropped, cx);
+        self.full_res
+            .retain(|id, _| matches!(self.cache.peek(id), Some(Preview::Ready(_))));
     }
 }
 
@@ -68,7 +81,7 @@ impl Issues {
             return;
         };
         if media.size_bytes > MAX_ENCODED_BYTES as i64 {
-            self.media.record(&request, Preview::TooLarge);
+            self.media.record(&request, Preview::TooLarge, false, cx);
             cx.notify();
             return;
         }
@@ -84,7 +97,10 @@ impl Issues {
         request: Request,
         cx: &mut Context<Self>,
     ) {
-        self.media.record(&request, Preview::Loading);
+        let has_ready = matches!(self.media.cache.peek(&request.id), Some(Preview::Ready(_)));
+        if !has_ready {
+            self.media.record(&request, Preview::Loading, false, cx);
+        }
         let id = request.id.clone();
         let content_type = media.content_type.clone();
         let viewer = self.media.viewer_key().as_ref() == Some(&id);
@@ -100,13 +116,15 @@ impl Issues {
                     .await
                 {
                     Ok(bytes) => {
-                        cx.background_spawn(async move { decode_preview(&bytes, &content_type) })
-                            .await
+                        cx.background_spawn(
+                            async move { decode_preview(&bytes, &content_type, viewer) },
+                        )
+                        .await
                     }
                     Err(_) => Preview::Failed,
                 };
                 let _ = this.update(cx, |this, cx| {
-                    this.finish_image(&request, &media, preview, cx)
+                    this.finish_image(&request, &media, preview, viewer, cx)
                 });
             })
         });
@@ -117,14 +135,25 @@ impl Issues {
         request: &Request,
         media: &IssueMedia,
         preview: Preview,
+        full_res: bool,
         cx: &mut Context<Self>,
     ) {
         if self.media_current(request) && self.current_image(media) {
-            self.media.record(request, preview);
+            if full_res
+                && !matches!(preview, Preview::Ready(_))
+                && matches!(self.media.cache.peek(&request.id), Some(Preview::Ready(_)))
+            {
+                retire_previews(std::iter::once(preview), cx);
+                self.media.full_res.insert(request.id.clone(), false);
+            } else {
+                self.media.record(request, preview, full_res, cx);
+            }
             self.media.tasks.remove(&request.id);
             self.ensure_viewer_image(cx);
             // Let visible tiles ask again now that a slot is free.
             cx.notify();
+        } else {
+            retire_previews(std::iter::once(preview), cx);
         }
     }
 
@@ -156,23 +185,29 @@ impl Issues {
     }
 
     pub(super) fn retry_image(&mut self, media: IssueMedia, cx: &mut Context<Self>) {
-        self.media.cache.remove(&key(&media));
+        let id = key(&media);
+        self.media.full_res.remove(&id);
+        if let Some(removed) = self.media.cache.remove(&id) {
+            retire_previews(std::iter::once(removed), cx);
+        }
         self.ensure_image(media, cx);
         // A retry that is waiting for a slot needs a fresh visible tile.
         cx.notify();
     }
 }
 
-fn decode_preview(bytes: &[u8], content_type: &str) -> Preview {
-    match decode_with_limits(
-        bytes,
-        content_type,
-        DecodeLimits {
-            encoded_bytes: MAX_ENCODED_BYTES,
-            dimension: MAX_IMAGE_EDGE,
-            pixels: MAX_IMAGE_PIXELS,
-        },
-    ) {
+fn decode_preview(bytes: &[u8], content_type: &str, full_res: bool) -> Preview {
+    let limits = DecodeLimits {
+        encoded_bytes: MAX_ENCODED_BYTES,
+        dimension: MAX_IMAGE_EDGE,
+        pixels: MAX_IMAGE_PIXELS,
+    };
+    let decoded = if full_res {
+        decode_with_limits(bytes, content_type, limits)
+    } else {
+        decode_thumbnail(bytes, content_type, limits, THUMBNAIL_MAX_EDGE)
+    };
+    match decoded {
         Ok(image) => Preview::Ready(image),
         Err(error) if error.contains("exceeds") => Preview::TooLarge,
         Err(_) => Preview::Failed,

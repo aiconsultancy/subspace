@@ -1,15 +1,39 @@
 //! Document reads on the configured service. Issue documents have revisions
 //! and are independent of the issue's uploaded files.
 
+mod comments;
+mod drafts;
+mod favourites;
 mod links;
+mod older;
+mod pages;
 #[cfg(feature = "gpui")]
 pub mod previews;
 mod projects;
+mod requests;
+mod shared;
+mod templates;
+mod updates;
+pub use comments::{DocumentComment, DocumentPassage, DocumentThread, PassageError};
+pub use drafts::{
+    DocumentDraft, DocumentDraftLocation, DocumentDraftSession, DraftText, ServerDocumentDraft,
+};
 pub use links::{DocumentLink, link_markdown, linked_markdown};
+pub use pages::{DocumentHomeRef, DocumentPage, DocumentPosition};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
     ProjectDocuments, TypeChange,
 };
+pub use requests::{DocumentRefusal, DocumentWriteError};
+pub use shared::{
+    ArchiveChildren, CoreDocument, DocumentAncestor, DocumentEdit, DocumentHome, DocumentHomeKind,
+    DocumentPerson, DocumentReferenceProject, DocumentReferenceTarget, DocumentRevision,
+    DocumentRevisionSummary, DocumentUse, DocumentUses,
+};
+
+pub use templates::{DocumentTemplateRow, TemplateHome, TemplateTarget};
+
+pub use updates::{DocumentChanged, DocumentUpdate, DocumentUpdates};
 
 use crate::{
     Backend, Client, Error, PageRequest,
@@ -17,6 +41,18 @@ use crate::{
 };
 use serde::Deserialize;
 use std::collections::HashSet;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectIssueDocument {
+    pub reference: String,
+    pub issue_reference: String,
+    pub title: String,
+    pub revision: u32,
+    pub archived_at: Option<String>,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
 
 /// Whether the configured tracker understands numbered document references.
 pub fn supports_references() -> bool {
@@ -56,7 +92,7 @@ pub struct DocumentRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentTarget {
     Reference(DocumentLink),
-    NettIssue { issue: String, document: String },
+    Issue { issue: String, document: String },
     Project { project: String, document: String },
 }
 
@@ -67,18 +103,14 @@ impl Client {
         issue: &str,
         cursor: Option<&str>,
     ) -> Result<Page<DocumentSummary>, Error> {
-        self.current()?;
-        let resource = match self.service() {
-            Backend::Subspace => "documents",
-            Backend::Nett => "issue-documents",
-        };
-        let query = cursor
-            .map(|cursor| ("cursor".to_owned(), cursor.to_owned()))
-            .into_iter()
-            .collect::<Vec<_>>();
-        let page = self.get(&["issues", issue, resource], &query)?;
-        self.current()?;
-        Ok(page)
+        self.read_documents(requests::Request {
+            path: vec!["issues", issue, "issue-documents"],
+            query: cursor
+                .map(|cursor| ("cursor".into(), cursor.into()))
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        })
     }
 
     pub fn read_document(&self, target: &DocumentTarget) -> Result<DocumentContent, Error> {
@@ -92,13 +124,20 @@ impl Client {
                 }
                 self.get(&path, &[])?
             }
-            DocumentTarget::NettIssue { issue, document } if self.service() == Backend::Nett => {
-                self.get(&["issues", issue, "issue-documents", document], &[])?
+            DocumentTarget::Issue { issue, document } => {
+                self.read_documents(requests::Request {
+                    path: vec!["issues", issue, "issue-documents", document],
+                    ..Default::default()
+                })?
             }
             DocumentTarget::Project { project, document } => {
-                self.project_document(project, document)?
+                self.read_documents(requests::Request {
+                    path: vec!["documents", document],
+                    project: Some(project),
+                    ..Default::default()
+                })?
             }
-            _ => return Err(Error::NotFound),
+            DocumentTarget::Reference(_) => return Err(Error::NotFound),
         };
         self.current()?;
         Ok(content)
@@ -149,18 +188,5 @@ impl Client {
         }
         self.current()?;
         Ok(images)
-    }
-
-    fn project_document(&self, project: &str, document: &str) -> Result<DocumentContent, Error> {
-        match self.service() {
-            Backend::Subspace => self.get(&["projects", project, "documents", document], &[]),
-            Backend::Nett => self.get(
-                &["documents", document],
-                &[
-                    ("referenceTargetKind".into(), "project".into()),
-                    ("referenceTargetId".into(), project.into()),
-                ],
-            ),
-        }
     }
 }

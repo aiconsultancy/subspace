@@ -65,14 +65,14 @@ fn rooted_small_preserves_the_native_relative_baseline(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn global_toolbar_sizes_scale_real_controls_in_both_tab_modes(cx: &mut TestAppContext) {
     for mode in ["horizontal", "vertical"] {
+        let root = tempfile::tempdir().unwrap();
+        let handle = open_fixture(cx, root.path(), mode, 5000., false);
         for (saved, glyph, hit, gap, row) in [
             ("medium", 20., 36., 6., 45.),
             ("small", 14., 24., 4., 38.),
             ("large", 28., 48., 8., 60.),
             ("extra-large", 40., 72., 12., 90.),
         ] {
-            let root = tempfile::tempdir().unwrap();
-            let handle = open_fixture(cx, root.path(), mode, 5000., false);
             cx.update(|cx| {
                 subspace_dashboard::icon_button::IconButtonSize::from_key(Some(saved)).apply(cx);
             });

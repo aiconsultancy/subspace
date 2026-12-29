@@ -2,8 +2,10 @@ import { Effect } from "effect";
 import { type Member } from "../../identity";
 import { cursorAfter, cursorAnchor } from "../../paging";
 import { person } from "../../projects";
-import { problem, problemTypes, typedProblem } from "../../problems";
+import { problem, problemTypes, staleMediaRevision, typedProblem } from "../../problems";
 import {
+  type SavePullRequestEvidence,
+  type EvidencePreconditions,
   issueEvidenceImageMaximum,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
@@ -216,12 +218,12 @@ function changeableEntry(
   member: Member,
   issueId: string,
   evidenceId: string,
-  { version }: { version?: number } = {},
+  preconditions: EvidencePreconditions = {},
 ) {
   return Effect.gen(function* () {
     const row = yield* scopedEntry(store, member, issueId, evidenceId);
     yield* requireLiveOwner(member, row);
-    if (version !== undefined) yield* checkEvidenceVersion(row, version);
+    yield* checkEvidencePreconditions(row, preconditions);
     return row;
   });
 }
@@ -237,6 +239,22 @@ const checkEvidenceVersion = (row: IssueEvidenceRow, version: number) =>
   version === row.version
     ? Effect.void
     : Effect.fail(problem(409, "The evidence version is stale.", row.version));
+
+function checkMediaRevision(row: IssueEvidenceRow, expectedMediaRevision?: number) {
+  return expectedMediaRevision === undefined || row.mediaRevision === expectedMediaRevision
+    ? Effect.void
+    : Effect.fail(staleMediaRevision(row.mediaRevision));
+}
+
+function checkEvidencePreconditions(
+  row: IssueEvidenceRow,
+  { version, expectedMediaRevision }: EvidencePreconditions,
+) {
+  return Effect.gen(function* () {
+    if (version !== undefined) yield* checkEvidenceVersion(row, version);
+    yield* checkMediaRevision(row, expectedMediaRevision);
+  });
+}
 
 /** The new value of a field an edit changes, or undefined to leave it as it is. */
 const changedValue = <T>(wanted: T | undefined, current: T) =>
@@ -389,6 +407,53 @@ export function addIssueEvidence(
   });
 }
 
+/** A stale preview cannot create a second entry or remove another edit's cards. */
+export function savePullRequestEvidence(
+  store: IssueEvidenceStore,
+  member: Member,
+  reference: string,
+  input: Omit<typeof SavePullRequestEvidence.Type, "relayedCrew">,
+) {
+  return Effect.gen(function* () {
+    const issue = yield* evidenceIssue(store, member, reference);
+    const { expectedActorId, expected, removeMediaIds, idempotencyKey, ...fields } = input;
+    if (expectedActorId !== member.id)
+      return yield* Effect.fail(problem(409, "The publishing account changed."));
+    const rows = yield* store.entries(
+      member.organisationId,
+      issue.id,
+      2,
+      undefined,
+      fields.pullRequestUrl,
+    );
+    if (!expected && !rows.length && !removeMediaIds.length) {
+      // A retry key may belong to a withdrawn entry or one moved to a different PR.
+      if (
+        idempotencyKey &&
+        (yield* replayIssueEvidenceAdd(store, member, issue.id, idempotencyKey))
+      )
+        return yield* Effect.fail(reusedAddKey());
+      return yield* addIssueEvidence(
+        store,
+        member,
+        issue.id,
+        idempotencyKey ? { ...fields, idempotencyKey } : fields,
+      );
+    }
+    if (!expected || rows.length !== 1 || rows[0]?.id !== expected.id)
+      return yield* Effect.fail(problem(409, "The PR evidence changed. Preview it again."));
+    return yield* updateIssueEvidence(
+      store,
+      member,
+      issue.id,
+      expected.id,
+      { ...fields, version: expected.version, expectedMediaRevision: expected.mediaRevision },
+      [],
+      [...new Set(removeMediaIds.map((id) => id.toLowerCase()))],
+    );
+  });
+}
+
 export function removeIssueEvidence(
   store: IssueEvidenceStore,
   member: Member,
@@ -511,7 +576,7 @@ export function reserveIssueEvidenceImages(
   reference: string,
   evidenceId: string,
   files: readonly EvidenceImageReservation[],
-  version: number,
+  preconditions: EvidencePreconditions,
   removals: readonly string[],
   idempotencyKey?: string,
 ) {
@@ -527,7 +592,7 @@ export function reserveIssueEvidenceImages(
       const entry = yield* replayedEntryDto(store, member, row, archived);
       return yield* Effect.fail(evidenceWriteReplayed(entry));
     }
-    yield* checkEvidenceVersion(row, version);
+    yield* checkEvidencePreconditions(row, preconditions);
     yield* reclaimExpiredEdits(store, row);
     const { active } = yield* imageCountsAfterRemovals(store, row, removals);
     yield* checkImageCapacity(active + files.length);
@@ -684,6 +749,7 @@ export function reserveIssueEvidenceImage(
   evidenceId: string,
   file: ReservedFile,
   idempotencyKey?: string,
+  { version, expectedMediaRevision }: EvidencePreconditions = {},
 ) {
   return Effect.gen(function* () {
     const { row, replay, expired } = yield* evidenceImageTarget(
@@ -693,10 +759,13 @@ export function reserveIssueEvidenceImage(
       evidenceId,
       idempotencyKey,
     );
+    // A replay can match after its upload advanced the media revision. The text guard still applies.
+    if (version !== undefined) yield* checkEvidenceVersion(row, version);
     if (replay) {
       const published = yield* imageSnapshot(store, member, row, replay);
       return { kind: "replay", published } as const;
     }
+    yield* checkMediaRevision(row, expectedMediaRevision);
     if (expired) yield* store.discardPendingImage(expired);
     yield* reclaimExpiredEdits(store, row);
     const { active } = yield* imageCountsAfterRemovals(store, row, []);
@@ -714,10 +783,12 @@ export function publishIssueEvidenceImage(
   issueId: string,
   evidenceId: string,
   mediaId: string,
+  preconditions: EvidencePreconditions,
 ) {
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, issueId);
-    const row = yield* changeableEntry(store, member, issue.id, evidenceId);
+    // Another writer may have changed the entry while this upload wrote its blob.
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId, preconditions);
     const published = yield* changeImages(store, row, {
       publish: { reservedFor: row.id, mediaIds: [mediaId] },
     });
@@ -799,9 +870,7 @@ export function updateIssueEvidence(
 ) {
   return Effect.gen(function* () {
     const issue = yield* evidenceIssue(store, member, reference);
-    const row = yield* changeableEntry(store, member, issue.id, evidenceId, {
-      version: input.version,
-    });
+    const row = yield* changeableEntry(store, member, issue.id, evidenceId, input);
     const editsImages = additions.length > 0 || removals.length > 0;
     const text = {
       title: changedValue(input.title, row.title),

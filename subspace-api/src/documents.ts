@@ -2,27 +2,74 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import { onBackend } from "./db/selected";
+import {
+  ArchiveDocumentQuery,
+  CoreDocument,
+  CoreRevision,
+  CoreRevisionList,
+  SaveDocument,
+  SavedDocument,
+} from "./core-documents/schemas";
+import { documentFieldProblem } from "./core-documents/fields";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
+import { readableProjectIds } from "./initiative-policy";
 import { lockInitiativeWrites } from "./organisation-lock";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem } from "./problems";
+import { withStore } from "./project-documents/records";
 import { Person } from "./projects";
 import { reviewKinds } from "./schema";
+import {
+  RevisionApprovalEvidence,
+  revisionApprovalEvidenceWith,
+} from "./stores/document-approval-evidence/policy";
+import {
+  type CandidateLookup,
+  RevisionApprovalStatus,
+  revisionApprovalStatusWith,
+} from "./stores/document-approval-evidence/status";
+import type { HumanApprovalReads } from "./stores/human-approvals/contract";
+import { approvalCandidatesPostgres } from "./stores/approval-approvers/postgres";
+import { approvalCandidatesSqlite } from "./stores/approval-approvers/sqlite";
+import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
+import { humanApprovalReadsSqlite } from "./stores/human-approvals/sqlite";
+import { approvalEvidenceReads } from "./stores/document-approval-evidence/queries";
+import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
+import {
+  readableProjectIdsSqlite,
+  sqliteInitiativeAuthorisation,
+} from "./stores/initiative-access/sqlite";
 import type { DocumentReadStore } from "./stores/document-reads/contract";
+import type { ProjectDocumentStore } from "./stores/documents/contract";
 import {
   docDto,
   listDocumentsWith,
+  listProjectIssueDocumentsWith,
   listRevisionsWith,
   requireDocument,
   requireRevision,
 } from "./stores/document-reads/policy";
 import { documentReadStorePostgres } from "./stores/document-reads/postgres";
 import { documentReadStoreSqlite } from "./stores/document-reads/sqlite";
-import { changeDocumentWith, createDocumentWith } from "./stores/issue-document-writes/policy";
-import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
-import { changeDocumentSqlite, createDocumentSqlite } from "./stores/issue-document-writes/sqlite";
 import {
+  changeDocumentWith,
+  createDocumentWith,
+  issueDocumentEditRefusal,
+} from "./stores/issue-document-writes/policy";
+import { documentWritesPostgres } from "./stores/issue-document-writes/postgres";
+import type { DocumentWriteStore } from "./stores/issue-document-writes/contract";
+import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
+import {
+  documentRevisionsWith,
+  documentRevisionWith,
+  documentWith,
+  isCoreDocumentWith,
+} from "./stores/documents/documents";
+import { archiveDocumentWith, saveDocumentWith } from "./stores/documents/edits";
+import {
+  DocumentContent,
+  isUuid,
   Line,
   NullableString,
   PageQuery,
@@ -36,7 +83,7 @@ import {
 export const ReviewKind = Schema.Literals(reviewKinds);
 const RevisionBody = {
   title: Line(200),
-  content: Paragraph(65_536),
+  content: DocumentContent,
   note: Schema.optional(Schema.NullOr(Paragraph(2000))),
 };
 export const CreateDocument = Schema.Struct({
@@ -83,12 +130,16 @@ export const DocumentQuery = Schema.Struct({
   includeArchived: Schema.optional(Schema.Boolean),
 });
 
-function withDocumentReads<A, E, R>(
+export function withDocumentReads<A, E, R>(
   member: Member,
   use: (store: DocumentReadStore) => Effect.Effect<A, E, R>,
 ) {
   return onBackend({
-    postgres: (db) => use(documentReadStorePostgres(db, member)),
+    postgres: (db) =>
+      db.transaction((tx) => use(documentReadStorePostgres(tx, member)), {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
   });
@@ -98,28 +149,98 @@ export function readDocument(member: Member, reference: string) {
   return withDocumentReads(member, (store) => requireDocument(store, reference));
 }
 
-export function getDocument(member: Member, reference: string) {
-  return Effect.map(readDocument(member, reference), docDto);
-}
-
 export function listDocuments(member: Member, reference: string, query: typeof DocumentQuery.Type) {
   return withDocumentReads(member, (store) =>
     listDocumentsWith(store, member.organisationId, reference, query),
   );
 }
 
-export function documentRevision(member: Member, id: string, revision: number) {
-  return withDocumentReads(member, (store) => requireRevision(store, id, revision));
-}
-
-export function listDocumentRevisions(
+export function listRevisionApprovalEvidence(
   member: Member,
   reference: string,
-  query: { limit?: number; cursor?: string },
+  number: number,
+  query: { readonly limit?: number; readonly cursor?: string },
 ) {
-  return withDocumentReads(member, (store) =>
-    listRevisionsWith(store, member.organisationId, reference, query),
+  return withApprovalReads(member, (docs, reads) =>
+    revisionApprovalEvidenceWith(docs, reads, member, reference, number, query),
   );
+}
+
+export function revisionApprovalStatus(member: Member, reference: string, number: number) {
+  return withApprovalReads(member, (docs, reads, approvals, candidates) =>
+    revisionApprovalStatusWith(docs, reads, approvals, candidates, reference, number),
+  );
+}
+
+function withApprovalReads<A, E, R>(
+  member: Member,
+  use: (
+    docs: DocumentReadStore,
+    reads: ReturnType<typeof approvalEvidenceReads>,
+    approvals: HumanApprovalReads,
+    candidates: CandidateLookup,
+  ) => Effect.Effect<A, E, R>,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* postgresInitiativeAuthorisation(tx).scoped(member);
+            return yield* use(
+              documentReadStorePostgres(tx, member),
+              approvalEvidenceReads(
+                (statement) => tx.execute(statement, "objects"),
+                member.organisationId,
+                policy ? readableProjectIds(member, policy) : undefined,
+              ),
+              humanApprovalStorePostgres(tx, member),
+              (initiativeId, projectId) =>
+                approvalCandidatesPostgres(tx, member, initiativeId, undefined, projectId),
+            );
+          }),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            return yield* use(
+              documentReadStoreSqlite(tx, member),
+              approvalEvidenceReads(
+                (statement) => tx.all(statement),
+                member.organisationId,
+                policy ? readableProjectIdsSqlite(member, policy) : undefined,
+              ),
+              humanApprovalReadsSqlite(tx, member),
+              (initiativeId, projectId) =>
+                approvalCandidatesSqlite(tx, member, initiativeId, undefined, projectId),
+            );
+          }),
+        ),
+      ),
+  });
+}
+
+/** Holds the write lock for the whole change, and publishes its activity after the commit. */
+export function withDocumentWrites<A, E, R>(
+  member: Member,
+  use: (store: DocumentWriteStore) => Effect.Effect<A, E, R>,
+) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) =>
+        Effect.andThen(
+          lockInitiativeWrites(tx, member.organisationId),
+          use(documentWritesPostgres(tx, member)),
+        ),
+      ),
+    sqlite: (activity) =>
+      activity.withIssueActivity((tx, append) =>
+        use(documentWritesSqlite(tx, member, append, activity.publishAfterCommit)),
+      ),
+  });
 }
 
 export function createDocument(
@@ -127,61 +248,132 @@ export function createDocument(
   reference: string,
   input: typeof CreateDocument.Type,
 ) {
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* createDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            input,
-          );
-        }),
-      ),
-    sqlite: (activity) => createDocumentSqlite(activity, member, reference, input),
-  });
+  return withDocumentWrites(member, (store) => createDocumentWith(store, member, reference, input));
 }
 
 export function changeDocument(
   member: Member,
   reference: string,
   change: typeof EditDocument.Type | boolean,
+  version?: number,
 ) {
-  if (
-    member.rearAdmiralDocumentWrites &&
-    member.agentRank &&
-    (member.agentRank !== "rearAdmiral" || !member.keyCredential)
-  ) {
-    return Effect.fail(
-      problem(
-        403,
-        "Ask your rear admiral to make this change through their signed Subspace connection.",
-      ),
-    );
-  }
-
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          return yield* changeDocumentWith(
-            documentWritesPostgres(tx, member),
-            member,
-            reference,
-            change,
-          );
-        }),
-      ),
-    sqlite: (activity) => changeDocumentSqlite(activity, member, reference, change),
-  });
+  const refusal = issueDocumentEditRefusal(member);
+  if (refusal) return Effect.fail(refusal);
+  return withDocumentWrites(member, (store) =>
+    changeDocumentWith(store, member, reference, change, version),
+  );
 }
 
+/**
+ * Issue documents and core documents, which belong to a project or an initiative, share the routes
+ * and MCP tools below. The reference names one of them: a key is always an issue document's.
+ */
+function eitherDocument<A, E, R, B, E2, R2>(
+  member: Member,
+  reference: string,
+  issue: Effect.Effect<A, E, R>,
+  core: (store: ProjectDocumentStore) => Effect.Effect<B, E2, R2>,
+) {
+  return Effect.gen(function* () {
+    const isCore =
+      isUuid(reference) &&
+      (yield* withStore((store) => isCoreDocumentWith(store, member, reference)));
+    return isCore ? yield* withStore(core) : yield* issue;
+  });
+}
+/** The request suits the other kind of document. */
+const wrongKind = (detail = "The request contains invalid fields.") =>
+  Effect.fail(problem(400, detail));
+
+export const readAnyDocument = (member: Member, reference: string) =>
+  eitherDocument(member, reference, Effect.map(readDocument(member, reference), docDto), (store) =>
+    documentWith(store, member, reference),
+  );
+
+export const saveAnyDocument = (
+  member: Member,
+  reference: string,
+  input: typeof EditDocument.Type | typeof SaveDocument.Type,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    "baseRevision" in input
+      ? changeDocument(member, reference, input)
+      : Effect.andThen(
+          readDocument(member, reference),
+          wrongKind("This is an issue document. Save it with baseRevision."),
+        ),
+    (store) =>
+      "baseRevision" in input
+        ? wrongKind("This is a project or initiative document. Save it with its version.")
+        : saveDocumentWith(store, member, reference, input),
+  );
+
+export const archiveAnyDocument = (
+  member: Member,
+  reference: string,
+  archive: boolean,
+  children?: typeof ArchiveDocumentQuery.Type.children,
+  version?: number,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    children
+      ? Effect.andThen(
+          readDocument(member, reference),
+          Effect.fail(documentFieldProblem("children", "Issue documents do not have child pages.")),
+        )
+      : changeDocument(member, reference, archive, version),
+    (store) => archiveDocumentWith(store, member, reference, archive, children, version),
+  );
+
+export const listAnyDocumentRevisions = (
+  member: Member,
+  reference: string,
+  query: { readonly limit?: number; readonly cursor?: string },
+) =>
+  eitherDocument(
+    member,
+    reference,
+    withDocumentReads(member, (store) =>
+      listRevisionsWith(store, member.organisationId, reference, query),
+    ),
+    (store) => documentRevisionsWith(store, member, reference, query),
+  );
+
+/** A revision by its number or, for a core document, its UUID. */
+export const readAnyDocumentRevision = (
+  member: Member,
+  reference: string,
+  revision: number | string,
+) =>
+  eitherDocument(
+    member,
+    reference,
+    typeof revision === "number"
+      ? withDocumentReads(member, (store) => requireRevision(store, reference, revision))
+      : Effect.andThen(readDocument(member, reference), wrongKind()),
+    (store) =>
+      documentRevisionWith(
+        store,
+        member,
+        reference,
+        typeof revision === "number" ? { number: revision } : { id: revision },
+      ),
+  );
+
 const params = { reference: Ref };
+const EitherDocument = Schema.Union([Document, CoreDocument]);
 export const documentGroup = HttpApiGroup.make("documents")
   .add(
+    HttpApiEndpoint.get("projectIssues", "/projects/:reference/issue-documents", {
+      params,
+      query: { ...PageQuery, q: Schema.optional(Line(200)) },
+      success: pageOf(Schema.Struct({ ...Metadata.fields, issueReference: Ref })),
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("list", "/issues/:reference/documents", {
       params,
       query: DocumentQuery,
@@ -196,36 +388,57 @@ export const documentGroup = HttpApiGroup.make("documents")
     }),
     HttpApiEndpoint.get("document", "/documents/:reference", {
       params,
-      success: Document,
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.put("edit", "/documents/:reference", {
       params,
-      payload: EditDocument,
-      success: Document,
+      payload: Schema.Union([EditDocument, SaveDocument]),
+      success: Schema.Union([Document, SavedDocument]),
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("archive", "/documents/:reference/archive", {
       params,
-      success: Document,
+      query: Schema.Struct({ ...ArchiveDocumentQuery.fields, version: Schema.optional(Version) }),
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("restore", "/documents/:reference/unarchive", {
       params,
-      success: Document,
+      query: Schema.Struct({ version: Schema.optional(Version) }),
+      success: EitherDocument,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("revisions", "/documents/:reference/revisions", {
       params,
       query: PageQuery,
-      success: pageOf(RevisionMetadata),
+      success: Schema.Union([pageOf(RevisionMetadata), CoreRevisionList]),
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("revision", "/documents/:reference/revisions/:number", {
-      params: { ...params, number: Version },
-      success: Revision,
+      params: { ...params, number: Schema.Union([Version, Uuid]) },
+      success: Schema.Union([Revision, CoreRevision]),
       error: endpointErrors,
     }),
+    HttpApiEndpoint.get(
+      "revisionApprovalStatus",
+      "/documents/:reference/revisions/:number/human-approval-status",
+      {
+        params: { ...params, number: Version },
+        success: RevisionApprovalStatus,
+        error: endpointErrors,
+      },
+    ),
+    HttpApiEndpoint.get(
+      "revisionApprovalEvidence",
+      "/documents/:reference/revisions/:number/human-approval-evidence",
+      {
+        params: { ...params, number: Version },
+        query: PageQuery,
+        success: RevisionApprovalEvidence,
+        error: endpointErrors,
+      },
+    ),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
@@ -235,6 +448,15 @@ export const documentHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof documentGroup>,
 ) =>
   handlers
+    .handle("projectIssues", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          withDocumentReads(member, (store) =>
+            listProjectIssueDocumentsWith(store, member.organisationId, params.reference, query),
+          ),
+        ),
+      ),
+    )
     .handle("list", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) => listDocuments(member, params.reference, query)),
@@ -248,38 +470,56 @@ export const documentHandlers = (
       ),
     )
     .handle("document", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => getDocument(member, params.reference))),
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) => readAnyDocument(member, params.reference)),
+      ),
     )
     .handle("edit", ({ params, payload }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          changeDocument(member, params.reference, payload),
+          saveAnyDocument(member, params.reference, payload),
         ),
       ),
     )
-    .handle("archive", ({ params }) =>
+    .handle("archive", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDocument(member, params.reference, true)),
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, true, query.children, query.version),
+        ),
       ),
     )
-    .handle("restore", ({ params }) =>
+    .handle("restore", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => changeDocument(member, params.reference, false)),
+        Effect.flatMap(CurrentMember, (member) =>
+          archiveAnyDocument(member, params.reference, false, undefined, query.version),
+        ),
       ),
     )
     .handle("revisions", ({ params, query }) =>
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
-          listDocumentRevisions(member, params.reference, query),
+          listAnyDocumentRevisions(member, params.reference, query),
         ),
       ),
     )
     .handle("revision", ({ params }) =>
       handleDb(
-        Effect.gen(function* () {
-          const member = yield* CurrentMember;
-          const { doc } = yield* readDocument(member, params.reference);
-          return yield* documentRevision(member, doc.id, params.number);
-        }),
+        Effect.flatMap(CurrentMember, (member) =>
+          readAnyDocumentRevision(member, params.reference, params.number),
+        ),
+      ),
+    )
+    .handle("revisionApprovalStatus", ({ params }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          revisionApprovalStatus(member, params.reference, params.number),
+        ),
+      ),
+    )
+    .handle("revisionApprovalEvidence", ({ params, query }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          listRevisionApprovalEvidence(member, params.reference, params.number, query),
+        ),
       ),
     );

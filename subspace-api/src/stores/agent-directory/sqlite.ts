@@ -2,7 +2,7 @@ import { and, asc, desc, eq, isNotNull, or, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { AgentListener } from "../../agent-listener";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { fleets, organisations, ships, users } from "../../db/sqlite-schema";
+import { fleets, organisations, serviceAgents, ships, users } from "../../db/sqlite-schema";
 import { canonicalName } from "../../usernames";
 import { withAgentPlacement } from "../member-lookup/lookup";
 
@@ -24,6 +24,8 @@ export function findAgentsSqlite(
         eq(organisations.provider, listener.provider),
         eq(organisations.externalId, listener.externalOrganisation),
         isNotNull(users.agentRank),
+        // A service identity signs in with its own key only, never through the listener.
+        sql`not exists (select 1 from ${serviceAgents} where ${serviceAgents.userId} = ${users.id})`,
         or(sql`lower(${users.displayName}) = ${key}`, sql`lower(${users.agentIrcNick}) = ${key}`),
       ),
     )

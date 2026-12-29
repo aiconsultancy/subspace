@@ -16,10 +16,12 @@ use subspace_framework::dashboard::{
     BoardNavigation, Dashboard, DashboardEvent, ReturnLocation, Toast,
 };
 
-use crate::{Projects, Tab};
+use crate::{ProjectSection, Projects};
 
-pub(crate) const CONTRACTS: BoardContracts =
-    BoardContracts::new(&[Declaration::requests::<CurrentScope>()]);
+pub(crate) const CONTRACTS: BoardContracts = BoardContracts::new(&[
+    Declaration::requests::<CurrentScope>(),
+    Declaration::responds::<subspace_framework::contracts::documents::OpenDocument>(),
+]);
 
 #[derive(Default)]
 pub(crate) struct Pages {
@@ -79,6 +81,7 @@ impl Projects {
 
     fn show_milestone(&mut self, id: &str, cx: &mut Context<Self>) {
         self.milestone_pages.preview = None;
+        self.cancel_document_link();
         self.milestone_pages.detail = Some(Detail {
             milestone: id.into(),
         });
@@ -92,9 +95,7 @@ impl Projects {
         if self.account != signed_in_generation() {
             return;
         }
-        let origin = self
-            .milestone_place()
-            .or_else(|| self.evidence_place(Some(issue)));
+        let origin = self.place(Some(issue));
         let scope = contracts::request(Self::ID, &CurrentScope, cx)
             .ok()
             .flatten();
@@ -116,15 +117,9 @@ impl Projects {
         }
     }
 
-    pub(crate) fn milestone_place(&self) -> Option<ReturnLocation> {
-        let detail = self.milestone_pages.detail.as_ref()?;
+    pub(crate) fn milestone_place(&self, detail: &Detail) -> Option<ReturnLocation> {
         let milestone = self.milestone(&detail.milestone)?;
-        let previous = match self.tab {
-            Tab::Overview => "overview",
-            Tab::Milestones => "milestones",
-            Tab::Documents => "documents",
-            Tab::Evidence => "evidence",
-        };
+        let previous = self.section.key();
         let offset = f32::from(self.milestone_pages.detail_scroll.offset().y);
         let account = self
             .account
@@ -152,7 +147,7 @@ impl Projects {
             return false;
         }
         let returning_to_open_detail = self.selected.as_deref() == Some(project)
-            && self.tab == from
+            && self.section == from
             && self
                 .milestone_pages
                 .detail
@@ -279,20 +274,14 @@ impl Projects {
     }
 }
 
-fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
+fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, ProjectSection, f32)> {
     let [account, project, milestone, from, offset] = key
         .strip_prefix("milestone:")?
         .split(':')
         .collect::<Vec<_>>()
         .try_into()
         .ok()?;
-    let tab = match from {
-        "overview" => Tab::Overview,
-        "milestones" => Tab::Milestones,
-        "documents" => Tab::Documents,
-        "evidence" => Tab::Evidence,
-        _ => return None,
-    };
+    let section = ProjectSection::from_key(from)?;
     let offset: f32 = offset.parse().ok()?;
     let account = if account == "-" {
         None
@@ -301,13 +290,13 @@ fn return_parts(key: &str) -> Option<(Option<u64>, &str, &str, Tab, f32)> {
     };
     offset
         .is_finite()
-        .then_some((account, project, milestone, tab, offset))
+        .then_some((account, project, milestone, section, offset))
 }
 
 #[cfg(test)]
 mod tests {
     use super::return_parts;
-    use crate::Tab;
+    use crate::ProjectSection;
 
     #[test]
     fn milestone_return_key_keeps_the_origin_tab_and_scroll_position() {
@@ -317,7 +306,7 @@ mod tests {
             (account, project, milestone, offset),
             (Some(4), "project-1", "milestone-2", -235.)
         );
-        assert!(origin == Tab::Overview);
+        assert!(origin == ProjectSection::Overview);
         assert!(return_parts("milestone:4:project-1:milestone-2:unknown:0").is_none());
         assert!(return_parts("milestone:4:project-1:milestone-2:overview:NaN").is_none());
         assert!(return_parts("milestone:-:project-1:milestone-2:milestones:0").is_some());

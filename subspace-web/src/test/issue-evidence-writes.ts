@@ -10,6 +10,8 @@ import { renderApp } from "./render.tsx";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
+export { refuseStrayFiles } from "@/lib/files/stray-files.ts";
+
 export { watchProjectEvidence } from "./project-evidence.ts";
 
 export const key = "PLAT-31";
@@ -106,6 +108,6 @@ export function failListReads() {
 
 export async function expectFailedRefresh() {
   await expect(
-    screen.findByText(/the latest could not be read/u, {}, { timeout: 4000 }),
+    screen.findByText(/the latest could not be read/u),
   ).resolves.toBeVisible();
 }

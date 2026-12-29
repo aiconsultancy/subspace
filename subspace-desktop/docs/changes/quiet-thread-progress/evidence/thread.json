@@ -1,0 +1,19 @@
+{
+  "title": "Progress stays out of replies",
+  "description": "The same request now shows three replies. Five verified updates become one line under the request.",
+  "crop": [
+    1121,
+    39,
+    1440,
+    677
+  ],
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "after.png"
+    }
+  ],
+  "layout": "side-by-side"
+}

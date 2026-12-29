@@ -4,11 +4,14 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { withCrew } from "./crew";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
-import { imageTypes, validContent } from "./file-validation";
+import { imageTypes, maxImageBytes, validContent } from "./file-validation";
 import { CurrentMember, type Member } from "./identity";
+import { Version } from "./initiative-contract";
 import {
+  SavePullRequestEvidence,
   AddIssueEvidence,
   EditIssueEvidence,
+  type EvidencePreconditions,
   IssueEvidence,
   type IssueEvidenceAdd,
   type IssueEvidenceEdit,
@@ -19,7 +22,6 @@ import {
   chatUploadFile,
   type ChatUploadSource,
   readChatUploadSource,
-  maxImageBytes,
   readBytes,
   storeReservedFile,
   uploadedBytes,
@@ -37,6 +39,7 @@ import { mediaReadStorePostgres } from "./stores/media-reads/postgres";
 import { readableIssueSqlite } from "./stores/media-reads/sqlite";
 import type { IssueEvidenceReadStore, IssueEvidenceStore } from "./stores/issue-evidence/contract";
 import {
+  savePullRequestEvidence,
   addIssueEvidence,
   type EvidenceImageBatch,
   type EvidenceImageReservation,
@@ -65,7 +68,7 @@ import {
 import { uploadCleanupPostgres } from "./stores/upload-cleanup/postgres";
 import { uploadCleanupSqlite } from "./stores/upload-cleanup/sqlite";
 import { writeReservedUploads } from "./upload-write";
-import { IdempotencyKey, isUuid, pageOf, PageQuery, Ref, Uuid } from "./validation";
+import { IdempotencyKey, isUuid, MediaRevision, pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
 
@@ -310,7 +313,7 @@ export function editEvidenceFromUploads(
           reference,
           evidenceId,
           files,
-          input.version,
+          input,
           removals,
           idempotencyKey,
         ),
@@ -326,6 +329,7 @@ export const addEvidenceImage = (
   evidenceId: string,
   file: UploadedFile,
   idempotencyKey?: string,
+  preconditions: EvidencePreconditions = {},
 ) =>
   Effect.gen(function* () {
     const bytes = yield* uploadedBytes(file, imageTypes, maxImageBytes);
@@ -342,11 +346,19 @@ export const addEvidenceImage = (
               evidenceId,
               reserved,
               idempotencyKey,
+              preconditions,
             ),
           ),
         publish: (row) =>
           writeIssueEvidenceWith((store) =>
-            publishIssueEvidenceImage(store, member, row.issueId!, row.evidenceId!, row.id),
+            publishIssueEvidenceImage(
+              store,
+              member,
+              row.issueId!,
+              row.evidenceId!,
+              row.id,
+              preconditions,
+            ),
           ),
         cleanup,
       },
@@ -380,17 +392,29 @@ export const viewEvidenceImage = (member: Member, mediaId: string) =>
 const params = { reference: Ref };
 const entryParams = { ...params, evidenceId: Uuid };
 const imageParams = { ...entryParams, mediaId: Uuid };
+const DecimalField = Schema.String.check(Schema.isPattern(/^[0-9]+$/u)).pipe(
+  Schema.decodeTo(Schema.NumberFromString),
+);
 const evidenceImageFile = Schema.Struct({
   file: Multipart.SingleFileSchema,
+  expectedActorId: Schema.optionalKey(Uuid),
   idempotencyKey: Schema.optionalKey(IdempotencyKey),
-}).pipe(HttpApiSchema.asMultipart({ maxParts: 2, maxFileSize: maxImageBytes }));
+  version: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(Version))),
+  expectedMediaRevision: Schema.optionalKey(DecimalField.pipe(Schema.decodeTo(MediaRevision))),
+}).pipe(HttpApiSchema.asMultipart({ maxParts: 5, maxFileSize: maxImageBytes }));
 
 export const issueEvidenceGroup = HttpApiGroup.make("issueEvidence")
   .add(
     HttpApiEndpoint.get("listIssueEvidence", "/issues/:reference/evidence", {
       params,
       query: PageQuery,
-      success: pageOf(IssueEvidence),
+      success: Schema.Struct({ ...pageOf(IssueEvidence).fields, guardedActorId: Uuid }),
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.post("savePullRequestEvidence", "/issues/:reference/evidence/for-pr", {
+      params,
+      payload: SavePullRequestEvidence,
+      success: IssueEvidence,
       error: endpointErrors,
     }),
     HttpApiEndpoint.post("addIssueEvidence", "/issues/:reference/evidence", {
@@ -460,7 +484,21 @@ export const issueEvidenceHandlers = (
   handlers
     .handle("listIssueEvidence", ({ params, query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => listEvidence(member, params.reference, query)),
+        Effect.flatMap(CurrentMember, (member) =>
+          Effect.map(listEvidence(member, params.reference, query), (page) => ({
+            ...page,
+            guardedActorId: member.id,
+          })),
+        ),
+      ),
+    )
+    .handle("savePullRequestEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
+      handleDb(
+        withRelay(relayedCrew, (member) =>
+          writeIssueEvidenceWith((store) =>
+            savePullRequestEvidence(store, member, params.reference, input),
+          ).pipe(Effect.catchTag("EvidenceWriteReplayed", ({ entry }) => Effect.succeed(entry))),
+        ),
       ),
     )
     .handle("addIssueEvidence", ({ params, payload: { relayedCrew, ...input } }) =>
@@ -489,18 +527,23 @@ export const issueEvidenceHandlers = (
         ),
       ),
     )
-    .handle("uploadIssueEvidenceImage", ({ params, payload }) =>
-      handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          addEvidenceImage(
-            member,
-            params.reference,
-            params.evidenceId,
-            payload.file,
-            payload.idempotencyKey,
+    .handle(
+      "uploadIssueEvidenceImage",
+      ({ params, payload: { file, idempotencyKey, expectedActorId, ...preconditions } }) =>
+        handleDb(
+          Effect.flatMap(CurrentMember, (member) =>
+            expectedActorId && expectedActorId !== member.id
+              ? Effect.fail(problem(409, "The publishing account changed."))
+              : addEvidenceImage(
+                  member,
+                  params.reference,
+                  params.evidenceId,
+                  file,
+                  idempotencyKey,
+                  preconditions,
+                ),
           ),
         ),
-      ),
     )
     .handle("issueEvidenceImageBytes", ({ params }) =>
       handleDb(

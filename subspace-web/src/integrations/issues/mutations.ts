@@ -22,6 +22,7 @@ import {
   resolveThread,
   restoreAttachment,
   setFollowing,
+  setThreadArchive,
   updateTodo,
 } from "./api.ts";
 import {
@@ -33,12 +34,13 @@ import {
   refreshIssueEvidenceAfterWrite,
   removeCachedEvidenceEntry,
 } from "./evidence-cache.ts";
-import { issueKeys } from "./keys.ts";
+import { issueKeys, issueOrderReads } from "./keys.ts";
 import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
 
-import type { QueryClient } from "@tanstack/react-query";
+import type { ThreadPage } from "./api.ts";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type {
   AddIssueEvidence,
   Comment,
@@ -158,13 +160,18 @@ export function useCreateIssue() {
  * first page of relations, and reads its conversation and any further
  * relations again.
  */
-export function useEditIssue(key: string) {
-  const { api, queryClient } = useServices();
+export function useEditIssue(key: string, pageKey = key) {
+  const { api, queryClient, accessResets } = useServices();
 
-  return useMutation({
+  return useSessionMutation(accessResets, {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
-      queryClient.setQueryData(issueKeys.detail(key), issue);
+      for (const reference of new Set([key, pageKey]))
+        queryClient.setQueryData<IssueDetail>(
+          issueKeys.detail(reference),
+          (current) =>
+            current && current.version > issue.version ? current : issue,
+        );
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.activity(issue.id),
@@ -308,6 +315,8 @@ export function usePostComment(issue: EvidenceIssue) {
   const { api, queryClient } = useServices();
 
   return useMutation({
+    // Without a network it fails, and gives the text back.
+    networkMode: "always",
     mutationFn: async ({ body, parentCommentId }: NewComment) =>
       postComment(api, key, body, parentCommentId),
     onSuccess: async () => refreshConversation(queryClient, issue),
@@ -324,9 +333,50 @@ export function useEditComment(issue: EvidenceIssue) {
   const { api, queryClient } = useServices();
 
   return useMutation({
+    networkMode: "always",
     mutationFn: async ({ comment, body }: CommentEdit) =>
       editComment(api, key, comment, body),
     onSuccess: async () => refreshConversation(queryClient, issue),
+  });
+}
+
+interface ThreadArchive {
+  readonly root: Pick<Comment, "id" | "version">;
+  readonly archived: boolean;
+}
+
+export function useSetThreadArchive(issue: EvidenceIssue) {
+  const { api, queryClient, accessResets } = useServices();
+  const key = issue.identifier;
+
+  return useSessionMutation(accessResets, {
+    mutationFn: async ({ root, archived }: ThreadArchive) =>
+      setThreadArchive(api, key, root, archived),
+    onSuccess: async (saved, { archived }) => {
+      // Remove the moved thread even if the following refresh fails.
+      const from = archived
+        ? issueKeys.threads(key)
+        : issueKeys.archivedThreads(key);
+
+      queryClient.setQueryData<InfiniteData<ThreadPage>>(
+        from,
+        (data) =>
+          data && {
+            ...data,
+            pages: data.pages.map((page) => ({
+              ...page,
+              items: page.items.filter(
+                ({ root }) =>
+                  root.id !== saved.id || root.version > saved.version,
+              ),
+            })),
+          },
+      );
+      await refreshConversation(queryClient, issue);
+    },
+    onError: async () => {
+      await refreshConversation(queryClient, issue);
+    },
   });
 }
 
@@ -436,5 +486,42 @@ export function useMoveIssue() {
           ? refreshIssueLists(queryClient)
           : refreshAfterIssueWrite(queryClient, [saved.projectKey]),
       ]),
+  });
+}
+
+export type IssueOrderScope = "projectPosition" | "subIssuePosition";
+
+interface Reorder {
+  readonly issue: IssueSummary;
+  readonly anchor: IssueSummary;
+  readonly direction: "up" | "down";
+  readonly scope: IssueOrderScope;
+}
+
+/** The server owns the ranks. Read both embedded and paged lists again,
+ * including after a conflict or a write whose response was lost. */
+export function useReorderIssue() {
+  const { api, queryClient, accessResets } = useServices();
+
+  const refresh = async ({ issue }: Reorder) => {
+    await Promise.all([
+      refreshAfterIssueWrite(queryClient, [issue.projectKey]),
+      queryClient.invalidateQueries(issueOrderReads),
+      queryClient.invalidateQueries({ queryKey: issueKeys.activity(issue.id) }),
+    ]);
+  };
+
+  return useSessionMutation(accessResets, {
+    mutationFn: async ({ issue, anchor, direction, scope }: Reorder) => {
+      const position =
+        direction === "up" ? { before: anchor.id } : { after: anchor.id };
+
+      return editIssue(api, issue.identifier, {
+        version: issue.version,
+        [scope]: position,
+      });
+    },
+    onSuccess: async (_saved, move) => refresh(move),
+    onError: async (_error, move) => refresh(move),
   });
 }

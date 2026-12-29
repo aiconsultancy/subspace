@@ -42,6 +42,8 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
         .from(githubPollCheckpoints)
         .where(queries.checkpoint(organisationId, repository))
         .pipe(Effect.map(([previous]) => previous?.observedThrough ?? null)),
+    recordCoverage: (org, repository, available) =>
+      db.execute(queries.recordCoverage(org, repository, available)).pipe(Effect.asVoid),
     advanceCheckpoint: (organisationId, repository, observedThrough) =>
       db
         .execute(queries.advanceCheckpoint(organisationId, repository, observedThrough))
@@ -70,10 +72,11 @@ export function postgresGithubPollStore(db: Db): GithubPollStore {
 }
 
 export function postgresPullRecorder(db: Db) {
-  return (organisationId: string, { repository, pull }: GithubPull) =>
+  return (organisationId: string, { repository, pull, polledAt }: GithubPull) =>
     recordPullRequest(
       db,
       { repository: { full_name: repository }, pull_request: pull },
       organisationId,
+      polledAt,
     );
 }

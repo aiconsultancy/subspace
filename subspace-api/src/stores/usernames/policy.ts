@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import type { CommandAudit, OrganisationRef, UsernameEdits } from "./contract";
+import type { CommandAudit, OrganisationRef, UsernameEdits, UsernameRecord } from "./contract";
 import {
   canonicalName,
   isReservedUsername,
@@ -27,7 +27,9 @@ const retiredRefusal =
 declare const validatedUsername: unique symbol;
 type ValidatedUsername = string & { readonly [validatedUsername]: true };
 
-export function validateSetUsername(name: string) {
+export function validateSetUsername(
+  name: string,
+): Effect.Effect<ValidatedUsername, UsernameRefused> {
   if (!settableUsername.test(name))
     return Effect.fail(
       new UsernameRefused(
@@ -87,11 +89,28 @@ export function setUsernameWith(
   return Effect.gen(function* () {
     const organisationId = yield* edits.organisation(identity);
     const record = organisationId
-      ? yield* edits.recordOf(organisationId, identity.subject)
+      ? yield* edits.recordOf(organisationId, { subject: identity.subject })
       : undefined;
     if (!organisationId || !record)
       return yield* Effect.fail(
         new UsernameRefused("No member or agent has that organisation and subject."),
+      );
+    return yield* applyUsername(edits, organisationId, record, name, options);
+  });
+}
+
+export function applyUsername(
+  edits: UsernameEdits,
+  organisationId: string,
+  record: UsernameRecord,
+  name: ValidatedUsername,
+  options: { reuseRetired?: boolean },
+) {
+  return Effect.gen(function* () {
+    // The database refuses it too, whatever writes it; this says why.
+    if (record.service)
+      return yield* Effect.fail(
+        new UsernameRefused("That is a service identity: its username and IRC nick never change."),
       );
     const key = canonicalName(name);
     // A name the record already has may be set again, even where it already matches another
@@ -113,7 +132,9 @@ export function setUsernameWith(
         changes: { name: key, to: record.id },
       });
     }
-    if (!(yield* edits.changeUsername(organisationId, record, name)))
+    if (record.username !== name && record.version === 2147483647)
+      return yield* Effect.fail(new UsernameRefused("The member version limit is reached."));
+    if (record.username !== name && !(yield* edits.changeUsername(organisationId, record, name)))
       return yield* Effect.fail(new UsernameRefused(retiredRefusal));
     yield* edits.audit(organisationId, {
       action: "usernameSet",

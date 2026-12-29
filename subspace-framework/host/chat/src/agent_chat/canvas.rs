@@ -32,6 +32,10 @@ impl ChatPanel {
         self.tab().canvases.gallery && !self.tab().canvases.hidden && !self.sessions_open
     }
 
+    pub fn has_visible_canvas(&self) -> bool {
+        shown_canvas(&self.tab().canvases, self.sessions_open).is_some()
+    }
+
     pub fn render_canvas(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = &self.tab().canvases;
         let canvas = shown_canvas(list, self.sessions_open)?.clone();

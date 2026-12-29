@@ -23,7 +23,7 @@ type Outcome<A> = { readonly value: A } | { readonly error: unknown };
 type Detail = Effect.Success<ReturnType<typeof issueDetailSqlite>>;
 type Relations = Effect.Success<ReturnType<typeof listRelationsSqlite>>;
 type Children = { readonly identifiers: readonly string[]; readonly nextCursor: string | null };
-type RelationQuery = { readonly limit?: number; readonly cursor?: string };
+type RelationQuery = Parameters<typeof listRelationsSqlite>[3];
 
 type Backend = {
   readonly detail: (viewer: Viewer, id: string) => Promise<Outcome<Detail>>;
@@ -93,6 +93,8 @@ const issue = (id: string, number: number, fields: Partial<IssueInsert> = {}): I
   organisationId: ORG,
   projectId: PROJECT,
   number,
+  projectRank: number,
+  subIssueRank: fields.parentId ? number : null,
   identifier: `DET-${number}`,
   title: `Detail ${number}`,
   summary: "Detail fixture",
@@ -315,7 +317,10 @@ function seedPostgres(db: PgDatabase, f: Fixture) {
     yield* db.insert(postgres.states).values(f.states);
     yield* db.insert(postgres.issues).values(f.issues);
     yield* Effect.forEach(f.parents, ([child, parent]) =>
-      db.update(postgres.issues).set({ parentId: parent }).where(eq(postgres.issues.id, child)),
+      db
+        .update(postgres.issues)
+        .set({ parentId: parent, subIssueRank: postgres.issues.number })
+        .where(eq(postgres.issues.id, child)),
     );
     yield* db.insert(postgres.issueAliases).values(f.aliases);
     yield* db.insert(postgres.issueRelations).values(f.relations);
@@ -336,7 +341,10 @@ function seedSqlite(db: SqliteDatabase, f: Fixture) {
       .insert(sqlite.issues)
       .values(f.issues.map((row) => ({ ...row, ...issueTextValues(row) })));
     yield* Effect.forEach(f.parents, ([child, parent]) =>
-      db.update(sqlite.issues).set({ parentId: parent }).where(eq(sqlite.issues.id, child)),
+      db
+        .update(sqlite.issues)
+        .set({ parentId: parent, subIssueRank: sqlite.issues.number })
+        .where(eq(sqlite.issues.id, child)),
     );
     yield* db.insert(sqlite.issueAliases).values(f.aliases);
     yield* db.insert(sqlite.issueRelations).values(f.relations);
@@ -421,7 +429,7 @@ function defineScenarios(getBackend: () => Backend) {
     );
   }, 20000);
 
-  test("active children page in number order, leave archived children out and continue", async () => {
+  test("active children page in sibling order, leave archived children out and continue", async () => {
     const { detail, children } = getBackend();
     const parent = value(await detail(local, DETAIL));
     expect(parent.children.items.map(({ identifier }) => identifier)).toEqual(
@@ -507,6 +515,36 @@ function defineScenarios(getBackend: () => Backend) {
     });
   }, 20000);
 
+  test("relation direction is relative to the requested issue and archives are opt-out", async () => {
+    const { relations } = getBackend();
+    for (const kind of [
+      "blocks",
+      "blockedBy",
+      "duplicateOf",
+      "duplicatedBy",
+      "relatedTo",
+    ] as const) {
+      const expected = linkedKinds.filter((item) => item.kind === kind);
+      expect(value(await relations(local, DETAIL, { kind })).items.map(linkView)).toEqual(expected);
+    }
+    const active = value(await relations(local, DETAIL, { includeArchived: false }));
+    expect(active.items.map(linkView)).toEqual(
+      linkedKinds.filter(({ id }) => id !== DUPLICATE_TARGET),
+    );
+    const first = value(await relations(local, DETAIL, { kind: "blocks", limit: 1 }));
+    const cursor = first.nextCursor!;
+    expect(cursor).toBeString();
+    const next = value(
+      await relations(local, "OLD-2", { cursor, kind: "blocks", includeArchived: true }),
+    );
+    expect(next.items.map(linkView)).toEqual(linkedKinds.slice(2, 3));
+    expect(next.nextCursor).toBeNull();
+    expect(statusOf(await relations(local, DETAIL, { cursor, kind: "blockedBy" }))).toBe(400);
+    expect(
+      statusOf(await relations(local, DETAIL, { cursor, kind: "blocks", includeArchived: false })),
+    ).toBe(400);
+  });
+
   test("relation pages keep directed kinds, key order and cursors", async () => {
     const { relations } = getBackend();
     const first = value(await relations(local, DETAIL, { limit: 2 }));
@@ -566,7 +604,6 @@ function sqliteBackend(): Promise<Backend> {
                     viewer.organisationId,
                     and(eq(sqlite.issues.parentId, parent), isNull(sqlite.issues.archivedAt)),
                     issueCursorScope(viewer, { parent, order: "manual" }),
-                    "manual",
                     50,
                     cursor,
                   ),

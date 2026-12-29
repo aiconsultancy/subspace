@@ -1,7 +1,10 @@
+import { commentKinds, discussionKinds } from "./comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "./human-approval-rules";
 import type { ChatAnswerSource, DecisionChoices } from "./decision-choices";
 import type { AnswerProvenance } from "./decision-provenance";
+import type { Passage } from "./document-comments";
 import {
+  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -21,7 +24,13 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { issuePriorityOrder, issueTimeOrder } from "./issue-order";
+import {
+  issueDueOrder,
+  issueOldestOrder,
+  issuePriorityOrder,
+  issueTimeOrder,
+  rankStep,
+} from "./issue-order";
 import { issueEvidenceSources } from "./issue-evidence-sources";
 import { notificationTypes } from "./notification-types";
 
@@ -115,8 +124,11 @@ export const fleetAccessGrants = pgTable(
     organisationId: uuid("organisation_id").notNull(),
     fleetId: uuid("fleet_id").notNull(),
     userId: uuid("user_id").notNull(),
+    preferredOfficer: text("preferred_officer"),
+    preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: boolean("pairing").notNull().default(false),
+    officerCode: boolean("officer_code").notNull().default(false),
     providers: boolean("providers").notNull().default(false),
   },
   (t) => [
@@ -132,7 +144,7 @@ export const fleetAccessGrants = pgTable(
     check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
     check(
       "fleet_access_grants_opt_ins",
-      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers} and not ${t.officerCode})`,
     ),
   ],
 );
@@ -431,6 +443,7 @@ export const agentCredentials = pgTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
+    restoreService: boolean("restore_service").notNull().default(false),
     /** The SHA-256 of the certificate's DER encoding in lower-case hex. */
     fingerprint: text().notNull(),
     /** The JWS algorithm the key signs with: EdDSA for Ed25519, ES256 for ECDSA P-256. */
@@ -438,7 +451,8 @@ export const agentCredentials = pgTable(
     certificate: text().notNull(),
     /** The certificate's public key as SPKI PEM. */
     publicKey: text("public_key").notNull(),
-    scopes: text({ enum: ["api", "irc"] })
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: text({ enum: ["api", "irc", "decisions"] })
       .array()
       .notNull(),
     label: text(),
@@ -490,7 +504,7 @@ export const agentCredentials = pgTable(
     check("agent_credentials_algorithm", sql`${table.algorithm} in ('EdDSA', 'ES256')`),
     check(
       "agent_credentials_scopes",
-      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc']::text[]`,
+      sql`cardinality(${table.scopes}) between 1 and 2 and ${table.scopes} <@ array['api', 'irc', 'decisions']::text[] and (cardinality(${table.scopes}) = 1 or not 'decisions' = any(${table.scopes}))`,
     ),
   ],
 );
@@ -807,6 +821,137 @@ export const projectMemberships = pgTable(
   ],
 );
 
+export const projectChatLinks = pgTable(
+  "project_chat_links",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    platform: text({ enum: ["slack", "teams"] }).notNull(),
+    tenantId: text("tenant_id").notNull(),
+    actorId: text("actor_id").notNull(),
+  },
+  (t) => [
+    unique("project_chat_links_actor").on(t.organisationId, t.platform, t.tenantId, t.actorId),
+    unique("project_chat_links_user").on(t.organisationId, t.platform, t.tenantId, t.userId),
+    check("project_chat_links_platform", sql`${t.platform} in ('slack','teams')`),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatChallenges = pgTable(
+  "project_chat_challenges",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    workspace: text().notNull(),
+    digest: text().notNull(),
+    expiresAt: bigint("expires_at", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatQuestions = pgTable(
+  "project_chat_questions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    generation: uuid("generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    operatorId: uuid("operator_id").notNull(),
+    officerId: uuid("officer_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    bindingId: text("binding_id").notNull(),
+    topic: text(),
+    text: text().notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    claimId: text("claim_id"),
+    deliveryChecked: boolean("delivery_checked").notNull().default(false),
+    messageId: text("message_id"),
+    admissionId: uuid("admission_id"),
+    answer: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+
+    uniqueIndex("project_chat_questions_message").on(
+      t.organisationId,
+      t.routeId,
+      t.generation,
+      t.messageId,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    ...[t.operatorId, t.officerId, t.recipientId].map((column) =>
+      foreignKey({
+        columns: [t.organisationId, column],
+        foreignColumns: [users.organisationId, users.id],
+      }).onDelete("cascade"),
+    ),
+  ],
+);
+
+export const projectChatRoutes = pgTable(
+  "project_chat_routes",
+  {
+    organisationId: organisationId().primaryKey(),
+    routes: jsonb("routes").$type<unknown[]>().notNull(),
+  },
+  (t) => [check("project_chat_routes_routes_json", sql`jsonb_typeof(${t.routes}) = 'array'`)],
+);
+
+export const projectChatAdmissions = pgTable(
+  "project_chat_admissions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    eventKey: text("event_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    receipt: text(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    uniqueIndex("chat_admissions_event").on(t.organisationId, t.eventKey),
+    index("chat_admissions_expiry").on(t.organisationId, t.expiresAt),
+  ],
+);
+
+export const projectChatTopics = pgTable(
+  "project_chat_topics",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    topics: jsonb("topics").$type<string[]>().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organisationId, table.projectId, table.userId] }),
+    check("project_chat_topics_topics_json", sql`jsonb_typeof(${table.topics}) = 'array'`),
+    foreignKey({
+      columns: [table.organisationId, table.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const states = pgTable(
   "workflow_states",
   {
@@ -905,6 +1050,8 @@ export const issues = pgTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     number: integer().notNull(),
+    projectRank: bigint("project_rank", { mode: "number" }).notNull().default(rankStep),
+    subIssueRank: bigint("sub_issue_rank", { mode: "number" }),
     identifier: text().notNull(),
     type: text({ enum: issueTypes }).default("issue").notNull(),
     title: text().notNull(),
@@ -913,6 +1060,7 @@ export const issues = pgTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: boolean("ready_for_agents").default(false).notNull(),
+    provenance: jsonb("provenance").$type<import("./issue-provenance").IssueProvenance>(),
     fleetOffer: jsonb("fleet_offer").$type<import("./issue-contract").FleetOfferTurn>(),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
@@ -950,7 +1098,8 @@ export const issues = pgTable(
     index("issues_priority_order_idx").on(
       table.organisationId,
       issuePriorityOrder(table.priority),
-      issueTimeOrder(table.createdAt),
+      issueDueOrder(table.dueDate),
+      issueOldestOrder(table.createdAt),
       table.id,
     ),
     index("issues_activity_order_idx").on(
@@ -960,7 +1109,13 @@ export const issues = pgTable(
       table.id,
     ),
     index("issues_activity_since_idx").on(table.organisationId, table.lastActivityAt),
-    index("issues_manual_order_idx").on(table.organisationId, table.number, table.id),
+    index("issues_manual_order_idx").on(table.organisationId, table.projectRank, table.id),
+    index("issues_project_order_idx").on(
+      table.organisationId,
+      table.projectId,
+      table.projectRank,
+      table.id,
+    ),
     // Supports the dispatcher's poll for ready, unassigned and unarchived issues.
     index("issues_ready_for_agents_idx")
       .on(table.organisationId)
@@ -970,7 +1125,7 @@ export const issues = pgTable(
     index("issues_parent_order_idx").on(
       table.organisationId,
       table.parentId,
-      table.number,
+      table.subIssueRank,
       table.id,
     ),
     foreignKey({
@@ -1013,6 +1168,29 @@ export const issues = pgTable(
   ],
 );
 
+export const issueWorkedBy = pgTable(
+  "issue_worked_by",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    createdAt: createdAt(),
+    reason: text("reason", { enum: ["assigned", "backfilled"] }).notNull(),
+  },
+  (table) => [
+    check("issue_worked_by_reason", sql`${table.reason} in ('assigned','backfilled')`),
+    primaryKey({ columns: [table.organisationId, table.issueId, table.userId] }),
+    foreignKey({
+      columns: [table.organisationId, table.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
 export const issueLabels = pgTable(
   "issue_labels",
   {
@@ -1039,8 +1217,12 @@ export const comments = pgTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id").notNull(),
+    provenance: jsonb("provenance").$type<import("./issue-provenance").CommentProvenance>(),
+    originalCreatedAt: timestamp("original_created_at", { withTimezone: true }),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
+    kind: text("kind", { enum: commentKinds }).notNull().default("comment"),
+    needsAttention: boolean("needs_attention").notNull().default(false),
     body: text().notNull(),
     relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
@@ -1052,6 +1234,15 @@ export const comments = pgTable(
     archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (table) => [
+    uniqueIndex("issue_comments_active_status")
+      .on(table.organisationId, table.issueId, table.authorId)
+      .where(
+        sql`${table.kind} = 'status' and ${table.deletedAt} is null and ${table.archivedAt} is null`,
+      ),
+    check(
+      "issue_comments_kind",
+      sql`${table.kind} in ('comment','update','status') and (${table.kind} <> 'status' or (${table.parentCommentId} is null and not ${table.needsAttention}))`,
+    ),
     unique().on(table.organisationId, table.issueId, table.id),
     foreignKey({
       columns: [table.organisationId, table.resolvedById],
@@ -1088,6 +1279,12 @@ export const issueActivity = pgTable(
   },
   (table) => [
     index().on(table.organisationId, table.issueId, table.createdAt),
+    index("issue_activity_head_idx").on(
+      table.organisationId,
+      table.issueId,
+      table.createdAt,
+      table.id,
+    ),
     foreignKey({
       columns: [table.organisationId, table.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -1199,6 +1396,7 @@ export const uploads = pgTable(
     chatSourceVerified: boolean("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
     idempotencyKey: text("idempotency_key"),
     kind: text({ enum: ["chat", "image", "file", "evidence", "project"] }).notNull(),
     state: text({ enum: ["pending", "ready", "removed", "deleted"] })
@@ -1339,6 +1537,7 @@ export const decisions = pgTable(
     approvalProgress: jsonb("approval_progress").$type<ApprovalProgress>(),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
+    customAnswer: text("custom_answer"),
     assigneeId: uuid("assignee_id"),
     primaryIssueId: uuid("primary_issue_id"),
     humanResponseRequired: boolean("human_response_required").notNull().default(false),
@@ -1494,6 +1693,8 @@ export const pullRequests = pgTable(
     state: text({ enum: ["open", "closed", "merged"] }).notNull(),
     isDraft: boolean("is_draft").notNull(),
     headBranch: text("head_branch").notNull(),
+    headSha: text("head_sha"),
+    closureVerifiedAt: bigint("closure_verified_at", { mode: "number" }),
     baseBranch: text("base_branch").notNull(),
     mergedAt: timestamp("merged_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
@@ -1504,6 +1705,22 @@ export const pullRequests = pgTable(
     unique().on(table.organisationId, table.id),
     unique().on(table.organisationId, table.repository, table.number),
   ],
+);
+
+export const pullReviews = pgTable(
+  "github_pull_reviews",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    number: integer().notNull(),
+    login: text().notNull(),
+    headSha: text("head_sha").notNull(),
+    verdict: text().notNull(),
+    observedAt: bigint("observed_at", { mode: "number" }).notNull(),
+    submittedAt: text("submitted_at").notNull(),
+    reviewId: text("review_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.organisationId, t.repository, t.number, t.login, t.headSha] })],
 );
 
 export const pullRequestLinks = pgTable(
@@ -1554,6 +1771,8 @@ export const todos = pgTable(
     doneById: uuid("done_by_id"),
     createdById: uuid("created_by_id").notNull(),
     updatedById: uuid("updated_by_id"),
+    relayedCrew: jsonb("relayed_crew").$type<{ name: string; model: string }>(),
+    updatedRelayedCrew: jsonb("updated_relayed_crew").$type<{ name: string; model: string }>(),
     version: integer().default(1).notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1597,6 +1816,16 @@ export const githubDeploymentStatuses = pgTable(
     }),
     index().on(table.organisationId, table.repository, table.occurredAt),
   ],
+);
+
+export const githubPollFailures = pgTable(
+  "github_poll_failures",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    failure: text().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.organisationId, table.repository] })],
 );
 
 export const githubPollCheckpoints = pgTable(
@@ -1660,7 +1889,9 @@ export const issueNotifications = pgTable(
     userId: uuid("user_id").notNull(),
     issueId: uuid("issue_id"),
     decisionId: uuid("decision_id"),
-    projectId: uuid("project_id").notNull(),
+    documentId: uuid("document_id"),
+    /** Null for a document, whose home decides who can read it. */
+    projectId: uuid("project_id"),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
     changeId: uuid("change_id").notNull(),
@@ -1673,6 +1904,9 @@ export const issueNotifications = pgTable(
   (table) => [
     unique().on(table.organisationId, table.userId, table.changeId),
     index().on(table.organisationId, table.userId, table.createdAt, table.id),
+    index("issue_notifications_unread_idx")
+      .on(table.organisationId, table.userId, table.createdAt, table.id)
+      .where(sql`${table.readAt} is null`),
     foreignKey({
       columns: [table.organisationId, table.userId],
       foreignColumns: [users.organisationId, users.id],
@@ -1685,9 +1919,14 @@ export const issueNotifications = pgTable(
       columns: [table.organisationId, table.decisionId],
       foreignColumns: [decisions.organisationId, decisions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.organisationId, table.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
     check(
       "issue_notifications_target",
-      sql`${table.issueId} is not null or ${table.decisionId} is not null`,
+      sql`${table.documentId} is not null or
+          (${table.projectId} is not null and (${table.issueId} is not null or ${table.decisionId} is not null))`,
     ),
   ],
 );
@@ -1702,10 +1941,12 @@ export const decisionAnswerChanges = pgTable(
     fromOptionId: text("from_option_id"),
     fromOptionLabel: text("from_option_label"),
     fromAnswerNotes: text("from_answer_notes"),
+    fromCustomAnswer: text("from_custom_answer"),
     toStatus: text("to_status", { enum: ["proposed", "accepted", "rejected"] }).notNull(),
     toOptionId: text("to_option_id"),
     toOptionLabel: text("to_option_label"),
     toAnswerNotes: text("to_answer_notes"),
+    toCustomAnswer: text("to_custom_answer"),
     decisionVersion: integer("decision_version").notNull(),
     reason: text("reason").notNull(),
     changedByUserId: uuid("changed_by_user_id").notNull(),
@@ -1744,6 +1985,8 @@ export const decisionComments = pgTable(
     decisionId: uuid("decision_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorUserId: uuid("author_user_id").notNull(),
+    kind: text("kind", { enum: discussionKinds }).notNull().default("comment"),
+    needsAttention: boolean("needs_attention").notNull().default(false),
     body: text("body").notNull(),
     version: integer().default(1).notNull(),
     createdAt: createdAt(),
@@ -1751,6 +1994,10 @@ export const decisionComments = pgTable(
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => [
+    check(
+      "decision_comments_kind",
+      sql`${table.kind} in ('comment','update') and (${table.kind} <> 'update' or not ${table.needsAttention})`,
+    ),
     unique().on(table.organisationId, table.decisionId, table.id),
     foreignKey({
       columns: [table.organisationId, table.decisionId, table.parentCommentId],
@@ -1811,21 +2058,57 @@ export const projectDocumentTypes = pgTable(
   ],
 );
 
-export const projectDocuments = pgTable(
+export const documents = pgTable(
   "project_documents",
   {
     id: id(),
     organisationId: organisationId(),
     sourceProjectIds: uuid("source_project_ids").array().notNull().default([]),
+    homeProjectId: uuid("home_project_id"),
+    homeInitiativeId: uuid("home_initiative_id"),
+    homeIssueId: uuid("home_issue_id"),
+    // The writes keep a parent in its page's organisation. SQLite adds a column with a key on that
+    // column alone, and a composite key would rebuild the table.
+    parentId: uuid("parent_id").references((): AnyPgColumn => documents.id),
+    rank: bigint("rank", { mode: "number" }).notNull().default(0),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().default(1).notNull(),
     revisionNumber: integer("revision_number").default(1).notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true }),
+    /** Null on a document archived before the API recorded who did it. */
+    archivedById: uuid("archived_by_id"),
     createdAt: createdAt(),
   },
   (t) => [
     unique().on(t.organisationId, t.id),
+    check(
+      "project_documents_one_home",
+      sql`(case when ${t.homeProjectId} is null then 0 else 1 end) +
+          (case when ${t.homeInitiativeId} is null then 0 else 1 end) +
+          (case when ${t.homeIssueId} is null then 0 else 1 end) <= 1`,
+    ),
+    index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
+    index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    index("project_documents_home_issue_idx")
+      .on(t.organisationId, t.homeIssueId)
+      .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_sibling_idx").on(t.organisationId, t.parentId, t.rank, t.id),
+    index("project_documents_core_idx")
+      .on(t.organisationId, t.id)
+      .where(sql`${t.homeIssueId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.homeIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.homeProjectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.homeInitiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.typeId],
       foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
@@ -1834,29 +2117,104 @@ export const projectDocuments = pgTable(
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }),
+    foreignKey({
+      columns: [t.organisationId, t.archivedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
-export const projectDocumentRevisions = pgTable(
+export const documentRevisions = pgTable(
   "project_document_revisions",
   {
+    id: uuid().defaultRandom().notNull(),
     organisationId: organisationId(),
     documentId: uuid("document_id").notNull(),
     number: integer().notNull(),
     title: text().notNull(),
     content: text().notNull(),
+    note: text(),
+    authorId: uuid("author_id"),
+    /** The revision whose title and text a restore copied into this one. */
+    restoredFromNumber: integer("restored_from_number"),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    unique().on(t.organisationId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const projectDocumentReferences = pgTable(
+export const documentComments = pgTable(
+  "document_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorId: uuid("author_id").notNull(),
+    body: text().notNull(),
+    passage: jsonb().$type<Passage>(),
+    version: integer().default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedById: uuid("resolved_by_id"),
+  },
+  (t) => [
+    unique().on(t.organisationId, t.documentId, t.id),
+    index("document_comments_thread_idx").on(t.organisationId, t.documentId, t.parentCommentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId, t.parentCommentId],
+      foreignColumns: [t.organisationId, t.documentId, t.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.resolvedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const documentSubscriptions = pgTable(
+  "document_subscriptions",
+  {
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    subscribed: boolean().notNull().default(true),
+    explicitChoice: boolean("explicit_choice").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.documentId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentLinks = pgTable(
   "project_document_references",
   {
     organisationId: organisationId(),
@@ -1865,13 +2223,83 @@ export const projectDocumentReferences = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.projectId, t.documentId] }),
+    index("project_document_references_document_idx").on(t.organisationId, t.documentId),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const issueDocumentReferences = pgTable(
+  "issue_document_references",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    documentId: uuid("document_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.issueId, t.documentId] }),
+    index("issue_document_references_document_idx").on(t.organisationId, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentTemplates = pgTable(
+  "document_templates",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    projectId: uuid("project_id"),
+    typeId: uuid("type_id"),
+    title: text().notNull(),
+    content: text().notNull(),
+    version: integer().notNull().default(1),
+    updatedAt: updatedAt(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("document_templates_home_idx").on(t.organisationId, t.projectId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.typeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
+    }),
+  ],
+);
+
+export const documentFavourites = pgTable(
+  "document_favourites",
+  {
+    documentId: uuid("document_id").notNull(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    rank: bigint("rank", { mode: "number" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.userId, t.documentId] }),
+    index("document_favourites_rank_idx").on(t.organisationId, t.userId, t.rank, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
   ],
 );
@@ -1882,65 +2310,49 @@ export const reviewVerdicts = ["approved", "changesRequested", "commented"] as c
 export const issueDocuments = pgTable(
   "issue_documents",
   {
-    id: id(),
+    id: uuid().primaryKey(),
     organisationId: organisationId(),
-    issueId: uuid("issue_id").notNull(),
     originalProjectId: uuid("original_project_id").notNull(),
     reference: text().notNull(),
     type: text({ enum: reviewKinds }).notNull(),
     subtype: text(),
-    documentTypeId: uuid("document_type_id"),
-    authorId: uuid("author_id").notNull(),
-    currentRevision: integer("current_revision").notNull().default(1),
-    archivedAt: timestamp("archived_at", { withTimezone: true }),
-    createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique().on(t.organisationId, t.id),
     unique().on(t.organisationId, t.reference),
-    index().on(t.organisationId, t.issueId),
     foreignKey({
-      columns: [t.organisationId, t.issueId],
-      foreignColumns: [issues.organisationId, issues.id],
+      columns: [t.organisationId, t.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.originalProjectId],
       foreignColumns: [projects.organisationId, projects.id],
     }),
-    foreignKey({
-      columns: [t.organisationId, t.documentTypeId],
-      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
-    }),
   ],
 );
 
-export const documentRevisions = pgTable(
-  "issue_document_revisions",
+export const documentDrafts = pgTable(
+  "document_drafts",
   {
     organisationId: organisationId(),
+    authorId: uuid("author_id").notNull(),
     documentId: uuid("document_id").notNull(),
-    number: integer().notNull(),
+    token: uuid("token").notNull(),
+    baseRevision: integer("base_revision").notNull(),
     title: text().notNull(),
     content: text().notNull(),
-    note: text(),
-    authorId: uuid("author_id").notNull(),
-    createdAt: createdAt(),
   },
   (t) => [
-    primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
-    foreignKey({
-      columns: [t.organisationId, t.documentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
-    }).onDelete("cascade"),
+    unique().on(t.organisationId, t.documentId, t.authorId),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
-    }),
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
   ],
 );
 
@@ -2128,6 +2540,76 @@ export const cycleResults = pgTable(
   ],
 );
 
+export const channelAssignments = pgTable("channel_assignments", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  generation: integer().notNull(),
+});
+
+export const channelRequests = pgTable(
+  "channel_requests",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    requests: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey] }),
+
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const channelStatuses = pgTable(
+  "channel_statuses",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    revision: integer().notNull(),
+    authorId: uuid("author_id").notNull(),
+    author: text().notNull(),
+    audienceVersion: text("audience_version").notNull(),
+    fingerprint: text().notNull(),
+    phase: text().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    nextStep: text("next_step").notNull(),
+    maintenance: text(),
+    writeRevision: integer("write_revision"),
+    publishedAt: bigint("published_at", { mode: "number" }).notNull(),
+    checkedAt: bigint("checked_at", { mode: "number" }).notNull(),
+    nextDueAt: bigint("next_due_at", { mode: "number" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey, t.revision] }),
+
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const initiativeDailyUpdates = pgTable(
   "initiative_daily_updates",
   {
@@ -2170,3 +2652,75 @@ export const pullRequestActivity = pgTable(
     }).onDelete("cascade"),
   ],
 );
+
+/**
+ * A service identity: an agent an administrator enrolled for one installation service, such as
+ * the Chief Engineer, that may use only the decisions of one project. Its agent row has the rank
+ * `crew`, no ship and a key credential; this row is what confines it (`service-identity.ts`).
+ */
+export const serviceAgents = pgTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+/**
+ * The installation's service identity switch: one row, migrated off. Nothing in this release turns
+ * it on: that needs proof that no older or unverified API listener can serve this database or its
+ * copies (the API README's "Enabling service identities, and rolling back"). While it is off, no
+ * service identity is enrolled, reactivated or given a key, and no service key signs in;
+ * `scripts/service-identities.ts disable` retires any that exist.
+ */
+export const serviceIdentitySwitch = pgTable(
+  "service_identity_switch",
+  {
+    id: integer().primaryKey(),
+    enabled: boolean().notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
+    changedAt: timestamp("changed_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (t) => [check("service_identity_switch_one", sql`${t.id} = 1`)],
+);
+
+/** Evidence fingerprints and accepted provider messages scoped to one organisation. */
+export const teamsReviewReceipts = pgTable(
+  "teams_review_receipts",
+  {
+    organisationId: organisationId(),
+    key: text("receipt_key").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    digest: text("digest").notNull(),
+    requestMessageId: text("request_message_id"),
+    replyMessageId: text("reply_message_id"),
+  },
+  (t) => [primaryKey({ columns: [t.organisationId, t.key] })],
+);
+
+export { documentReviewPolicies, documentReviewDrafts } from "./document-review-schema";
+export { documentSources } from "./document-transfer-schema";

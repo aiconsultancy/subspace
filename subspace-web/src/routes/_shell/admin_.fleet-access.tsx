@@ -9,11 +9,12 @@ import { NotFoundPage } from "@/pages/not-found/NotFoundPage.tsx";
 
 /** Fleet access is also available to fleet administrators and members. */
 export const Route = createFileRoute("/_shell/admin_/fleet-access")({
-  validateSearch: (search: Readonly<Record<string, unknown>>) => {
-    const subject = readString(search["subject"]);
-
-    return subject === undefined ? {} : { subject };
-  },
+  validateSearch: (
+    search: Readonly<Record<string, unknown>>,
+  ): { subject?: string | undefined; fleet?: string | undefined } => ({
+    subject: readString(search["subject"]),
+    fleet: readString(search["fleet"]),
+  }),
   beforeLoad: ({ context }) => {
     const identity = cachedIdentity(context.queryClient);
 

@@ -1,3 +1,5 @@
+import { issueDueOrderSqlite, rankStep } from "../issue-order";
+import { commentKinds, discussionKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
 import { sql } from "drizzle-orm";
 import {
@@ -17,6 +19,7 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { ChatAnswerSource, DecisionChoices } from "../decision-choices";
 import type { AnswerProvenance } from "../decision-provenance";
+import type { Passage } from "../document-comments";
 import { issueEvidenceSources } from "../issue-evidence-sources";
 import { notificationTypes } from "../notification-types";
 
@@ -72,7 +75,7 @@ const organisationId = () =>
 const createdAt = () => timestamp("created_at").notNull().default(epochMilliseconds);
 const updatedAt = () => timestamp("updated_at").notNull().default(epochMilliseconds);
 
-const canonicalUuids = (table: string, ...columns: AnySQLiteColumn[]) =>
+export const canonicalUuids = (table: string, ...columns: AnySQLiteColumn[]) =>
   columns.map((column) =>
     check(`${table}_${column.name}_uuid`, sql`${column} glob ${literal(uuidPattern)}`),
   );
@@ -291,8 +294,11 @@ export const fleetAccessGrants = sqliteTable(
     organisationId: uuid("organisation_id").notNull(),
     fleetId: uuid("fleet_id").notNull(),
     userId: uuid("user_id").notNull(),
+    preferredOfficer: text("preferred_officer"),
+    preferredCrew: text("preferred_crew"),
     role: text().notNull(),
     pairing: bool("pairing").notNull().default(false),
+    officerCode: bool("officer_code").notNull().default(false),
     providers: bool("providers").notNull().default(false),
   },
   (t) => [
@@ -308,11 +314,12 @@ export const fleetAccessGrants = sqliteTable(
     check("fleet_access_grants_role", sql`${t.role} in ('observer', 'admiral', 'fleetAdmin')`),
     check(
       "fleet_access_grants_opt_ins",
-      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers})`,
+      sql`${t.role} <> 'observer' or (not ${t.pairing} and not ${t.providers} and not ${t.officerCode})`,
     ),
     ...canonicalUuids("fleet_access_grants", t.organisationId, t.fleetId, t.userId),
     boolCheck("fleet_access_grants", t.pairing),
     boolCheck("fleet_access_grants", t.providers),
+    boolCheck("fleet_access_grants", t.officerCode),
   ],
 );
 
@@ -616,11 +623,13 @@ export const agentCredentials = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     userId: uuid("user_id").notNull(),
+    restoreService: bool("restore_service").notNull().default(false),
     fingerprint: text().notNull(),
     algorithm: text({ enum: credentialAlgorithms }).notNull(),
     certificate: text().notNull(),
     publicKey: text("public_key").notNull(),
-    scopes: json<("api" | "irc")[]>("scopes").notNull(),
+    /** `decisions` is a service identity's, alone (`CredentialScope`). */
+    scopes: json<("api" | "irc" | "decisions")[]>("scopes").notNull(),
     label: text(),
     createdById: uuid("created_by_id"),
     enrolmentTokenId: uuid("enrolment_token_id"),
@@ -642,6 +651,7 @@ export const agentCredentials = sqliteTable(
       t.pairingInviteId,
       t.revokedById,
     ),
+    boolCheck("agent_credentials", t.restoreService),
     unique("agent_credentials_scope_id").on(t.organisationId, t.id),
     foreignKey({
       columns: [t.organisationId, t.userId],
@@ -681,7 +691,7 @@ export const agentCredentials = sqliteTable(
     ),
     check(
       "agent_credentials_scopes",
-      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
+      sql`json_valid(${t.scopes}) and json_type(${t.scopes}) = 'array' and json_array_length(${t.scopes}) between 1 and 2 and json_type(${t.scopes}, '$[0]') = 'text' and json_extract(${t.scopes}, '$[0]') in ('api', 'irc', 'decisions') and (json_array_length(${t.scopes}) < 2 or (json_type(${t.scopes}, '$[1]') = 'text' and json_extract(${t.scopes}, '$[0]') <> 'decisions' and json_extract(${t.scopes}, '$[1]') in ('api', 'irc')))`,
     ),
   ],
 );
@@ -956,6 +966,157 @@ export const projectMemberships = sqliteTable(
   ],
 );
 
+export const projectChatLinks = sqliteTable(
+  "project_chat_links",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    platform: text({ enum: ["slack", "teams"] }).notNull(),
+    tenantId: text("tenant_id").notNull(),
+    actorId: text("actor_id").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids("project_chat_links", t.id, t.organisationId, t.userId),
+    unique("project_chat_links_actor").on(t.organisationId, t.platform, t.tenantId, t.actorId),
+    unique("project_chat_links_user").on(t.organisationId, t.platform, t.tenantId, t.userId),
+    check("project_chat_links_platform", sql`${t.platform} in ('slack','teams')`),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatChallenges = sqliteTable(
+  "project_chat_challenges",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    workspace: text().notNull(),
+    digest: text().notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_challenges", t.organisationId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const projectChatQuestions = sqliteTable(
+  "project_chat_questions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    routeId: uuid("route_id").notNull(),
+    generation: uuid("generation").notNull(),
+    projectId: uuid("project_id").notNull(),
+    operatorId: uuid("operator_id").notNull(),
+    officerId: uuid("officer_id").notNull(),
+    recipientId: uuid("recipient_id").notNull(),
+    actorId: text("actor_id").notNull(),
+    bindingId: text("binding_id").notNull(),
+    topic: text(),
+    text: text().notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    claimId: text("claim_id"),
+    deliveryChecked: bool("delivery_checked").notNull().default(false),
+    messageId: text("message_id"),
+    admissionId: uuid("admission_id"),
+    answer: text(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    ...canonicalUuids(
+      "project_chat_questions",
+      t.organisationId,
+      t.id,
+      t.routeId,
+      t.generation,
+      t.projectId,
+      t.operatorId,
+      t.officerId,
+      t.recipientId,
+      t.admissionId,
+    ),
+    boolCheck("project_chat_questions", t.deliveryChecked),
+    uniqueIndex("project_chat_questions_message").on(
+      t.organisationId,
+      t.routeId,
+      t.generation,
+      t.messageId,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    ...[t.operatorId, t.officerId, t.recipientId].map((column) =>
+      foreignKey({
+        columns: [t.organisationId, column],
+        foreignColumns: [users.organisationId, users.id],
+      }).onDelete("cascade"),
+    ),
+  ],
+);
+
+export const projectChatRoutes = sqliteTable(
+  "project_chat_routes",
+  {
+    organisationId: organisationId().primaryKey(),
+    routes: json<unknown[]>("routes").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_routes", t.organisationId),
+    jsonCheck("project_chat_routes", t.routes, "array"),
+  ],
+);
+
+export const projectChatAdmissions = sqliteTable(
+  "project_chat_admissions",
+  {
+    organisationId: organisationId(),
+    id: uuid("id").notNull(),
+    eventKey: text("event_key").notNull(),
+    requestDigest: text("request_digest").notNull(),
+    receipt: text(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_admissions", t.organisationId, t.id),
+    primaryKey({ columns: [t.organisationId, t.id] }),
+    uniqueIndex("chat_admissions_event").on(t.organisationId, t.eventKey),
+    index("chat_admissions_expiry").on(t.organisationId, t.expiresAt),
+  ],
+);
+
+export const projectChatTopics = sqliteTable(
+  "project_chat_topics",
+  {
+    organisationId: organisationId(),
+    projectId: uuid("project_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    topics: json<string[]>("topics").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("project_chat_topics", t.organisationId, t.projectId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.projectId, t.userId] }),
+    jsonCheck("project_chat_topics", t.topics, "array"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const states = sqliteTable(
   "workflow_states",
   {
@@ -1069,6 +1230,8 @@ export const issues = sqliteTable(
     organisationId: organisationId(),
     projectId: uuid("project_id").notNull(),
     number: integer().notNull(),
+    projectRank: integer("project_rank").notNull().default(rankStep),
+    subIssueRank: integer("sub_issue_rank"),
     identifier: text().notNull(),
     type: text({ enum: issueTypes }).notNull().default("issue"),
     title: text().notNull(),
@@ -1080,6 +1243,7 @@ export const issues = sqliteTable(
     stateId: uuid("state_id").notNull(),
     assigneeId: uuid("assignee_id"),
     readyForAgents: bool("ready_for_agents").notNull().default(false),
+    provenance: json<import("../issue-provenance").IssueProvenance>("provenance"),
     fleetOffer: json<import("../issue-contract").FleetOfferTurn>("fleet_offer"),
     ownerId: uuid("owner_id"),
     createdById: uuid("created_by_id").notNull(),
@@ -1128,7 +1292,8 @@ export const issues = sqliteTable(
     index("issues_priority_order_idx").on(
       t.organisationId,
       priorityOrder(t.priority),
-      timeDescending(t.createdAt),
+      issueDueOrderSqlite(t.dueDate),
+      t.createdAt,
       t.id,
     ),
     index("issues_activity_order_idx").on(
@@ -1138,11 +1303,12 @@ export const issues = sqliteTable(
       t.id,
     ),
     index("issues_activity_since_idx").on(t.organisationId, t.lastActivityAt),
-    index("issues_manual_order_idx").on(t.organisationId, t.number, t.id),
+    index("issues_manual_order_idx").on(t.organisationId, t.projectRank, t.id),
+    index("issues_project_order_idx").on(t.organisationId, t.projectId, t.projectRank, t.id),
     index("issues_ready_for_agents_idx")
       .on(t.organisationId)
       .where(sql`${t.readyForAgents} and ${t.assigneeId} is null and ${t.archivedAt} is null`),
-    index("issues_parent_order_idx").on(t.organisationId, t.parentId, t.number, t.id),
+    index("issues_parent_order_idx").on(t.organisationId, t.parentId, t.subIssueRank, t.id),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],
@@ -1190,6 +1356,31 @@ export const issues = sqliteTable(
     dateCheck("issues", t.dueDate),
     jsonCheck("issues", t.fleetOffer, "object"),
     jsonCheck("issues", t.relayedCrew, "object"),
+    jsonCheck("issues", t.provenance, "object"),
+  ],
+);
+
+export const issueWorkedBy = sqliteTable(
+  "issue_worked_by",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    createdAt: createdAt(),
+    reason: text("reason", { enum: ["assigned", "backfilled"] }).notNull(),
+  },
+  (t) => [
+    check("issue_worked_by_reason", sql`${t.reason} in ('assigned','backfilled')`),
+    ...canonicalUuids("issue_worked_by", t.organisationId, t.issueId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.issueId, t.userId] }),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
@@ -1220,8 +1411,12 @@ export const comments = sqliteTable(
     id: id(),
     organisationId: organisationId(),
     issueId: uuid("issue_id").notNull(),
+    provenance: json<import("../issue-provenance").CommentProvenance>("provenance"),
+    originalCreatedAt: timestamp("original_created_at"),
     parentCommentId: uuid("parent_comment_id"),
     authorId: uuid("author_id").notNull(),
+    kind: text("kind", { enum: commentKinds }).notNull().default("comment"),
+    needsAttention: bool("needs_attention").notNull().default(false),
     body: text().notNull(),
     relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
     version: integer().notNull().default(1),
@@ -1243,8 +1438,17 @@ export const comments = sqliteTable(
       t.authorId,
       t.resolvedById,
     ),
+    uniqueIndex("issue_comments_active_status")
+      .on(t.organisationId, t.issueId, t.authorId)
+      .where(sql`${t.kind} = 'status' and ${t.deletedAt} is null and ${t.archivedAt} is null`),
+    check(
+      "issue_comments_kind",
+      sql`${t.kind} in ('comment','update','status') and (${t.kind} <> 'status' or (${t.parentCommentId} is null and not ${t.needsAttention}))`,
+    ),
     unique().on(t.organisationId, t.issueId, t.id),
+    boolCheck("issue_comments", t.needsAttention),
     jsonCheck("issue_comments", t.relayedCrew, "object"),
+    jsonCheck("issue_comments", t.provenance, "object"),
     foreignKey({
       columns: [t.organisationId, t.resolvedById],
       foreignColumns: [users.organisationId, users.id],
@@ -1286,6 +1490,7 @@ export const issueActivity = sqliteTable(
       t.issueId,
       t.createdAt,
     ),
+    index("issue_activity_head_idx").on(t.organisationId, t.issueId, t.createdAt, t.id),
     foreignKey({
       columns: [t.organisationId, t.issueId],
       foreignColumns: [issues.organisationId, issues.id],
@@ -1417,6 +1622,7 @@ export const uploads = sqliteTable(
     chatSourceVerified: bool("chat_source_verified").notNull().default(false),
     clientId: uuid("client_id"),
     uploadedById: uuid("uploaded_by_id").notNull(),
+    relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
     idempotencyKey: text("idempotency_key"),
     kind: text({ enum: uploadKinds }).notNull(),
     state: text({ enum: uploadStates }).notNull().default("pending"),
@@ -1476,6 +1682,7 @@ export const uploads = sqliteTable(
     enumCheck("uploads", t.kind, uploadKinds),
     enumCheck("uploads", t.state, uploadStates),
     boolCheck("uploads", t.chatSourceVerified),
+    jsonCheck("uploads", t.relayedCrew, "object"),
     check(
       "upload_ownership",
       sql`(
@@ -1562,6 +1769,7 @@ export const decisions = sqliteTable(
     approvalProgress: json<ApprovalProgress>("approval_progress"),
     selectedOptionId: text("selected_option_id"),
     answerNotes: text("answer_notes"),
+    customAnswer: text("custom_answer"),
     assigneeId: uuid("assignee_id"),
     primaryIssueId: uuid("primary_issue_id"),
     humanResponseRequired: bool("human_response_required").notNull().default(false),
@@ -1758,6 +1966,8 @@ export const pullRequests = sqliteTable(
     state: text({ enum: pullRequestStates }).notNull(),
     isDraft: bool("is_draft").notNull(),
     headBranch: text("head_branch").notNull(),
+    headSha: text("head_sha"),
+    closureVerifiedAt: integer("closure_verified_at"),
     baseBranch: text("base_branch").notNull(),
     mergedAt: timestamp("merged_at"),
     closedAt: timestamp("closed_at"),
@@ -1771,6 +1981,25 @@ export const pullRequests = sqliteTable(
     unique().on(t.organisationId, t.repository, t.number),
     enumCheck("github_pull_requests", t.state, pullRequestStates),
     boolCheck("github_pull_requests", t.isDraft),
+  ],
+);
+
+export const pullReviews = sqliteTable(
+  "github_pull_reviews",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    number: integer().notNull(),
+    login: text().notNull(),
+    headSha: text("head_sha").notNull(),
+    verdict: text().notNull(),
+    observedAt: integer("observed_at").notNull(),
+    submittedAt: text("submitted_at").notNull(),
+    reviewId: text("review_id").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("github_pull_reviews", t.organisationId),
+    primaryKey({ columns: [t.organisationId, t.repository, t.number, t.login, t.headSha] }),
   ],
 );
 
@@ -1819,6 +2048,8 @@ export const todos = sqliteTable(
     doneById: uuid("done_by_id"),
     createdById: uuid("created_by_id").notNull(),
     updatedById: uuid("updated_by_id"),
+    relayedCrew: json<{ name: string; model: string }>("relayed_crew"),
+    updatedRelayedCrew: json<{ name: string; model: string }>("updated_relayed_crew"),
     version: integer().notNull().default(1),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -1834,6 +2065,8 @@ export const todos = sqliteTable(
       t.updatedById,
       t.doneById,
     ),
+    jsonCheck("issue_todos", t.relayedCrew, "object"),
+    jsonCheck("issue_todos", t.updatedRelayedCrew, "object"),
     unique().on(t.organisationId, t.issueId, t.position),
     foreignKey({
       columns: [t.organisationId, t.issueId],
@@ -1876,6 +2109,19 @@ export const githubDeploymentStatuses = sqliteTable(
       t.repository,
       t.occurredAt,
     ),
+  ],
+);
+
+export const githubPollFailures = sqliteTable(
+  "github_poll_failures",
+  {
+    organisationId: organisationId(),
+    repository: text().notNull(),
+    failure: text().notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("github_poll_failures", t.organisationId),
+    primaryKey({ columns: [t.organisationId, t.repository] }),
   ],
 );
 
@@ -1958,7 +2204,8 @@ export const issueNotifications = sqliteTable(
     userId: uuid("user_id").notNull(),
     issueId: uuid("issue_id"),
     decisionId: uuid("decision_id"),
-    projectId: uuid("project_id").notNull(),
+    documentId: uuid("document_id"),
+    projectId: uuid("project_id"),
     commentId: uuid("comment_id"),
     actorUserId: uuid("actor_user_id"),
     changeId: uuid("change_id").notNull(),
@@ -1977,6 +2224,7 @@ export const issueNotifications = sqliteTable(
       t.userId,
       t.issueId,
       t.decisionId,
+      t.documentId,
       t.projectId,
       t.commentId,
       t.actorUserId,
@@ -1989,6 +2237,9 @@ export const issueNotifications = sqliteTable(
       t.createdAt,
       t.id,
     ),
+    index("issue_notifications_unread_idx")
+      .on(t.organisationId, t.userId, t.createdAt, t.id)
+      .where(sql`${t.readAt} is null`),
     enumCheck("issue_notifications", t.type, notificationTypes),
     foreignKey({
       columns: [t.organisationId, t.userId],
@@ -2002,9 +2253,14 @@ export const issueNotifications = sqliteTable(
       columns: [t.organisationId, t.decisionId],
       foreignColumns: [decisions.organisationId, decisions.id],
     }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
     check(
       "issue_notifications_target",
-      sql`${t.issueId} is not null or ${t.decisionId} is not null`,
+      sql`${t.documentId} is not null or
+          (${t.projectId} is not null and (${t.issueId} is not null or ${t.decisionId} is not null))`,
     ),
   ],
 );
@@ -2019,10 +2275,12 @@ export const decisionAnswerChanges = sqliteTable(
     fromOptionId: text("from_option_id"),
     fromOptionLabel: text("from_option_label"),
     fromAnswerNotes: text("from_answer_notes"),
+    fromCustomAnswer: text("from_custom_answer"),
     toStatus: text("to_status", { enum: ["proposed", "accepted", "rejected"] }).notNull(),
     toOptionId: text("to_option_id"),
     toOptionLabel: text("to_option_label"),
     toAnswerNotes: text("to_answer_notes"),
+    toCustomAnswer: text("to_custom_answer"),
     decisionVersion: integer("decision_version").notNull(),
     reason: text("reason").notNull(),
     changedByUserId: uuid("changed_by_user_id").notNull(),
@@ -2062,6 +2320,8 @@ export const decisionComments = sqliteTable(
     decisionId: uuid("decision_id").notNull(),
     parentCommentId: uuid("parent_comment_id"),
     authorUserId: uuid("author_user_id").notNull(),
+    kind: text("kind", { enum: discussionKinds }).notNull().default("comment"),
+    needsAttention: bool("needs_attention").notNull().default(false),
     body: text("body").notNull(),
     version: integer("version").default(1).notNull(),
     createdAt: createdAt(),
@@ -2077,6 +2337,11 @@ export const decisionComments = sqliteTable(
       t.decisionId,
       t.authorUserId,
       t.parentCommentId,
+    ),
+    boolCheck("decision_comments", t.needsAttention),
+    check(
+      "decision_comments_kind",
+      sql`${t.kind} in ('comment','update') and (${t.kind} <> 'update' or not ${t.needsAttention})`,
     ),
     unique().on(t.organisationId, t.decisionId, t.id),
     foreignKey({
@@ -2146,24 +2411,68 @@ export const projectDocumentTypes = sqliteTable(
   ],
 );
 
-export const projectDocuments = sqliteTable(
+export const documents = sqliteTable(
   "project_documents",
   {
     id: id(),
     organisationId: organisationId(),
     sourceProjectIds: json<string[]>("source_project_ids").notNull().default([]),
+    homeProjectId: uuid("home_project_id"),
+    homeInitiativeId: uuid("home_initiative_id"),
+    homeIssueId: uuid("home_issue_id"),
+    parentId: uuid("parent_id").references((): AnySQLiteColumn => documents.id),
+    rank: integer("rank").notNull().default(0),
     typeId: uuid("type_id"),
     authorId: uuid("author_id").notNull(),
     version: integer().notNull().default(1),
     revisionNumber: integer("revision_number").notNull().default(1),
     archivedAt: timestamp("archived_at"),
+    archivedById: uuid("archived_by_id"),
     createdAt: createdAt(),
   },
   (t) => [
     primaryKey({ columns: [t.id] }),
-    ...canonicalUuids("project_documents", t.id, t.organisationId, t.typeId, t.authorId),
+    ...canonicalUuids(
+      "project_documents",
+      t.id,
+      t.organisationId,
+      t.typeId,
+      t.authorId,
+      t.homeProjectId,
+      t.homeInitiativeId,
+      t.homeIssueId,
+      t.archivedById,
+      t.parentId,
+    ),
     unique().on(t.organisationId, t.id),
     jsonCheck("project_documents", t.sourceProjectIds, "array"),
+    check(
+      "project_documents_one_home",
+      sql`(case when ${t.homeProjectId} is null then 0 else 1 end) +
+          (case when ${t.homeInitiativeId} is null then 0 else 1 end) +
+          (case when ${t.homeIssueId} is null then 0 else 1 end) <= 1`,
+    ),
+    index("project_documents_home_project_idx").on(t.organisationId, t.homeProjectId),
+    index("project_documents_home_initiative_idx").on(t.organisationId, t.homeInitiativeId),
+    index("project_documents_home_issue_idx")
+      .on(t.organisationId, t.homeIssueId)
+      .where(sql`${t.homeIssueId} is not null`),
+    index("project_documents_sibling_idx").on(t.organisationId, t.parentId, t.rank, t.id),
+    index("project_documents_core_idx")
+      .on(t.organisationId, t.id)
+      .where(sql`${t.homeIssueId} is null`),
+    foreignKey({
+      columns: [t.organisationId, t.homeIssueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.homeProjectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.homeInitiativeId],
+      foreignColumns: [initiatives.organisationId, initiatives.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.typeId],
       foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
@@ -2172,30 +2481,124 @@ export const projectDocuments = sqliteTable(
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
     }),
+    foreignKey({
+      columns: [t.organisationId, t.archivedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
   ],
 );
 
-export const projectDocumentRevisions = sqliteTable(
+export const documentRevisions = sqliteTable(
   "project_document_revisions",
   {
+    id: id(),
     organisationId: organisationId(),
     documentId: uuid("document_id").notNull(),
     number: integer().notNull(),
     title: text().notNull(),
     content: text().notNull(),
+    note: text(),
+    authorId: uuid("author_id"),
+    restoredFromNumber: integer("restored_from_number"),
     createdAt: createdAt(),
   },
   (t) => [
-    ...canonicalUuids("project_document_revisions", t.organisationId, t.documentId),
+    ...canonicalUuids(
+      "project_document_revisions",
+      t.id,
+      t.organisationId,
+      t.documentId,
+      t.authorId,
+    ),
     primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
+    unique().on(t.organisationId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
   ],
 );
 
-export const projectDocumentReferences = sqliteTable(
+export const documentComments = sqliteTable(
+  "document_comments",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    parentCommentId: uuid("parent_comment_id"),
+    authorId: uuid("author_id").notNull(),
+    body: text("body").notNull(),
+    passage: json<Passage>("passage"),
+    version: integer("version").default(1).notNull(),
+    createdAt: createdAt(),
+    editedAt: timestamp("edited_at"),
+    deletedAt: timestamp("deleted_at"),
+    resolvedAt: timestamp("resolved_at"),
+    resolvedById: uuid("resolved_by_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids(
+      "document_comments",
+      t.id,
+      t.organisationId,
+      t.documentId,
+      t.parentCommentId,
+      t.authorId,
+      t.resolvedById,
+    ),
+    jsonCheck("document_comments", t.passage, "object"),
+    unique().on(t.organisationId, t.documentId, t.id),
+    index("document_comments_thread_idx").on(t.organisationId, t.documentId, t.parentCommentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId, t.parentCommentId],
+      foreignColumns: [t.organisationId, t.documentId, t.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.resolvedById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+export const documentSubscriptions = sqliteTable(
+  "document_subscriptions",
+  {
+    organisationId: organisationId(),
+    documentId: uuid("document_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    subscribed: bool("subscribed").notNull().default(true),
+    explicitChoice: bool("explicit_choice").notNull().default(false),
+  },
+  (t) => [
+    ...canonicalUuids("document_subscriptions", t.organisationId, t.documentId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.documentId, t.userId] }),
+    boolCheck("document_subscriptions", t.subscribed),
+    boolCheck("document_subscriptions", t.explicitChoice),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentLinks = sqliteTable(
   "project_document_references",
   {
     organisationId: organisationId(),
@@ -2205,13 +2608,87 @@ export const projectDocumentReferences = sqliteTable(
   (t) => [
     ...canonicalUuids("project_document_references", t.organisationId, t.projectId, t.documentId),
     primaryKey({ columns: [t.organisationId, t.projectId, t.documentId] }),
+    index("project_document_references_document_idx").on(t.organisationId, t.documentId),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.documentId],
-      foreignColumns: [projectDocuments.organisationId, projectDocuments.id],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const issueDocumentReferences = sqliteTable(
+  "issue_document_references",
+  {
+    organisationId: organisationId(),
+    issueId: uuid("issue_id").notNull(),
+    documentId: uuid("document_id").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("issue_document_references", t.organisationId, t.issueId, t.documentId),
+    primaryKey({ columns: [t.organisationId, t.issueId, t.documentId] }),
+    index("issue_document_references_document_idx").on(t.organisationId, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.issueId],
+      foreignColumns: [issues.organisationId, issues.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const documentTemplates = sqliteTable(
+  "document_templates",
+  {
+    id: id(),
+    organisationId: organisationId(),
+    projectId: uuid("project_id"),
+    typeId: uuid("type_id"),
+    title: text().notNull(),
+    content: text().notNull(),
+    version: integer().notNull().default(1),
+    updatedAt: updatedAt(),
+    archivedAt: timestamp("archived_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    ...canonicalUuids("document_templates", t.id, t.organisationId, t.projectId, t.typeId),
+    index("document_templates_home_idx").on(t.organisationId, t.projectId, t.id),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.typeId],
+      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
+    }),
+  ],
+);
+
+export const documentFavourites = sqliteTable(
+  "document_favourites",
+  {
+    documentId: uuid("document_id").notNull(),
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    rank: integer("rank").notNull(),
+  },
+  (t) => [
+    ...canonicalUuids("document_favourites", t.documentId, t.organisationId, t.userId),
+    primaryKey({ columns: [t.organisationId, t.userId, t.documentId] }),
+    index("document_favourites_rank_idx").on(t.organisationId, t.userId, t.rank, t.documentId),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
     }).onDelete("cascade"),
   ],
 );
@@ -2219,77 +2696,53 @@ export const projectDocumentReferences = sqliteTable(
 export const issueDocuments = sqliteTable(
   "issue_documents",
   {
-    id: id(),
+    id: uuid("id").notNull(),
     organisationId: organisationId(),
-    issueId: uuid("issue_id").notNull(),
     originalProjectId: uuid("original_project_id").notNull(),
     reference: text().notNull(),
     type: text({ enum: reviewKinds }).notNull(),
     subtype: text(),
-    documentTypeId: uuid("document_type_id"),
-    authorId: uuid("author_id").notNull(),
-    currentRevision: integer("current_revision").notNull().default(1),
-    archivedAt: timestamp("archived_at"),
-    createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     primaryKey({ columns: [t.id] }),
-    ...canonicalUuids(
-      "issue_documents",
-      t.id,
-      t.organisationId,
-      t.issueId,
-      t.originalProjectId,
-      t.documentTypeId,
-      t.authorId,
-    ),
+    ...canonicalUuids("issue_documents", t.id, t.organisationId, t.originalProjectId),
     unique().on(t.organisationId, t.id),
     unique().on(t.organisationId, t.reference),
-    index("issue_documents_organisation_id_issue_id_index").on(t.organisationId, t.issueId),
     enumCheck("issue_documents", t.type, reviewKinds),
     foreignKey({
-      columns: [t.organisationId, t.issueId],
-      foreignColumns: [issues.organisationId, issues.id],
+      columns: [t.organisationId, t.id],
+      foreignColumns: [documents.organisationId, documents.id],
     }).onDelete("cascade"),
     foreignKey({
       columns: [t.organisationId, t.originalProjectId],
       foreignColumns: [projects.organisationId, projects.id],
     }),
-    foreignKey({
-      columns: [t.organisationId, t.documentTypeId],
-      foreignColumns: [projectDocumentTypes.organisationId, projectDocumentTypes.id],
-    }),
-    foreignKey({
-      columns: [t.organisationId, t.authorId],
-      foreignColumns: [users.organisationId, users.id],
-    }),
   ],
 );
 
-export const documentRevisions = sqliteTable(
-  "issue_document_revisions",
+export const documentDrafts = sqliteTable(
+  "document_drafts",
   {
     organisationId: organisationId(),
+    authorId: uuid("author_id").notNull(),
     documentId: uuid("document_id").notNull(),
-    number: integer().notNull(),
+    token: uuid("token").notNull(),
+    baseRevision: integer("base_revision").notNull(),
     title: text().notNull(),
     content: text().notNull(),
-    note: text(),
-    authorId: uuid("author_id").notNull(),
-    createdAt: createdAt(),
   },
   (t) => [
-    ...canonicalUuids("issue_document_revisions", t.organisationId, t.documentId, t.authorId),
-    primaryKey({ columns: [t.organisationId, t.documentId, t.number] }),
-    foreignKey({
-      columns: [t.organisationId, t.documentId],
-      foreignColumns: [issueDocuments.organisationId, issueDocuments.id],
-    }).onDelete("cascade"),
+    ...canonicalUuids("document_drafts", t.organisationId, t.authorId, t.documentId, t.token),
+    unique().on(t.organisationId, t.documentId, t.authorId),
     foreignKey({
       columns: [t.organisationId, t.authorId],
       foreignColumns: [users.organisationId, users.id],
-    }),
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.documentId],
+      foreignColumns: [documents.organisationId, documents.id],
+    }).onDelete("cascade"),
   ],
 );
 
@@ -2487,6 +2940,80 @@ export const issueViews = sqliteTable(
   ],
 );
 
+export const channelAssignments = sqliteTable(
+  "channel_assignments",
+  {
+    userId: uuid("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    generation: integer().notNull(),
+  },
+  (t) => [...canonicalUuids("channel_assignments", t.userId)],
+);
+
+export const channelRequests = sqliteTable(
+  "channel_requests",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    requests: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey] }),
+    ...canonicalUuids("channel_requests", t.organisationId, t.fleetId, t.shipId),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+  ],
+);
+
+export const channelStatuses = sqliteTable(
+  "channel_statuses",
+  {
+    organisationId: organisationId(),
+    fleetId: uuid("fleet_id").notNull(),
+    shipId: uuid("ship_id"),
+    channelKey: text("channel_key").notNull(),
+    revision: integer().notNull(),
+    authorId: uuid("author_id").notNull(),
+    author: text().notNull(),
+    audienceVersion: text("audience_version").notNull(),
+    fingerprint: text().notNull(),
+    phase: text().notNull(),
+    headline: text().notNull(),
+    body: text().notNull(),
+    nextStep: text("next_step").notNull(),
+    maintenance: text(),
+    writeRevision: integer("write_revision"),
+    publishedAt: integer("published_at").notNull(),
+    checkedAt: integer("checked_at").notNull(),
+    nextDueAt: integer("next_due_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organisationId, t.fleetId, t.channelKey, t.revision] }),
+    ...canonicalUuids("channel_statuses", t.organisationId, t.fleetId, t.shipId, t.authorId),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId],
+      foreignColumns: [fleets.organisationId, fleets.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.fleetId, t.shipId],
+      foreignColumns: [ships.organisationId, ships.fleetId, ships.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.authorId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const initiativeDailyUpdates = sqliteTable(
   "initiative_daily_updates",
   {
@@ -2565,3 +3092,80 @@ export const cycleResults = sqliteTable(
     }).onDelete("cascade"),
   ],
 );
+
+/** A service identity confined to the decisions of one project: see `serviceAgents` in `schema.ts`. */
+export const serviceAgents = sqliteTable(
+  "service_agents",
+  {
+    organisationId: organisationId(),
+    userId: uuid("user_id").notNull(),
+    projectId: uuid("project_id").notNull(),
+    /** The person its decisions are assigned to unless a linked issue's owner takes them. */
+    assigneeId: uuid("assignee_id").notNull(),
+    createdById: uuid("created_by_id").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId] }),
+    ...canonicalUuids(
+      "service_agents",
+      t.organisationId,
+      t.userId,
+      t.projectId,
+      t.assigneeId,
+      t.createdById,
+    ),
+    foreignKey({
+      columns: [t.organisationId, t.userId],
+      foreignColumns: [users.organisationId, users.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [t.organisationId, t.projectId],
+      foreignColumns: [projects.organisationId, projects.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.assigneeId],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+    foreignKey({
+      columns: [t.organisationId, t.createdById],
+      foreignColumns: [users.organisationId, users.id],
+    }),
+  ],
+);
+
+/** The installation's service identity switch (`schema.ts`). */
+export const serviceIdentitySwitch = sqliteTable(
+  "service_identity_switch",
+  {
+    id: integer().notNull(),
+    enabled: bool("enabled").notNull().default(false),
+    retirementReceipt: text("retirement_receipt"),
+    changedAt: timestamp("changed_at").notNull().default(epochMilliseconds),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id] }),
+    check("service_identity_switch_one", sql`${t.id} = 1`),
+    boolCheck("service_identity_switch", t.enabled),
+  ],
+);
+
+/** Evidence fingerprints and accepted provider messages scoped to one organisation. */
+export const teamsReviewReceipts = sqliteTable(
+  "teams_review_receipts",
+  {
+    organisationId: organisationId(),
+    key: text("receipt_key").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    digest: text("digest").notNull(),
+    requestMessageId: text("request_message_id"),
+    replyMessageId: text("reply_message_id"),
+  },
+  (t) => [
+    ...canonicalUuids("teams_review_receipts", t.organisationId, t.decisionId),
+    primaryKey({ columns: [t.organisationId, t.key] }),
+  ],
+);
+
+export { documentReviewPolicies, documentReviewDrafts } from "./document-review-schema";
+export { documentSources } from "./document-transfer-schema";

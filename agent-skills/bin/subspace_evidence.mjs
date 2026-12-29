@@ -109,7 +109,10 @@ export function readImage(path) {
   const stat = statSync(path, { throwIfNoEntry: false });
   if (!stat?.isFile()) throw new CommandError(`${path}: no such file.`);
   if (stat.size > MAX_BYTES) throw new CommandError(`${path}: larger than 10 MiB.`);
-  const bytes = readFileSync(path);
+  return checkedImage(path, readFileSync(path));
+}
+
+export function checkedImage(path, bytes) {
   if (bytes.length > MAX_BYTES) throw new CommandError(`${path}: larger than 10 MiB.`);
   const info = imageInfo(bytes);
   if (!info) throw new CommandError(`${path}: not a PNG, JPEG, GIF or WebP image.`);
@@ -151,12 +154,16 @@ function send(url, { method, headers, body }) {
 }
 
 export function apiClient(settings) {
-  const base = `${settings.apiUrl}/api/v1`;
+  return evidenceClient(settings.apiUrl, () => accessToken(settings));
+}
+
+export function evidenceClient(origin, token) {
+  const base = `${origin}/api/v1`;
 
   async function call(method, path, what, { json, form } = {}) {
     const write = method !== "GET";
     // A paired device's token works once, so every request asks for its own.
-    const headers = { Accept: "application/json", Authorization: `Bearer ${await accessToken(settings)}` };
+    const headers = { Accept: "application/json", Authorization: `Bearer ${await token()}` };
     let body;
     if (json !== undefined) {
       headers["Content-Type"] = "application/json";
@@ -169,8 +176,8 @@ export function apiClient(settings) {
     try {
       reply = await send(`${base}${path}`, { method, headers, body });
     } catch (error) {
-      if (!write || NOT_SENT.has(error.code)) throw new CommandError(`${what} failed: cannot reach ${settings.apiUrl}.`);
-      throw new UncertainError(`${what}: no answer from ${settings.apiUrl}, so it may or may not have happened.`);
+      if (!write || NOT_SENT.has(error.code)) throw new CommandError(`${what} failed: cannot reach ${origin}.`);
+      throw new UncertainError(`${what}: no answer from ${origin}, so it may or may not have happened.`);
     }
     if (reply.status >= 300 && reply.status < 400) {
       throw new CommandError(`${what} failed: the API answered with a redirect (HTTP ${reply.status}), which this helper never follows.`);
@@ -197,26 +204,35 @@ export function apiClient(settings) {
   const entryPath = (issue, id) => `${issuePath(issue)}/evidence/${encodeURIComponent(id)}`;
   return {
     issue: issue => call("GET", issuePath(issue), `Reading ${issue}`),
-    async list(issue) {
+    async list(issue) { return (await this.inspect(issue)).entries; },
+    async inspect(issue) {
       const entries = [];
-      let cursor;
+      let cursor, actor;
       do {
         const query = new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) });
         const page = await call("GET", `${issuePath(issue)}/evidence?${query}`, `Listing ${issue}'s evidence`);
+        if (cursor && actor !== page.guardedActorId) throw new CommandError("The publishing account changed.");
+        actor = page.guardedActorId;
         entries.push(...page.items);
         cursor = page.nextCursor;
       } while (cursor);
-      return entries;
+      return { entries, actor };
     },
     entry: (issue, id) => call("GET", entryPath(issue, id), `Reading evidence ${id}`),
     create: (issue, fields) => call("POST", `${issuePath(issue)}/evidence`, "Adding the evidence entry", { json: fields }),
     edit: (issue, id, fields) => call("PATCH", entryPath(issue, id), `Editing evidence ${id}`, { json: fields }),
     remove: (issue, id, version) => call("POST", `${entryPath(issue, id)}/remove`, `Removing evidence ${id}`, { json: { version } }),
-    upload(issue, id, image, key) {
+    save(issue, fields, expected, removeMediaIds = []) {
+      return call("POST", `${issuePath(issue)}/evidence/for-pr`, "Saving PR evidence",
+        { json: { ...fields, expected, removeMediaIds } });
+    },
+    upload(issue, id, image, key, guard = {}) {
       const boundary = `subspace-evidence-${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
       const name = image.name.replace(/["\r\n\\]/g, "_");
       const body = Buffer.concat([
         Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="idempotencyKey"\r\n\r\n${key}\r\n`),
+        ...Object.entries(guard).map(([field, value]) =>
+          Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="${field}"\r\n\r\n${value}\r\n`)),
         Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${name}"\r\n`
           + `Content-Type: ${image.contentType}\r\n\r\n`),
         image.bytes,
@@ -266,7 +282,7 @@ function readSpec(path) {
  * What an add asks for, from its flags and an optional Capn spec, with every file checked. A flag
  * overrides the spec. The run describes the whole entry: a note or commit it leaves out is cleared.
  */
-export function readRequest(values) {
+export function readRequest(values, cards = []) {
   for (const name of ["issue", "title", "pr", "commit", "spec", "note-file"]) {
     if (values[name] !== undefined && !values[name].trim()) throw new CommandError(`--${name} needs a value.`);
   }
@@ -289,7 +305,7 @@ export function readRequest(values) {
   if (note !== undefined && note.length > 10_000) throw new CommandError("The note is at most 10,000 characters.");
   if (pullRequestUrl && !/^https:\/\/[^\s/@]+\/\S*$/.test(pullRequestUrl)) throw new CommandError("--pr must be an https URL.");
   if (commitSha && !/^[0-9a-f]{7,64}$/.test(commitSha)) throw new CommandError("--commit must be 7 to 64 hexadecimal characters.");
-  const images = [];
+  const images = [...cards];
   for (const path of values.image ?? []) {
     if (!path.trim()) throw new CommandError("--image needs a file.");
     const image = readImage(path);
@@ -304,24 +320,30 @@ export function readRequest(values) {
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
 /** Upload one screenshot, with a fresh key only when an earlier copy was removed from the entry. */
-async function uploadImage(api, issue, entry, image) {
+async function uploadImage(api, issue, entry, image, guard) {
   try {
-    return await api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256));
+    return await api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256), guard);
   } catch (error) {
     if (!(error instanceof ApiProblem && error.status === 410)) throw error;
   }
   // This picture was on the entry once and was removed, which spends its first key. A key from the
   // entry's current media revision stays the same for a retry until the new copy is published.
   const { mediaRevision } = await api.entry(issue, entry.id);
-  return api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256, mediaRevision));
+  return api.upload(issue, entry.id, image, imageKey(entry.id, image.sha256, mediaRevision), guard);
 }
 
 /** Upload screenshots in turn, stopping at the first failure. */
-async function uploadAll(api, issue, entry, images) {
+async function uploadAll(api, issue, entry, images, expectedActorId) {
   const uploaded = [];
   for (const image of images) {
     try {
-      uploaded.push(await uploadImage(api, issue, entry, image));
+      const guard = expectedActorId ? {
+        expectedActorId, version: entry.version, expectedMediaRevision: entry.mediaRevision + uploaded.length,
+      } : undefined;
+      const result = await uploadImage(api, issue, entry, image, guard);
+      if (guard && result.mediaRevision !== guard.expectedMediaRevision + 1)
+        throw new CommandError("Media changed during upload. Check the entry and preview again.");
+      uploaded.push(result);
     } catch (error) {
       const inProgress = error instanceof ApiProblem && error.type?.endsWith(":upload-in-progress");
       return { uploaded, error: inProgress ? new UncertainError(`An earlier upload of ${image.path} is still in progress.`) : error };
@@ -362,11 +384,7 @@ async function addNew(api, { issue, images }, created) {
   return `added evidence ${created.id} on ${issue} with ${plural(uploaded.length, "screenshot")}`;
 }
 
-/**
- * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
- * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
- */
-async function update(api, { issue, images, fields }, entry) {
+function imageChanges(images, entry) {
   const wanted = new Set(images.map(image => image.sha256));
   const kept = new Set();
   const drop = [];
@@ -380,6 +398,15 @@ async function update(api, { issue, images, fields }, entry) {
       + `${missing.length}. An entry holds at most ${MAX_IMAGES}, and the old ones stay until the new ones are in: `
       + "remove the ones that no longer apply first, or add fewer.");
   }
+  return { kept, drop, missing };
+}
+
+/**
+ * Bring an entry up to what this run describes. New screenshots go up first and the old ones stay
+ * until they are in and the entry's text is saved, so a failure loses nothing the entry showed.
+ */
+async function update(api, { issue, images, fields }, entry) {
+  const { kept, drop, missing } = imageChanges(images, entry);
   const { uploaded, error } = await uploadAll(api, issue, entry, missing);
   if (error) throw failed(error, uploadedNote(uploaded, entry));
   const changed = Object.fromEntries(Object.entries(fields).filter(([name, value]) => entry[name] !== value));
@@ -409,23 +436,65 @@ async function update(api, { issue, images, fields }, entry) {
   return `updated evidence ${entry.id} on ${issue}: kept ${kept.size}, uploaded ${uploaded.length}, removed ${drop.length}`;
 }
 
-/** Add an entry, or update the live entry for the same pull request. */
-export async function add(api, request) {
-  const { issue, fields } = request;
-  const { id: issueId } = await api.issue(issue);
-  const live = await api.list(issue);
-  // One live entry per piece of work: the entry for the same pull request, or, with none, the
-  // entry with no pull request and the same title.
-  const same = fields.pullRequestUrl
-    ? entry => entry.pullRequestUrl === fields.pullRequestUrl
-    : entry => entry.pullRequestUrl === null && entry.title === fields.title;
-  const matches = live.filter(same);
-  if (matches.length > 1) {
-    const work = fields.pullRequestUrl ?? `"${fields.title}" with no pull request`;
-    throw new CommandError(`${issue} has ${matches.length} entries for ${work} `
-      + `(${matches.map(entry => entry.id).join(", ")}), so it is not clear which to update. Keep one, then run again.`);
+function matchingEntry({ issue, fields }, entries) {
+  const url = fields.pullRequestUrl;
+  const matches = entries.filter(row => url
+    ? row.pullRequestUrl?.toLowerCase() === url.toLowerCase()
+    : row.pullRequestUrl === null && row.title === fields.title);
+  if (matches.length > 1 || matches.some(row => row.pullRequestUrl !== url))
+    throw new CommandError(`${issue} has ${matches.length} entries for ${url ?? JSON.stringify(fields.title) + " with no pull request"} (${matches.map(m => m.id).join(", ")}). It is not clear which to update. Resolve duplicate or noncanonical entries before publishing.`);
+  return matches[0] ?? null;
+}
+
+function guardedPlan(api, id, { fields, images }, previous, expectedActorId) {
+  const changes = imageChanges(images, previous ?? { media: [] });
+  const publish = () => publishDelivery(api, id, { ...fields, expectedActorId }, previous, changes);
+  return { id, previous, publish };
+}
+
+/** A preview requires a canonical issue and the same account on every read and write. */
+export async function planDelivery(api, request, expectedActorId) {
+  const { id, identifier } = await api.issue(request.issue);
+  if (identifier !== request.issue) throw new CommandError("Check the current issue key.");
+  const { entries, actor } = await api.inspect(id);
+  if (!actor) throw new CommandError("Update the API to support guarded PR evidence.");
+  if (expectedActorId !== actor) throw new CommandError("The publishing account changed.");
+  return guardedPlan(api, id, request, matchingEntry(request, entries), actor);
+}
+
+async function publishDelivery(api, id, fields, previous, { missing, drop }) {
+  const entry = previous ?? await api.save(id, { ...fields, idempotencyKey: entryKey(id, fields) }, null);
+  const { uploaded, error } = await uploadAll(api, id, entry, missing, fields.expectedActorId);
+  if (error) {
+    if (error instanceof CommandError)
+      error.message += " " + (uploadedNote(uploaded, entry) || "Check entry " + entry.id + ".");
+    throw error;
   }
-  if (matches.length) return update(api, request, matches[0]);
+  const expected = { id: entry.id, version: entry.version, mediaRevision: entry.mediaRevision + uploaded.length };
+  if (!previous && !missing.length) return "added evidence " + entry.id;
+  const saved = await api.save(id, fields, expected, drop.map(image => image.id));
+  const unchanged = !missing.length && !drop.length && saved.version === previous?.version;
+  return (unchanged ? "unchanged" : previous ? "updated" : "added") + " evidence " + entry.id;
+}
+
+export async function add(api, request) {
+  const { id } = await api.issue(request.issue);
+  const { entries, actor } = await api.inspect(request.issue);
+  const previous = matchingEntry(request, entries);
+  // Only the standalone command supports older servers and work without a PR.
+  if (!actor || !request.fields.pullRequestUrl)
+    return previous ? update(api, request, previous) : createLegacy(api, request, id, entries);
+  try {
+    return await guardedPlan(api, id, request, previous, actor).publish();
+  } catch (error) {
+    if (error instanceof CommandError)
+      error.message += " Inspect the entry and its screenshots before retrying.";
+    throw error;
+  }
+}
+
+async function createLegacy(api, request, issueId, live) {
+  const { issue, fields } = request;
   let created;
   try {
     created = await api.create(issue, { ...fields, idempotencyKey: entryKey(issueId, fields) });

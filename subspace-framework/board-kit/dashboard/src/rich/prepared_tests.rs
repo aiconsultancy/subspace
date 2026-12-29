@@ -115,7 +115,7 @@ fn current_markdown_owners_use_the_guarded_constructor() {
     let constructor = include_str!("native_state.rs");
     assert_eq!(constructor.matches("TextViewState::markdown(").count(), 1);
     for source in [
-        include_str!("view.rs"),
+        concat!(include_str!("view.rs"), include_str!("view/owner.rs")),
         include_str!("../find_in_page/state/refresh.rs"),
     ] {
         assert!(!source.contains("TextViewState::markdown("));

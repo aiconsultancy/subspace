@@ -2,6 +2,9 @@
 //! without a window. Several repeat the Issues Space's
 //! `decision/words.rs` and `listing.rs`, which this Space may not depend on.
 
+mod assignment;
+
+pub(crate) use assignment::{assignment, reviewers};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -189,22 +192,61 @@ pub(crate) fn maker_icon(item: &DecisionListItem, universe: FleetUniverse) -> Sv
     }
 }
 
-/// The decided-on date in a row: the day and month this year, with the year
+/// A pending proposal has no outcome date. Keep the date and its label
+/// together and use the same local calendar as the list.
+fn dated(item: &DecisionListItem) -> (&'static str, Option<NaiveDate>) {
+    let created = || {
+        chrono::DateTime::parse_from_rfc3339(&item.created_at)
+            .ok()
+            .map(|stamp| stamp.with_timezone(&chrono::Local).date_naive())
+    };
+    match item.status {
+        DecisionStatus::Proposed => ("Proposed on", created()),
+        DecisionStatus::Accepted | DecisionStatus::Rejected | DecisionStatus::Superseded => {
+            ("Decided on", item.decision_day())
+        }
+        _ => ("Recorded on", created()),
+    }
+}
+
+pub(crate) fn date_fact(item: &DecisionListItem) -> (&'static str, String) {
+    let (label, date) = dated(item);
+    let value = date.map_or_else(
+        || "Not recorded".to_owned(),
+        |date| date.format("%-d %B %Y").to_string(),
+    );
+    (label, value)
+}
+
+pub(crate) fn page_date(item: &DecisionListItem, today: NaiveDate) -> String {
+    let (label, date) = dated(item);
+    if item.status != DecisionStatus::Proposed {
+        return date.map_or_else(
+            || "Date unknown".to_owned(),
+            |d| format!("{label} {}", d.format("%-d %B %Y")),
+        );
+    }
+    let waiting = if item.can_answer == Some(true) {
+        "Awaiting your decision"
+    } else {
+        "Awaiting a decision"
+    };
+    match date.map(|date| (today - date).num_days()) {
+        Some(0) => format!("{waiting} · today"),
+        Some(1) => format!("{waiting} · 1 day"),
+        Some(days) if days > 1 => format!("{waiting} · {days} days"),
+        _ => waiting.to_owned(),
+    }
+}
+
+/// The date in a row: the day and month this year, with the year
 /// otherwise.
 pub(crate) fn decided_short(item: &DecisionListItem, today: NaiveDate) -> String {
-    match item.decided_on() {
+    match dated(item).1 {
         Some(date) if date.year() == today.year() => date.format("%-d %b").to_string(),
         Some(date) => date.format("%-d %b %Y").to_string(),
         None => "No date".to_owned(),
     }
-}
-
-/// The decided-on date in full, as the inspector and the page show it.
-pub(crate) fn decided_long(item: &DecisionListItem) -> String {
-    item.decided_on().map_or_else(
-        || "Not recorded".to_owned(),
-        |date| date.format("%-d %B %Y").to_string(),
-    )
 }
 
 /// The supersession marks a row shows, such as "supersedes".
@@ -263,19 +305,6 @@ pub(crate) fn project_of(item: &DecisionListItem, projects: &[Project]) -> Strin
     }
 }
 
-pub(crate) fn assignment(item: &DecisionListItem) -> Option<String> {
-    if let Some(approver) = &item.required_approver {
-        return Some(format!("Required approver: {}", approver.display_name));
-    }
-    if let Some(person) = &item.assignee {
-        return Some(format!("Assigned to {}", person.display_name));
-    }
-    (item.status == DecisionStatus::Proposed
-        && item.can_reassign.is_some()
-        && item.assignee_id.is_none())
-    .then(|| "Open to eligible people".to_owned())
-}
-
 /// A row's spoken name: the title, then the facts its lanes show.
 pub(crate) fn row_label(
     item: &DecisionListItem,
@@ -292,10 +321,11 @@ pub(crate) fn row_label(
         format!("made by {}", maker_short(item, people, universe)),
     ];
     parts.extend(assignment(item));
-    parts.extend(
-        item.decided_on()
-            .map(|date| date.format("decided %-d %B %Y").to_string()),
-    );
+    let (label, date) = dated(item);
+    parts.extend(date.map(|date| {
+        let verb = label.trim_end_matches(" on").to_lowercase();
+        format!("{verb} {}", date.format("%-d %B %Y"))
+    }));
     parts.extend(supersession(item));
     parts.push(linked_issues(item.issues.count));
     parts.join(", ")

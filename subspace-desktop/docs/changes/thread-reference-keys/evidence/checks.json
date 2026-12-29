@@ -1,0 +1,9 @@
+{
+  "title": "Check counts in the pull request preview",
+  "description": "The preview now shows how many checks passed while the remaining checks run.",
+  "crop": [470, 292, 1030, 528],
+  "panels": [
+    { "image": "before.png" },
+    { "image": "after.png" }
+  ]
+}

@@ -2,6 +2,7 @@ import {
   and,
   type Column,
   eq,
+  exists,
   inArray,
   sql,
   type SQL,
@@ -10,6 +11,8 @@ import {
 } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
+import { issueDocumentJoin, type IssueDocumentTables } from "../documents/issue-home";
+import type { ReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import type { WorkReferenceStore } from "./contract";
@@ -24,12 +27,9 @@ type ReferenceTable = Table & {
 };
 type ProjectReferenceTable = ReferenceTable & { readonly projectId: Column };
 
-interface WorkReferenceTables {
+interface WorkReferenceTables extends IssueDocumentTables {
   readonly projects: ReferenceTable;
-  readonly issueDocuments: ReferenceTable & {
-    readonly issueId: Column;
-    readonly originalProjectId: Column;
-  };
+  readonly issues: ReferenceTable;
   readonly decisions: ProjectReferenceTable;
   readonly states: ProjectReferenceTable;
   readonly cycles: ProjectReferenceTable;
@@ -51,6 +51,7 @@ export function workReferenceStore(
   tables: WorkReferenceTables,
   read: Read,
   scope: Scope,
+  referenceIds: ReferenceIds,
 ): WorkReferenceStore {
   return {
     visible: (member, policy, request) => {
@@ -75,7 +76,9 @@ export function workReferenceStore(
           : Effect.succeed([]);
       const {
         projects,
+        issues,
         issueDocuments,
+        documents,
         decisions,
         states,
         cycles,
@@ -84,11 +87,18 @@ export function workReferenceStore(
       } = tables;
       return Effect.all({
         projects: visibleIds(projects, request.projects, projects.id),
+        issues: request.issues.length
+          ? read<{ id: string }>(sql`
+              SELECT ${issues.id} AS id FROM ${issues}
+              WHERE ${and(referenceIds(issues.id, request.issues), inArray(issues.id, ids.issues))}
+            `).pipe(Effect.map((rows) => rows.map(({ id }) => id)))
+          : Effect.succeed([]),
         documents: visibleIds(
           issueDocuments,
           request.documents,
           issueDocuments.originalProjectId,
-          inArray(issueDocuments.issueId, ids.issues),
+          exists(sql`(select 1 from ${documents}
+            where ${and(issueDocumentJoin(tables), inArray(documents.homeIssueId, ids.issues))})`),
         ),
         decisions: visibleIds(decisions, request.decisions, decisions.projectId),
         states: visibleIds(states, request.states, states.projectId),

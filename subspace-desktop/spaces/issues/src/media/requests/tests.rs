@@ -22,6 +22,6 @@ impl Issues {
             scope: self.media.scope.unwrap(),
             revision: self.media.revision.unwrap(),
         };
-        self.finish_image(&request, media, Preview::Failed, cx);
+        self.finish_image(&request, media, Preview::Failed, false, cx);
     }
 }

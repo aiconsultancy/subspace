@@ -37,6 +37,7 @@ import type {
 import { changeDecisionWith, type DecisionChangeArgs, relaySlackAnswerWith } from "./policy";
 import { createDecisionWith, type NewDecisionInput, queueDocumentApprovalWith } from "./creation";
 import { supersedePendingApprovalsWith } from "./supersession";
+import { callerRecheckSqlite } from "../people/sqlite";
 
 // SQLite stores canonical lower-case UUID text, which its CHECK constraints enforce. Inputs keep
 // the case the client sent, as PostgreSQL's UUID type compares them.
@@ -106,6 +107,7 @@ export function decisionWritesSqlite(
   return {
     lockIssues: () => Effect.void,
     authorisation,
+    recheck: callerRecheckSqlite(tx),
     approvals: decisionApprovalReadsSqlite(tx, member),
     project: (reference) =>
       Effect.gen(function* () {

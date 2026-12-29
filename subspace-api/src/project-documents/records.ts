@@ -1,18 +1,20 @@
 import { Effect, Schema } from "effect";
 import { onBackend } from "../db/selected";
-import type { Member } from "../identity";
+import { CurrentMember, type Member } from "../identity";
 import { Version } from "../initiative-contract";
+import { handleDb } from "../middleware";
 import {
   changeReferencesWith,
   createProjectDocumentWith,
   listProjectDocumentsWith,
   readProjectDocumentWith,
+  projectRevisionsWith,
   recentProjectDocumentsWith,
-} from "../stores/project-document-references/policy";
-import type { ProjectDocumentStore } from "../stores/project-document-references/contract";
-import { projectDocumentStorePostgres } from "../stores/project-document-references/postgres";
-import { projectDocumentStoreSqlite } from "../stores/project-document-references/sqlite";
-import { Line, PageQuery, pageOf, Paragraph, Timestamp, Uuid } from "../validation";
+} from "../stores/documents/policy";
+import type { ProjectDocumentStore } from "../stores/documents/contract";
+import { projectDocumentStorePostgres } from "../stores/documents/postgres";
+import { projectDocumentStoreSqlite } from "../stores/documents/sqlite";
+import { DocumentContent, Line, PageQuery, pageOf, Timestamp, Uuid } from "../validation";
 import { TypeSummary } from "./types";
 
 const Summary = Schema.Struct({
@@ -23,7 +25,20 @@ const Summary = Schema.Struct({
   archivedAt: Schema.NullOr(Timestamp),
   documentType: Schema.NullOr(TypeSummary),
 });
-export const ProjectDocument = Schema.Struct({ ...Summary.fields, content: Paragraph(65_536) });
+export const ProjectDocument = Schema.Struct({ ...Summary.fields, content: DocumentContent });
+const revisionFields = {
+  createdAt: Timestamp,
+  authorUserId: Schema.NullOr(Uuid),
+  latestRevisionNumber: Version,
+};
+export const RevisionList = pageOf(
+  Schema.Struct({
+    number: Version,
+    title: Summary.fields.title,
+    ...revisionFields,
+  }),
+);
+export const ProjectRevision = Schema.Struct({ ...ProjectDocument.fields, ...revisionFields });
 const List = Schema.Struct({
   version: Version,
   canChangeReferences: Schema.Boolean,
@@ -35,7 +50,7 @@ export const CandidateList = Schema.Struct({ ...List.fields, ...pageOf(Candidate
 export const RecentDocuments = Schema.Struct({
   items: Schema.Array(Schema.Struct({ ...Summary.fields, lastEditedAt: Timestamp })),
 });
-export const ListQuery = Schema.Struct(PageQuery);
+export const ListQuery = Schema.Struct({ ...PageQuery, q: Schema.optional(Line(200)) });
 export const NewDocument = Schema.Struct({
   title: Summary.fields.title,
   content: ProjectDocument.fields.content,
@@ -54,11 +69,16 @@ export const ChangeReferences = Schema.Struct({
 });
 export const HostVersion = Schema.Struct({ version: Version });
 
-const withStore = <A, E, R>(use: (store: ProjectDocumentStore) => Effect.Effect<A, E, R>) =>
+export const withStore = <A, E, R>(use: (store: ProjectDocumentStore) => Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) => use(projectDocumentStorePostgres(db)),
-    sqlite: ({ db }) => use(projectDocumentStoreSqlite(db)),
+    sqlite: (activity) => use(projectDocumentStoreSqlite(activity)),
   });
+
+/** Answers one request of the signed-in member from the store. */
+export const runDocumentRequest = <A, E, R>(
+  use: (store: ProjectDocumentStore, member: Member) => Effect.Effect<A, E, R>,
+) => handleDb(Effect.flatMap(CurrentMember, (member) => withStore((store) => use(store, member))));
 
 export function listProjectDocuments(
   member: Member,
@@ -71,8 +91,24 @@ export function listProjectDocuments(
   );
 }
 
-export function getProjectDocument(member: Member, reference: string, document: string) {
-  return withStore((store) => readProjectDocumentWith(store, member, reference, document));
+export function getProjectDocument(
+  member: Member,
+  reference: string,
+  document: string,
+  revision?: number,
+) {
+  return withStore((store) =>
+    readProjectDocumentWith(store, member, reference, document, revision),
+  );
+}
+
+export function projectRevisions(
+  member: Member,
+  reference: string,
+  document: string,
+  query: { limit?: number; cursor?: string },
+) {
+  return withStore((store) => projectRevisionsWith(store, member, reference, document, query));
 }
 
 export function recentProjectDocuments(member: Member, reference: string) {

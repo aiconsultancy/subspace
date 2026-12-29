@@ -1,7 +1,7 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 
 import { useAfterRosterChange } from "@/integrations/admin/mutations.ts";
-import { awaitingAccess } from "./roster.ts";
+import { awaitingAccess, buildInitiativeIndex } from "./roster.ts";
 
 import { exportPeople } from "./export-people.ts";
 import { useDismissedAccess } from "./use-dismissed-access.ts";
@@ -10,7 +10,9 @@ import { useDrawer } from "./use-drawer.ts";
 import { sortByName } from "@/integrations/identity/identity.ts";
 
 import type { GrantResult } from "./GrantDrawer.tsx";
-import type { PersonRow } from "@/integrations/admin/types.ts";
+import type { AdminInitiative, PersonRow } from "@/integrations/admin/types.ts";
+
+const emptyInitiatives: readonly AdminInitiative[] = [];
 
 function matches(person: PersonRow, text: string) {
   const wanted = text.trim().toLocaleLowerCase("en-GB");
@@ -24,13 +26,17 @@ function matches(person: PersonRow, text: string) {
 }
 
 /** The People page's data, filters, drawers and what follows a change. */
-export function usePeoplePage() {
+export function usePeoplePage(
+  projectId: string,
+  canInspect: boolean,
+  setProjectId: (id: string) => void,
+) {
   const { identity, people, initiatives } = useAdminLists();
   const afterChange = useAfterRosterChange(identity.me.userId);
   const dismissed = useDismissedAccess();
   const [notice, setNotice] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
-  const grant = useDrawer<PersonRow>();
+  const grant = useDrawer<PersonRow | null>();
   const change = useDrawer<PersonRow>();
   const noticeRef = useRef<HTMLOutputElement>(null);
 
@@ -56,7 +62,13 @@ export function usePeoplePage() {
       .map((person) => person.id),
   );
 
-  const initiativeList = initiatives.data ?? [];
+  const initiativeList = initiatives.data ?? emptyInitiatives;
+
+  const initiativeIndex = useMemo(
+    () => buildInitiativeIndex(initiativeList),
+    [initiativeList],
+  );
+
   const waiting = awaitingAccess(rows, readOnlyAdminIds, dismissed.dismissed);
 
   return {
@@ -66,9 +78,20 @@ export function usePeoplePage() {
       (initiatives.data === undefined ? initiatives.error : null),
     refreshFailed: people.isRefetchError || initiatives.isRefetchError,
     rows,
+    canInspect,
+    scoped: self.initiativeAccessMode === "scoped",
+    projectId,
+    handleSelectProject: setProjectId,
+    morePeople: people.hasNextPage,
+    loadingMore: people.isFetchingNextPage,
+    moreFailed: people.isFetchNextPageError,
+    handleLoadMore: () => {
+      void people.fetchNextPage({ cancelRefetch: false });
+    },
     shown: rows.filter((person) => matches(person, filter)),
     candidates: rows.filter((person) => !readOnlyAdminIds.has(person.id)),
     initiatives: initiativeList,
+    initiativeIndex,
     byName: sortByName(initiativeList),
     adminIds,
     readOnlyAdminIds,
@@ -87,12 +110,16 @@ export function usePeoplePage() {
       void initiatives.refetch();
     },
     handleExport: () => {
-      exportPeople(rows, initiativeList, adminIds);
+      exportPeople(rows, initiativeIndex, adminIds);
     },
     handleGive: (person: PersonRow) => {
       if (identity.me.features.includes("projectMembershipRoles"))
         change.show(person);
       else grant.show(person);
+    },
+    /** Give access with the person still to choose. */
+    handleGiveAnyone: () => {
+      grant.show(null);
     },
     handleCloseGrant: () => {
       grant.hide();
@@ -101,7 +128,9 @@ export function usePeoplePage() {
       change.show(person);
     },
     handleCloseChange: () => {
-      change.hide();
+      // Removing a direct-only role can remove the button that opened the drawer.
+      const mayLoseOpener = projectId !== "" && notice !== null;
+      change.hide(mayLoseOpener ? noticeRef : null);
     },
     handleGranted: (result: GrantResult) => {
       setNotice(result.message);

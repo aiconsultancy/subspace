@@ -1,3 +1,4 @@
+import type { AllocateRank } from "../issue-page/ranks";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { problem } from "../../problems";
@@ -22,6 +23,8 @@ export type MoveChange = {
   readonly cycleJoinedAt: null;
   readonly milestoneId: null;
   readonly estimate?: null;
+  readonly projectRank: number;
+  readonly subIssueRank?: null;
   readonly parentId?: null;
   readonly version: number;
 };
@@ -33,6 +36,7 @@ export type MoveChange = {
  */
 export type MoveWriteStore = {
   readonly plan: MovePlanReads;
+  readonly allocateRank: AllocateRank;
   readonly fleet: FleetOwnershipReads;
   readonly approvals: HumanApprovalReads;
   readonly trackers: TrackerRefreshStore;

@@ -248,6 +248,15 @@ impl Client {
         self.get(&["decisions", id, "revisions", revision], &[])
     }
 
+    /// One issue comment, including replies, for a notification preview.
+    pub fn issue_comment(&self, issue: &str, id: &str) -> Result<Comment, Error> {
+        if self.backend != crate::Backend::Subspace {
+            return Err(Error::Unsupported);
+        }
+        self.current()?;
+        self.get(&["issues", issue, "comments", id], &[])
+    }
+
     pub fn comments(&self, reference: &str, page: &PageRequest) -> Result<Page<Comment>, Error> {
         self.get(
             &["issues", reference, "comments"],

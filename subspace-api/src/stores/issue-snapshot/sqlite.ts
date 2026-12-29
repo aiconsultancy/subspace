@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, inArray, isNull, notExists, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -75,36 +75,33 @@ function todoRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly stri
 }
 
 /** The newest activity per issue, by creation time and then ID, as PostgreSQL's DISTINCT ON picks it. */
-function headRows(
-  db: SqliteReader,
-  facts: SnapshotQueries,
-  organisationId: string,
-  batch: readonly string[],
-) {
-  const later = alias(sqlite.issueActivity, "later");
+export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
+  const other = alias(sqlite.issueActivity, "other");
   return db
     .select()
     .from(sqlite.issueActivity)
     .where(
       and(
         facts.headFilter(batch),
-        notExists(
+        eq(
+          sqlite.issueActivity.id,
           db
-            .select({ id: later.id })
-            .from(later)
+            .select({ id: other.id })
+            .from(other)
             .where(
               and(
-                eq(later.organisationId, sqlite.issueActivity.organisationId),
-                eq(later.issueId, sqlite.issueActivity.issueId),
-                or(
-                  gt(later.createdAt, sqlite.issueActivity.createdAt),
-                  and(
-                    eq(later.createdAt, sqlite.issueActivity.createdAt),
-                    gt(later.id, sqlite.issueActivity.id),
-                  ),
-                ),
+                eq(other.organisationId, sqlite.issueActivity.organisationId),
+                eq(other.issueId, sqlite.issueActivity.issueId),
+                // Keep the ordered lookup on the covering head index. Only candidates
+                // for the latest entry need a primary-key check for import bookkeeping.
+                sql`not exists (select 1 from ${sqlite.issueActivity} as imported
+                   where imported.id = ${other.id} and imported.organisation_id = ${other.organisationId}
+                   and imported.kind = 'comment.created'
+                   and imported.data->>'imported' is not null)`,
               ),
-            ),
+            )
+            .orderBy(desc(other.createdAt), desc(other.id))
+            .limit(1),
         ),
       ),
     );
@@ -162,7 +159,7 @@ function readSqliteIssueFacts(
             .from(sqlite.issues)
             .where(facts.parents(parents, visible))).map(({ id }) => id)
         : parents;
-    const heads = yield* forBatches(ids, (batch) => headRows(db, facts, organisationId, batch));
+    const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, facts, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferencesWith(
       sqliteWorkReferenceStore(db),
@@ -171,6 +168,13 @@ function readSqliteIssueFacts(
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
     return {
+      workers: yield* forBatches(ids, (batch) =>
+        db
+          .select()
+          .from(sqlite.issueWorkedBy)
+          .where(facts.workerFilter(sqlite.issueWorkedBy, batch))
+          .orderBy(asc(sqlite.issueWorkedBy.createdAt), asc(sqlite.issueWorkedBy.userId)),
+      ),
       labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
       comments: yield* forBatches(ids, (batch) => commentRows(db, facts, batch)),
       todos: yield* forBatches(ids, (batch) => todoRows(db, facts, batch)),
@@ -284,7 +288,7 @@ export function issueSnapshotSqlite(
     const members = yield* mentionPeopleSqlite(
       db,
       organisationId,
-      snapshotPeopleIds(rows, facts.heads, detail),
+      snapshotPeopleIds(rows, facts.heads, detail, facts.workers),
     );
     const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const progress = yield* readSqliteIssueProgress(db, organisationId, ids, visible);

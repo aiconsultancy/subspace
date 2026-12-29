@@ -1,11 +1,12 @@
 //! Lookups and checks the service's calls share.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
 
 use crate::{
     Policy, Scope,
     database::{self, Store},
-    limits,
+    limits, storage_error,
 };
 
 pub(crate) fn validate_policy(policy: &Policy) -> Result<(), String> {
@@ -26,22 +27,26 @@ pub(crate) fn validate_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn store<'a>(
-    stores: &'a BTreeMap<String, Store>,
+pub(crate) fn lock_store<'a>(
+    stores: &'a BTreeMap<String, Mutex<Store>>,
     board: &str,
-) -> Result<&'a Store, String> {
+) -> Result<MutexGuard<'a, Store>, String> {
     stores
         .get(board)
-        .ok_or_else(|| "Board does not participate in search".into())
+        .ok_or_else(|| "Board does not participate in search".to_string())?
+        .lock()
+        .map_err(storage_error)
 }
 
-pub(crate) fn store_mut<'a>(
-    stores: &'a mut BTreeMap<String, Store>,
+pub(crate) fn require_board(
+    stores: &BTreeMap<String, Mutex<Store>>,
     board: &str,
-) -> Result<&'a mut Store, String> {
-    stores
-        .get_mut(board)
-        .ok_or_else(|| "Board does not participate in search".into())
+) -> Result<(), String> {
+    if stores.contains_key(board) {
+        Ok(())
+    } else {
+        Err("Board does not participate in search".into())
+    }
 }
 
 pub(crate) fn require_eligible(

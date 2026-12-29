@@ -2,15 +2,22 @@ import { and, eq, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, issues, projects, states } from "../../db/sqlite-schema";
+import { issueDueOrderSqlite } from "../../issue-order";
 import { issueJoins } from "../issue-list/query";
-import { finishIssuePage, issuePagePosition, issueSortFields, type IssueOrder } from "./cursor";
+import {
+  finishIssuePage,
+  issuePagePosition,
+  issueSortFields,
+  issueOrderKeys,
+  type IssueScope,
+} from "./cursor";
 
-const keys = {
-  number: issues.number,
-  priority: sql`coalesce(nullif(${issues.priority}, 0), 5)`,
-  createdAt: sql`(-${issues.createdAt})`,
-  lastActivityAt: sql`(-${issues.lastActivityAt})`,
-};
+const keys = issueOrderKeys(
+  issues,
+  issueDueOrderSqlite(issues.dueDate),
+  issues.createdAt,
+  (column) => sql`(-${column})`,
+);
 
 export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
@@ -30,14 +37,16 @@ export function issuePageSqlite(
   db: Pick<SqliteDatabase, "select">,
   organisationId: string,
   where: SQL | undefined,
-  scope: object,
-  order: IssueOrder = "created",
+  scope: IssueScope,
   limit = 50,
   cursor?: string,
 ) {
   return Effect.gen(function* () {
-    const position = yield* issuePagePosition(scope, order, cursor);
-    const columns = [...issueSortFields(order).map((field) => keys[field]), issues.id];
+    const scoped = and(eq(issues.organisationId, organisationId), where);
+    const position = yield* issuePagePosition(scope, cursor, (id) =>
+      joinedIssuesSqlite(db, organisationId).where(and(scoped, eq(issues.id, id.toLowerCase()))),
+    );
+    const columns = [...issueSortFields(scope).map((field) => keys[field]), issues.id];
     const after = position
       ? sql`(${sql.join(columns, sql`, `)}) > (${sql.join(
           [...position.numbers, position.id.toLowerCase()].map((value) => sql`${value}`),
@@ -45,9 +54,9 @@ export function issuePageSqlite(
         )})`
       : undefined;
     const selected = yield* joinedIssuesSqlite(db, organisationId)
-      .where(and(eq(issues.organisationId, organisationId), where, after))
+      .where(and(scoped, after))
       .orderBy(...columns)
       .limit(limit + 1);
-    return finishIssuePage(selected, scope, order, limit);
+    return finishIssuePage(selected, scope, limit);
   });
 }

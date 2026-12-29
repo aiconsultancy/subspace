@@ -1,25 +1,28 @@
 use gpui_kit::{Context, TestAppContext, point, px, test::TestWindowExt as _};
 use serde_json::json;
-use subspace_api_client::{documents::DocumentContent, project_evidence::ProjectEvidenceRead};
+use subspace_api_client::project_evidence::ProjectEvidenceRead;
 use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
 
 use super::{Read, finish_read, hold_read};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::narrow_no_frame;
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
+    documents::tests::{content, row},
     view::{
         scroll_state,
-        tests::{Page, narrow, settle},
+        tests::{Page, settle},
     },
 };
 
 #[gpui_kit::test]
 fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         hold_read(board, Read::Refresh(1), cx);
         open_search_milestone(board, cx);
-        assert!(board.tab == Tab::Evidence);
+        assert!(board.section == ProjectSection::Evidence);
         assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
@@ -28,11 +31,11 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
         assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
-    view.update(|window, cx| window.click("milestone-back", cx));
+    view.update(|window, cx| click_and_draw(window, "milestone-back", cx));
     settle(view);
     view.update(|window, cx| {
         let board = board.read(cx);
-        assert!(board.tab == Tab::Overview);
+        assert!(board.section == ProjectSection::Overview);
         assert!(board.milestone_pages.detail.is_none());
         assert!(window.try_find("project-evidence-loading").is_none());
     });
@@ -40,9 +43,9 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
 
 #[gpui_kit::test]
 fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Documents;
+        board.section = ProjectSection::Documents;
         board.read_fixture_documents(cx);
         assert!(board.documents.busy());
         open_search_milestone(board, cx);
@@ -52,10 +55,10 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
         assert!(board.milestone_pages.detail.is_some());
         assert!(!board.documents.busy());
     });
-    view.update(|window, cx| window.click("milestone-back", cx));
+    view.update(|window, cx| click_and_draw(window, "milestone-back", cx));
     settle(view);
     view.update(|window, cx| {
-        assert!(board.read(cx).tab == Tab::Documents);
+        assert!(board.read(cx).section == ProjectSection::Documents);
         assert!(window.try_find("project-document:fixture-notes").is_some());
         assert!(window.try_find("project-documents-loading").is_none());
     });
@@ -63,34 +66,38 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
-    for tab in [Tab::Overview, Tab::Documents] {
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
+    for section in [ProjectSection::Overview, ProjectSection::Documents] {
         board.update(view, |board, cx| {
-            board.tab = tab;
-            board.documents.reader = Some(DocumentContent {
-                issue_id: None,
-                title: "Fixture notes".into(),
-                content: "Project evidence notes.\n\n".repeat(60),
-                revision: 1,
-            });
+            board.section = section;
+            let open = &mut board.documents.open;
+            open.open_for_test(row("notes", "Fixture notes"), content("Fixture notes"));
             cx.notify();
         });
         settle(view);
         let offset = point(px(0.), px(-240.));
         board.update(view, |board, cx| {
-            board.documents.reader_scroll.set_offset(offset);
+            let document = board.documents.open.active().unwrap();
+            document.scroll.set_offset(offset);
             open_search_milestone(board, cx);
         });
         settle(view);
-        view.update(|window, cx| window.click("milestone-back", cx));
+        view.update(|window, cx| {
+            click_and_draw(window, "milestone-back", cx);
+            board.update(cx, |board, _| {
+                assert!(board.documents.reading(), "Back reads the document");
+                let open = &mut board.documents.open;
+                open.open_for_test(row("notes", "Fixture notes"), content("Fixture notes"));
+            });
+        });
         settle(view);
         view.update(|window, cx| {
             let board = board.read(cx);
             let (id, scroll) = scroll_state(board);
-            assert!(board.tab == tab);
+            assert!(board.section == section);
             assert!(board.milestone_pages.detail.is_none());
             assert_eq!(
-                board.documents.reader.as_ref().unwrap().title,
+                board.documents.open.active().unwrap().title(),
                 "Fixture notes"
             );
             assert!(window.try_find("project-document-back").is_some());

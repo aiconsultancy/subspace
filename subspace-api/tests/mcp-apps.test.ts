@@ -913,6 +913,7 @@ describe("MCP Apps over the API", () => {
       identifier,
       status: "accepted",
       selectedOptionId: null,
+      customAnswer: null,
       answerNotes: words,
       answerProvenance: full,
     });

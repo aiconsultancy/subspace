@@ -90,10 +90,11 @@ describe("the comment order", () => {
 
     expect(newest).toHaveAttribute("aria-pressed", "true");
     expect(oldest).toHaveAttribute("aria-pressed", "false");
-    // People's threads, the latest started first; replies oldest first.
+    // All threads, the latest started first; replies oldest first.
     expect(commentOrder(panel)).toStrictEqual([
       "Proxies buffer",
       "This comment was deleted",
+      "sends a keepalive",
       "Should the stream share",
       "Share it",
     ]);
@@ -139,6 +140,7 @@ describe("the comment order", () => {
     expect(commentOrder(panel)).toStrictEqual([
       "Should the stream share",
       "Share it",
+      "sends a keepalive",
       "Proxies buffer",
       "This comment was deleted",
     ]);
@@ -337,11 +339,7 @@ describe("the comment order", () => {
   it("offers the order with no comments", async () => {
     await renderApp("/issues/PLAT-1");
 
-    const panel = await screen.findByRole(
-      "region",
-      { name: "Activity" },
-      { timeout: 4000 },
-    );
+    const panel = await screen.findByRole("region", { name: "Activity" });
 
     await expect(
       within(panel).findByText("No comments yet."),

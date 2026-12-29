@@ -89,8 +89,11 @@ captain, named as the officer: its ID, such as `atlas` and `ouzel`
 ([Officer names](#officer-names)). They sign in with a
 certificate each, whose fingerprints the installer prints for you to bind to
 the accounts ([IRC sign-in](#irc-sign-in)); with `"auth": "password"` under
-`irc`, supply their passwords in `ircPasswords` instead. Crew have no IRC accounts. Add trusted human
-SASL accounts to `irc.allowedAccounts`. The officers create the fleet's
+`irc`, supply their passwords in `ircPasswords` instead. Crew have no IRC accounts. For standalone
+IRC permissions, add trusted human SASL accounts to `irc.allowedAccounts`.
+Use this mode with the bundled API and the default Stargate pin. See
+[Managed IRC permissions](#managed-irc-permissions) for external deployments.
+The officers create the fleet's
 [standard channels](#channels) (`--dry-run` lists them) by joining them, so
 they need no registration; registering them with ChanServ is optional, keeps
 their topic and modes when they empty, and lets the IRC operator grant access
@@ -102,9 +105,50 @@ The installer validates JSON, installs base tooling and verified release
 binaries, checks Stargate's configuration, and starts systemd services. It
 then [pins each crew-hosting captain's root session](#captain-sessions) and
 restarts the services that use it.
-`--dry-run` requires Python 3 and validates the inputs without writing to the
-host. `--no-systemd` prepares units and validates configuration and Compose
-without activating systemd services or writing to the Subspace API.
+`--dry-run` requires Python 3 and validates the inputs without changing the
+installed fleet. `--no-systemd` prepares units and validates configuration and
+Compose without activating systemd services or writing to the Subspace API.
+On a systemd host, the `--no-systemd` check needs `python3`: an install or
+upgrade installs it first, so only `uninstall` and a dry run need it present.
+When PID 1 is systemd, an install, upgrade or `uninstall` with `--no-systemd` is
+refused before anything changes if the [Chief Engineer](#chief-engineer) is
+installed or the config enables it: a running Engineer would act on the staged
+files. Run without `--no-systemd`, or turn the Engineer off with a normal run
+first. With the Engineer neither installed nor enabled, `--no-systemd` works as
+it always has.
+
+Dry runs install no packages. Install any prerequisites they report before
+retrying. Real runs install the required packages, including Git and the system
+CA bundle. Guided setup also prepares Stargate and installs its dependencies in a
+private candidate before changing the fleet's inputs, ingress or API.
+The check copies the IRC files it reads (`irc.caFile` and the local server's
+certificate, key and API hook token) into the run's private stage. Only an
+apply installs them into `/etc/subspace-fleet/irc-files/`, which the installed `fleet.json` names. With
+`stargate.api` set, the selected Stargate must have its Fleet API.
+
+### `subspace-setup` commands
+
+The launcher takes the setup lock before opening bootstrap. These commands do
+not open bootstrap and do not need that lock:
+
+- `help`, `providers`, `status` and `stargate-token` use the launcher or
+  installed services and files. Before the fleet is installed, `providers`
+  runs the payload's helper under the lock.
+- `lockdown confirm`, `lockdown rollback` and `lockdown status` use
+  `/usr/local/sbin/subspace-lockdown` and report if lockdown has never been applied.
+
+The host uploads into a private directory before taking the setup lock. Payload
+publication, setup and the private result bundle share one lock. Even `secret`
+and `token` can wait behind that locked work or a reapply, but not a slow upload.
+The Chief Engineer defers reapply while setup holds the lock, including during
+an installer dry run. If a payload upload was killed and left only the old tree
+aside, rerun the upload to restore it before running setup.
+
+On the workstation, `install.sh` and `install.ps1` run against one target at a
+time: a second run against the same target waits for the first to finish, so an
+older run cannot overwrite a newer run's saved summary or credentials. Running
+the installer against one target from two different workstations at once is not
+supported.
 
 ### Model provider sign-in
 
@@ -128,7 +172,7 @@ Use `--oauth-callback-port` and an SSH tunnel for a browser callback on a
 remote VM. The installer leaves OAuth and model use to the operator.
 Provider credentials are kept under `/var/lib/subspace-fleet/proxy/auth`. Restart
 `subspace-fleet-proxy.service` if the process has not picked up the new
-credentials. CLIProxyAPI uses its standard routing. The [upstream CLI flags](https://github.com/router-for-me/CLIProxyAPI/blob/v8.0.78/cmd/server/main.go)
+credentials. CLIProxyAPI uses its standard routing. The [upstream CLI flags](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.29/cmd/server/main.go)
 describe the available logins.
 
 ### Officer models
@@ -211,14 +255,15 @@ requires a particular model or effort. These grants apply to the captain's
 pinned root on new and existing fleets.
 
 Both the dry run and the install stop if the model proxy has signed-in
-accounts but none can serve an officer's model:
+accounts but none can serve an officer's or the
+[Chief Engineer's](#chief-engineer) model (`engineer.model`):
 
 - A `claude-*` model needs a Claude account.
 - A `gpt-*` model needs a Codex account.
 
-The message names the officers and the login to run. Before the first
-sign-in the dry run only names the account type the officers need. Models
-of other providers are not checked.
+The message names the officers or the Chief Engineer and the login to run.
+Before the first sign-in the dry run only lists each model and the account
+type it needs. Models of other providers are not checked.
 
 A fleet that `subspace-setup` set up before these defaults, and whose
 `fleet.json` names no officer model, keeps `gpt-5.4` at the provider's
@@ -284,7 +329,11 @@ The installer selects the shared Stargate tool and its local App adapter.
 Claude SDK captains use the `operate` tool on `github_officer`. Their built-in
 Bash access remains governed by the harness settings.
 Use `--help` for signed commits, PR status and edits, and other authorised
-operations. If the fleet enables direct squash merging for the captain
+operations. With a compatible Stargate version, a captain can use `pr-close`
+with `--pr` and `--expected-head`. In `github_officer.operate`, pass the
+`pr` and `expected-head` fields. Stargate checks that the PR is unmerged,
+was opened by the captain's App and has the expected head SHA.
+If the fleet enables direct squash merging for the captain
 checkout, pass the full reviewed SHA with `merge --expected-head`.
 
 
@@ -357,6 +406,42 @@ its crew counts to 0. Crew take no harness `type`, so Claude Agent SDK crew
 are refused. The primary dashboard shows registrations in the rear admiral's
 gateway. The pinned revision has a Codex SDK adapter. The OpenAI Agents SDK
 (`openai-sdk`) is currently unavailable.
+
+### Human-directed crew
+
+To reserve crew for operator requests, add `crewScheduling` to a captain
+in a hand-maintained `fleet.json`. Use the same slot keys as `crewNames`.
+Keep these settings in your source manifest. Guided setup and
+`rename-officers` regenerate the manifest from saved answers and do
+not retain manual edits.
+For example, this captain has one reserved member and one shared member.
+
+```json
+{
+  "id": "ouzel",
+  "name": "Ouzel",
+  "crew": {"claude": {"count": 1}, "codex": {"count": 1}},
+  "crewNames": {"claude-1": "Pilot", "codex-1": "Nova"},
+  "crewScheduling": {"claude-1": "human", "codex-1": "shared"}
+}
+```
+
+Omitted slots stay shared. Automatic assignments use shared members.
+Set every enabled slot to `human` to exclude the captain from automatic
+offers too. Ask the captain to dispatch a specific member for a human
+request. Scheduling leaves all operator access and publication rules intact.
+
+Use a Stargate revision supporting both member scheduling and
+`agentDispatch.humanDirectedCaptains`. The installer checks both before
+applying the configuration. At least one repository is required.
+For OpenCode pairing, update the API to accept `crewIds` alongside `crew`
+before refreshing the service catalogue. Each opted-in captain publishes
+all member IDs in the same order as their display names.
+
+Run a dry run, apply the configuration and verify the shared capacity and
+existing sessions. To restore the original behaviour, remove
+`crewScheduling` and reapply before reverting Stargate. Leave the slot
+names and IDs in place to keep workspaces and session history.
 
 ### Crew names
 
@@ -679,6 +764,10 @@ any command runs, chained, piped or in a subshell, except
   listing option that deletes, renames, copies or sets an upstream
   (`git branch -r -d`, `-rd`, `-a -m`, `-u`) is refused again, and so is a
   name after `git branch -v`, which creates that branch;
+- `fleet-job push`, which runs `git push` for its caller, as the command,
+  its script `fleet_job.py` or its module `fleet_job`, after anything before
+  it; `fleet-job run` and `status` still run, but a `fleet-job run` whose
+  command line contains a refused Git command is refused like that command;
 - the in-place editors `sed -i` and `perl -i`.
 
 Each Git rule covers `git` itself, Git's global options before the
@@ -1268,7 +1357,8 @@ server, and list them on the initiative. The names are defined once, in
 
 The rear admiral joins every standard channel. Each captain joins its own
 ship channel, fleet command and the other ship channels. Allowlisted humans
-wake the rear admiral in Starbase and the owning captain in its ship channel.
+can start or reply to a conversation in Starbase without tagging the rear
+admiral. The same applies in a captain's own ship channel.
 Elsewhere, fleet command included, tag an agent by its current IRC nick to
 wake it; the rear admiral tags a captain the same way. The installer sets
 Stargate's `dmPolicy` to `redirect`. A plain DM gets a notice pointing a
@@ -1502,6 +1592,39 @@ Stargate trust it. For an upgraded shared server, a new fleet's bundle
 carries fingerprints. Existing bundles and older shared servers can use
 passwords. To keep an installed local fleet working, guided setup preserves
 its sign-in mode on reruns. Human and operator passwords are still seeded.
+
+### Channel history
+
+Unless its configuration says otherwise, Ergo keeps messages in memory only
+and loses them on every restart. A server built from this version's
+[`subspace-irc/`](../subspace-irc/README.md) saves every channel by default.
+Older versions saved registered channels only. The installer registers a
+fleet's own channels on the servers it sets up, so those were saved, but a
+channel that an operator opened without registering it was not. Setup cannot
+see which version or settings a shared server has, so it ends with a reminder
+to check. An older server needs this:
+
+- **A shared server set up with `irc-server`:** repeat its
+  `./install.sh irc-server` command, with the same `--target`, from a checkout
+  of this version. Adding a fleet does not update it.
+- **A container you host:** rebuild its image from this version, and deploy
+  that with the server's existing data volume.
+- **A fleet's own server:** repeat its `./install.sh` command, with the same
+  `--target`, from a checkout of this version. `subspace-setup` on the VM
+  uses the version already there. If you maintain `fleet.json` yourself, set
+  `irc.compose.ref` to a Subspace commit that has this setting.
+- **Any other Ergo server:** its operator needs a history database under
+  `datastore` (`sqlite`, `postgresql` or `mysql`) and these settings, then
+  restarts it.
+
+```yaml
+history:
+    enabled: true
+    persistent:
+        enabled: true
+        registered-channels: opt-out
+        unregistered-channels: true
+```
 
 ## Officer names
 
@@ -2023,12 +2146,24 @@ run, in one-off API containers that publish no port:
    `drizzle.__drizzle_migrations`, and changes nothing.
 2. If the database lacks any of the API's migrations, an empty database
    included, setup stops before the API starts, unless this run has
-   `--migrate`. Then it applies them in one transaction, under the API's
+   `--migrate`. Before writing the schema, setup stops the old API service
+   and verifies the container is stopped and neither API port, including the
+   loopback agent listener, is listening. If it cannot verify that, it
+   refuses to migrate. It also checks the target PostgreSQL for other client
+   sessions before schema writes. If any remain it reports their application
+   names, addresses and start times when visible, and refuses. This does not
+   prevent anyone connecting after the check: every API instance on every
+   host must stay stopped until migration completes. Then setup applies
+   migrations in one transaction, under the API's
    migration lock, and starts the API only if they succeed. A failed
    migration is rolled back. After the transaction commits, the API's
    migration step also gives every person without a username one, in short
    transactions of their own; it fills in only missing usernames, and a rerun
    finishes an interrupted one.
+
+If the PostgreSQL lock retry budget expires, let readers, backups or vacuum
+finish and rerun setup with `--migrate`. Setup leaves the old API stopped;
+do not change role privileges for lock contention.
 
 `--migrate` applies to that run only. An upgrade whose API brings new
 migrations stops at the check until you back the database up and run setup
@@ -2258,7 +2393,7 @@ What the fleet installer renders, with `api.enrolment` set:
 
 With the fleet installer alone, set `api` to
 `{"url": "https://subspace.example.com", "enrolment": true}`, `stargate.ref`
-to a commit that has `subspaceAgents`, leave `apiToken` out of the secrets
+to a commit that supports `subspaceAgents`, leave `apiToken` out of the secrets
 file, and put the token in the secrets directory as
 `subspace-enrolment-token`. The gateway user must reach the API's port (the
 lockdown limits only this VM's loopback ports).
@@ -2267,6 +2402,45 @@ What is verified: the rendered files and refusals in the installer's tests,
 and the token check against the merged API in a throwaway PostgreSQL. No
 hosted API was available, so enrolment, the signing proxy and a harness
 calling the tools through the bridge have not run against one.
+
+### Managed IRC permissions
+
+Signed enrolment authenticates officers. It does not grant anyone permission
+to send them IRC requests. The installer requires a compatible external API for
+[managed IRC grants](../subspace-api/docs/fleet-access.md#managed-irc)
+and the default Stargate pin requires account lists. Although the API source
+includes the grant endpoint, installer policy still excludes the bundled API.
+The installer refuses `irc.permissionSource: "subspace"` on loopback port 3000
+or with a gateway checkout without `fleetPolicy.permissionSource`. It never switches
+a managed fleet to a local list on failure.
+
+Use this option only with an external API that serves signed fleet IRC grants
+and a compatible shared OpenCode gateway. The installer checks the gateway
+source, but cannot verify the external service from its URL. Set
+`api.enrolment` to `true`, omit `irc.allowedAccounts` and use a registered
+remote IRC server whose host, port and TLS settings match the gateway.
+The server must reserve account names for their authenticated owners.
+
+Before enabling this mode, verify the following with the external provider.
+
+- Only the authenticated account with a current grant for the requested
+  action, fleet and project may make that request. A nickname, channel
+  membership or a grant in another project gives no authority. An officer
+  account cannot act as a human operator.
+- Reject new requests from unregistered accounts and after revocation.
+  Reject them when grants are missing, stale or unreadable. The installer
+  supplies no fallback human, agent or peer account lists.
+- Keep the [channel wake rules](#channels) and officer capabilities separate
+  from account grants. The rear admiral can read code. Captains can also
+  implement changes in their assigned checkouts. IRC access alone does
+  not grant host operator rights or access to the Engineer.
+
+If the installation includes a Teams stakeholder registration, provide signed
+`projectChatAccess` for the enrolled conversations and omit `users`.
+Guided rebuilds preserve the installed IRC permission source. Use the fleet
+installer with an explicit configuration to change that source. To remove an
+installed signed Teams registration through guided setup, set `stakeholders.teams`
+to `null` in the saved inputs.
 
 ## Usage guard
 
@@ -2320,8 +2494,10 @@ CLIProxyAPI and the collector. The installer keeps it within the proxy's
 trust boundary. It stages both configurations, stops collection before
 replacing them, then restarts CLIProxyAPI and the collector timer together.
 
-On an existing systemd fleet, a successful `--no-systemd` run leaves the
-new proxy and collector configuration staged. To activate it manually,
+On an existing systemd fleet without the Chief Engineer, a successful
+`--no-systemd` run leaves the new proxy and collector configuration staged
+(see [Quick start](#quick-start) for when `--no-systemd` is refused). To
+activate it manually,
 reload the unit definitions, apply the staged files, and restart the
 firewall, proxy, collector timer and gateway in one operation. This loads
 the collector's firewall rule and switches the gateway to snapshots when
@@ -2496,10 +2672,12 @@ command-channel notices.
 
 Use `subspace-setup --agent-dispatch --comment-reply-wake` or set `agentDispatch.commentReplyWake`
 to `true` in `fleet.json` to wake the assigned captain when a human replies to
-an issue comment. The rear admiral records confirmed delivery in Fleet Audit.
+an issue comment. The rear admiral records delivery in its private ledger.
+Fleets with Fleet Audit enabled also receive a receipt there.
 This setting defaults to off and needs agent dispatch, assignment requests,
-a Fleet Audit channel, and versions of Subspace API and Stargate that support
-reply dispatch. Use `--no-comment-reply-wake` to disable these wakes.
+and versions of Subspace API and Stargate that support
+reply dispatch. Without Fleet Audit the selected Stargate revision must advertise
+`commentReplyOptionalAudit`. Use `--no-comment-reply-wake` to disable these wakes.
 See the [installer change record](docs/changes/comment-reply-wake/README.md).
 
 Use `--no-ready-for-agents-offers` to run assigned work requests alone.
@@ -2655,6 +2833,49 @@ uses the app identity without custom author, committer or signature data.
 See [GitHub's bot signature verification rules](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification).
 Rotate or revoke a retired member's App key from the App settings.
 
+### Signed crew publication
+
+For delegate captains with a Contents write GitHub App, opt in per
+repository in `fleet.json`:
+
+```json
+{
+  "githubPolicy": {
+    "crewSignedPublicationRepositories": ["example/project"]
+  }
+}
+```
+
+Select a Stargate revision that supports `stargate_crew_publish` through the
+combined crew and GitHub publication plugin. The installer checks the
+revision before applying the setting and loads the combined plugin for
+enabled captains. The list is empty by default. In selected repositories,
+the installed Git credential helper supplies Contents read. Other
+repositories keep their existing Git credentials. The captain still opens
+pull requests through the configured GitHub tool.
+
+The captain sets `publicationBranch` to the exact feature branch in the
+crew assignment and tells the worker to use `stargate_crew_publish`. In its
+assigned worktree, the worker checks out that branch, runs the repository
+checks and stages the intended files. It calls the tool with a `headline`
+and optional `body`. For an initial publication, it can set
+`createBranch: true` to create the branch at its current HEAD. For an existing branch, the remote head must match the
+local HEAD. The tool publishes one GitHub-signed commit from the staged
+changes. It supports ordinary files up to 8 MiB total, including binary
+contents. Executable files, file mode changes, links and submodules need
+another authorised publication route.
+
+The tool returns the branch, previous HEAD and new signed commit SHA. Fetch
+the branch and verify the returned SHA and changes before using
+`git reset --soft SHA` to advance local HEAD. The index and working files
+remain available for inspection. If the operation is unconfirmed, inspect
+the remote branch before retrying. A new remote branch may already exist
+without the commit.
+
+The tool uses the OpenCode session identity and saved task grant. Crew and
+captain still share a Linux user and App key. Enforce protected branches and
+commit signatures with GitHub rulesets that give the App no bypass.
+
 ### Captain pull request merges
 
 Ask the operator before enabling merges. Pass
@@ -2683,12 +2904,41 @@ Existing OpenCode sessions can also use the original `subspace-github gh pr merg
 wrapper for `captainMergeRepositories`. It enforces the checkout, squash method
 and full reviewed head SHA.
 
+**Cross-fleet peer merge authors.** In `fleet.json`, set
+`githubPolicy.peerMergeAuthors` to a map such as
+`{"example/project": [{"app": "remote-captain", "botUserId": 12345}]}`.
+Name only repositories already enabled for captain merges; wildcards are not
+allowed. Use the remote GitHub App's lowercase slug without `[bot]`, and the
+numeric ID of its bot user (the pull request's `user.id`, not the App or
+installation ID). List at most 20 distinct Apps and bot user IDs per
+repository, none of them local officer Apps. Setup requires a Stargate adapter
+that supports `trustedRemoteAuthors` when any authors are listed. No remote
+credentials are installed. Self-merge stays refused and the existing review
+and check requirements still apply.
+
 Use the full SHA the captain reviewed and check the repository's approval
 and CI requirements first. The helper scopes the installation token to that
 repository and sends an immediate merge request. GitHub enforces branch
 protections and refuses a changed head SHA. Crew hand the PR and head SHA back
 to their captain. The helper refuses merges from crew worktrees. Crew still
 share the captain's Linux user and GitHub App.
+
+**Chief Engineer pull requests.** If the Engineer publishes updates to a
+private deployment repository, append it to `repositories` so the captain
+has a checkout. Keep the existing first repository. The rear admiral and
+each captain need distinct Apps with access to the private repository.
+The merging captain needs Contents write. Use a separate publication App
+for the Engineer, distinct from all officer Apps. In `githubPolicy`, set
+`captainMergeTargets` for the deployment repository to its protected branch
+and add the Engineer App to that repository's `peerMergeAuthors` list.
+The Engineer's publication settings alone do not enable a captain to merge.
+
+Have the publisher send the PR number and head commit to an independent
+captain. The captain checks the proposed versions, local changes, reviews
+and CI, then uses the officer command above in the deployment checkout.
+Verify that the PR author and merger are different Apps and that each
+fleet reports the merged versions after updating. Merge settings do not schedule
+reviews or install updates by themselves.
 
 ### Workflow file pushes
 
@@ -2788,9 +3038,10 @@ Step-by-step guides: [Slack](../docs/slack.md) and [Teams](../docs/teams.md).
   as `<secrets-dir>/<rear-admiral-id>/slack-app-token` and
   `slack-bot-token`, both mode `0600`. See
   [Stargate's Slack scope list](https://github.com/aiconsultancy/stargate/blob/fcf6ac75d9c780878c06c8b49fb160e4a27832ff/docs/slack-scopes.md).
-- Set `stakeholders.teams` to an Azure Bot `botClientId` and `tenantId`
-  plus an explicit `users` array of Entra object IDs and optional
-  `channels`. The supported Bot Framework backend uses an Azure
+- Set `stakeholders.teams` to an Azure Bot `botClientId` and `tenantId`.
+  For standalone permissions, add an explicit `users` array of Entra object
+  IDs and optional `channels`. With signed Subspace IRC permissions, configure
+  `projectChatAccess` and the enrolled conversations. The Bot Framework backend uses an Azure
   user-assigned managed identity at runtime. Route the bot's HTTPS
   `/api/messages` callback to `/var/lib/subspace-fleet/teams/bot.sock`.
   Set `socketGroup` to an existing Linux group for the trusted reverse
@@ -2995,6 +3246,403 @@ Use
 and `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-medical.service`
 to inspect the result.
 
+## Chief Engineer
+
+The [Chief Engineer guide](docs/chief-engineer.md) walks through turning it
+on, checking it, the source inventory, turning it off and troubleshooting.
+
+The Chief Engineer is a supervised service that keeps its fleet VM running,
+including when Stargate, IRC or the API is down. It is off by default.
+Every `checkIntervalSeconds` it checks the fleet's units and endpoints. It
+restarts an enabled service, or starts an enabled timer, that has stopped
+or failed. It reapplies the installer, with the installed inputs, when a
+unit is missing or invalid, a setting has changed or a restart did not
+restore the service. If reapplying does not restore it either, it records a
+novel fault. It reports each repair to its IRC channel and queues the
+reports while IRC is down. A separate model worker takes novel faults
+and admitted operator requests one at a time. Health checks do not wait
+for model calls. Preparing updates comes in a later release.
+
+The inactive update planner discovers releases through GitHub’s public
+release catalogue and verifies the selected tags with Git. Private and
+non-GitHub catalogues are not supported by this discovery path; a Git
+credential alone does not grant catalogue access. If the catalogue is
+unavailable or rate limited, the planner does not fall back to Git tags.
+It proves the selected installer pin without evaluating Stargate release
+holds. The release tool (`scripts/stargate-pin.py`) evaluates holds against
+GitHub’s published latest release.
+Each full Git transfer has a ten-minute cap. The per-command caps can add
+up to more than the update unit’s twenty-minute limit. A shared deadline
+that reserves time for cleanup is required before enabling the gate.
+
+Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
+`channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
+seconds (300). `model` records the model it will use
+(`claude-proxy/claude-opus-5-5#xhigh`): a `claude-proxy/` or `openai-proxy/` model
+with an optional `#effort`. Like an officer's, it needs a signed-in account
+of its family ([officer models](#officer-models)). `deploymentRepository` optionally names the
+HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
+running fleet, add the section and run the installer or `subspace-setup`.
+
+Its own unit, `subspace-fleet-engineer-survey.service`, surveys the installed
+sources when the installer activates the Engineer and with each daily repair
+check, apart from repairs: nothing it does or fails to do stops them. It stores
+`inventory.json` in its state directory and reports new or changed findings to
+IRC. The inventory distinguishes the running gateway from its next launch. It
+reads the root-only fleet inputs (the installed `fleet.json` and guided setup's
+inputs) and inspects the local IRC container through the Engineer's sudo grant,
+read-only. Run the installed `engineer_inventory.py --no-fetch` for local
+evidence only.
+
+For private HTTPS repositories, provision a root-owned `0600` Git credential
+store at `/etc/subspace-fleet/engineer/git-credentials` and rerun the
+installer. Use read-only credentials, one line per repository with its path,
+for example `https://user:TOKEN@github.com/example-org/example-repo.git`:
+Git matches each entry by repository, not host. systemd supplies the file to
+the survey alone; removing it later runs the survey without credentials. The
+installer does not copy it into fleet configuration.
+
+Local Ergo seeds the account and channel with an installer-generated password.
+The installer keeps one local password per account, even when pruning, changing
+accounts or switching to remote IRC. Remove any `fleet-engineer/irc-password`
+file before using local IRC, whether the Engineer is on or off. To change the
+local password, choose a new `engineer.account`. If the credential cache was
+lost and the newly generated password cannot sign in to the old Ergo account,
+choose a new account. Names kept in the cache remain reserved on local IRC even
+when the Engineer is off. A new `engineer.account` cannot take a name another
+account of the installed fleet holds on local IRC, such as a medical ship's
+retired in the same upgrade, or any name the installer has seeded on local IRC
+since it began recording them in the credential cache: choose an unused name.
+The installer never reads Ergo's own accounts, so a name seeded before that
+record existed is not caught; choose one no account has used.
+
+On remote IRC, register the account, grant it the channel and supply its
+password in `<secrets-dir>/fleet-engineer/irc-password` (mode `0600`). Use a
+distinct remote password. Even after pruning, the installer refuses a password
+used on local IRC or the last remote password if it belonged to a different
+endpoint or account.
+
+`requestAccounts` lists the IRC accounts that may send the Engineer
+requests once IRC intake is available. It is empty by default. It cannot
+name an officer, the medical ship, the Engineer or the local IRC operator.
+With standalone IRC permissions, each must be in `irc.allowedAccounts`.
+Like IRC, both lists compare accounts without case.
+On the VM, only root can submit local requests by default. To opt in another
+existing Linux user, list its account in `engineer.requestUsers` and apply the
+installer configuration; an account whose UID belongs to a fleet service is
+refused, whatever its name. `operatorUsers` does not grant request access:
+these requests can direct a model that has root-equivalent sudo. Requests go
+through the Engineer's socket in `/run/subspace-fleet-engineer/`. systemd
+creates the directory when the service starts. Only the Engineer can create
+its socket there, and it checks the caller's Linux user on each connection:
+its UID, and the account name that UID has now, against the grant in
+`/etc/subspace-fleet/engineer-requests.json`, which it reads for every
+connection and which only an install writes (root's, mode 0644: UIDs and names
+are not secret; checkout and session updates leave it as it is). The kernel
+reports only a UID, so accounts that share one cannot be told apart: the
+installer refuses a requester whose name is not its UID's own account name.
+To revoke an account, drop it from `engineer.requestUsers` and apply the
+installer configuration. The installer's first step under its lock, before
+it installs anything or checks the rest of the configuration, reads only
+`engineer.enabled` and `engineer.requestUsers` and removes revoked names from
+the grant, by name alone; prepare then checks the host's accounts before
+packages, checkouts or services change. The next connection is refused without
+a restart, even if a later step fails or the configuration has another error.
+New identities are admitted only after the configuration checks, service
+activation and commissioning succeed, when the installer resolves the
+prepared requesters and their service-account exclusions again. Render and
+commissioning use the private installation snapshot. Publication checks the
+service accounts recorded by render and refuses to publish if a binding has
+changed. While the installer publishes the grant and clears the pending markers,
+`engineer-requests.json.publishing` keeps admission root-only. If that
+publication fails, the guard stays. If writing the guard during publication
+fails, the installer deletes the grant rather than publishing it unguarded.
+If the installer cannot narrow the grant, it first raises the guard, then
+waits briefly for any in-flight requests. It keeps the old grant so root
+access remains available. Uninstall deletes the grant only after shutdown,
+and removes the guard only after syncing that deletion. A successful operator
+install can admit non-root requesters again. `--no-systemd` leaves only the
+narrowed grant on install.
+`engineer.py status` reports `publicationGuard`: `true` means non-root requests
+are paused until a managed install successfully publishes the grant and durably
+clears the pending markers.
+The listener rechecks authorisation under `engineer-requests.json.lock`, a
+root-owned file with mode `0640` and the Engineer's group. If the lock is
+busy, the caller retries; if it is missing or unsafe, the listener reports
+that the request is unavailable. `engineer.py status` shows `lockHealth`.
+Revoke before removing an account so a later account with the
+same UID is not granted. `engineer.py status` shows the grant in effect and
+the observed listener (`stopped` without its runtime directory, `listening`
+with a socket, otherwise `retrying`), even if the grant is missing (`null`) or
+cannot be read (`grantError`). A missing or malformed grant refuses every
+request. As root or an `engineer.requestUsers`
+account, without IRC, Stargate or the Subspace API:
+
+```sh
+/opt/subspace-fleet/lib/engineer_requests.py request 'Why is example-captain offline?'
+/opt/subspace-fleet/lib/engineer_requests.py request-status 1
+```
+
+A request is at most 2,000 bytes of UTF-8 text; put `--` before text that
+starts with `-`. If admission is unconfirmed, retry with the same text and the
+printed `--request-id`, which returns the same number. Options go before `--`:
+`engineer_requests.py request --request-id UUID -- '-leading text'`.
+`request-status` shows the sanitised answer, or why there is none; everyone,
+root included, sees only their own requests. Do not include credentials in a
+request. The client reads no configuration.
+
+The intake answers one caller at a time. It checks the caller's Linux user
+before reading anything, so only root and users in `engineer.requestUsers`
+can hold it, each for at most one read deadline and the journal's bounded
+wait; a caller that times out retries with the same request ID.
+
+When a repair needs a model, the Engineer uses the fleet's existing model
+proxy and provider, as the officers do. Its firewall rule lets it reach the
+proxy and no other service the fleet's firewall guards. The fleet's proxy client key is in
+`/etc/subspace-fleet/engineer.json` beside its IRC password (root's, mode
+`0640`, readable by the Engineer's group), and each install rewrites it, so
+a rotated key reaches the Engineer.
+`/etc/subspace-fleet/engineer-opencode.json` holds the model, provider and repair agent, but no credentials.
+The launcher uses a systemd deadline, keeps recovery receipts and rejects managed or project configuration.
+Failures that never reached the model (`UNAVAILABLE`, `PROVIDER_UNAVAILABLE`, `SYSTEMD_FAILED`) back off for 5, 15 and 60 minutes, then hold.
+Active attempts are recovered, not replayed. No attempt starts while the proxy is down, and no repair runs while one may be live.
+Status lists the repairs skipped for that, and why each queued job last waited.
+A retired model job leaves its escalation backoff in place. The same target can escalate again only after a healthy pass expires that retry row.
+A receipt needs a matching completion record so that a stray file cannot trigger a retry or supply an answer.
+The launcher and its repair tools share the same trusted administrator account. The completion record and
+shell environment cleanup provide no protection against deliberate changes by that administrator.
+
+The installer creates the `ss-fleet-engineer` account, with its state in
+`/var/lib/subspace-fleet/engineer`, which stays when the Engineer is off.
+**The account has general, passwordless sudo on the VM and is
+root-equivalent.** The installer installs `sudo` if missing. Plan and prepare
+refuse an account that is not this fleet's or whose primary group is not the
+dedicated `ss-fleet-engineer` group. The installer rechecks the group before
+publishing the settings.
+Plan and prepare also check an existing `/etc/sudoers`,
+and that `/opt/subspace/bootstrap`, which a reapply runs, is root's alone, has
+an executable `install.sh` and matches the payload being installed file for
+file. A real run that cannot verify the account removes the rule before it
+stops; a dry run without root leaves what it cannot read to the real run. Use
+guided setup or provide a matching bootstrap copy. Only the installer grants the
+`visudo`-checked rule (mode `0440`). It then checks the whole sudo policy and
+that the Engineer can run `sudo -n /bin/true`, and fails loudly if a later rule
+asks it for a password. Fleet checkout activation and commissioning never
+recreate a removed rule. A grant survives a later installer failure so the
+Engineer can repair that install.
+An install with the Engineer off removes its rule as soon as input
+preparation succeeds, before installing fleet packages or fetching checkouts.
+`install.sh uninstall` removes the rule first. The installer adds no account
+to sudo groups. Installing `sudo` activates the distribution's stock
+`%sudo` and `%admin` rules for existing members. The
+[privacy audit](../INSTALL.md#check-that-the-fleet-is-private) flags a present
+rule if it has changed, `/etc/sudoers` does not include it, or the Engineer is
+off or its service is absent. It also checks the registered account and its
+dedicated primary group, and verifies that the Engineer can run one command
+through sudo without a password. `/etc/subspace-fleet/engineer.json` gives the
+Engineer its components' sources, its units and its IRC sign-in. Only root and
+the Engineer's dedicated group can read it: the installer publishes it without
+any access ACL, and replaces an installed copy that has one. With the Engineer
+installed or enabled, `--no-systemd` is refused, as [Quick start](#quick-start)
+explains.
+`subspace-fleet-engineer.service` starts at boot, restarts whenever it stops
+and depends on no other fleet service. The installer starts its units right
+after verifying sudo, or stops, disables and removes them when the Engineer is
+off, before it checks the rest of the fleet.
+`subspace-fleet-engineer-daily.timer` runs the same check daily, even if the
+service has stopped. It also queues [automatic updates](docs/chief-engineer.md#automatic-updates).
+The follow timer handles shared deployment reviews and merged pins.
+
+### Installer locks
+
+Two root-owned files serialise everything that changes an installed fleet:
+`/run/subspace-setup.lock` (setup's) and `/run/lock/subspace-fleet.lock`
+(the installer's). A writer that needs both takes the setup lock first. The
+cooperating writers are the host's payload receiver and the `subspace-setup`
+launcher (`vm/receive-payload.sh`, `vm/setup-launcher.sh`), setup itself
+(`vm/setup_inputs.py`), the installer (`install.sh`, including the lock it
+inherits on descriptor 9 from a reapply or a prepared apply), the maintenance
+timers (`runtime.py maintenance`) and the Chief Engineer's lease broker
+(`lib/engineer_reapply_unit.py`, which passes both locks to the deploy
+executor).
+
+None of them truncates, replaces, moves or removes a lock. Before opening a
+lock, each checks that every folder above it is a real directory that root
+owns and no one else can write, unless the folder is sticky, as `/run/lock`
+is.
+
+- The Bash writers (`install.sh` and the two setup scripts) also check,
+  before opening it, that the path names a regular file of root's, not a link,
+  pipe or other entry. A missing lock is first made as a private file and
+  linked to the name, which never replaces an entry that appeared meanwhile.
+- The Python writers (setup, the maintenance timers and the lease broker)
+  open the lock without following a link and without waiting on a pipe, then
+  check the descriptor they opened before they lock or use it.
+
+Once the lock is held, after any wait and when adopting a descriptor it
+inherited, each writer checks that the path still names the file it locked: a
+regular file of root's that no one else can write. A writer that finds
+anything else stops before it changes the fleet. These writers all run as
+root.
+
+These checks hold only among cooperating writers. They cannot stop another
+root process replacing a lock file out of band, and a reboot clears `/run`:
+each lock lasts for one boot.
+
+### Preparing updates
+
+The [Preparing updates guide](docs/chief-engineer.md#preparing-updates) describes
+the dormant update unit, local `update-check` request, and the redacted `update`
+object in `engineer.py status`. This build does not start or schedule the update
+unit and does not change the repair loop.
+
+**Reconciling a quarantined Git store.** A repository's `<store>.lock.intent`
+records the owner while a grouped Git command can still be writing. A different
+boot or a confirmed stopped service scope permits recovery under the repository
+lock. An unresolved intent blocks access even if the quarantine stamp is empty
+or partial. Do not remove it simply because the owner PID no longer exists:
+Git helpers can outlive that process.
+
+If the Engineer reports a store requiring reconciliation, stop the relevant
+survey, update or rollout writers and confirm that their Git process groups
+are gone, or reboot the VM. Use the intent's recorded boot, process and service
+identity when checking. As the store owner, acquire an exclusive flock on the
+reported `<store>.lock` and keep it through reconciliation. Verify the bare
+repository and the refs it owns before clearing anything; preserve inconsistent
+state for investigation. While still holding that lock, truncate **that same
+lock file** to zero bytes (a failed stamp can leave reserved or partial bytes),
+then remove `<store>.lock.intent`. Never unlink or replace the lock file and
+never clear another writer's individual Git lockfiles. Release the flock and
+retry the survey or update. If you cannot prove the writers stopped, leave the
+intent in place.
+
+The survey and rollout designation use the shallow `deployment-survey.git`
+snapshot. The updater uses `deployment.git`, which must have full history and
+can hold unpublished Engineer branches and input pins. A failed repository
+probe is not evidence that an intent or stamp can be cleared.
+
+After an upgrade, offline inventory for a remote deployment repository
+reports unknown pins until the first successful survey fills the new snapshot.
+
+Shallow boundaries apply to the entire object database. A commit outside
+today's branches can still be an input to a recorded plan or become reachable
+again on the next refresh. Removing old survey refs cannot prove that all
+parents are present. Keep the boundaries until Git restores the history.
+
+On upgrade, the updater can clear old shallow boundaries in `deployment.git`
+from the verified local mirror under the repository lock. If the mirror lacks
+a boundary, the updater names the store and missing commits and refuses to use
+it. Make the missing commits reachable from a branch or tag mirrored from
+the configured repository and retry. If that is impossible, stop the writers
+and hold the store's flock as above.
+Preserve the intact repository, including its refs, objects and shallow
+metadata. Reconcile any unpublished changes and recorded plans or pull
+requests before rebuilding the store. Never delete or edit the `shallow` file
+to clear an error: that does not restore the missing history.
+
+### Chief Engineer acceptance
+
+Prove the Engineer on a disposable fleet VM, never on one that does work.
+Mark the VM with `sudo touch /etc/subspace-disposable`. Run each scenario as
+root from the installer copy on the VM. For the gateway scenarios, start a
+detached system service and **log out of every VM session** so the harness can
+inject the fault. Do not log back in until the run finishes. For example:
+
+```sh
+sudo systemd-run --collect --unit=engineer-acceptance \
+  /opt/subspace/bootstrap/subspace-installer/tests/engineer_acceptance.py break-gateway --yes
+exit
+```
+
+| Scenario | What it proves |
+| --- | --- |
+| `break-gateway` | Waits for logout, checkpoints the last run ID under the health-pass lock, makes the gateway's settings unreadable and stops it. It requires a newer restored run and a healthy non-deferred pass covering that run, restored file permissions, dashboard and officer request where applicable. It checks for logins throughout recovery. On timeout it restores the file and starts the gateway itself. |
+| `boot-baseline` | Before rebooting, record the current boot privately on the disposable fixture. Requires the marker, not `--yes`. |
+| `after-reboot` | Requires a different boot from the baseline on the same fixture. This boot's journal must show the Engineer started before the first login, then the harness runs `break-gateway`. |
+| `reinstall` | Reruns the installer the Engineer would use and compares accounts, unit enablement, groups, observed sudo policy (`sudo -n -l -U`), the sudoers rule, and journal run and report IDs and delivery-state transitions. A failed policy query is not a denial. |
+| `queued-report` | After logout, blocks IRC and stops the gateway. It waits for the restored run's report to queue before unblocking, then follows that exact report and all reports in scope at unblock to their terminal states, with no new report left uncertain. |
+| `inventory` | Captures `engineer_inventory.py`'s output privately, or records `skipped` when it is not installed. It needs neither the marker nor `--yes`. |
+| `engineer_prepare_update.py --yes` | Its own entry point, not a scenario of `engineer_acceptance.py`. Run it only from a trusted, root-owned clean source archive on a marked disposable VM. Run the script directly as shown below, or with `/usr/bin/python3 -IS`; do not use `..` or a link in its path. The required interpreter flags exclude inherited `PYTHONPATH`, startup customisation and site directories (`.pth` files). Before importing archive helpers, the entry checks the archive's ancestors and its `subspace-installer/` tree and refuses checkouts, links, non-root ownership or writes by other accounts. It checks staged fixture inputs as bounded regular files (at most 4 MiB). Checks the release gate, stale executable refusal, requester grant, shared scratch, transient writer retirement and interruption recovery for a fixture plan. Allow at least 21 minutes for the rendered startup timeout exercise. It does not prove live credentials or integrations. |
+
+Make the archive with closed modes, so the guard accepts it, then run the
+entry point from it:
+
+```sh
+sudo install -d -m 0700 /root/subspace-archive
+(
+  set -e
+  source_dir=$(sudo mktemp -d /root/subspace-archive/source.XXXXXXXX)
+  archive=$(mktemp)
+  trap 'rm -f "$archive"' EXIT
+  git -c tar.umask=0022 archive HEAD > "$archive"
+  sudo tar -x --no-same-permissions -C "$source_dir" < "$archive"
+  sudo "$source_dir/subspace-installer/tests/engineer_prepare_update.py" --yes
+)
+```
+
+For offline tests, `tests/no_host.py` is a diagnostic, not a sandbox. It
+rejects selected Python audit events on absolute fleet paths, including in
+Python children that inherit its startup hook. It does not check all path
+or account lookups, metadata probes, shell reads, or isolated Python children.
+
+For the focused check-group receipt on a **fresh disposable Debian 12 or
+Ubuntu 24.04 systemd guest**, extract a trusted, exact-head source archive
+as root into `/opt/subspace-check-group` with root-owned, non-writable-by-others,
+world-readable sources. On that guest, as root:
+
+```sh
+install -m 0644 /dev/null /etc/subspace-disposable
+/usr/bin/python3 -I -B /opt/subspace-check-group/subspace-installer/tests/engineer_check_group_guest.py --yes
+```
+
+Expect `Ran 1 test` and `OK`, not a skipped test. The scenario provisions a
+temporary user and the Engineer check group, stages the enabled-form unit with
+an inert entry point and no credentials, and starts only the bounded scratch
+mount and the test's transient units. It never enables or starts the update
+planner and tears down its fixture afterwards. A non-root supervisor exports
+the checkout; the root harness submits one fixed DynamicUser check and verifies
+it can read the group export but not the Engineer-state probe. This proves the
+export and read boundary, not the live planner transport or its entire sandbox.
+The root harness supplies the manager's mountinfo snapshot because procfs can
+deny the exporter direct access to `/proc/1/mountinfo`. Before activation,
+separately verify the installed update user's direct mountinfo read and the
+production sudo-launched `supervisor` and `privileged` check path. This receipt
+does not exercise either.
+
+Every destructive scenario refuses without both `--yes` and the marker and
+locks out other destructive acceptance runs through cleanup. Recovery
+waits use `--minutes` (20 by default). Reinstall cleanup holds the acceptance
+lock until systemd confirms that the installer has stopped. If it stalls,
+inspect the reapply unit and restore systemd access before retrying.
+The login check counts all sessions, including user managers on versions
+of systemd that list those separately. Use the supported Ubuntu 24.04 or
+Debian 12 image without lingering users. After the run, read the outcome and
+evidence path with `sudo journalctl -u engineer-acceptance.service`. Each run
+uses the Engineer's installed modules and opens its journal read-only. The
+shareable bundle under `/root/engineer-acceptance/` contains allowlisted
+observations and, on successful gateway recovery, the exact run, health pass
+and probe results used to accept it. Raw command lines, output and inventory
+go to a separate owner-only `/root/engineer-acceptance-private/` folder. Do not
+share it. Reinstall comparisons export results, not account or policy snapshots.
+
+Run the scenarios on one disposable VM per source configuration:
+
+| Source mode | Fixture |
+| --- | --- |
+| OSS | Public component sources; no deployment repository. |
+| Private-pin | Public component sources, with a private deployment repository for pins. |
+| Fork | A non-public Stargate fork, without a deployment repository. |
+| Mixed | For example, a non-public Subspace source alongside public Stargate, or a Stargate fork with a deployment repository. |
+
+Each bundle includes `source.json`: each component's origin classification
+and installed pin, without checkout paths or repository URLs. A deployment
+URL alone does not prove a private pin: pass `--fixture-cell private-pin`
+only on the fixture prepared for that cell. The harness independently checks
+the deployment checkout's committed `pins.json` against the installed refs
+and origins. Unknown origins, missing pins, unverified deployment pins, and
+dirty or unknown bootstrap payloads cannot produce commit-pinned evidence.
+This does not depend on the optional inventory command.
+
 ## Crew quota
 
 Set `usage.reportChannel` to a Slack channel that the rear admiral can post
@@ -3057,10 +3705,18 @@ hierarchy (cgroup v2), which Ubuntu 24.04 and Debian 12 use.
 ### Scheduling heavy checks
 
 Captains and crew share a [build procedure](lib/roles/captain/TOOLS.md#shared-build-capacity).
-The rear admiral coordinates heavy jobs on the VM. The optional Linux
-`flock` example guards cooperating foreground commands on that host.
-It does not enforce a queue or change memory limits. Reduce parallel
-build workers when several linkers could exhaust one ship's allowance.
+`sharedBuildCapacity` in `fleet.json` defaults to `"coordinated"`. The rear
+admiral grants slots for heavy work on the VM, and officers can also use the
+shared advisory lock.
+
+Set `"sharedBuildCapacity": "flock"` on a Linux fleet to use the lock for
+routine heavy foreground jobs. Captains and crew check host and engine
+headroom, then use `flock -n -E 75 --close /opt/subspace-fleet` with the
+approved command. Keep working on light tasks if the lock is held and retry
+at the next check-in. The rear admiral handles conflicts and persistent
+pressure. Each operator must maintain the same lock path across the fleet.
+Reduce parallel build workers when several linkers could exhaust a ship's
+memory allowance.
 
 ### How the installer sizes them
 
@@ -3269,18 +3925,43 @@ taken out of `sites` stops being served.
 | `address`, `port` | Where the site listens: one private address the VM has (10/8, 172.16/12, 192.168/16, 100.64/10 or fc00::/7, never `0.0.0.0` or `::`), or a loopback address for a site with `overlayUser`, and a port, 443 by default, that no fleet service uses. Sites and OfficerCode on the same address and port share one listener; each hostname may appear once on it. |
 | `overlayUser` | Only for a site that an overlay node publishes with its TCP forwarding, such as a [Headscale router](../docs/headscale.md#fleet-service-access): the node's Linux account. The site then listens on loopback, and only that account, root and the operators can reach its port. |
 | `upstream` | `stargate` (Stargate's Fleet API; needs `stargate.api`), `dashboard` (Stargate's read-only dashboard), `agentsview`, `cliproxy`, `previews` (the published preview files, served directly), `api` (the Subspace API on this VM; its development sign-in, `/api/v1/auth/dev`, always gets 404, and it sees the name its clients used as `Host`) or the number of another loopback port. A fleet service is named, not given by port. |
+| `upstreamHost` | For a numbered loopback upstream, set its `Host` header to one of this site's declared hostnames. HTTP Host and TLS server name must agree. |
 | `certificate`, `key` | File names in the secrets directory's `sites/` folder. Certificates come from the operator, for example through DNS-01 elsewhere; the VM runs no ACME. |
 | `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
 | `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
 | `methods` | Optional methods. Others get 403. `GET` allows `HEAD` too. |
-| `readGateway` | Legacy network-only access. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The router supplies a source address shared by its clients, so a person's fleet grant does not control this route. Available for proxied upstreams without `management` or `fleetRead`. |
-| `fleetRead` | To require a person's fleet grant for `stargate` or `agentsview`, set `fleetId`, `apiOrigin`, `origin` and `credential`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. Register these origins on the API using the [fleet service migration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). The private network and an API-approved bearer session are both required. |
+| `readGateway` | Network-only access for proxied upstreams without `management`. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The installer migrates Stargate sites with this setting to [fleet read sessions](../docs/headscale.md#stargate-web-reads). |
+| `fleetRead` | Set `fleetId`, `apiOrigin`, `origin` and `credential` to validate fleet read sessions for `stargate` or `agentsview`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. See the [fleet service registration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). |
 | `management` | `cliproxy` only. Set `fleetId` and `apiOrigin` to turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). Set `pairedOnly` to `true` to serve only the paired panel and its management requests on this site. |
 
 Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
 A TLS handshake for a name no site declares is refused, even when a loaded
-certificate covers it. A proxied service other than `api` sees its own
-loopback address as `Host`.
+certificate covers it. A proxied service sees its loopback address as `Host`
+by default. The `api` upstream keeps the client's hostname. A numbered
+upstream can use `upstreamHost` to supply a fixed hostname.
+
+An operator-supplied loopback gateway may serve several sites after checking
+each request's fleet session. Configure `loopbackGateway` in `fleet.json`
+with `user` (an existing non-login Linux account), `port` (its numbered
+loopback site upstream below 1024), `services` (enabled `stargate` and/or `agentsview`)
+and `officers` (IDs of the OpenCode engines it serves). At least one target
+is required. Only root and Caddy can reach the gateway port. The account
+can open new connections to the selected targets on IPv4 loopback by default.
+The operator provisions the gateway and its session checks separately.
+The host must require the bind capability for this port so local fleet
+accounts cannot replace the listener while the gateway is down.
+If the gateway requires stable engine addresses, set optional `enginePorts`
+to a map of officer IDs to distinct unused port numbers. Only the gateway's
+account can use those IPv4 loopback aliases. The firewall redirects each alias
+to that officer's current engine port.
+
+If the gateway validates credentials through a private HTTPS API, set
+`loopbackGateway.httpsEgress` to the API's private IP addresses, for example
+`["10.20.1.5"]`. This allows the gateway account to use TCP port 443 on those
+addresses outside the host and DNS through its configured loopback resolvers.
+Keep the gateway's service-level rules aligned with the same destinations and retain
+TLS validation against the API hostname. Update the addresses before a change
+to the API ingress and reapply the installer to regenerate the firewall.
 
 On a [local demo VM](../INSTALL.md#install-on-a-local-vm), `subspace-setup` adds a `local-demo-api`
 site: `api.subspace.test` on `127.0.0.1:18444` for the demo's overlay node.
@@ -3345,6 +4026,60 @@ the saved policy. It then loads that file into the live firewall. If the
 live load or boot-unit setup fails, lockdown restores the previous saved
 and live policy. On a first install, it removes the new policy on failure.
 
+### NETT officer access
+
+A fleet can opt in to named NETT access for its OpenCode officers. Add a
+private site with the `dashboard` upstream and one hostname. Then add this
+block to `fleet.json`, using your own WorkOS application and NETT details.
+
+```json
+"nettAccess": {
+  "site": "stargate",
+  "operator": "fleetoperator",
+  "passwordHash": "nett-access.bcrypt",
+  "apiOrigin": "https://tracker.example.com",
+  "organisation": "00000000-0000-4000-8000-000000000022",
+  "workosClientId": "client_exampleonly",
+  "workosVerificationOrigin": "https://identity.example.com",
+  "proofIssue": "OPS-12",
+  "officers": {
+    "captain-example": "00000000-0000-4000-8000-000000000023"
+  }
+}
+```
+
+`site` names the private dashboard site. If an overlay publishes the dashboard
+on a different port, set `origin` to the HTTPS origin used by the browser.
+`officers` maps fleet officer IDs
+to distinct NETT agent UUIDs. The approver needs permission in NETT to bind
+the chosen agent, and each agent must be able to read `proofIssue`.
+Use the WorkOS public client ID for device authorisation.
+If the access token has a custom issuer, set `workosIssuer` to the exact
+issuer URL, including its path or trailing slash if present.
+
+Generate a dedicated bcrypt password hash using
+`caddy hash-password --algorithm bcrypt --bcrypt-cost 10` and save the hash
+in the secrets directory's `sites/` folder as `nett-access.bcrypt`, mode 600.
+Supply the password to Caddy interactively. Use the normal fleet installer
+to apply the configuration. The VM needs outbound HTTPS to the configured NETT
+API and `api.workos.com`. The operator’s browser needs the WorkOS verification site.
+
+On mobile or desktop, open the private Stargate dashboard and choose
+**NETT access**. Sign in with the configured operator account. Select
+**Start approvals** for officers who need access, or start one officer at
+a time. Follow each **Approve in WorkOS** link and use the displayed code if
+asked. Keep the existing approver identity when renewing an officer.
+Stargate checks the officer’s named identity and reads the configured issue
+after approval. You can close the page while approvals are in progress and
+return to see the result.
+
+The officer’s OpenCode engine gets read-only `nett` tools to verify its
+identity, read an issue and list issues. Tokens refresh automatically when
+WorkOS allows it. A fresh human approval is needed after WorkOS expires or
+revokes the renewable session. The VM stores each officer’s credentials
+privately. Removing `nettAccess` and re-running the installer removes the
+page and tools. Revoke the sessions in WorkOS if the fleet should lose access.
+
 ## Configuration reference
 
 | Field | Meaning and default |
@@ -3358,12 +4093,12 @@ and live policy. On a first install, it removes the new policy on failure.
 | `captainTools` | `standard`, captains code, or `delegate`, captains with crew leave edits, commits and pushes to them and have an open shell with writes refused (see [Instructions, permissions and toolchains](#instructions-permissions-and-toolchains)). Absent means `standard`, as for a fleet installed before the setting; `subspace-setup` and `fleet.example.json` give a new fleet `delegate`. |
 | `crew` | Fleet-wide `claude` and `codex` objects with `count` (0 to 10, default 2) and `model`. Guided setup writes `claude-opus-5-5` and `gpt-6.2-sol` on new fleets. A captain's `crew` overrides the fleet values. Crew need at least one repository and an OpenCode captain. See [crew and repositories](#crew-and-repositories). |
 | `repositories` | Ordered `{"id", "url", "private"}` objects that every captain checks out, each with an optional one-line `description` (at most 200 characters) and `tracker` (at most 300) for the captains' [workspace instructions](#workspace-instructions), and an optional `check` (one command line, at most 300 characters) that `--verify-toolchains` runs ([Toolchains](#toolchains)). The ID, URL and visibility are fixed once installed; the description, tracker and check may change. See [crew and repositories](#crew-and-repositories). |
-| `irc` | `mode` is `remote` or `local`. Remote requires `host` and uses TLS/6697 unless a different port is set. Local binds loopback and can use TLS with `caFile` and the two Compose TLS files. `allowedAccounts` is the explicit human SASL allowlist. `auth` is `certificate` or `password`. See [IRC sign-in](#irc-sign-in). |
+| `irc` | `mode` is `remote` or `local`. Remote requires `host` and uses TLS/6697 unless a different port is set. Local binds loopback and can use TLS with `caFile` and the two Compose TLS files. Use `allowedAccounts` for standalone human SASL account grants. The optional `permissionSource` requires [managed IRC permissions](#managed-irc-permissions). `auth` is `certificate` or `password`. See [IRC sign-in](#irc-sign-in). |
 | `irc.starbaseChannel`, `irc.commandChannel`, member `channel` | Optional, and only ever the [standard names](#channels): `#<slug>-starbase`, `#<slug>-command`, and Starbase for the rear admiral and `#<id>` for a captain (`#<slug>-<id>` with fleet-prefixed names). Any other name is refused. |
 | `irc.advertise` | Optional `host`, `port`, `tls` and `websocketUrl` that the API publishes. Defaults to the IRC endpoint used by the gateway. For a desktop on another machine, advertise an endpoint it can actually reach. |
 | `irc.compose` | Local mode only. Defaults to the Subspace repository. Requires a full `ref` and an `operator` account. Optional `repo`, `serverName`, `tlsBind`, `tlsPort` (6697), `tlsCert`, `tlsKey`, `channels` (additional channel names to seed) and `history`: `{"database": "sqlite"}` (the default) or `{"database": "postgresql", "host": …, "port": 5432, "user": "ergo", "name": "ergo_history", "sslMode": "disable", "network": <Docker network that reaches it>}` with `ircHistoryPassword` in the secrets file. `subspace-setup` uses the API's PostgreSQL this way on a single-host fleet. |
 | `usageGuard` | On by default. Configure `enabled` and the `claude` and `codex` warning and cutoff percentages. See [Usage guard](#usage-guard). |
-| `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins Stargate's newest `vX.Y.Z` release, looked up on every run. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
+| `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. On a fresh public install, `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins the newest `vX.Y.Z` release. Reruns keep the installed repository and pin unless you change them. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
 | `dashboard` | `bind` defaults to `127.0.0.1`. `port` defaults to 8070. The listener proxies only the Stargate read-only dashboard socket. |
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
@@ -3377,7 +4112,9 @@ and live policy. On a first install, it removes the new policy on failure.
 | `maintenance` | `mirrorCalendar` (hourly), `toolsCalendar` (weekly), `pruneCalendar` (daily), `logDays` (14) and `worktreeDays` (30). Optional `prekRepositories` and `mbxMinFreeGiB` control [build preparation and recovery](#build-preparation-and-recovery). |
 | `memory` | Optional. The engines' [memory and task limits](#memory-limits-and-swap): `max`, `high`, `swapMax` and `tasksMax` for every officer, and in `captain` and `rearAdmiral` blocks for a role; sizes such as `24G`, `none` or `0` for no limit (`swapMax: 0` is no swap), or `auto` for the installer's own value. Without them the installer sizes each engine from the VM's memory and the fleet. `swap` is `auto` (the default: a swap file when the VM has none), a size, or `none` to leave swap alone. `localApi: true` says the Subspace API and its PostgreSQL run on this VM, so the sizing leaves them their room; `subspace-setup` sets it whenever it runs the API here. |
 | `medical` | Optional [medical ship](#medical-ship) Sentry polling and IRC alerts. |
+| `engineer` | Optional [Chief Engineer](#chief-engineer): `enabled` (default `false`), `account`, `channel`, `checkIntervalSeconds` (300), `model`, `requestAccounts`, `requestUsers` (local Linux accounts, empty by default), and `deploymentRepository`. |
 | `usage` | Optional [crew quota](#crew-quota) notices, with a Slack `reportChannel` and provider selection. The rear admiral posts them through `stakeholders.slack` or its own Slack bot, so one of them is required. |
+| `sucoReads` | Optional, off by default. [Stage signed Suco reads with optional briefings](suco/README.md) for enrolled OpenCode officers alongside native MCP. |
 | `api` | Optional `url` (origin or ending in `/api`), `vmHost`, `fleetApiUrl` (where a desktop reaches the Fleet API, when not through the SSH tunnel; needs `stargate.api`; see [Subspace API registration](#subspace-api-registration)) `initiatives` (array of UUIDs) and `agentUrl` (the API's agent listener on this VM's loopback, such as `http://127.0.0.1:3001`; see [The API's agent listener](#the-apis-agent-listener)), or `enrolment: true` for [a hosted Subspace API](#a-hosted-subspace-api), which excludes `agentUrl` and `apiToken`. HTTPS required except on loopback. The matching `apiToken` needs organisation administrator permissions. With it, the [registration's naming rules](#subspace-api-registration) apply to the rear admiral's name, ship names and accounts. |
 | `agentDispatch` | Optional [agent dispatch](#agent-dispatch): `enabled` (default `false`), `pollIntervalSeconds` (120), `answerTimeoutSeconds` (300) and `retryLadderSeconds` (`[3600, 10800, 21600, 43200]`). On, it needs `api`, a captain with crew, an OpenCode rear admiral and `rearAdmiralApiToken`. |
 
@@ -3411,6 +4148,7 @@ row is on.
 | `<member-id>/slack-app-token`, `<member-id>/slack-bot-token` | An officer's own [Slack bot](#slack-for-officers), or the rear admiral's `stakeholders.slack` | Root-only `/etc/subspace-fleet/extra-secrets.json`; the gateway gets them as `SLACK_APP_TOKEN_<ID>` and `SLACK_BOT_TOKEN_<ID>` (`SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN` for `stakeholders.slack`) |
 | `<member-id>/irc-client.pem` | An officer's existing IRC certificate and key, with `irc.auth` `certificate` ([IRC sign-in](#irc-sign-in)); without it the VM generates one | `/etc/subspace-fleet/irc-certs/<member-id>.pem`, owned by the gateway user that serves the officer |
 | `medical/sentry-auth-token`, `medical/irc-password` | The [medical ship](#medical-ship) | Root-only files that systemd gives its service |
+| `fleet-engineer/irc-password` | The [Chief Engineer](#chief-engineer) on remote IRC | Root-only `/etc/subspace-fleet/extra-secrets.json`, and `/etc/subspace-fleet/engineer.json` for its account |
 | `proxy-management-key` | [Crew quota](#crew-quota) notices and direct polling for the [usage guard](#usage-guard) | The supplied key is cached in root-only `/etc/subspace-fleet/extra-secrets.json`. Direct pollers read it from `quota-management-key` in the gateway's home. Snapshot mode uses a separate installer-generated `/etc/subspace-fleet/quota-management-key`, owned by the proxy user with mode `0600`. |
 | `sites/<file>` | The certificates, keys and read-gateway tokens that [operator sites](#operator-sites) name | Root-only `/etc/subspace-fleet/sites/<file>`; the web server gets copies of the certificates and keys, and each token as a file it reads per request |
 | `subspace-enrolment-token` | [A hosted Subspace API](#a-hosted-subspace-api) (`api.enrolment`): the fleet's `senr1.` enrolment token | Root-only `/etc/subspace-fleet/extra-secrets.json`, and the gateway user's `/var/lib/subspace-fleet/gateway/subspace-enrolment-token` (mode `0600`) |
@@ -3536,7 +4274,8 @@ link-local ranges, plus IPv6 unique-local and link-local ranges. The VM's
 configured DNS resolvers remain reachable. Set extra TCP destinations in
 `agentEgress` or pass `subspace-setup --agent-egress DESTINATION`. Repeat the
 flag to replace the saved list with several entries. Use `--agent-egress ''`
-to clear the list.
+to clear the list. The installer renders these officer rules separately from
+the loopback gateway's target ports.
 
 Use `HOST:PORT` for a hostname or IPv4 address and `[IPv6]:PORT` for a literal
 IPv6 address. Re-run setup when a hostname's destination addresses change.
@@ -3592,6 +4331,11 @@ sudo ./install.sh uninstall
 Dispatch streams the installer and private config to a temporary remote
 directory over SSH, cleans it up on exit and returns failure if any host
 fails. Each run has a new private log directory, with one log per host.
+It ships only required files from `subspace-installer/`, not the optional
+API skill from the sibling `agent-skills/` tree. On Engineer-enabled fleets,
+the bootstrap must have the same optional files as the incoming payload.
+If the bootstrap includes the skill, use guided setup to upgrade with the
+full payload rather than dispatching a required-files-only install.
 Re-running with identical inputs leaves binaries, units, workspaces and
 pinned captain sessions in place. An external config without a companion
 secrets JSON can reuse the installed JSON on upgrade. Pass an updated secrets
@@ -3618,6 +4362,10 @@ Run the upgrade with `--dry-run` first. The installer checks every
 setting together before it changes the fleet, in the dry run and the real
 run alike, so when an upgrade introduces several new settings at once and
 one is refused, none of them is applied.
+
+- **Chief Engineer reapply state.** A manual move does not migrate pending
+  journal rows or receipts. Hand-editing `stateDir` or `fleetConfig` in
+  `engineer.json` while a reapply is queued is unsupported.
 
 - **One web server.** Previews and OfficerCode move into one Caddy service,
   `subspace-fleet-web`, which also serves [operator sites](#operator-sites).
@@ -3756,7 +4504,99 @@ one is refused, none of them is applied.
   the fleet installer alone, edit your `fleet.json` the same way and run
   `sudo ./install.sh upgrade --config ~/fleet.json --dry-run`.
 
+### Restore without the network
+
+`install.sh upgrade --restore FILE` puts back a version that was installed
+before, from what is on the VM, without refreshing any repository. It is for
+the Chief Engineer's restore of a failed update, which runs the captured
+version's installer with its saved settings; an operator does not need it.
+The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
+
+- **What it refuses.** Any other action or mode: `install`, `uninstall`, a dry
+  run, `--reapply`, `--no-systemd`, `--stargate-checkout`, `--prune-secrets`,
+  `--verify-toolchains`, `prepare-stargate` and `apply-prepared`. A refusal
+  comes before the installer reads or changes anything.
+- **The file.** Small strict JSON, written by the restore unit: a version
+  number, the SHA-256 of the running installer's payload manifest, and the
+  Stargate build to use (repository, commit, the build's directory under the
+  installed sources and the SHA-256 of its build receipt, taken at capture).
+  It must be a regular file of root's that only root can write, in
+  directories of root's that only root can write, reached through no link,
+  and at most 4 KiB. The installer checks it, and that the named build is on
+  disk and matches its receipt, before it takes its lock, and again under the
+  lock. A file that is missing, malformed, unprotected or for another
+  installer version stops the run before any change, with a fixed message
+  that never quotes the file. A build that disappears while the installer
+  waits for its lock is refused by the check under the lock, which comes
+  after the Engineer's request list may already have been narrowed.
+- **Repositories.** None of the installer's own steps reads a repository's
+  URL, though a checkout's own hooks and filters, such as Git LFS, still run
+  and can use the network, within the time limit. Mirrors and checkouts
+  are used as they are on disk. A missing reference or checkout is cloned
+  only from a mirror on disk, never from its URL; one that cannot be is
+  reported. An officer's or crew member's checkout that fails (a changed
+  origin, a broken checkout, a hook that fails or waits) is left as it is
+  and reported, and the rest is prepared. Each of their steps has a time
+  limit; after one runs out, the rest of that officer's steps are skipped
+  for the run, and reported. The maintenance timer, where it is configured,
+  later refreshes only the mirrors and reference checkouts.
+- **Officers.** The Engineer's request list keeps only the people on both the
+  current and the saved list, as a reapply does. An officer whose engine
+  does not start, or whose engine restart systemd refuses, is named in a
+  warning, and the rest of the fleet starts. So is a captain whose root
+  session cannot be pinned. A failed `fleetctl register` is a warning too.
+  An engine that starts but never answers can hold up the gateway's fleet
+  state. If that state does not arrive within the usual 30 seconds, the
+  gateways still pass, with one fixed warning, when each runs the selected
+  Stargate build, the dashboard socket is its own, the main gateway answers
+  its own page, and the fleet state times out (or gets Stargate's 503 for
+  too many waiting requests) rather than failing. That must hold for at
+  least 10 seconds from the first such reading, with no gateway's main
+  process changed, and again at a last reading. An error in between starts
+  the 10 seconds again. Passing this check completes the restore; the
+  warning says to restart the stuck engine. The whole check takes about 55
+  seconds at most. Every other unit and step still stops the run as in an
+  upgrade.
+- **What it reports.** One fixed line for each part it skipped or left as
+  it was, with the repository and the officer or crew member, and for each
+  officer who cannot start without it. Nothing an officer controls, such as
+  a URL, a path from a checkout or Git's output, reaches that report. Output
+  from tools in later steps can still appear in the run's log.
+- **Known limits.** A restore still needs the network for a remote IRC
+  server with Fleet Audit, whose channel modes it checks, and for whatever
+  is not on disk: system packages that are not installed, release tools that
+  are missing or at another version, Docker, the local IRC checkout and
+  image, and Impeccable. A Stargate build missing from disk when the run
+  starts stops it before any change. A toolchain that cannot be installed is a warning, and
+  what is on disk stays.
+
 ## Stargate pin
+
+On a fresh install, guided setup defaults to the latest public release. A
+rerun keeps the repository and commit from the installed `fleet.json`. If a
+hand-written `fleet.json` selects public Stargate but omits `stargate.ref`,
+guided setup selects and pins the newest public release on the rerun.
+To install or switch to a private fork, pass
+`--stargate-repo https://git.example.com/team/stargate.git` and
+`--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
+for the installer on the VM; do not put credentials in the URL. To refresh
+the public pin, pass `--stargate-ref latest`. This works only with the public
+repository: setup does not guess which release a fork should run, or fall
+back to the public repository when a private fetch fails.
+For an existing repository-only fork configuration, add `stargate.ref` with
+the full commit SHA before running `install.sh`, or rerun guided setup with
+`--stargate-ref <full commit SHA>` to pin the existing repository. The
+installer verifies a changed repository even when the commit is already cached.
+It publishes each repository and commit in its own checkout. A same-commit
+switch leaves the previous checkout, release tag and source receipt untouched.
+Guided setup stages its verified source, has `install.sh prepare-stargate`
+check and build it into a private stage, and later applies that stage with
+only the local API's new values; the dry run uses `--stargate-checkout DIR`.
+A built generation's receipt, which lists its dependency files, may be at
+most 16 MiB (about three times a current one): prepare refuses a revision
+whose receipt would be larger, as later checks of the generation would.
+Direct installs without `stargate.ref` keep following the installer's default
+pin on upgrades; the checkout's source receipt records what was installed.
 
 The installer pins Stargate by commit: `STARGATE_REF` in
 [lib/runtime.py](lib/runtime.py), with the release whose tag names that
@@ -3765,6 +4605,12 @@ default `stargate` settings gets exactly that commit. The installer generates
 Stargate's configuration, units and plugin options, which must match the
 pinned version, so the pin only moves deliberately and after testing; it
 never follows Stargate's releases on its own.
+
+The Chief Engineer's source inventory requests Git filters when checking
+upstream ancestry. GitHub supports them, but filtering is best effort:
+another HTTPS server may send an unfiltered pack. Each fetch has a
+120-second deadline, not a byte limit. `--no-fetch` leaves upstream ancestry
+unknown and reports local evidence only.
 
 Each Subspace release carries Stargate's latest release. Three things keep it
 so:
@@ -3856,7 +4702,7 @@ dispatch enabled while the newest Stargate release lacks shared-initiative
 dispatch. On fleets with an explicit old pin, run setup with
 `--stargate-ref latest` to select the compatible source.
 An organisation administrator can assign fleets and enable repository
-checkout in Subspace Web under **Admin → Initiatives and access**. The fleet
+checkout in Subspace Web under **Admin → Initiatives**. The fleet
 reads the distinct enabled repositories from its assigned initiatives through
 the rear admiral's signing proxy, and uses the installed GitHub Apps for
 private clones and existing GitHub operations. An operator must grant any
@@ -3868,7 +4714,7 @@ then verifies their crew mappings before releasing the drain. If the new
 configuration fails to start, it attempts to restore the previous registry
 and configuration. A rolled-back checkout list waits for a list or Stargate
 revision change before retrying. Busy fleets retry at the next configured time.
-Checkout results appear under **Admin → Fleet activity**. Filter by fleet,
+Checkout results appear under **Admin → Fleets → Fleet activity**. Filter by fleet,
 outcome or repository. The systemd journal retains the detailed installer
 output.
 
@@ -3878,6 +4724,73 @@ also remove its entry from `/etc/subspace-fleet/fleet-checkouts.json`, with
 the timer stopped, and rerun the installer. Existing Git checkouts and
 worktrees need separate manual removal. Stop the checkout timer and remove
 the `fleetCheckout` block before reverting to an older installer.
+
+## Fleet jobs
+
+The installer adds `fleet-job` to `/opt/subspace-fleet/bin`. It runs a heavy
+check, build or push under the fleet lock, the same `flock` on
+`/opt/subspace-fleet` as `flock -n -E 75 --close /opt/subspace-fleet`, and
+records it in a job ledger:
+
+- `fleet-job run --label check:desktop [--ship-lock NAME] [--wait | --no-wait]
+  [--timeout SECONDS] [--detach] -- COMMAND…` takes the ship lock, if named,
+  then the fleet lock, so a job never holds the fleet lock while it waits for
+  its ship. A job that times out or stops before it starts releases every lock
+  it took. A busy lock waits under `sharedBuildCapacity` `flock` and exits 75
+  under `coordinated`, unless `--wait` or `--no-wait` says otherwise.
+- `fleet-job push --repo KEY --branch NAME --head SHA [--remote NAME]` skips a
+  head that already landed, refuses a remote that has moved elsewhere, and
+  pushes exactly that SHA with the normal hooks from a clean checkout of the
+  branch at that head. It needs the remote's single push URL, after URL
+  rewriting and the caller's own Git configuration, and refuses one that
+  rewriting would change again or that is also a remote's name. The push goes
+  by the remote's name, so the hooks receive that name and the checked URL
+  (`PRE_COMMIT_REMOTE_NAME` and `PRE_COMMIT_REMOTE_URL` under prek), through a
+  pre-push hook that refuses any other URL and then runs the checkout's own.
+  The push reads the checkout once before it starts: the branch, HEAD, the
+  index, tracked changes and untracked files. That snapshot must be clean and
+  at the head, and if the checkout differs from it when the push ends, the
+  push is recorded `failed` (`checkout-changed-during-push`) with the remote
+  SHA it read back, as its hooks did not check that commit; run them again.
+  The push sends that one ref and nothing else, whatever the configuration
+  says: no following tags, submodules, signed push, push options, mirror,
+  configured `receivepack` command or remote helper, and only over HTTPS, SSH
+  or local paths (`GIT_ALLOW_PROTOCOL`, whatever `protocol.*` says), following
+  no HTTP redirect; the checkout's own pre-push hook runs with the caller's
+  `GIT_ALLOW_PROTOCOL`, or none. The URL check reads the URL, not the network:
+  the officer's SSH configuration (`Host` mappings, `core.sshCommand`,
+  `GIT_SSH_COMMAND`) is trusted, and where SSH really connects is not checked.
+  Do not change a checkout while a push from it runs. The checkout's lock,
+  taken before the others, only keeps a second `fleet-job push` from that
+  checkout waiting (or exiting 75 with `--no-wait`); it does not stop edits,
+  commits or other Git commands there. `--signed` is refused for now:
+  Stargate's signed adapter publishes the checkout's HEAD, not an expected
+  head, so use `subspace-github-officer push` directly until it takes one.
+- `fleet-job status [--json] [--since HOURS]` shows the running job, then the
+  waiting jobs in the order they joined the queue, then the jobs that ended in
+  the last 24 hours (or `--since`), however they ended: finished, failed,
+  skipped, refused, left the queue or interrupted, each with its reason, exit
+  status and, for a push, the remote's SHA as the push recorded it, when they
+  are known. The text lists the ten most recent, with the SHA's first twelve
+  characters, and says how many it left out; `--json` lists every one, with the
+  SHA in full. The rear admiral may run only this verb.
+
+A detached supervisor runs each job, so the job finishes if the shell that
+started it ends. When the job ends or is stopped, the supervisor stops the
+job's whole process group and waits for it before it releases its locks; a
+process that left the group with `setsid`, or a job whose supervisor was
+killed with `SIGKILL`, can outlive it. Its output goes to a private log in the officer's home. A job
+can report its current step by appending a step name, as a line, to the file
+`FLEET_JOB_EVENTS` names. Each officer writes its own directory under
+`/var/lib/subspace-fleet/jobs/`, owned by it in the `ss-fleet-jobs` group
+that every officer's engine, or Claude Agent SDK gateway, joins: directories
+0750, files 0640. The ledger records labels, repository keys, branches,
+heads, steps, exit statuses and times, never command lines, environment or
+output. Each record is written whole, as JSON with no trailing line feed,
+into a temporary file that is synced and renamed over the record, and then
+the directory is synced. A step is advisory: one the ledger cannot take is
+noted in the job's log and the job runs on. The first stop signal wins, and
+the supervisor exits with it however recording the ending goes.
 
 ## Verification
 
@@ -3906,11 +4819,16 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_test.py`,
+`python3 -B subspace-installer/tests/fleet_job_push_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py`,
-`python3 -B subspace-installer/tests/web_test.py` and
+`python3 -B subspace-installer/tests/web_test.py`,
+`python3 -B subspace-installer/tests/nett_session_test.py`,
+`python3 -B subspace-installer/tests/nett_worker_test.py`,
+`python3 -B subspace-installer/tests/nett_access_test.py` and
 `python3 -B subspace-installer/tests/toolchains_test.py` (Python 3.11 or
 later: detection reads TOML). The last builds small fixture repositories of
 the kinds the toolchain detection must read, and checks the proposal,
@@ -3918,6 +4836,21 @@ including that a workflow step's `with: version:` belongs to that step's
 `uses:`. `web_test.py` and `officer_code_gateway_test.py` also run the
 rendered Caddy configuration against local fixtures when `caddy` is on
 `PATH` or `CADDY` names it, preferably the pinned release.
+
+The two real-Bun cases in `stargate_source_test.py` look for a native Linux
+Bun matching the version in `lib/releases.tsv`: if `STARGATE_TEST_BUN` is
+set, it must name the pinned executable or the tests fail. Otherwise they
+search the fleet installation, then `PATH`. They reject shims and wrong
+versions, use a fresh home and cache, and do not download dependencies.
+If the pinned executable is missing, verify the release archive against
+`lib/releases.tsv`, unpack it, and point the suite at the binary:
+
+```sh
+STARGATE_TEST_BUN=/absolute/path/to/bun python3 -B subspace-installer/tests/stargate_source_test.py -v
+```
+
+When none of the candidates qualifies, the tests report skips with the
+required version and the paths they tried (use `-v` to see the reasons).
 
 ## Licence
 
@@ -3932,6 +4865,73 @@ The default is off. Each pinned OpenCode captain with crew can use `stargate_dm`
 another pinned crew-hosting captain by ID with `via: "ship"` or `via: "command"`.
 Omit `via` for local crew mail. Agent dispatch has its own switch. Setup saves the choice
 for upgrades. Use `--no-captain-peer-messages` to turn it off.
+
+To exchange independent reviews across fleets on the same remote IRC server, register
+a shared channel and grant the participating captains access. With standalone IRC
+permissions and peer messages enabled, add this to each fleet's `fleet.json`, listing
+the **other** fleet's authenticated captain accounts.
+
+```json
+"captainReviewPeers": {"channel": "#reviews", "accounts": ["example-wren", "example-jay"]}
+```
+
+Use the listed account as the target ID and `via: "ship"` for requests and replies.
+The gateway tags the recipient in the shared channel. Everyone in the room can read
+the request. Only invite trusted peers, as they can address captains in other joined
+rooms too. Each fleet retains its own dispatch, repository permissions and review rules.
+
+### Channel status
+
+Guided setup enables channel status for new and existing hosted fleets
+when signed officer access is on, every officer shares the OpenCode
+gateway, and the pinned Stargate and hosted API support channel briefings.
+Setup rechecks automatic publication on each run and keeps an existing interval
+and fleet selection. Pass
+`--no-channel-status` to opt out or `--channel-status` to enable it again.
+For fleet configuration written by hand, set `api.enrolment` to `true` and
+set `api.channelStatus` to `{"intervalMinutes": 240}` to enable publication,
+or to `false` to keep it disabled on later setup runs. Use `enabled: false`
+in the settings object to keep an interval and fleet override while disabled.
+The installer checks the pin and supplies the existing officer sockets. Set
+`api.channelStatus.fleet` to a registered slug or UUID to select the fleet
+explicitly. With no override, channel status uses the configured dispatch
+fleet. If neither is set, automatic publication uses the fleet verified by
+the officer's signing socket. Setup preserves that choice as `fleet: null`
+when you opt out or re-enable publication. A hand-written enabled block with
+no fleet field uses the local slug in that case. Dispatch keeps using a
+briefing's explicit fleet override when it has no override of its own,
+including while publication is disabled.
+
+The captain maintains the ship briefing. The rear admiral maintains
+Starbase. Both read `subspace-request briefing` on ordinary work turns
+and pipe the checked briefing to `subspace-request briefing --input -`
+before asking for help, pausing, handing off or yielding. The gateway
+invalidates a previous confirmation at turn start. A missed update
+therefore stays unverified. Normal turns wait for a successful status check.
+Use ordinary messages for fleets with separate Claude SDK gateways. Keep direct and promised replies and results
+for untracked work in their original conversation too.
+
+Include each human request as a structured action. Decisions appear
+automatically. Source events clear tracked requests. Manual answers need
+explicit resolution. A failed delivery can leave a private pending draft
+on the gateway. It retries transient failures without calling a model.
+On conflict, reconcile the pending requests in the next normal turn
+using the instructions generated for that officer.
+
+Deploy the matching API and Channels reader first. Start with one fleet
+and check that each ship shows its latest work, Starbase updates after
+four hours of changes and an open decision appears once in Comms.
+A quiet fleet needs no reporting turns. Keep the initiative morning
+summary, explicit timers and urgent handovers on their own schedules.
+After the pilot, an operator can set the interval to 1–1440 whole minutes.
+
+If status delivery fails, keep urgent requests on their usual route and
+post one short update for a material change in the original thread.
+To roll back, remove the field, regenerate both the gateway configuration
+and officer guidance and restart the gateway. Confirm that the reader
+restores the transcript and its notifications when the ten-minute lease
+expires. Keep the API available until the readers have switched back.
+Previous briefings remain subject to retention and access checks.
 
 ### Crew hand-backs and timed check-ins
 

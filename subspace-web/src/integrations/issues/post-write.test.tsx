@@ -6,6 +6,7 @@ import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { fetchIssue } from "./api.ts";
+import { issueKeys, issueOrderReads } from "./keys.ts";
 import { useCreateIssue } from "./mutations.ts";
 
 import type { ReactNode } from "react";
@@ -35,6 +36,27 @@ const snapshot: ProjectEvidenceSnapshot = {
 };
 
 describe("refreshing after an issue write", () => {
+  it("invalidates both order reads without refreshing unrelated detail panels", async () => {
+    const { queryClient } = createTestServices();
+    const key = "PLAT-1";
+
+    const reads = [
+      issueKeys.detail(key),
+      issueKeys.children(key),
+      issueKeys.attachments(key),
+      issueKeys.issueEvidenceEntry(key, "children"),
+      issueKeys.threads(key),
+    ];
+
+    for (const read of reads) queryClient.setQueryData(read, []);
+
+    await queryClient.invalidateQueries(issueOrderReads);
+
+    expect(
+      reads.map((read) => queryClient.getQueryState(read)?.isInvalidated),
+    ).toStrictEqual([true, true, false, false, false]);
+  });
+
   it("retires the continuation in each filter for the created child's project only", async () => {
     const services = createTestServices();
     const { queryClient, api } = services;

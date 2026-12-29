@@ -227,6 +227,11 @@ export function toApiError(error: unknown) {
   });
 }
 
+/** The change may have been saved all the same: only its answer was lost. */
+export function mayHaveSaved({ kind }: ApiError) {
+  return ["network", "unavailable", "server", "unknown"].includes(kind);
+}
+
 /**
  * A detail query's record, or undefined once its latest read was refused
  * (403) or found nothing (404). Access to the record has gone, so an older

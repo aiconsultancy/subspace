@@ -1,0 +1,5 @@
+{
+  "title": "Retry decision assignee lookups",
+  "crop": [220, 174, 1060, 360],
+  "panels": [{ "image": "dark-before.png" }, { "image": "dark-after.png" }]
+}

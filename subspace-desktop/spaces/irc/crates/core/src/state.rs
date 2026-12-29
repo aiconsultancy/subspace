@@ -115,6 +115,8 @@ pub struct Buffer {
     /// The requests this buffer holds and the notices on them, and the
     /// requests that ended, which are also stored.
     pub requests: crate::thread_status::Requests,
+    /// Incremental dedupe index of held entries, maintained on mutation.
+    seen: merge::SeenIndex,
 }
 
 impl Buffer {
@@ -140,6 +142,7 @@ pub struct Attention {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AttentionKind {
     Highlight,
+    Reply,
     Query,
 }
 
@@ -297,6 +300,24 @@ impl IrcState {
         (self.joins.admit(&event) && self.removed.admit(&event))
             .then(|| apply::event(self, event, now))
             .flatten()
+    }
+
+    /// Notify for a direct reply even without a mention. Only a new unread
+    /// arrival qualifies, using the same admission and folding as a highlight.
+    pub fn apply_reply(&mut self, line: Line, now: DateTime<Utc>) -> Option<Attention> {
+        let seq = self.next_seq;
+        let key = line.buffer.clone();
+        let notice = self.apply(Event::Line(line), now);
+        let buffer = self.buffer(&key)?;
+        let entry = buffer.entries.back()?;
+        if entry.seq == seq && buffer.unread_entries.contains(&seq) {
+            return Some(Attention {
+                buffer: key,
+                kind: AttentionKind::Reply,
+                from: entry.line.from.clone(),
+            });
+        }
+        notice
     }
 
     /// A new ID for [`Command::SendAll`](subspace_client_irc::Command::SendAll),
@@ -525,6 +546,11 @@ impl IrcState {
             .and_then(|buffer| newest_received(&buffer));
         self.removed.insert(key, newest);
         true
+    }
+
+    /// Match the highlight that an incoming line will receive, including custom words.
+    pub fn is_highlight(&self, line: &Line) -> bool {
+        is_highlight(line, &self.highlights)
     }
 
     /// Switcher badge: every highlight plus unread private messages.

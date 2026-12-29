@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { Multipart } from "effect/http";
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
+import { optionalRequestBody, relayPayload, RelayedCrew, withCrew } from "./crew";
 import { CurrentMember } from "./identity";
 import {
   addFile,
@@ -14,7 +15,6 @@ import {
   listFiles,
   listImages,
   listRemovedFiles,
-  resolveUploads,
   restoreFile,
 } from "./media";
 import {
@@ -33,11 +33,10 @@ import {
   mediaBody,
   ProjectAttachment,
   ProjectAttachmentQuery,
-  ReferenceCards,
-  ResolveInput,
 } from "./media-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
+import { ReferenceCards, resolveReferences, ResolveInput } from "./references";
 import { pageOf, PageQuery, Ref, Uuid } from "./validation";
 
 const chatParams = { reference: ChatUploadId };
@@ -45,13 +44,28 @@ const issueParams = { reference: Ref };
 const mediaParams = { id: Uuid };
 const projectParams = { reference: Ref };
 const projectAttachmentParams = { ...projectParams, attachment: Ref };
-/** One image file, as the issue and evidence image routes take it. */
-export const imageFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
-  HttpApiSchema.asMultipart({ maxParts: 1, maxFileSize: "10 MiB" }),
+const uploadFields = Schema.Struct({
+  file: Multipart.SingleFileSchema,
+  relayedCrewName: Schema.optionalKey(RelayedCrew.fields.name),
+  relayedCrewModel: Schema.optionalKey(RelayedCrew.fields.model),
+}).check(
+  Schema.makeFilter(
+    ({ relayedCrewName, relayedCrewModel }) =>
+      (relayedCrewName === undefined) === (relayedCrewModel === undefined),
+    { expected: "Send the crew name and model together." },
+  ),
 );
-const attachmentFile = Schema.Struct({ file: Multipart.SingleFileSchema }).pipe(
-  HttpApiSchema.asMultipart({ maxParts: 1, maxFileSize: 10_000_000 }),
+export const imageFile = uploadFields.pipe(
+  HttpApiSchema.asMultipart({ maxParts: 3, maxFileSize: "10 MiB" }),
 );
+const attachmentFile = uploadFields.pipe(
+  HttpApiSchema.asMultipart({ maxParts: 3, maxFileSize: 10_000_000 }),
+);
+
+const actor = (crew?: typeof RelayedCrew.Type | null) =>
+  Effect.flatMap(CurrentMember, (member) => withCrew(member, crew));
+const uploader = ({ relayedCrewName: name, relayedCrewModel: model }: typeof uploadFields.Type) =>
+  actor(name && model ? { name, model } : null);
 
 export const mediaGroup = HttpApiGroup.make("media")
   .add(
@@ -112,9 +126,10 @@ export const mediaGroup = HttpApiGroup.make("media")
     }),
     HttpApiEndpoint.post("restoreAttachment", "/issues/:reference/attachments/:id/restore", {
       params: { ...issueParams, ...mediaParams },
+      payload: relayPayload,
       success: Schema.Boolean,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.get("imageBytes", "/issues/media/:id", {
       params: mediaParams,
       success: mediaBody,
@@ -127,19 +142,22 @@ export const mediaGroup = HttpApiGroup.make("media")
     }),
     HttpApiEndpoint.post("deleteImage", "/issues/media/:id/delete", {
       params: mediaParams,
+      payload: relayPayload,
       success: Schema.Boolean,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.delete("deleteFile", "/issues/attachments/:id", {
       params: mediaParams,
+      payload: relayPayload,
       success: Schema.Boolean,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.post("removeFile", "/issues/attachments/:id/remove", {
       params: mediaParams,
+      payload: relayPayload,
       success: Schema.Boolean,
       error: endpointErrors,
-    }),
+    }).annotate(OpenApi.Transform, optionalRequestBody),
     HttpApiEndpoint.get("projectAttachments", "/projects/:reference/attachments", {
       params: projectParams,
       query: ProjectAttachmentQuery,
@@ -165,8 +183,13 @@ export const mediaGroup = HttpApiGroup.make("media")
     HttpApiEndpoint.delete(
       "deleteProjectAttachment",
       "/projects/:reference/attachments/:attachment",
-      { params: projectAttachmentParams, success: Schema.Boolean, error: endpointErrors },
-    ),
+      {
+        params: projectAttachmentParams,
+        payload: relayPayload,
+        success: Schema.Boolean,
+        error: endpointErrors,
+      },
+    ).annotate(OpenApi.Transform, optionalRequestBody),
   )
   .prefix(versionedApi)
   .middleware(BearerAuth)
@@ -190,7 +213,7 @@ export const mediaHandlers = (
     )
     .handle("resolve", ({ payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => resolveUploads(member, payload.references)),
+        Effect.flatMap(CurrentMember, (member) => resolveReferences(member, payload.references)),
       ),
     )
     .handle("images", ({ params, query }) =>
@@ -200,7 +223,9 @@ export const mediaHandlers = (
     )
     .handle("uploadImage", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => addImage(member, params.reference, payload.file)),
+        Effect.flatMap(uploader(payload), (member) =>
+          addImage(member, params.reference, payload.file),
+        ),
       ),
     )
     .handle("attachments", ({ params, query }) =>
@@ -210,7 +235,9 @@ export const mediaHandlers = (
     )
     .handle("uploadFile", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => addFile(member, params.reference, payload.file)),
+        Effect.flatMap(uploader(payload), (member) =>
+          addFile(member, params.reference, payload.file),
+        ),
       ),
     )
     .handle("removedAttachments", ({ params, query }) =>
@@ -220,9 +247,11 @@ export const mediaHandlers = (
         ),
       ),
     )
-    .handle("restoreAttachment", ({ params }) =>
+    .handle("restoreAttachment", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => restoreFile(member, params.reference, params.id)),
+        Effect.flatMap(actor(payload?.relayedCrew), (member) =>
+          restoreFile(member, params.reference, params.id),
+        ),
       ),
     )
     .handle("imageBytes", ({ params }) =>
@@ -231,15 +260,25 @@ export const mediaHandlers = (
     .handle("fileBytes", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => issueBytes(member, params.id))),
     )
-    .handle("deleteImage", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "image"))),
-    )
-    .handle("deleteFile", ({ params }) =>
-      handleDb(Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "file"))),
-    )
-    .handle("removeFile", ({ params }) =>
+    .handle("deleteImage", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) => deleteMedia(member, params.id, "file", true)),
+        Effect.flatMap(actor(payload?.relayedCrew), (member) =>
+          deleteMedia(member, params.id, "image"),
+        ),
+      ),
+    )
+    .handle("deleteFile", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(actor(payload?.relayedCrew), (member) =>
+          deleteMedia(member, params.id, "file"),
+        ),
+      ),
+    )
+    .handle("removeFile", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(actor(payload?.relayedCrew), (member) =>
+          deleteMedia(member, params.id, "file", true),
+        ),
       ),
     )
     .handle("projectAttachments", ({ params, query }) =>
@@ -251,7 +290,7 @@ export const mediaHandlers = (
     )
     .handle("uploadProjectAttachment", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
+        Effect.flatMap(uploader(payload), (member) =>
           addProjectAttachment(member, params.reference, payload.file),
         ),
       ),
@@ -270,9 +309,9 @@ export const mediaHandlers = (
         ),
       ),
     )
-    .handle("deleteProjectAttachment", ({ params }) =>
+    .handle("deleteProjectAttachment", ({ params, payload }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
+        Effect.flatMap(actor(payload?.relayedCrew), (member) =>
           deleteProjectAttachment(member, params.attachment, params.reference),
         ),
       ),

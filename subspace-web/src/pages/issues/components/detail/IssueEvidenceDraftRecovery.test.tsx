@@ -21,7 +21,7 @@ import { server } from "@/test/msw-server.ts";
 
 import type { IssueEvidence } from "@/integrations/issues/types.ts";
 
-describe("evidence draft recovery", { timeout: 15_000 }, () => {
+describe("evidence draft recovery", () => {
   it("keeps a confirmed deletion orphaned through a capped read", async () => {
     const issue = await openIssue();
     const form = within(await openEdit(issue));

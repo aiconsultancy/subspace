@@ -1,6 +1,8 @@
 import { AlertDialog } from "radix-ui";
+import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
+import { returnFocus } from "@/lib/return-focus.ts";
 
 import type { MouseEvent, ReactNode } from "react";
 
@@ -8,11 +10,14 @@ interface ConfirmDialogProps {
   readonly open: boolean;
   readonly question: string;
   readonly description: ReactNode;
+  /** A choice to make, or what went wrong, under the description. */
+  readonly children?: ReactNode;
   readonly cancel: string;
   readonly confirm: string;
   readonly onCancel: () => void;
   readonly onConfirm: (event: MouseEvent<HTMLButtonElement>) => void;
   readonly busy?: boolean;
+  /** Sends focus elsewhere; by default it goes back to what had it, else to the page. */
   readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
@@ -21,6 +26,7 @@ export function ConfirmDialog({
   open,
   question,
   description,
+  children,
   cancel,
   confirm,
   onCancel,
@@ -28,6 +34,8 @@ export function ConfirmDialog({
   busy = false,
   onCloseAutoFocus,
 }: ConfirmDialogProps) {
+  const opener = useRef<Element>(null);
+
   return (
     <AlertDialog.Root
       open={open}
@@ -39,14 +47,29 @@ export function ConfirmDialog({
         <AlertDialog.Overlay className="fixed inset-0 z-50 bg-overlay" />
         <AlertDialog.Content
           className="fixed inset-x-0 top-[62px] z-50 mx-auto flex w-[min(360px,100vw-32px)] flex-col gap-4 rounded-lg border border-line bg-background p-6 shadow-lg"
-          onCloseAutoFocus={onCloseAutoFocus}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement;
+          }}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+
+            // The next page, or whatever else took focus since, keeps it.
+            if (
+              event.defaultPrevented ||
+              document.activeElement !== document.body
+            )
+              return;
+
+            returnFocus(event, opener.current);
+          }}
         >
-          <AlertDialog.Title className="text-heading font-semibold text-strong">
+          <AlertDialog.Title className="text-heading font-semibold wrap-anywhere text-strong">
             {question}
           </AlertDialog.Title>
           <AlertDialog.Description className="text-[13px] text-foreground">
             {description}
           </AlertDialog.Description>
+          {children}
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <Button size="sm" variant="ghost">

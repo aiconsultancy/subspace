@@ -25,7 +25,7 @@ function screenshotSpaces(
   // A failed upload that cannot be retried will never add a screenshot.
   const unpublished = queued.filter(
     (upload) =>
-      (upload.state === "sending" || upload.canRetry) &&
+      (upload.state !== "failed" || upload.canRetry) &&
       (upload.idempotencyKey === undefined ||
         !published.has(upload.idempotencyKey)),
   );
@@ -65,7 +65,7 @@ export function useEvidenceScreenshots(
 
   const hasScreenshot =
     ready > 0 ||
-    entries.some((upload) => upload.state === "sending" || upload.canRetry);
+    entries.some((upload) => upload.state !== "failed" || upload.canRetry);
 
   const files = usePendingIssueFiles(enabled, {
     scope: "page",

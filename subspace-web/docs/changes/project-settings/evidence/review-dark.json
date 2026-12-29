@@ -1,0 +1,12 @@
+{
+  "title": "Manage project details and workflow",
+  "crop": [210, 32, 1360, 930],
+  "panels": [
+    {
+      "image": "dark-before.png"
+    },
+    {
+      "image": "dark-after.png"
+    }
+  ]
+}

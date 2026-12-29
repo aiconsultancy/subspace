@@ -1,3 +1,4 @@
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
@@ -7,16 +8,17 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
-import type { ProjectDocumentStore } from "../src/stores/project-document-references/contract";
+import type { ProjectDocumentStore } from "../src/stores/documents/contract";
 import {
   changeReferencesWith,
   createProjectDocumentWith,
   listProjectDocumentsWith,
+  projectRevisionsWith,
   readProjectDocumentWith,
   recentProjectDocumentsWith,
-} from "../src/stores/project-document-references/policy";
-import { projectDocumentStorePostgres } from "../src/stores/project-document-references/postgres";
-import { projectDocumentStoreSqlite } from "../src/stores/project-document-references/sqlite";
+} from "../src/stores/documents/policy";
+import { projectDocumentStorePostgres } from "../src/stores/documents/postgres";
+import { projectDocumentStoreSqlite } from "../src/stores/documents/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -152,11 +154,17 @@ type Backend = {
   readonly version: (project: ProjectName) => Effect.Effect<number, unknown>;
   readonly counts: (project: ProjectName) => Effect.Effect<Counts, unknown>;
   readonly archive: (documentId: string) => Effect.Effect<void, unknown>;
+  readonly revise: (documentId: string) => Effect.Effect<void, unknown>;
   readonly setCreatedAt: (documentId: string, at: Date) => Effect.Effect<void, unknown>;
   /** Makes the organisation scoped, so people see only the projects they hold a grant on. */
   readonly scope: () => Effect.Effect<void, unknown>;
-  readonly sources: (documentId: string) => Effect.Effect<string[], unknown>;
-  readonly setSources: (documentId: string, sources: string[]) => Effect.Effect<void, unknown>;
+  readonly location: (
+    documentId: string,
+  ) => Effect.Effect<{ sources: string[]; homeProjectId: string | null }, unknown>;
+  readonly setLegacySources: (
+    documentId: string,
+    sources: string[],
+  ) => Effect.Effect<void, unknown>;
 };
 
 function membersById(rows: readonly Member[], ids: Record<Role, string>): Record<Role, Member> {
@@ -184,21 +192,21 @@ function sqliteBackend(db: SqliteDatabase) {
     const counts = (name: ProjectName) =>
       Effect.gen(function* () {
         const documents = yield* db
-          .select({ id: sqlite.projectDocuments.id })
-          .from(sqlite.projectDocuments)
-          .where(eq(sqlite.projectDocuments.organisationId, data.ids.org));
+          .select({ id: sqlite.documents.id })
+          .from(sqlite.documents)
+          .where(eq(sqlite.documents.organisationId, data.ids.org));
         const revisions = yield* db
-          .select({ documentId: sqlite.projectDocumentRevisions.documentId })
-          .from(sqlite.projectDocumentRevisions)
-          .where(eq(sqlite.projectDocumentRevisions.organisationId, data.ids.org));
+          .select({ documentId: sqlite.documentRevisions.documentId })
+          .from(sqlite.documentRevisions)
+          .where(eq(sqlite.documentRevisions.organisationId, data.ids.org));
         const links = yield* db
-          .select({ documentId: sqlite.projectDocumentReferences.documentId })
-          .from(sqlite.projectDocumentReferences)
-          .where(eq(sqlite.projectDocumentReferences.projectId, project(name)));
+          .select({ documentId: sqlite.documentLinks.documentId })
+          .from(sqlite.documentLinks)
+          .where(eq(sqlite.documentLinks.projectId, project(name)));
         return { documents: documents.length, revisions: revisions.length, links: links.length };
       });
     return {
-      store: projectDocumentStoreSqlite(db),
+      store: projectDocumentStoreSqlite(sqliteIssueActivity(db, () => Effect.void)),
       ids: data.ids,
       members: membersById(rows, data.ids.members),
       version: (name: ProjectName) =>
@@ -210,15 +218,29 @@ function sqliteBackend(db: SqliteDatabase) {
       counts,
       archive: (documentId: string) =>
         db
-          .update(sqlite.projectDocuments)
+          .update(sqlite.documents)
           .set({ archivedAt: new Date() })
-          .where(eq(sqlite.projectDocuments.id, documentId))
+          .where(eq(sqlite.documents.id, documentId))
           .pipe(Effect.asVoid),
+      revise: (documentId) =>
+        Effect.gen(function* () {
+          yield* db.insert(sqlite.documentRevisions).values({
+            organisationId: data.ids.org,
+            documentId,
+            number: 2,
+            title: "Later title",
+            content: "Later content",
+          });
+          yield* db
+            .update(sqlite.documents)
+            .set({ revisionNumber: 2, version: 3 })
+            .where(eq(sqlite.documents.id, documentId));
+        }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
-          .update(sqlite.projectDocumentRevisions)
+          .update(sqlite.documentRevisions)
           .set({ createdAt: at })
-          .where(eq(sqlite.projectDocumentRevisions.documentId, documentId))
+          .where(eq(sqlite.documentRevisions.documentId, documentId))
           .pipe(Effect.asVoid),
       scope: () =>
         db
@@ -226,17 +248,20 @@ function sqliteBackend(db: SqliteDatabase) {
           .set({ initiativeAccessMode: "scoped" })
           .where(eq(sqlite.organisations.id, data.ids.org))
           .pipe(Effect.asVoid),
-      sources: (documentId) =>
+      location: (documentId) =>
         db
-          .select({ sources: sqlite.projectDocuments.sourceProjectIds })
-          .from(sqlite.projectDocuments)
-          .where(eq(sqlite.projectDocuments.id, documentId))
-          .pipe(Effect.map(([row]) => row!.sources)),
-      setSources: (documentId, sources) =>
+          .select({
+            sources: sqlite.documents.sourceProjectIds,
+            homeProjectId: sqlite.documents.homeProjectId,
+          })
+          .from(sqlite.documents)
+          .where(eq(sqlite.documents.id, documentId))
+          .pipe(Effect.map(([row]) => row!)),
+      setLegacySources: (documentId, sources) =>
         db
-          .update(sqlite.projectDocuments)
-          .set({ sourceProjectIds: sources })
-          .where(eq(sqlite.projectDocuments.id, documentId))
+          .update(sqlite.documents)
+          .set({ homeProjectId: null, sourceProjectIds: sources })
+          .where(eq(sqlite.documents.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
   });
@@ -255,17 +280,17 @@ function postgresBackend(db: PgDb) {
     const counts = (name: ProjectName) =>
       Effect.gen(function* () {
         const documents = yield* db
-          .select({ id: postgres.projectDocuments.id })
-          .from(postgres.projectDocuments)
-          .where(eq(postgres.projectDocuments.organisationId, data.ids.org));
+          .select({ id: postgres.documents.id })
+          .from(postgres.documents)
+          .where(eq(postgres.documents.organisationId, data.ids.org));
         const revisions = yield* db
-          .select({ documentId: postgres.projectDocumentRevisions.documentId })
-          .from(postgres.projectDocumentRevisions)
-          .where(eq(postgres.projectDocumentRevisions.organisationId, data.ids.org));
+          .select({ documentId: postgres.documentRevisions.documentId })
+          .from(postgres.documentRevisions)
+          .where(eq(postgres.documentRevisions.organisationId, data.ids.org));
         const links = yield* db
-          .select({ documentId: postgres.projectDocumentReferences.documentId })
-          .from(postgres.projectDocumentReferences)
-          .where(eq(postgres.projectDocumentReferences.projectId, project(name)));
+          .select({ documentId: postgres.documentLinks.documentId })
+          .from(postgres.documentLinks)
+          .where(eq(postgres.documentLinks.projectId, project(name)));
         return { documents: documents.length, revisions: revisions.length, links: links.length };
       });
     return {
@@ -281,15 +306,29 @@ function postgresBackend(db: PgDb) {
       counts,
       archive: (documentId: string) =>
         db
-          .update(postgres.projectDocuments)
+          .update(postgres.documents)
           .set({ archivedAt: new Date() })
-          .where(eq(postgres.projectDocuments.id, documentId))
+          .where(eq(postgres.documents.id, documentId))
           .pipe(Effect.asVoid),
+      revise: (documentId) =>
+        Effect.gen(function* () {
+          yield* db.insert(postgres.documentRevisions).values({
+            organisationId: data.ids.org,
+            documentId,
+            number: 2,
+            title: "Later title",
+            content: "Later content",
+          });
+          yield* db
+            .update(postgres.documents)
+            .set({ revisionNumber: 2, version: 3 })
+            .where(eq(postgres.documents.id, documentId));
+        }),
       setCreatedAt: (documentId: string, at: Date) =>
         db
-          .update(postgres.projectDocumentRevisions)
+          .update(postgres.documentRevisions)
           .set({ createdAt: at })
-          .where(eq(postgres.projectDocumentRevisions.documentId, documentId))
+          .where(eq(postgres.documentRevisions.documentId, documentId))
           .pipe(Effect.asVoid),
       scope: () =>
         db
@@ -297,17 +336,20 @@ function postgresBackend(db: PgDb) {
           .set({ initiativeAccessMode: "scoped" })
           .where(eq(postgres.organisations.id, data.ids.org))
           .pipe(Effect.asVoid),
-      sources: (documentId) =>
+      location: (documentId) =>
         db
-          .select({ sources: postgres.projectDocuments.sourceProjectIds })
-          .from(postgres.projectDocuments)
-          .where(eq(postgres.projectDocuments.id, documentId))
-          .pipe(Effect.map(([row]) => row!.sources)),
-      setSources: (documentId, sources) =>
+          .select({
+            sources: postgres.documents.sourceProjectIds,
+            homeProjectId: postgres.documents.homeProjectId,
+          })
+          .from(postgres.documents)
+          .where(eq(postgres.documents.id, documentId))
+          .pipe(Effect.map(([row]) => row!)),
+      setLegacySources: (documentId, sources) =>
         db
-          .update(postgres.projectDocuments)
-          .set({ sourceProjectIds: sources })
-          .where(eq(postgres.projectDocuments.id, documentId))
+          .update(postgres.documents)
+          .set({ homeProjectId: null, sourceProjectIds: sources })
+          .where(eq(postgres.documents.id, documentId))
           .pipe(Effect.asVoid),
     } satisfies Backend;
   });
@@ -452,6 +494,25 @@ function cases(run: Run) {
       }),
     ));
 
+  test("searches visible document titles literally before paging and binds the cursor to the search", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        yield* create(b, "web", "Release 100% A");
+        yield* create(b, "web", "Release 100% B");
+        yield* create(b, "web", "Release 1000");
+        yield* create(b, "other", "Release 100% C");
+        const search = (q: string, cursor?: string) =>
+          listProjectDocumentsWith(b.store, b.members.lead, "WEB", { q, limit: 1, cursor }, false);
+        const first = yield* search("ease 100%");
+        expect(first.items.map((row) => row.title)).toEqual(["Release 100% A"]);
+        const cursor = first.nextCursor ?? undefined;
+        const second = yield* search("ease 100%", cursor);
+        expect(second.items.map((row) => row.title)).toEqual(["Release 100% B"]);
+        expect(second.nextCursor).toBeNull();
+        expect(yield* Effect.flip(search("Release", cursor))).toMatchObject({ status: 400 });
+      }),
+    ));
+
   test("pages titles case-insensitively, breaks ties by ID and refuses a cursor from another listing", () =>
     run((b) =>
       Effect.gen(function* () {
@@ -529,6 +590,63 @@ function cases(run: Run) {
             readProjectDocumentWith(b.store, b.members.foreignAdmin, "WEB", linked.id),
           ),
         ).toMatchObject({ status: 404, detail: "Project not found." });
+      }),
+    ));
+
+  test("pages published revisions and reads a snapshot with current link and archive state", () =>
+    run((b) =>
+      Effect.gen(function* () {
+        const first = yield* create(b, "web", "Original");
+        const other = yield* create(b, "web", "Unrelated");
+        const reader = b.members.editor;
+        yield* b.revise(first.id);
+        yield* b.archive(first.id);
+        const latest = yield* readProjectDocumentWith(b.store, reader, "WEB", first.id);
+        expect(latest).toMatchObject({
+          title: "Later title",
+          content: "Later content",
+          revisionNumber: 2,
+        });
+        const old = yield* readProjectDocumentWith(b.store, reader, "WEB", first.id, 1);
+        expect(old).toMatchObject({
+          title: "Original",
+          content: "Original content",
+          revisionNumber: 1,
+          latestRevisionNumber: 2,
+          version: latest.version,
+          archivedAt: expect.any(String),
+          authorUserId: b.members.admin.id,
+        });
+        const page = yield* projectRevisionsWith(b.store, reader, "WEB", first.id.toUpperCase(), {
+          limit: 1,
+        });
+        expect(page.items).toMatchObject([
+          { number: 2, title: "Later title", authorUserId: null, createdAt: expect.any(String) },
+        ]);
+        expect(page.items[0]).not.toHaveProperty("content");
+        const cursor = page.nextCursor!;
+        const last = yield* projectRevisionsWith(b.store, reader, "WEB", first.id, { cursor });
+        expect(last).toMatchObject({
+          items: [
+            {
+              number: 1,
+              title: "Original",
+              authorUserId: b.members.admin.id,
+              createdAt: old.createdAt,
+            },
+          ],
+          nextCursor: null,
+        });
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, reader, "WEB", other.id, { cursor })),
+        ).toMatchObject({ status: 400 });
+        expect(
+          yield* Effect.flip(readProjectDocumentWith(b.store, reader, "WEB", first.id, 3)),
+        ).toMatchObject({ status: 404 });
+        yield* detach(b, "web", yield* b.version("web"), [first.id]);
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, reader, "WEB", first.id, { cursor })),
+        ).toMatchObject({ status: 404 });
       }),
     ));
 
@@ -715,7 +833,7 @@ function cases(run: Run) {
           content: "Steps",
           version: yield* b.version("web"),
         });
-        expect(yield* b.sources(created.id)).toEqual([web]);
+        expect(yield* b.location(created.id)).toEqual({ sources: [web], homeProjectId: web });
         const unlinked = yield* createProjectDocumentWith(b.store, b.members.admin, "API", {
           title: "Other",
           content: "Elsewhere",
@@ -727,14 +845,20 @@ function cases(run: Run) {
             (row) => row.id,
           ),
         ).toEqual([created.id]);
-        yield* b.setSources(created.id, [web, other]);
+        yield* b.setLegacySources(created.id, [web, other]);
         expect((yield* listProjectDocumentsWith(b.store, lead, "WEB", {}, false)).items).toEqual(
           [],
         );
         expect(
           yield* Effect.flip(readProjectDocumentWith(b.store, lead, "WEB", created.id)),
         ).toMatchObject({ status: 404, detail: "Document not found on this project." });
-        yield* b.setSources(created.id, []);
+        expect(
+          yield* Effect.flip(projectRevisionsWith(b.store, lead, "WEB", created.id, {})),
+        ).toMatchObject({ status: 404 });
+        expect(
+          yield* Effect.flip(readProjectDocumentWith(b.store, lead, "WEB", created.id, 1)),
+        ).toMatchObject({ status: 404 });
+        yield* b.setLegacySources(created.id, []);
         expect((yield* recentProjectDocumentsWith(b.store, lead, "WEB")).items).toEqual([]);
         expect(
           yield* Effect.flip(

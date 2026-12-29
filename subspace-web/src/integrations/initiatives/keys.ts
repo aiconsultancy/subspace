@@ -1,7 +1,7 @@
-/** Query keys for initiatives. */
+const initiativeReads = ["initiatives"] as const;
+
+/** The shell needs only the detail key and access reset prefix. */
 export const initiativeKeys = {
-  all: ["initiatives"] as const,
-  list: ["initiatives", "list"] as const,
-  dailyUpdates: (initiativeId: string) =>
-    ["initiatives", initiativeId, "daily-updates"] as const,
+  all: initiativeReads,
+  detail: (id: string) => [...initiativeReads, "detail", id] as const,
 };

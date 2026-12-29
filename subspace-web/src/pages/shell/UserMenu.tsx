@@ -11,15 +11,17 @@ import {
 } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-/* The mock tools exist only in the mock build; production drops them. */
-const MockTools =
-  import.meta.env.MODE === "mock"
-    ? lazy(async () => {
-        const module = await import("@/mocks/MockTools.tsx");
+import { AccountButton } from "./AccountButton.tsx";
+import { AccountStatus } from "./AccountStatus.tsx";
 
-        return { default: module.MockTools };
-      })
-    : null;
+/* The mock tools exist only in the mock build; production drops them. */
+const MockTools = import.meta.env.MOCK_API
+  ? lazy(async () => {
+      const module = await import("@/mocks/MockTools.tsx");
+
+      return { default: module.MockTools };
+    })
+  : null;
 
 /* The pairing drawer loads when someone first opens it. */
 const PairDeviceDrawer = lazy(async () => {
@@ -37,8 +39,9 @@ const focusable =
 
 /**
  * The account button at the right of the top bar and its panel: who is
- * signed in, their role, Pair another device (where the API pairs devices),
- * and sign out (plus the mock tools in mock mode).
+ * signed in, their role, live status, the dark mode switch, Pair another
+ * device (where the API pairs devices), and sign out (plus the mock tools in
+ * mock mode).
  * Escape, a click outside or tabbing away closes it.
  */
 export function UserMenu({ onSignOut }: UserMenuProps) {
@@ -95,26 +98,22 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
 
   return (
     <div ref={rootRef} className="relative">
-      <button
+      <AccountButton
         ref={buttonRef}
-        type="button"
-        aria-controls={panelId}
-        aria-expanded={open}
+        name={name}
+        controls={panelId}
+        expanded={open}
         onClick={() => {
           setOpen((value) => !value);
         }}
-        className="flex rounded-[7px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-solid focus-visible:outline-ring"
-      >
-        <Avatar name={name} decorative />
-        <span className="sr-only">Account: {name}</span>
-      </button>
+      />
       <fieldset
         ref={panelRef}
         id={panelId}
         aria-label="Account"
         hidden={!open}
         className={cn(
-          "absolute top-full right-0 z-50 m-0 mt-2 w-[min(320px,calc(100vw-32px))] min-w-0 flex-col gap-3.5 rounded-xl border border-line bg-popover p-4 text-popover-foreground shadow-xl",
+          "absolute top-full right-0 z-50 m-0 mt-2 max-h-[calc(100dvh-7rem-var(--bottom-bar))] w-[min(320px,calc(100vw-32px))] min-w-0 flex-col gap-3.5 overflow-y-auto rounded-xl border border-line bg-popover p-4 text-popover-foreground shadow-xl",
           open ? "flex" : "hidden",
         )}
       >
@@ -135,6 +134,7 @@ export function UserMenu({ onSignOut }: UserMenuProps) {
             <MockTools signedIn />
           </Suspense>
         ) : null}
+        <AccountStatus />
         {canPair ? (
           <Button
             variant="ghost"

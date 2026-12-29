@@ -121,3 +121,36 @@ impl Client {
         Ok(value)
     }
 }
+
+/// A short text preview. Link destinations, member IDs and inline media
+/// references stay out of the inspector.
+pub fn comment_excerpt(body: &str) -> String {
+    const PREVIEW_CHARS: usize = 360;
+    let Ok(node) = markdown::to_mdast(body, &markdown::ParseOptions::gfm()) else {
+        return String::new();
+    };
+    let plain = node.to_string();
+    let mut chars = plain.trim().chars();
+    let mut text: String = chars.by_ref().take(PREVIEW_CHARS).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::comment_excerpt;
+
+    #[test]
+    fn excerpts_drop_destinations_and_stop_on_a_character_boundary() {
+        assert_eq!(
+            comment_excerpt("@[Ada](member:fixture) **ready**"),
+            "@Ada ready"
+        );
+        assert_eq!(
+            comment_excerpt(&"ø".repeat(361)),
+            format!("{}…", "ø".repeat(360))
+        );
+    }
+}

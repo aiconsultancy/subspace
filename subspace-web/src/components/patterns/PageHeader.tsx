@@ -9,17 +9,22 @@ import type { PageWidth } from "./page-chrome.ts";
 export interface PageHeaderProps {
   /** The page's `h1`, shown in the top bar. */
   readonly title: string;
-  /** One line under the title (hidden on narrow screens). */
-  readonly description?: string;
-  /** Buttons at the top right of the page. */
+  /** One line beside the title (hidden on narrow screens). */
+  readonly description?: string | undefined;
+  /**
+   * Buttons at the top right of the page. Pass several in a fragment, not in
+   * an element: the top bar counts them to decide where they fit.
+   */
   readonly actions?: ReactNode;
-  /** The main column's width (default "wide"). */
+  /** Links to the pages beside this one, in a row under the top bar. */
+  readonly tabs?: ReactNode;
+  /** The main column's width (default "full"). */
   readonly width?: PageWidth;
 }
 
 /**
  * Sets the shell's top bar for the current page: title, description,
- * actions and the main column's width. It renders nothing where it is
+ * actions, tabs and the main column's width. It renders nothing where it is
  * placed. Every shell page has exactly one.
  *
  * ```tsx
@@ -31,7 +36,8 @@ export function PageHeader({
   title,
   description,
   actions,
-  width = "wide",
+  tabs,
+  width = "full",
 }: PageHeaderProps) {
   const chrome = use(PageChromeContext);
   const publish = chrome?.publish;
@@ -47,7 +53,10 @@ export function PageHeader({
     [publish],
   );
 
-  if (!chrome?.actionsSlot || actions === undefined) return null;
-
-  return createPortal(actions, chrome.actionsSlot);
+  return (
+    <>
+      {chrome?.actionsSlot ? createPortal(actions, chrome.actionsSlot) : null}
+      {chrome?.tabsSlot ? createPortal(tabs, chrome.tabsSlot) : null}
+    </>
+  );
 }

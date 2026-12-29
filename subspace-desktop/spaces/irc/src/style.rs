@@ -107,17 +107,21 @@ pub(crate) fn line_view(entry: &Entry) -> LineView {
     }
 }
 
-/// A message row's body under its sender's name: the text without the
-/// sender, italic for `/me`, muted for a notice, with references marked.
-pub(crate) fn message_view(entry: &Entry, mentions: &Mentions) -> LineView {
-    let line = &entry.line;
-    let (base, italic) = match line.kind {
+/// The base tone and italic flag of a message row's body.
+pub(crate) fn message_tone(entry: &Entry) -> (Tone, bool) {
+    match entry.line.kind {
         LineKind::Action => (Tone::Fg, true),
         LineKind::Notice => (Tone::Muted, false),
         _ => (Tone::Fg, false),
-    };
+    }
+}
+
+/// A message row's body under its sender's name: the text without the
+/// sender, italic for `/me`, muted for a notice, with references marked.
+pub(crate) fn message_view(entry: &Entry, mentions: &Mentions) -> LineView {
+    let (base, italic) = message_tone(entry);
     LineView {
-        styled: with_refs(&line.text, mentions),
+        styled: with_refs(&entry.line.text, mentions),
         base,
         italic,
     }
