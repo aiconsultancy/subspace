@@ -498,11 +498,12 @@ until the clients support the exchange.
 5. Apply the reviewed installer configuration. Export the installed catalogue
    with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
    its `stargate` field with the HTTPS origin submitted to `--stargate-for`.
-   For a full replacement, compare the whole export with the file from step 3.
-   Before replacing the catalogue, compare the export with the complete
-   registration on the API host and retain services managed elsewhere. To
-   withdraw a route, remove it from the fleet configuration, reapply, then
-   remove only that route from the complete catalogue and publish the result.
+   For a full replacement, compare only the services on this VM with their
+   entries in the file from step 3. The export covers only this VM. Keep
+   the complete current API catalogue, including services managed elsewhere.
+   To withdraw a route, remove it from the fleet configuration, reapply,
+   then remove only that route from the saved complete API catalogue and
+   publish the result.
    A changed replacement invalidates OpenCode pairings.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
