@@ -165,8 +165,21 @@ function append(tx: Tx, { document, home, state, lastNumber }: Context, text: Te
     if (current.title === text.title && unixLines(current.content) === unixLines(text.content))
       return yield* Effect.fail(problem(400, "This is already the published text."));
     yield* tx.insertReviewDraft(document, home, state.policy.version, lastNumber + 1, text);
+    yield* tx.follow(document.id);
     return lastNumber + 1;
   });
+}
+
+/** Receipts survive a policy change or a replacement draft. Only report an
+ * actionable request in the same home against the current published version. */
+export function pendingImport(tx: Tx, document: DocumentRow, number: number) {
+  return Effect.map(context(tx, document), ({ state: { draft } }) =>
+    draft?.number === number &&
+    draft.baseVersion === document.version &&
+    (draft.status === "draft" || draft.status === "in-review")
+      ? number
+      : null,
+  );
 }
 
 /** An import has no last-seen draft number. Never overwrite another editor's work or an open request. */
@@ -177,6 +190,7 @@ export function queueImportedDraft(tx: Tx, document: DocumentRow, text: Text): Q
     if (!canEdit) return yield* Effect.fail(stale());
     if (draft && draft.status !== "approved") {
       if (
+        draft.status !== "changes-requested" &&
         draft.baseVersion === document.version &&
         draft.title === text.title &&
         draft.content === text.content

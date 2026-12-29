@@ -104,6 +104,36 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect((await send([exported])).items[0]?.outcome).toBe("unchanged");
     });
 
+    test("rewrites only the live destination alongside identical quoted examples and images", async () => {
+      const link = "[Setup](start.md)";
+      const examples = [
+        "> ~~~",
+        "> " + link,
+        "> ~~~",
+        "",
+        "- ~~~",
+        "  " + link,
+        "  ~~~",
+        "",
+        "![Setup][badge]",
+        "",
+        "[badge]: start.md",
+        "",
+      ].join("\n");
+      const badge = "[![Build](start.md)]";
+      const source = examples + "\n" + link + " " + badge + "(<start.md>)";
+      const results = await send([
+        file("samples/example.md", source),
+        file("samples/start.md", "Ready"),
+      ]);
+      const page = results.items[0]!.documentId;
+      const url = "/documents/" + results.items[1]!.documentId;
+      expect((await read(page)).content).toBe(
+        examples + "\n[Setup](" + url + ") " + badge + "(<" + url + ">)",
+      );
+      expect((await bundle(page)).content).toBe(source);
+    });
+
     test("retries, no-op commits, stale replays and collisions preserve the correct published history", async () => {
       const first = file("status.md", "Initial");
       const { documentId } = (await send([first])).items[0]!;
@@ -209,17 +239,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const requests = `/documents/${documentId}/review-requests`;
       await stack.post(requests, { draftNumber: 1 }, stack.lead);
+      await send([file("review.md", initial.content, "revert")], stack.lead, 409);
       await stack.post(
         `${requests}/verdicts`,
-        { draftNumber: 1, decision: "approve" },
+        { draftNumber: 1, decision: "request-changes", feedback: "Recheck this." },
+        stack.admin,
+      );
+      expect((await send([change])).items[0]).toMatchObject({
+        draftNumber: null,
+        outcome: "unchanged",
+      });
+      const next = file("review.md", change.content, "r3");
+      expect((await send([next])).items[0]).toMatchObject({ draftNumber: 2, outcome: "drafted" });
+      await stack.post(requests, { draftNumber: 2 }, stack.lead);
+      await stack.post(
+        `${requests}/verdicts`,
+        { draftNumber: 2, decision: "approve" },
         stack.admin,
       );
       expect(await bundle(documentId)).toMatchObject({
         content: change.content,
-        source: change.source,
+        source: next.source,
         revisionNumber: 2,
       });
-      expect((await send([change])).items[0]).toMatchObject({
+      expect((await send([next])).items[0]).toMatchObject({
         draftNumber: null,
         outcome: "unchanged",
         revisionNumber: 2,

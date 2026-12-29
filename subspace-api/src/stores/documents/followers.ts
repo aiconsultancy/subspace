@@ -41,10 +41,13 @@ export function documentFollowers<E>(
         documentId,
         subscribed,
       ),
-    announce: ({ title, mentionUserIds = [], ...change }: DocumentActivity) => {
+    announce: ({ title, reviewed, mentionUserIds = [], ...change }: DocumentActivity) => {
       const { documentId, commentId, action } = change;
       const notice = notices[action];
-      const [type, message] = notice ?? [null, null];
+      const [type, ordinary] = notice ?? [null, null];
+      const message = reviewed
+        ? " approved and published a new version of a document you follow."
+        : ordinary;
       const mentioned = mentionUserIds.length
         ? sql`u.id in (${sql.join(
             mentionUserIds.map((id) => sql`${id}`),

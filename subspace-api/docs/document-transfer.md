@@ -31,7 +31,7 @@ print(json.dumps({
 PY
 ```
 
-Pass the object to `subspace_import_documents` or send it as JSON in an authenticated `POST /api/v1/documents/imports`. For an initiative, use `{"kind":"initiative","initiativeId":"<uuid>"}` as the home.
+Pass the object to `subspace_import_documents` or send it as JSON in an authenticated `POST /api/v1/documents/imports`. The MCP request including its JSON-RPC envelope must fit in 256,000 bytes. Use REST for a larger batch. For an initiative, use `{"kind":"initiative","initiativeId":"<uuid>"}` as the home.
 
 - Send 1–50 files per request. A title can have up to 200 characters on one line. The Markdown body can have up to 200,000 characters, including after link resolution. The system, path and revision limits are 100, 320 and 128 characters.
 - Include linked files in the same request, in any order. Relative Markdown links such as `[Setup](setup.md#install)` resolve to `/documents/<uuid>#install` for files in the same system and home. You can also link to a file imported earlier. Unknown targets, images, external links and code samples stay in place. Earlier pages are not edited when a missing target arrives.
@@ -43,7 +43,7 @@ The organisation, destination home, source system and path identify a document. 
 
 Replaying a previously processed source revision returns `unchanged` without reverting newer saves. Reusing the revision for different text causes a conflict. An unseen revision with the same text and type advances the source metadata without another document revision. Revision strings are opaque. Submit new commits in order.
 
-Changed text normally creates a revision with outcome `updated`. In a home requiring review, the outcome is `drafted`. Submit the returned `draftNumber` to `POST /api/v1/documents/<uuid>/review-requests`. Readers continue to see the last published revision until approval. Change the type separately in these homes.
+Changed text normally creates a revision with outcome `updated`. In a home requiring review, the outcome is `drafted`. For a new draft, submit the returned `draftNumber` to `POST /api/v1/documents/<uuid>/review-requests`. Readers continue to see the last published revision until approval. Change the type separately in these homes. A retry returns a draft number only while that same draft is current and awaiting submission or a decision. Resolve a pending import before reverting its text to the published version.
 
 If someone edited the published text locally, reconcile the source with the published text before importing further changes. An archived or moved target also stops the import. Omitting a file from a later request leaves its document alone.
 

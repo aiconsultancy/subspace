@@ -1,12 +1,9 @@
 import { Effect } from "effect";
-import type { PassageInput } from "../../document-comments";
+import type { PassageInput } from "../../core-documents/passage";
 import { problem } from "../../problems";
 import { passageContextLength, unixLines } from "../../validation";
 
-export function locatePassage(
-  text: string,
-  input: Omit<typeof PassageInput.Type, "revisionNumber">,
-) {
+export function locatePassage(text: string, input: typeof PassageInput.Type) {
   return Effect.gen(function* () {
     const content = unixLines(text);
     const quote = unixLines(input.quote);

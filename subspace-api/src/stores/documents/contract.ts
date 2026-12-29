@@ -130,6 +130,7 @@ export type DocumentDiscussionReads = {
 
 /** One change to a document, for the people and the open clients who hear of it. */
 export type DocumentActivity = Omit<typeof DocumentChangeEvent.Type, "actorType"> & {
+  readonly reviewed?: boolean;
   readonly title: string;
   readonly mentionUserIds?: readonly string[];
 };

@@ -81,6 +81,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await post<State>(drafts, draft, contributor)).toMatchObject({
         draft: { number: 1, authorId: contributor.id, status: "draft", baseRevisionNumber: 1 },
       });
+      expect(await call(200, path, contributor)).toMatchObject({
+        subscription: { subscribed: true },
+      });
       await post(drafts, draft, lead, 409);
       await post(reviews, request, contributor);
       await post(reviews, request, contributor, 409);

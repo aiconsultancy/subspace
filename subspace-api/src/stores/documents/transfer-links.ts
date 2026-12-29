@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { marked } from "marked";
+import { parser } from "@lezer/markdown";
 import { posix } from "node:path";
 import type { DocumentSource } from "../../core-documents/transfer";
 import { isUuid } from "../../validation";
@@ -11,35 +11,41 @@ const route = "/documents/";
 
 /** Patch only parsed Markdown destinations. Keep formatting, code, image tags, titles and fragments. */
 function destinations(content: string, resolve: (href: string) => string | undefined) {
-  const links: Destination[] = [];
-  let cursor = 0;
-  marked.walkTokens(marked.lexer(content), (token) => {
-    if (
-      token.type !== "link" &&
-      token.type !== "def" &&
-      token.type !== "image" &&
-      token.type !== "escape" &&
-      token.type !== "code" &&
-      token.type !== "codespan" &&
-      token.type !== "html"
-    )
-      return;
-    const offset = content.indexOf(token.raw, cursor);
-    if (offset < 0) return;
-    cursor = offset + token.raw.length;
-    if (token.type !== "link" && token.type !== "def") return;
-    const { href, raw } = token;
-    const path = href.split(/[?#]/u, 1)[0]!;
-    if (!path) return;
-    const key = resolve(path);
-    if (!key) return;
-    const open = raw.indexOf(token.type === "link" ? "](" : "]:");
-    if (open < 0) return;
-    const start = open + 2 + /^\s*<?/u.exec(raw.slice(open + 2))![0].length;
-    if (raw.startsWith(href, start))
-      links.push({ start: offset + start, end: offset + start + path.length, key });
+  const links: (Destination & { label?: string })[] = [];
+  const images = new Set<string>();
+  const labelKey = (label: string) => label.trim().replace(/\s+/gu, " ").toLowerCase();
+  // Token text can recur verbatim in fenced examples and nested blockquotes.
+  // Work in source offsets throughout so only the URL of a live link changes.
+  parser.parse(content).iterate({
+    enter({ name, node, from, to }) {
+      if (name === "Image" && !node.getChild("URL")) {
+        const label = node.getChild("LinkLabel");
+        const alt = content.slice(from + 2, to).split("]")[0]!;
+        images.add(
+          labelKey(
+            label && label.to - label.from > 2 ? content.slice(label.from + 1, label.to - 1) : alt,
+          ),
+        );
+      }
+      if (name !== "URL") return;
+      const owner = node.parent;
+      if (owner?.name !== "Link" && owner?.name !== "LinkReference") return;
+      const start = content[from] === "<" ? from + 1 : from;
+      const path = content.slice(start, start === from ? to : to - 1).split(/[?#]/u, 1)[0]!;
+      if (!path) return;
+      const key = resolve(path);
+      if (!key) return;
+      const label = owner.name === "LinkReference" && owner.getChild("LinkLabel");
+      links.push({
+        start,
+        end: start + path.length,
+        key,
+        label: label ? labelKey(content.slice(label.from + 1, label.to - 1)) : undefined,
+      });
+    },
   });
-  return links;
+  // An image can share a definition with a regular link. Preserve its destination.
+  return links.filter(({ label }) => !label || !images.has(label));
 }
 
 function apply(content: string, links: Destination[], targets: Map<string, string>) {

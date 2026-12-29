@@ -13,7 +13,7 @@ import { createStoredDocument, requestedType, requireActive, saveStoredDocument 
 import type { DocumentHome, ProjectDocumentEdits, ProjectDocumentStore } from "./contract";
 import { currentRevision, requireDocument } from "./documents";
 import { sameHome } from "./nesting";
-import { queueImportedDraft, reviewRequired } from "./review";
+import { pendingImport, queueImportedDraft, reviewRequired } from "./review";
 import { requireCreationRights, requireDocumentEditor } from "./rights";
 import { documentSummary, requireRevision } from "./summaries";
 import { exportLinks, importLinks } from "./transfer-links";
@@ -59,6 +59,10 @@ function update(
       revisionNumber: document.revisionNumber,
       draftNumber: null,
     };
+    const pending =
+      !previous.revisionNumber && previous.draftNumber
+        ? yield* pendingImport(tx, document, previous.draftNumber)
+        : null;
     if (revision === source.revision) {
       if (previous.digest !== digest) {
         // An export may have normalised a relative URL (for example ./guide.md to guide.md).
@@ -72,14 +76,18 @@ function update(
       }
       return {
         ...item,
-        outcome: "unchanged",
-        draftNumber: previous.revisionNumber ? null : previous.draftNumber,
+        outcome: "unchanged" as const,
+        draftNumber: pending,
       };
     }
     const typeId = yield* localType(tx, file, document.typeId);
     const current = yield* currentRevision(tx, document);
     const sameText = current.title === title && unixLines(current.content) === content;
-    if (sameText && typeId === document.typeId) return { ...item, outcome: "unchanged" };
+    if (sameText && pending)
+      return yield* Effect.fail(
+        problem(409, "Resolve the pending import before reverting its text."),
+      );
+    if (sameText && typeId === document.typeId) return { ...item, outcome: "unchanged" as const };
     if (previous.base !== document.revisionNumber)
       return yield* Effect.fail(
         problem(
@@ -93,13 +101,17 @@ function update(
           problem(409, "Change the document type separately before importing a draft."),
         );
       const draftNumber = yield* queueImportedDraft(tx, document, { title, content });
-      return { ...item, draftNumber, outcome: "drafted" };
+      return { ...item, draftNumber, outcome: "drafted" as const };
     }
     yield* saveStoredDocument(tx, document, {
       typeId,
       text: sameText ? undefined : { title, content },
     });
-    return { ...item, revisionNumber: item.revisionNumber + Number(!sameText), outcome: "updated" };
+    return {
+      ...item,
+      revisionNumber: item.revisionNumber + Number(!sameText),
+      outcome: "updated" as const,
+    };
   });
 }
 

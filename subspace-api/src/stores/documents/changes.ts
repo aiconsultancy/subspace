@@ -104,6 +104,7 @@ export function publishStoredDocument(
       title: change.text.title,
       commentId: null,
       action: "revision.created",
+      reviewed: change.text.authorId !== undefined,
     });
   });
 }

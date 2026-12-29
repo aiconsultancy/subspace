@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, type HttpApiBuilder } from "effect/http-api";
+import * as text from "./core-documents/passage";
 import { Version } from "./initiative-contract";
 import { CommentInput, IssueSubscriptionState, Mention } from "./issue-contract";
 import { BearerAuth, ValidationErrors, versionedApi } from "./middleware";
@@ -13,34 +14,19 @@ import {
   getDocumentCommentWith,
   listDocumentCommentsWith,
 } from "./stores/documents/comments";
-import {
-  PageQuery,
-  pageOf,
-  Paragraph,
-  passageContextLength,
-  Ref,
-  Timestamp,
-  Uuid,
-} from "./validation";
+import { PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
 const { body, parentCommentId } = CommentInput.fields;
 
 /** A passage of a document's Markdown source, with the text on both sides that tells it apart. */
 export const Passage = Schema.Struct({
   revisionNumber: Version,
-  quote: Schema.String,
-  before: Schema.String,
-  after: Schema.String,
+  ...text.Passage.fields,
 }).annotate({ identifier: "DocumentPassage" });
 export type Passage = typeof Passage.Type;
 export const PassageInput = Schema.Struct({
   revisionNumber: Version,
-  quote: Paragraph(10_000).check(
-    Schema.isPattern(/\S/u),
-    Schema.makeFilter((value) => value.isWellFormed(), { expected: "whole characters" }),
-  ),
-  before: Schema.optionalKey(Paragraph(passageContextLength)),
-  after: Schema.optionalKey(Paragraph(passageContextLength)),
+  ...text.PassageInput.fields,
 });
 
 export const DocumentComment = Schema.Struct({

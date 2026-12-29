@@ -805,7 +805,9 @@ revision 1 immediately. Issue approval rules are independent.
    document's `version`, the latest visible `draftNumber` (0 if none), and
    `title` and `content`. To propose a restore, send `restoreFromRevisionId`
    in place of the title and content. Saving a new draft replaces the open
-   request. Personal drafts remain private.
+   request. Personal drafts remain private. Sharing a draft follows the
+   document unless you opted out. The published revision credits the author
+   of the draft, and the notification names the person who approved it.
 3. POST the new `draftNumber` to `/api/v1/documents/{id}/review-requests`.
    A reviewer other than the author or requester sends the same number
    and a `decision` to `/api/v1/documents/{id}/review-requests/verdicts`.
