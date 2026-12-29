@@ -8,6 +8,10 @@ import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 import type { useInitiativeOwners } from "./use-initiative-owners.ts";
 
+function focusName(input: HTMLInputElement | null) {
+  input?.focus();
+}
+
 export interface NewInitiativeValues {
   readonly name: string;
   readonly owner: string;
@@ -44,6 +48,7 @@ export function NewInitiativeFields({
     <fieldset disabled={pending} className="min-w-0 space-y-3">
       <FormField id={id} label="Initiative name">
         <Input
+          ref={focusName}
           required
           id={id}
           value={name}

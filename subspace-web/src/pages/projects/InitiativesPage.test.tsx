@@ -23,12 +23,12 @@ describe("Initiatives", () => {
 
     assert.isDefined(action);
 
-    await user.click(action);
-
-    await user.type(
-      await screen.findByLabelText("Initiative name"),
-      "New product",
-    );
+    action.focus();
+    await user.keyboard("{Enter}");
+    await expect(
+      screen.findByLabelText("Initiative name"),
+    ).resolves.toHaveFocus();
+    await user.keyboard("New product");
     const parent = screen.getByLabelText("Parent initiative");
     await within(parent).findByRole("option", { name: "Platform launch" });
     await user.selectOptions(parent, initiativeIds.platform);
