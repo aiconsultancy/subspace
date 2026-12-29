@@ -1,6 +1,6 @@
 import { readIssueLayout, storedIssueLayout } from "@/lib/issue-layout.ts";
 import { readIssueType } from "@/lib/issue-type.ts";
-import { PROJECT_KEY_PATTERN } from "@/lib/refs/ref-pattern.ts";
+import { PROJECT_KEY_PATTERN } from "@/lib/refs/project-key.ts";
 import { readBoolean, readString } from "@/lib/search-params.ts";
 import { maxSearchLength, readIssuePriority } from "@/pages/issues/filters.ts";
 
