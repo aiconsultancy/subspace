@@ -49,9 +49,11 @@ function linePlaces(shown: string, written: string, start: number): number[] {
 
 /** Recover a trimmed end of an unclosed fence's final payload line. */
 function restoreTrailingSpace(line: string, written: string, end: number) {
+  const content = line.trimStart();
   const tail = written.slice(end);
 
-  return written.slice(0, end).endsWith(line.trimStart()) &&
+  return content !== "" &&
+    written.slice(0, end).endsWith(content) &&
     /^[ \t]+$/u.test(tail)
     ? line + tail
     : line;
@@ -68,7 +70,11 @@ export function recoverCode(
   if (first === undefined) return null;
 
   const fenced = token.codeBlockStyle !== "indented";
-  const openingEnd = fenced ? source.indexOf("\n", first) : first - 1;
+
+  const openingEnd = fenced
+    ? source.indexOf("\n", first)
+    : source.lastIndexOf("\n", first - 1);
+
   const lines = token.text.split("\n");
 
   // Drop only the split sentinel after a final LF. Earlier empty lines are code.
