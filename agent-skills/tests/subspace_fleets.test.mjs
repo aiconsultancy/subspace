@@ -92,11 +92,17 @@ describe("Subspace initiative fleets", () => {
       { rank: "captain", ircNick: "second-swift", shipId: "s2", available: true }] };
     const { channels, entries } = await resolve([{ fleet: first }, { fleet }]);
     assert.deepEqual(channels[1], ["#second-starbase", "#second-command", "#second-wren", "#second-swift"]);
+    assert.deepEqual(entries[1].channels.slice(2), [
+      { name: "#second-wren", about: "Ship Wren: captain second-former (inactive), captain second-wren answers every message" },
+      { name: "#second-swift", about: "Ship Wren: captain second-former (inactive), captain second-swift answers every message" },
+    ]);
     assert.deepEqual(serversFor(entries, "#second-swift"), [OTHER_IRC]);
 
     fleet.ships = [{ ...fleet.ships[0], channel: "#wren-ship" }, fleet.ships[1]];
     const recorded = await resolve([{ fleet }]);
     assert.deepEqual(recorded.channels[0], ["#second-starbase", "#second-command", "#wren-ship"]);
+    assert.deepEqual(recorded.entries[0].channels[2], { name: "#wren-ship",
+      about: "Ship Wren: captain second-former (inactive), captain second-wren, captain second-swift answers every message" });
   });
 
   test("routes the channels of active captains without a matching ship", async () => {

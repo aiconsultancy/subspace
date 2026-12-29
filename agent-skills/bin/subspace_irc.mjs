@@ -130,14 +130,20 @@ class Hosted {
     return this.fleetEntries.get(reference);
   }
 
-  async listChannels() {
+  async requestedFleets(reference) {
+    const entries = await this.fleets(reference);
+    if (reference && !entries.length) fail(`none of your initiatives has the fleet '${reference}'. See: node ${SCRIPT} channels`);
+    return entries;
+  }
+
+  async listChannels(reference) {
     try {
       const me = await this.api("GET", "/me");
       console.log(`You are ${me.displayName}, IRC account ${me.username || "(none yet)"}.`);
     } catch (error) {
       if (!error.status) throw error;
     }
-    const fleets = await this.fleets();
+    const fleets = await this.requestedFleets(reference);
     if (!fleets.length) console.log("None of your initiatives has a fleet.");
     for (const { fleet, server, channels } of fleets) {
       const where = server ? `${server.host}:${server.port}${server.tls ? ", TLS" : ""}` : "no IRC server recorded";
@@ -148,8 +154,7 @@ class Hosted {
   }
 
   async serverFor(channel, fleet) {
-    const entries = await this.fleets(fleet);
-    if (fleet && !entries.length) fail(`none of your initiatives has the fleet '${fleet}'. See: node ${SCRIPT} channels`);
+    const entries = await this.requestedFleets(fleet);
     const servers = serversFor(entries, channel);
     if (!servers.length) fail(`no IRC server is recorded for ${channel} in your fleets. See: node ${SCRIPT} channels`);
     if (servers.length > 1) {
@@ -901,7 +906,7 @@ async function main(args) {
   }
 
   const mode = await connectionMode(options);
-  if (command === "channels") return mode.listChannels();
+  if (command === "channels") return mode.listChannels(options.fleet);
   if (!channel.startsWith("#")) fail("name a channel (#name). Direct messages from your account are not supported here.");
   const composed = command === "say"
     ? await compose(mode, channel, options.model, options.human, options.message, replyTo) : null;
