@@ -125,11 +125,14 @@ fn an_account_switch_keeps_the_endpoint_fence_without_the_old_lease(cx: &mut Tes
             FleetAddress::parse(ORIGIN).ok(),
             cx,
         );
+        let changed =
+            FleetRecord::new("fleet", "Fleet", Some("https://changed.example.com".into()));
+        api.set_fleets(vec![changed], cx);
         api.set_fleets(Vec::new(), cx);
         assert!(api.shared_fleets().is_empty());
         assert_eq!(
             api.blocked_standalone_endpoints(),
-            [ORIGIN, recorded.as_str()]
+            ["https://changed.example.com", ORIGIN, recorded.as_str()]
         );
 
         api.fleets.push(fleet);
@@ -145,6 +148,32 @@ fn an_account_switch_keeps_the_endpoint_fence_without_the_old_lease(cx: &mut Tes
             Some(FleetState::ManagedUnavailable)
         );
     });
+}
+
+#[gpui_kit::test]
+fn an_assigned_fleet_cannot_use_manual_tokens_after_a_null_lookup(cx: &mut TestAppContext) {
+    let api = cx.new(|_| FleetApi::new(Arc::new(TokenStore::memory())));
+    let result = api.update(cx, |api, cx| {
+        let address = FleetAddress::parse(ORIGIN).unwrap();
+        api.fleets
+            .push(FleetRecord::new("fleet", "Fleet", Some(ORIGIN.into())));
+        api.reads.sessions.insert("fleet".into(), pending_session());
+        api.tokens.insert(
+            "fleet".into(),
+            TokenLoad::Saved(SavedToken::new(&address, Secret::new("saved"))),
+        );
+        api.apply_session("fleet", Access::Direct, None, cx);
+        assert!(api.fleet("fleet").unwrap().managed);
+        assert_eq!(
+            api.client("fleet").err(),
+            Some(FleetState::ManagedUnavailable)
+        );
+        api.test_connection("fleet", Some(Secret::new("pasted")), cx)
+    });
+    assert!(matches!(
+        cx.foreground_executor.block_test(result),
+        Err(crate::TokenError::ManagedAccess)
+    ));
 }
 
 #[gpui_kit::test]

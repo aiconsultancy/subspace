@@ -51,6 +51,12 @@ impl Drop for Read {
     }
 }
 
+impl Read {
+    fn managed(&self) -> bool {
+        self.origin.is_some() || matches!(self.access, Access::Managed(_))
+    }
+}
+
 impl Access {
     pub(super) fn client(&self) -> Result<FleetClient, FleetState> {
         match self {
@@ -158,12 +164,13 @@ impl FleetApi {
     /// or saved token. Run its calls in the background.
     pub fn client(&self, fleet: &str) -> Result<FleetClient, FleetState> {
         let record = self.record(fleet).ok_or(FleetState::NotConfigured)?;
-        if !self.permits_saved_access(record) {
-            let read = self
-                .reads
-                .sessions
-                .get(fleet)
-                .ok_or(FleetState::ManagedUnavailable)?;
+        if let Some(read) = self.reads.sessions.get(fleet) {
+            if read.access == Access::Direct
+                && let Ok(address) = address_of(record)
+                && directory::headscale_managed(&address)
+            {
+                return Ok(FleetClient::via_headscale(address));
+            }
             return read
                 .access
                 .client()
@@ -176,7 +183,7 @@ impl FleetApi {
         self.reads
             .sessions
             .get(&record.id)
-            .is_some_and(|read| read.origin.is_some() || matches!(read.access, Access::Managed(_)))
+            .is_some_and(Read::managed)
     }
 
     /// Connections and their credentials for the built-in Fleet Console.
@@ -210,7 +217,7 @@ impl FleetApi {
                 .ok()
                 .or_else(|| address_of(record).ok()),
             state: directory::state_of(client, link),
-            managed: self.managed(record),
+            managed: !self.permits_saved_access(record),
             record: record.clone(),
         }
     }
@@ -219,15 +226,15 @@ impl FleetApi {
         self.reads
             .sessions
             .retain(|id, _| fleets.iter().any(|fleet| &fleet.id == id));
-        if self.catalogue.is_none() || subspace_api_client::backend() != Backend::Subspace {
-            return;
+        if self.catalogue.is_some() && subspace_api_client::backend() == Backend::Subspace {
+            for fleet in fleets {
+                self.reads
+                    .sessions
+                    .entry(fleet.id.clone())
+                    .or_insert_with(|| watch(fleet.id.clone(), cx));
+            }
         }
-        for fleet in fleets {
-            self.reads
-                .sessions
-                .entry(fleet.id.clone())
-                .or_insert_with(|| watch(fleet.id.clone(), cx));
-        }
+        self.remember_recorded_assigned_addresses(fleets);
     }
 
     fn apply_session(
@@ -274,13 +281,6 @@ impl FleetApi {
             self.connection_revisions.insert(id.to_owned(), revision);
         }
         self.remember_managed_endpoints(id);
-        if self
-            .record(id)
-            .is_some_and(|record| self.permits_saved_access(record))
-            && matches!(self.token_load(id), directory::TokenLoad::Loading)
-        {
-            self.load_token(id.to_owned(), cx);
-        }
         self.changed(cx);
     }
 }
@@ -323,5 +323,7 @@ fn watch(fleet: String, cx: &mut Context<FleetApi>) -> Read {
     }
 }
 
+#[cfg(feature = "test-support")]
+mod test_support;
 #[cfg(test)]
 mod tests;

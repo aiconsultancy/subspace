@@ -38,7 +38,7 @@ import { createInspectorView, selectionSignature, waitingPanel } from "./panel.j
 import { ambientFps, createGovernor, LEVELS } from "./quality.js";
 import { createFrameStats, createPerfReadout, createPerfToggle, isPerfToggleKey } from "./perf.js";
 import { createFleetManager, createSampleFleetManager } from "./fleet-manager.js";
-import { fleetName, resolveFleets } from "./fleet-sources.js";
+import { fleetName, resolveFleets, trackFleetLookup } from "./fleet-sources.js";
 import { browserStorage, createFleetStore } from "./fleet-store.js";
 import { addBlocker, addFleetBar, fleetConnectionDisplay, fleetSection, landscapePanel, landscapeTooltip, unreadableFleetPanel } from "./fleet-panel.js";
 import { createFleetForm } from "./fleet-form.js";
@@ -813,10 +813,11 @@ function openIssue(id) {
 // ---------- configuration ----------
 
 const configure = coalesce((retry) => applyConfig(retry));
+const fleetLookup = trackFleetLookup(normalizeEndpoint);
 
 /**
  * Re-read settings, secrets and the fleet list; switch or update the fleets.
- * Calls made while one runs share it, and a Retry among them runs once more.
+ * A Retry or fleet change queues another read if one is already running.
  */
 function reconfigure(retry = false) {
   if (!app.bridge) return Promise.resolve();
@@ -831,7 +832,7 @@ async function readConfig(retry = false) {
   const capabilities = bridge.capabilities();
   const settings = allowed.settings ? ((await bridge.settings()) ?? {}) : {};
   const secrets = allowed.secrets ? ((await bridge.secrets()) ?? {}) : {};
-  const api = allowed.secrets && capabilities.fleets ? ((await bridge.fleets(retry)) ?? []) : [];
+  const api = fleetLookup(allowed.secrets && capabilities.fleets ? await bridge.fleets(retry) : null);
   const headscale = api.some((fleet) => fleet.headscale);
   app.blocker = (universe) => headscale
     ? `${universeOf(universe).words.fleet} access is provided through Settings › ${universeOf(universe).words.fleets}.`
@@ -942,7 +943,7 @@ async function start() {
     const theme = await app.bridge.theme();
     applyTheme(theme);
     app.bridge.onTheme(applyTheme);
-    app.bridge.onFleetsChanged(() => reconfigure());
+    app.bridge.onFleetsChanged(() => configure(false, true));
     app.bridge.issues.onChanged(async () => {
       if (app.sample) return;
       const scope = await app.bridge.issues.scope();

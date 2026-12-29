@@ -64,6 +64,7 @@ pub struct FleetInfo {
     pub record: FleetRecord,
     /// The recorded address, checked, when it is usable.
     pub address: Option<FleetAddress>,
+    /// Access provided through the signed-in account instead of a saved token.
     pub managed: bool,
     pub state: FleetState,
 }
@@ -103,7 +104,7 @@ struct Deferred {
 #[derive(Default)]
 struct Reads {
     sessions: BTreeMap<String, sessions::Read>,
-    managed_endpoints: std::collections::BTreeSet<String>,
+    assigned_endpoints: std::collections::BTreeSet<String>,
     /// When each fleet's unreadable token was last read again, or allowed
     /// to be: the interval runs from here.
     last: BTreeMap<String, Instant>,

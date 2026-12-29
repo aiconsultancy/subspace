@@ -1,5 +1,6 @@
 //! Exchange the signed-in account for a scoped fleet service session.
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use std::time::Duration;
 use subspace_framework::core::Secret;
 
@@ -32,15 +33,16 @@ impl StargateSession {
     }
 }
 
-#[derive(Deserialize)]
-struct FleetAccess {
-    services: FleetReadServices,
-}
-
-#[derive(Deserialize)]
-struct FleetReadServices {
-    #[serde(deserialize_with = "Option::deserialize")]
-    stargate: Option<String>,
+fn stargate_origin(access: &Map<String, Value>) -> Result<Option<String>, Error> {
+    match access
+        .get("services")
+        .and_then(Value::as_object)
+        .and_then(|services| services.get("stargate"))
+    {
+        Some(Value::String(origin)) => Ok(Some(origin.clone())),
+        Some(Value::Null) => Ok(None),
+        _ => Err(Error::InvalidResponse),
+    }
 }
 
 // qual:allow(coupling, oi) reason: "This signed HTTP boundary composes the account lease, single management request and typed response."
@@ -49,9 +51,9 @@ impl Client {
     pub fn stargate_read_origin(&self, fleet: &str) -> Result<Option<String>, Error> {
         self.pairing_available()?;
         let fleet = uuid::Uuid::try_parse(fleet).map_err(|_| Error::InvalidRequest)?;
-        let access: FleetAccess = self.get(&["fleets", &fleet.to_string(), "access"], &[])?;
+        let access = self.get(&["fleets", &fleet.to_string(), "access"], &[])?;
         self.current()?;
-        Ok(access.services.stargate)
+        stargate_origin(&access)
     }
 
     /// Issues a short-lived personal read session for the registered Stargate origin.
@@ -131,9 +133,21 @@ mod tests {
 
     #[test]
     fn stargate_access_distinguishes_direct_access_from_an_unclassified_fleet() {
-        let direct =
-            serde_json::from_str::<FleetAccess>(r#"{"services":{"stargate":null}}"#).unwrap();
-        assert_eq!(direct.services.stargate, None);
-        assert!(serde_json::from_str::<FleetAccess>(r#"{"services":{}}"#).is_err());
+        let fleet = "11111111-1111-4111-8111-111111111111";
+        for (status, body, expected) in [
+            (200, r#"{"services":{"stargate":null}}"#, Ok(None)),
+            (200, r#"{"services":{}}"#, Err(Error::InvalidResponse)),
+            (200, r#"{"services":[null]}"#, Err(Error::InvalidResponse)),
+            (200, r#"[{"stargate":null}]"#, Err(Error::InvalidResponse)),
+            (404, "{}", Err(Error::NotFound)),
+        ] {
+            let server = Mock::new(move |_| (status, body.to_owned()));
+            let client = Client::loopback(
+                &format!("{}/api", server.base_url()),
+                Some(Secret::new("fixture-account")),
+            )
+            .unwrap();
+            assert_eq!(client.stargate_read_origin(fleet), expected);
+        }
     }
 }

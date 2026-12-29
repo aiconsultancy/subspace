@@ -145,6 +145,7 @@ pub(crate) fn handle_auth_refusal(
         crate::live_sync::refresh(board, cx);
         return;
     }
+    board.live.pending_thread = None;
     board.live.clear_live_session_state();
     board.live.refused_access = Some((fleet_id.to_owned(), refused));
     board.live.data = Some(empty_live_fleet(fleet_id, fleet_name, detail));

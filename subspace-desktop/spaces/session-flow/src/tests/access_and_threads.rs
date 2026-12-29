@@ -7,9 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use subspace_client_fleet::{FleetAccess, FleetApi, FleetState, Link};
+use subspace_client_fleet::navigation::OpenSessionFlowThread;
+use subspace_client_fleet::{FleetAccess, FleetApi, FleetRecord, FleetState, Link};
 use subspace_framework::client_test_support::Mock;
 use subspace_framework::core::Secret;
+use subspace_framework::dashboard::Dashboard as _;
 
 use super::draw;
 use super::live_fixtures::{
@@ -205,6 +207,56 @@ fn replacing_token_clears_subagents_and_cache_then_reloads(cx: &mut TestAppConte
                 "replacement-token",
             )
     });
+}
+
+#[gpui_kit::test]
+fn an_irc_thread_pending_during_a_stale_graph_refusal_opens_after_renewal(cx: &mut TestAppContext) {
+    let release = Arc::new(AtomicBool::new(false));
+    let released = Arc::clone(&release);
+    let mock = Mock::new(move |req| match req.path.split('?').next().unwrap_or("") {
+        "/api/v1/fleet" => (200, FLEET_OVERVIEW_WITH_FLOW.to_owned()),
+        "/api/v1/session-flow"
+            if req.headers.iter().any(|(name, token)| {
+                name.eq_ignore_ascii_case("authorization") && token == "Bearer old-session"
+            }) =>
+        {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !released.load(Ordering::Acquire) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            (401, String::new())
+        }
+        "/api/v1/session-flow" => (200, LIVE_FLOW_JSON.to_owned()),
+        _ => (404, String::new()),
+    });
+    let record = FleetRecord::new("aurora", "Aurora Live", Some(mock.base_url().to_owned()));
+    let (board, cx) = mount_with_fleet(cx, vec![record], None);
+    let api = board.read_with(cx, |this, _| this.live.api.clone().unwrap());
+    api.update(cx, |fleets, cx| {
+        fleets.install_test_session("aurora", Secret::new("old-session"), cx)
+    });
+    let nav = OpenSessionFlowThread::navigation_for("aurora", "irc", "#bridge", "msg_root_99");
+    board.update(cx, |this, cx| {
+        assert!(this.open_link(&nav.url, cx));
+        assert!(this.live.pending_thread.is_some());
+    });
+    wait_until(cx, |_| {
+        has_bearer_request(&mock, "/api/v1/session-flow?", "old-session")
+    });
+    api.update(cx, |fleets, cx| {
+        fleets.install_test_session("aurora", Secret::new("new-session"), cx)
+    });
+    release.store(true, Ordering::Release);
+    wait_until(cx, |cx| {
+        board.read_with(cx, |this, _| {
+            this.view.scope.thread_id() == Some("irc:#bridge:msg_root_99")
+        })
+    });
+    assert!(has_bearer_request(
+        &mock,
+        "/api/v1/session-flow?",
+        "new-session"
+    ));
 }
 
 fn two_thread_mock() -> Mock {

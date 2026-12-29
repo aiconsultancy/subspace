@@ -10,12 +10,18 @@ use crate::directory::{FleetRecord, address_of};
 
 impl FleetApi {
     pub(in crate::service) fn permits_saved_access(&self, record: &FleetRecord) -> bool {
-        self.reads.sessions.get(&record.id).is_none_or(|read| {
-            read.access == Access::Direct
-                && read.origin.is_none()
-                && !address_of(record)
-                    .is_ok_and(|address| self.reads.managed_endpoints.contains(address.as_str()))
-        })
+        !self.reads.sessions.contains_key(&record.id)
+    }
+
+    pub(super) fn remember_recorded_assigned_addresses(&mut self, fleets: &[FleetRecord]) {
+        let sessions = &self.reads.sessions;
+        self.reads.assigned_endpoints.extend(
+            fleets
+                .iter()
+                .filter(|record| sessions.contains_key(&record.id))
+                .filter_map(|record| address_of(record).ok())
+                .map(|address| address.as_str().to_owned()),
+        );
     }
 
     pub(super) fn remember_managed_endpoints(&mut self, id: &str) {
@@ -24,7 +30,7 @@ impl FleetApi {
         };
         let recorded = address_of(record).ok();
         let registered = self.reads.sessions[id].origin.clone();
-        self.reads.managed_endpoints.extend(
+        self.reads.assigned_endpoints.extend(
             recorded
                 .into_iter()
                 .chain(registered)
@@ -35,7 +41,7 @@ impl FleetApi {
     /// Addresses unavailable to saved Fleet Console connections. Remembering
     /// the addresses lets the fence survive logout without keeping any leases.
     pub fn blocked_standalone_endpoints(&self) -> Vec<String> {
-        let mut blocked = self.reads.managed_endpoints.clone();
+        let mut blocked = self.reads.assigned_endpoints.clone();
         for record in self
             .fleets
             .iter()

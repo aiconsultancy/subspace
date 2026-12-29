@@ -115,7 +115,7 @@ impl FleetApi {
 
     fn address(&self, fleet: &str) -> Result<FleetAddress, TokenError> {
         let record = self.record(fleet).ok_or(TokenError::UnknownFleet)?;
-        if self.managed(record) {
+        if !self.permits_saved_access(record) {
             return Err(TokenError::ManagedAccess);
         }
         directory::address_of(record).map_err(|_| TokenError::Address(Error::InvalidAddress))

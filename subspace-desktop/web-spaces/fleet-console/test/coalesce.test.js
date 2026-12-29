@@ -19,7 +19,9 @@ test("a retry asked for while a plain refresh runs is not dropped", async () => 
   const { task, calls, finish } = deferredTask();
   const run = coalesce(task);
   const first = run(false);
+  assert.equal(run(false, true), first);
   const second = run(true);
+  assert.equal(run(false, true), first);
   assert.equal(second, first, "callers share the run in flight");
   assert.deepEqual(calls, [false]);
   finish();

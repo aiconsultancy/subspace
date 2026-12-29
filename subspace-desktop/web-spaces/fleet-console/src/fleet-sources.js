@@ -84,6 +84,26 @@ export function mergeFleets({ settings = null, api = [], local = [] }) {
   return merged;
 }
 
+function blockedEndpoints(api, normalizeEndpoint) {
+  return new Set((Array.isArray(api) ? api : [])
+    .flatMap((entry) => entry?.managed
+      ? [entry.endpoint, entry.recordedEndpoint]
+      : [entry?.blockedEndpoint])
+    .map(normalizeEndpoint)
+    .filter((address) => address.ok)
+    .map((address) => address.url));
+}
+
+/** A failed bridge lookup keeps only the last confirmed endpoint fences. */
+export function trackFleetLookup(normalizeEndpoint) {
+  let fences = [];
+  return (list) => {
+    if (!Array.isArray(list)) return fences;
+    fences = Array.from(blockedEndpoints(list, normalizeEndpoint), (blockedEndpoint) => ({ blockedEndpoint }));
+    return list;
+  };
+}
+
 /**
  * Decide the mode from everything Subspace allows. Live when at least one
  * fleet has an address and a token; otherwise sample mode, with the reason
@@ -96,13 +116,7 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
   const perfReadout = allowed.settings && settings?.perfReadout === "On";
   const provisioned = apiFleets(api, normalizeEndpoint);
   const headscale = provisioned.some((entry) => entry.headscale);
-  const managedEndpoints = new Set((Array.isArray(api) ? api : [])
-    .flatMap((entry) => entry?.managed
-      ? [entry.endpoint, entry.recordedEndpoint]
-      : [entry?.blockedEndpoint])
-    .map(normalizeEndpoint)
-    .filter((address) => address.ok)
-    .map((address) => address.url));
+  const managedEndpoints = blockedEndpoints(api, normalizeEndpoint);
   const standalone = (entry) => entry && !managedEndpoints.has(entry.endpoint);
   const canStore = !headscale && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
   const fromSettings = settingsFleet({ allowed, settings, secrets, capabilities, normalizeEndpoint });

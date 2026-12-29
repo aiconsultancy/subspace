@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createFleetStore, MAX_LOCAL_FLEETS, newFleetId, packToken, STORE_KEY, STORE_VERSION, tokenKey } from "../src/fleet-store.js";
-import { apiFleets, DEFAULT_FLEET_ID, fleetName, localFleets, mergeFleets, resolveFleets, settingsFleet } from "../src/fleet-sources.js";
+import { apiFleets, DEFAULT_FLEET_ID, fleetName, localFleets, mergeFleets, resolveFleets, settingsFleet, trackFleetLookup } from "../src/fleet-sources.js";
 import { normalizeEndpoint } from "../src/api.js";
+import { coalesce } from "../src/coalesce.js";
 import { addBlocker, sampleNote, describeTestError, describeTestSuccess, fleetForm, fleetSection, landscapePanel, validateFleetForm } from "../src/fleet-panel.js";
 import { createFleetManager, createSampleFleetManager, nextPollAt, POLL_MS } from "../src/fleet-manager.js";
 import { initialFleetState } from "../src/reducer.js";
@@ -218,6 +219,45 @@ test("an assigned managed fleet uses its session and does not fall back to a sav
     },
   });
   assert.deepEqual(switched.fleets.map(({ endpoint, token }) => [endpoint, token]), [["https://standalone.example.com", "standalone"]]);
+});
+
+test("a logout during Console setup is applied and a bridge timeout keeps its endpoint fence", async () => {
+  const endpoint = "https://gateway.example.com";
+  const standalone = "https://standalone.example.com";
+  const managed = { id: "fleet", endpoint, managed: true, token: "session" };
+  const before = Promise.withResolvers();
+  const setup = Promise.withResolvers();
+  const lookup = trackFleetLookup(normalizeEndpoint);
+  let directory = [managed];
+  const received = [];
+  const refresh = coalesce(async (retry) => {
+    const config = resolveFleets({
+      present: true,
+      allowed: allowedAll,
+      capabilities: caps,
+      settings: { endpoint },
+      secrets: { token: "saved", [tokenKey("fpage00001")]: packToken(standalone, "standalone") },
+      list: [{ id: "fpage00001", endpoint: standalone }],
+      api: lookup(directory),
+      normalizeEndpoint,
+    });
+    received.push([retry, config.fleets.map(({ token }) => token)]);
+    before.resolve();
+    await setup.promise;
+  });
+  const first = refresh();
+  await before.promise;
+  directory = [{ blockedEndpoint: endpoint }];
+  assert.equal(refresh(false, true), first);
+  setup.resolve();
+  await first;
+  directory = null;
+  await refresh();
+  assert.deepEqual(received, [
+    [false, ["session", "standalone"]],
+    [false, ["standalone"]],
+    [false, ["standalone"]],
+  ]);
 });
 
 test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {

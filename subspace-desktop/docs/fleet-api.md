@@ -144,12 +144,11 @@ For a one-shot read, `FleetApi::client(fleet)` hands out a ready
 ## Settings › Subspace › Fleets
 
 **Settings › Subspace › Fleets** lists each fleet with the address the
-Subspace API records and its state. Paste the token and choose **Save
-token**; **Test connection** reads the fleet once with the pasted token, or
-the saved one, and reports in the Fleet Console's words; **Clear token**
-forgets it. Saving and clearing apply at once; Settings' Save and Cancel do
-not undo them. The token field is masked and emptied when a save or a clear
-starts.
+Subspace API records and its state. Assigned fleets use the signed-in
+account. Where manual tokens are available, **Save token** stores the
+pasted token and **Clear token** forgets it. **Test connection** reads the
+fleet once with the pasted or saved token. Token changes apply immediately
+and clear the masked field.
 While the page is open every fleet is followed, so the state is the live one.
 
 ## The built-in Fleet Console
@@ -157,10 +156,10 @@ While the page is open every fleet is followed, so the state is the live one.
 The web bridge's `subspace.fleets.get()` answers only the app's built-in
 Fleet Console (board ID `fleet-console`, marked `builtIn`, not one the person
 installed under that ID), and only with its `secrets` grant. It returns fleet
-entries with their endpoint, a saved token for confirmed direct access or a
-managed read session for the registered origin, and the managed session's
-expiry. Endpoint-only entries keep the Console from using a saved connection
-while an assigned endpoint is checked or after managed access is retired.
+entries with their endpoint and, for managed access, a read session for the
+registered origin and its expiry. Subspace API-assigned fleets use account
+access. Endpoint-only entries keep the Console from using saved connections
+for assigned endpoints, including after managed access is retired.
 Every other web Space gets an error. The page hears
 `subspace:fleets-changed` when a fleet, its address or its token changes.
 `subspace.fleets.get()` never reads the keychain. Only the page's

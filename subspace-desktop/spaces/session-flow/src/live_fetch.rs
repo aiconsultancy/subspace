@@ -145,7 +145,6 @@ fn finish_flow_fetch(
             );
         }
         Err(error) => {
-            board.live.pending_thread = None;
             let detail = flow_error_message(error);
             if let Error::TokenRefused | Error::Forbidden = error {
                 handle_auth_refusal(
@@ -155,6 +154,7 @@ fn finish_flow_fetch(
                     cx,
                 );
             } else {
+                board.live.pending_thread = None;
                 board.live.banner =
                     Some(("Session Flow request failed".to_owned(), detail.to_owned()));
             }
