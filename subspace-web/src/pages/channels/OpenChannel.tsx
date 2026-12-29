@@ -1,4 +1,4 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { useCallback, useRef, useState } from "react";
@@ -22,6 +22,7 @@ const route = getRouteApi("/_shell/channels/$fleet/$channel");
 /** A channel, with the thread or the people opened beside it. */
 export function OpenChannel({ fleet, channel }: OpenChannelProps) {
   const { details, thread } = route.useSearch();
+  const router = useRouter();
   const chat = useChat(fleet.id);
   const view = useChannelView(chat, channel.name);
 
@@ -47,15 +48,23 @@ export function OpenChannel({ fleet, channel }: OpenChannelProps) {
   const split = fits && !expanded;
   const closeRef = useRef<HTMLAnchorElement>(null);
 
-  const retainFocus = useCallback((element: HTMLElement | null) => {
-    if (!element) return;
+  const retainFocus = useCallback(
+    (element: HTMLElement | null) => {
+      if (!element) return;
 
-    return () => {
-      // Move focus before this control is removed or the channel is hidden.
-      if (element.contains(document.activeElement))
-        closeRef.current?.focus({ preventScroll: true });
-    };
-  }, []);
+      return () => {
+        const { search } = router.state.location;
+
+        // Opening another view owns focus and records the element that opened it.
+        if (search["details"] !== details || search["thread"] !== thread)
+          return;
+
+        if (element.contains(document.activeElement))
+          closeRef.current?.focus({ preventScroll: true });
+      };
+    },
+    [details, router, thread],
+  );
 
   if (!isPanelOpen && expanded) setExpanded(false);
 

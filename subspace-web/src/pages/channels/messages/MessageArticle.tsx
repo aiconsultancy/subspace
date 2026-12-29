@@ -1,9 +1,10 @@
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
+import { useRef } from "react";
 
 import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 
-import { openAfterSelection } from "./open-after-selection.ts";
+import { openAfterSelection, selectedRange } from "./open-after-selection.ts";
 
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 
@@ -30,6 +31,11 @@ export function MessageArticle({
   children,
 }: MessageArticleProps) {
   const { history } = useRouter();
+  const beforeClick = useRef<Range>(undefined);
+
+  const rememberSelection = () => {
+    beforeClick.current = selectedRange();
+  };
 
   // The actual link remains available to Tab and assistive technology.
   // Leave native controls, including links inside the text, and selections alone.
@@ -58,13 +64,12 @@ export function MessageArticle({
       !event.currentTarget.contains(event.target) ||
       event.target.closest(
         "a, button, input, summary, label, textarea, select, [role=button], [role=link], [contenteditable=true], [tabindex]",
-      ) !== event.currentTarget ||
-      document.getSelection()?.isCollapsed === false
+      ) !== event.currentTarget
     )
       return;
 
     if ("key" in event) openReplies();
-    else openAfterSelection(event, openReplies, history);
+    else openAfterSelection(event, openReplies, history, beforeClick.current);
   };
 
   return (
@@ -74,6 +79,7 @@ export function MessageArticle({
         aria-label={`Message from ${from}`}
         aria-current={selected || undefined}
         onClick={openReplies ? activate : undefined}
+        onPointerDown={openReplies ? rememberSelection : undefined}
         onKeyDown={openReplies ? activate : undefined}
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- The arrow keys go from message to message.
         tabIndex={tabIndex}
