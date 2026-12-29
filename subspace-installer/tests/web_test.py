@@ -201,6 +201,19 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(check([{**legacy, "fleetRead": fleet_read()}])["fleetRead"], fleet_read())
         self.assertNotIn("fleetRead", check([site()], fleet_api=fleet_api, officer=authority))
 
+    def test_explicit_stargate_checks_managed_peers_and_accepts_their_api_alias(self):
+        provider = site(name="providers", hosts=["providers.example.com"], upstream="cliproxy",
+                        management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})
+        managed = site(fleetRead=fleet_read())
+        signing = {"origin": "https://signing.example.com"}
+        [checked, _] = web.config([managed, provider], UPSTREAMS, RESERVED, fleet_api=signing)
+        self.assertEqual(checked["fleetRead"], fleet_read())
+        for options in (fleet_read(fleetId=FLEET[:-1] + "2"), fleet_read(apiOrigin=signing["origin"])):
+            with self.subTest(options=options), self.assertRaisesRegex(Invalid, "same fleet UUID and HTTPS API origin"):
+                web.config([site(fleetRead=options), provider], UPSTREAMS, RESERVED, fleet_api=signing)
+        with self.assertRaisesRegex(Invalid, "same HTTPS API origin as api.url"):
+            web.config([managed], UPSTREAMS, RESERVED, fleet_api=signing)
+
     def test_a_site_is_normalised_and_get_allows_head(self):
         [checked] = self.check(site(upstream="agentsview", methods=["GET"], paths=["/api/"],
                                     readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
@@ -1044,6 +1057,7 @@ class LiveSiteTests(unittest.TestCase):
         session = "subspace_management_session=fixture-session"
         managed_host = "managed.fleet.example.com"
         managed_origin = f"https://{managed_host}"
+        browser_origin = "https://subspace.fleet-console"
 
         def api(method, path, headers, body):
             if path == f"/api/v1/fleets/{FLEET}/service-read-session/check/stargate":
@@ -1059,12 +1073,15 @@ class LiveSiteTests(unittest.TestCase):
         def upstream(method, path, headers, body):
             if path == "/management.html":
                 return 200, {"Content-Type": "text/html"}, b"<!doctype html><html><head><title>Panel</title></head></html>"
+            response = {"Set-Cookie": "upstream=1"}
+            if headers.get("Origin") == browser_origin:
+                response["Access-Control-Allow-Origin"] = browser_origin
             if method == "OPTIONS":
-                origin = headers.get("Origin")
-                if origin != "https://subspace.fleet-console":
+                if "Access-Control-Allow-Origin" not in response:
                     return 403, {}, b""
-                return 204, {"Access-Control-Allow-Origin": origin, "Set-Cookie": "upstream=1"}, b""
-            return 200, {"Set-Cookie": "upstream=1"}, f"{method} {path}".encode()
+                return 204, {**response, "Access-Control-Allow-Methods": "GET",
+                             "Access-Control-Allow-Headers": "Authorization, Last-Event-ID"}, b""
+            return 200, response, f"{method} {path}".encode()
 
         with tempfile.TemporaryDirectory() as work, fixture_server(api) as (api_port, api_seen), \
                 fixture_server(upstream) as (service, seen):
@@ -1227,13 +1244,31 @@ class LiveSiteTests(unittest.TestCase):
                     path = "/api/v1/ships?limit=1"
                     count, checks = len(seen), len(api_seen)
                     self.assertEqual(request(managed_host, path, "OPTIONS")[0], 403)
+                    status, headers, body = request(managed_host, path, "OPTIONS", headers={
+                        "Origin": browser_origin, "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "authorization",
+                    })
+                    self.assertEqual((status, body), (204, b""))
+                    self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                    self.assertIn("GET", headers["Access-Control-Allow-Methods"].split(", "))
+                    self.assertIn("authorization", headers["Access-Control-Allow-Headers"].lower().split(", "))
+                    self.assertEqual(seen[-1][2]["Access-Control-Request-Headers"], "authorization")
+                    self.assertEqual(len(api_seen), checks)
+                    status, headers, body = request(managed_host, path, headers={
+                        "Origin": browser_origin, "Authorization": "Bearer fixture-read-session",
+                    })
+                    self.assertEqual((status, body), (200, f"GET {path}".encode()))
+                    self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                    self.assertEqual(len(api_seen), checks + 1)
+                    count += 2
+                    checks += 1
                     for method in ("GET", "HEAD"):
                         status, headers, body = request(managed_host, path, "OPTIONS", headers={
-                            "Origin": "https://subspace.fleet-console", "Access-Control-Request-Method": method,
+                            "Origin": browser_origin, "Access-Control-Request-Method": method,
                             "Authorization": "Bearer client", "Cookie": "client=a", "X-API-Key": "client-key",
                         })
                         self.assertEqual((status, body), (204, b""))
-                        self.assertEqual(headers["Access-Control-Allow-Origin"], "https://subspace.fleet-console")
+                        self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
                         self.assertNotIn("Set-Cookie", headers)
                         self.assertTrue({"authorization", "cookie", "x-api-key"}.isdisjoint(
                             name.lower() for name in seen[-1][2]))

@@ -251,6 +251,8 @@ def config(value, ports, reserved, officer_hosts=(), protected={}, *, fleet_api=
     if value is None:
         return []
     require(isinstance(value, list), "sites must be an array of site objects.")
+    fleet_api = fleet_api or {}
+    signing_origin = (fleet_api.get("origin") or "").removesuffix(":443")
     hosts = {entry: "the officer code view" for entry in officer_hosts}
     names, overlays, sites, legacy_candidates = set(), {}, [], []
     for entry in value:
@@ -288,15 +290,34 @@ def config(value, ports, reserved, officer_hosts=(), protected={}, *, fleet_api=
         require(sum(site["upstream"] == "stargate" for site in sites) == 1,
                 "Migrate the legacy Stargate sites to one Stargate site with fleetRead.")
         [(site, entry)] = legacy_candidates
-        migrate_stargate_read(site, entry, sites, fleet_api or {}, officer)
+        migrate_stargate_read(site, entry, managed_identities(sites, officer, site),
+                              signing_origin, fleet_api.get("fleetApiUrl"))
     for site in sites:
         if "fleetRead" in site or site.get("management", {}).get("pairedOnly"):
             require(not any(other is not site and other["upstream"] == site["upstream"] for other in sites),
                     f"Site {site['name']} must be the only site for {site['upstream']} with fleet grant enforcement.")
+        if site["upstream"] == "stargate" and (options := site.get("fleetRead")):
+            peers = managed_identities(sites, officer, site)
+            identity = (options["fleetId"], options["apiOrigin"])
+            if peers:
+                # The session-check origin may be an alias distinct from the officer signing API.
+                require(peers == {identity}, f"Site {site['name']} fleetRead must use the same fleet UUID and "
+                        "HTTPS API origin as the other managed fleet services.")
+            else:
+                require(not signing_origin or options["apiOrigin"] == signing_origin,
+                        f"Site {site['name']} fleetRead must use the same HTTPS API origin as api.url.")
     return sites
 
 
-def migrate_stargate_read(site, entry, sites, fleet_api, officer):
+def managed_identities(sites, officer, excluded):
+    identities = [options for peer in sites if peer is not excluded
+                  if (options := peer.get("management") or peer.get("fleetRead"))]
+    if officer:
+        identities.append(officer)
+    return {(options["fleetId"], options["apiOrigin"]) for options in identities}
+
+
+def migrate_stargate_read(site, entry, peers, signing_origin, published):
     """Convert the legacy network-only reader to a fleet grant check on every read."""
     label = f"Site {site['name']}"
     legacy = site.pop("readGateway")
@@ -305,16 +326,10 @@ def migrate_stargate_read(site, entry, sites, fleet_api, officer):
         options = entry["fleetRead"]
         require(options is not False, f"{label} needs fleetRead. Remove the site to disable remote reads.")
     else:
-        api_origin = (fleet_api.get("origin") or "").removesuffix(":443")
-        identities = [options for peer in sites if (options := peer.get("management") or peer.get("fleetRead"))]
-        if officer:
-            identities.append(officer)
-        fleets = {options["fleetId"] for options in identities}
-        require(api_origin and len(fleets) == 1 and all(options["apiOrigin"] == api_origin for options in identities),
+        require(signing_origin and len(peers) == 1 and all(origin == signing_origin for _, origin in peers),
                 f"{label} cannot infer its fleet UUID and HTTPS API origin. Configure fleetRead on this site.")
-        [fleet_id] = fleets
+        [(fleet_id, api_origin)] = peers
         [origin] = origins(site)
-        published = fleet_api.get("fleetApiUrl")
         if "overlayUser" in site:
             require(published, f"{label} needs its published HTTPS origin in api.fleetApiUrl or fleetRead to migrate.")
             origin = published
