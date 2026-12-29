@@ -61,8 +61,9 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
   );
 
   const viewOnly = reports.length > 0 && !conversation.fleet.canMessage;
+  const canRecover = isWaiting && conversation.fleet.canMessage;
 
-  if (replies === 0 && !viewOnly && !isWaiting)
+  if (replies === 0 && !viewOnly && !canRecover)
     return (
       <span role="note" aria-label="Request status" className={className}>
         {summary}
@@ -83,7 +84,7 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
       {summary}
       {replies === 0 ? (
         <span className="font-semibold text-link">
-          {isWaiting ? "Review unsent replies" : "View request"}
+          {canRecover ? "Review unsent replies" : "View request"}
         </span>
       ) : (
         <span className="sr-only">Open the thread</span>

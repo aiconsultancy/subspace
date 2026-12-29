@@ -6,6 +6,7 @@ import { PaneDivider } from "@/components/patterns/PaneDivider.tsx";
 import { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
 import { useFleetChats } from "@/integrations/chat/use-chats.ts";
 
+import { retainListDividerFocus } from "./channel-focus.ts";
 import { useSingleColumn } from "./use-single-column.ts";
 import { ChannelList } from "./ChannelList.tsx";
 
@@ -58,7 +59,11 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
     >
       <ChannelList className={cn(!atList && "not-split:hidden")} />
       {single ? null : (
-        <PaneDivider divider={divider} label="Resize channel list" />
+        <PaneDivider
+          ref={retainListDividerFocus}
+          divider={divider}
+          label="Resize channel list"
+        />
       )}
       <div
         className={cn(

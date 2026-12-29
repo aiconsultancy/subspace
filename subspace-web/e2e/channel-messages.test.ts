@@ -220,6 +220,19 @@ test("opens an existing thread from the message, leaving controls and selections
   await expect(row).toHaveAttribute("aria-current", "true");
   await page.keyboard.press("Escape");
   await expect(row).toBeFocused();
+  await text.evaluate((area) => {
+    const range = area.ownerDocument.createRange();
+    range.selectNodeContents(area);
+
+    const selection = area.ownerDocument.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  });
+  // The avatar does not clear a selection, so clicking it tests an old one.
+  await row.click({ position: { x: 16, y: 16 } });
+  await expect(details(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
   await row.press("Enter");
   await expect(details(page)).toBeFocused();
   await page.keyboard.press("Escape");
@@ -474,7 +487,12 @@ test("keeps the reply box at the foot of short threads and the drafts through ex
   await expect(reply).toHaveValue("Thread draft");
 });
 
-for (const focusOn of ["divider", "channel composer"]) {
+for (const focusOn of [
+  "Resize channel list",
+  "Resize people",
+  "Resize thread",
+  "channel composer",
+]) {
   test(`moves focus into the thread when narrowing from the ${focusOn}`, async ({
     page,
   }) => {
@@ -488,10 +506,13 @@ for (const focusOn of ["divider", "channel composer"]) {
     const channel = page.getByRole("textbox", { name: /^Message #/u });
     await channel.fill("Channel draft");
 
+    if (focusOn === "Resize people")
+      await details(page).getByRole("link", { name: "People" }).click();
+
     const focused =
-      focusOn === "divider"
-        ? page.getByRole("separator", { name: "Resize thread" })
-        : channel;
+      focusOn === "channel composer"
+        ? channel
+        : page.getByRole("separator", { name: focusOn });
 
     await focused.focus();
     await expect(focused).toBeFocused();
@@ -506,6 +527,54 @@ for (const focusOn of ["divider", "channel composer"]) {
     await expect(channel).toHaveValue("Channel draft");
   });
 }
+
+test("moves focus from the list divider to the visible channels control without details", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(starbase);
+
+  const narrow = async () => {
+    await page.getByRole("separator", { name: "Resize channel list" }).focus();
+    await page.setViewportSize({ width: 390, height: 740 });
+  };
+
+  await narrow();
+  await expect(
+    page.getByRole("link", { name: "Channel details" }),
+  ).toBeFocused();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page
+    .getByRole("navigation", { name: "Channels" })
+    .getByRole("link", { name: /^Comms/u })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Comms", exact: true }),
+  ).toBeVisible();
+  await narrow();
+  await expect(
+    page.getByRole("link", { name: "Back to channels" }),
+  ).toBeFocused();
+});
+
+test("returns focus to the message that opens a thread over People", async ({
+  page,
+}) => {
+  // People fits beside the channel at this width, but the thread covers it.
+  await page.setViewportSize({ width: 1152, height: 900 });
+  await page.goto(beaconMessages);
+  await page.getByRole("link", { name: "Channel details" }).click();
+  await expect(
+    page.getByRole("separator", { name: "Resize people" }),
+  ).toBeVisible();
+  const row = answered(page);
+
+  await row.press("Enter");
+  await expect(messages(page)).toBeHidden();
+  await expect(details(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+});
 
 test.describe("touch", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 740 } });

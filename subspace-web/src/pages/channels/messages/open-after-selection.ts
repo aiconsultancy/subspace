@@ -24,6 +24,29 @@ function onText({ target, clientX, clientY }: MouseEvent) {
   return false;
 }
 
+/** A copy of the selection before the gesture changes it. */
+export function selectedRange() {
+  const selection = document.getSelection();
+
+  return selection && !selection.isCollapsed
+    ? selection.getRangeAt(0).cloneRange()
+    : undefined;
+}
+
+function selectionChanged(previous: Range | undefined) {
+  const selection = document.getSelection();
+
+  if (!selection || selection.isCollapsed) return false;
+  const current = selection.getRangeAt(0);
+
+  return (
+    current.startContainer !== previous?.startContainer ||
+    current.startOffset !== previous.startOffset ||
+    current.endContainer !== previous.endContainer ||
+    current.endOffset !== previous.endOffset
+  );
+}
+
 /**
  * On text a mouse click may be the start of a double-click to copy a
  * word. Moving the channel under the pointer would spoil that selection.
@@ -33,8 +56,11 @@ export function openAfterSelection(
   event: MouseEvent,
   open: () => void,
   history: RouterHistory,
+  previousSelection: Range | undefined,
 ) {
   const { currentTarget, nativeEvent } = event;
+
+  if (selectionChanged(previousSelection)) return;
 
   if (
     event.detail === 0 ||
@@ -60,10 +86,7 @@ export function openAfterSelection(
   const timer = globalThis.setTimeout(() => {
     cancel();
 
-    if (
-      currentTarget.isConnected &&
-      document.getSelection()?.isCollapsed !== false
-    )
+    if (currentTarget.isConnected && !selectionChanged(previousSelection))
       open();
   }, 500);
 
