@@ -375,8 +375,11 @@ class PushHistory(unittest.TestCase):
         self.git("switch", "-qc", "feature")
         before = self.commit("subspace-framework/docs/other.md")
         self.git("switch", "-q", "main")
-        inherited = ["subspace-desktop/docs/evidence/after.png", "subspace-ios/core/README.md"]
-        for path in [*inherited, "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png"]:
+        inherited = ["subspace-desktop/docs/evidence/after.png", "subspace-framework/README.md",
+                     "subspace-ios/core/README.md"]
+        # Code, and documentation that no documentation check reads, stay main's.
+        for path in [*inherited, "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png",
+                     "subspace-ios/Subspace/App/RootView.swift", "subspace-desktop/src/main.rs"]:
             self.commit(path)
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "-q", "feature")
