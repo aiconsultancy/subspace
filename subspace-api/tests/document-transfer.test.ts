@@ -104,6 +104,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect((await send([exported])).items[0]?.outcome).toBe("unchanged");
     });
 
+    test("export resolves moved links only after the target reaches the same home", async () => {
+      const text = "[Setup](start.md)";
+      const { items } = await send([file("moved/page.md", text), file("moved/start.md", "Ready")]);
+      const page = items[0]!.documentId;
+      const target = items[1]!.documentId;
+      const move = (id: string) =>
+        stack.put(`/documents/${id}/home`, { version: 1, home: initiative });
+      await move(page);
+      expect((await bundle(page)).content).toBe(`[Setup](/documents/${target})`);
+      await move(target);
+      expect((await bundle(page)).content).toBe(text);
+    });
+
     test("rewrites only the live destination alongside identical quoted examples and images", async () => {
       const link = "[Setup](start.md)";
       const examples = [

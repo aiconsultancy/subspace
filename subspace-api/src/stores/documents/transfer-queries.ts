@@ -68,11 +68,16 @@ export function transferQueries(
       const keys = byId ? match.ids : match.paths;
       if (!keys.length) return Effect.succeed([]);
       const column = byId ? sql`s.document_id` : sql`s.source_path`;
+      // Export follows an existing UUID even when the pages have moved together.
+      // Import matches a path only inside the original destination.
+      const scope = byId
+        ? sql`s.organisation_id = ${organisationId} and s.source_system = ${system}`
+        : within(home, system);
       const current = home.kind === "project" ? sql`p.home_project_id` : sql`p.home_initiative_id`;
       return run<Link>(sql`select distinct s.document_id as id, s.source_path as path
         from document_sources s join project_documents p
           on p.organisation_id = s.organisation_id and p.id = s.document_id
-        where ${within(home, system)} and ${current} = ${home.id} and ${column} in (${sql.join(
+        where ${scope} and ${current} = ${home.id} and ${column} in (${sql.join(
           keys.map((key) => sql`${key}`),
           sql`, `,
         )})`);
