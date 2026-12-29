@@ -11,6 +11,8 @@ import {
   savedTitle,
 } from "./documents-store.ts";
 
+import { needsReview } from "./document-reviews-store.ts";
+
 import type { Draft, Params, Target } from "./documents-store.ts";
 
 const path = "*/api/v1/projects/:project/document-drafts/:kind/:documentId";
@@ -65,6 +67,9 @@ function discard(key: string, latestRevision: number) {
 function publish(target: Target, draft: Draft | undefined) {
   if (draft?.baseRevision !== target.latestRevision)
     return stale(target.latestRevision);
+
+  if (!target.record && needsReview(target.current.id))
+    return problem(409, "Save a shared draft for review before publishing.");
 
   return discard(target.key, appendRevision(target, draft));
 }

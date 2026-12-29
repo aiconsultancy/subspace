@@ -57,6 +57,7 @@ export function ProjectDocumentPage() {
           documentId={document.id}
           project={page.project}
           latest={document}
+          reviewDocument={document}
           revision={document.revisionNumber}
           older={page.snapshot}
           archived={document.archivedAt !== null}

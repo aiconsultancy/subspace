@@ -1,4 +1,5 @@
 /** The mock's comments on documents, and the passages that they are about. */
+import { isRecord } from "@/lib/is-record.ts";
 import { documentCommentSeeds } from "@/mocks/fixtures/document-comments.ts";
 import { everyone, people, personOf } from "@/mocks/fixtures/people.ts";
 import { problem } from "@/mocks/http.ts";
@@ -18,7 +19,29 @@ export type Stored = Omit<
   "hasReplies" | "mentions" | "replyCount"
 >;
 
-export const contextLength = 200;
+const contextLength = 200;
+
+export function readPassage(value: unknown): Passage | null | undefined {
+  if (value === undefined || value === null) return null;
+
+  if (!isRecord(value)) return;
+
+  const { revisionNumber, quote, before = "", after = "" } = value;
+
+  if (
+    typeof revisionNumber !== "number" ||
+    typeof quote !== "string" ||
+    typeof before !== "string" ||
+    typeof after !== "string" ||
+    quote.length > 10_000 ||
+    !/\S/u.test(quote) ||
+    !quote.isWellFormed() ||
+    Math.max(before.length, after.length) > contextLength
+  )
+    return;
+
+  return { revisionNumber, quote, before, after };
+}
 
 const unixLines = (text: string) => text.replaceAll(/\r\n?/gu, "\n");
 

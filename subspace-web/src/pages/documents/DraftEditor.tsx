@@ -15,9 +15,14 @@ import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { DraftFields } from "./DraftFields.tsx";
 import { DraftNotices } from "./DraftNotices.tsx";
 import { DraftQuestions } from "./DraftQuestions.tsx";
+import { PublishDraft } from "./reviews/PublishDraft.tsx";
 
-import type { useDraftWrite } from "@/integrations/documents/mutations.ts";
-import type { DraftState, SaveDraft } from "@/integrations/documents/types.ts";
+import type { PublishProps } from "./reviews/PublishDraft.tsx";
+import type {
+  DraftState,
+  ProjectDocument,
+  SaveDraft,
+} from "@/integrations/documents/types.ts";
 
 import type { ReactNode } from "react";
 
@@ -30,8 +35,9 @@ interface DraftEditorProps {
   readonly state: DraftState;
   /** Why the document can't be edited any more. The text stays, to be copied. */
   readonly ended: string | undefined;
-  readonly write: ReturnType<typeof useDraftWrite>;
+  readonly write: PublishProps["write"];
   readonly latest: Text;
+  readonly reviewDocument?: ProjectDocument | undefined;
   readonly revision: number;
   readonly restore: Text | undefined;
   readonly refreshing: boolean;
@@ -71,6 +77,7 @@ export function DraftEditor({
   ended,
   write,
   latest,
+  reviewDocument,
   revision,
   restore,
   refreshing,
@@ -197,19 +204,13 @@ export function DraftEditor({
           actions={
             <>
               {sidebarAction}
-              <Button
-                size="sm"
-                disabled={blocked || dirty || !draft}
-                onClick={() => {
-                  if (draft)
-                    write.mutate(
-                      { action: "publish", body: { token: draft.token } },
-                      { onSuccess: onPublished },
-                    );
-                }}
-              >
-                Publish revision
-              </Button>
+              <PublishDraft
+                document={reviewDocument}
+                draft={draft}
+                disabled={blocked || dirty}
+                write={write}
+                onPublished={onPublished}
+              />
             </>
           }
         />

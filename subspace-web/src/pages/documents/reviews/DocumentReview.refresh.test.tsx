@@ -1,0 +1,128 @@
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { assert, describe, expect, it, vi } from "vitest";
+
+import { documentKeys } from "@/integrations/documents/keys.ts";
+import { treeRefreshMs } from "@/integrations/documents/tree.ts";
+import { mobilePlanId } from "@/mocks/fixtures/documents.ts";
+import { projectDocuments, replace } from "@/mocks/handlers/documents-store.ts";
+import { click } from "@/test/draft-editor.ts";
+import { holdReads } from "@/test/hold-request.ts";
+import { send } from "@/test/mock-requests.ts";
+import { renderApp } from "@/test/render.tsx";
+
+const plan = `/projects/MOB/documents/${mobilePlanId}`;
+const key = documentKeys.projectDocument("MOB", mobilePlanId);
+const draftPath = `/documents/${mobilePlanId}/drafts`;
+const requests = `/documents/${mobilePlanId}/review-requests`;
+
+async function saveElsewhere() {
+  await send("POST", draftPath, {
+    version: 1,
+    draftNumber: 1,
+    title: "A later date",
+    content: "Try February.",
+  });
+}
+
+describe("review refreshes", () => {
+  it("keeps local edits readable if the document is archived while the drawer is open", async () => {
+    const { services } = await renderApp(plan);
+    await click("Edit shared draft");
+
+    const text = await screen.findByRole("textbox", {
+      name: "Markdown content",
+    });
+
+    fireEvent.change(text, { target: { value: "An unsaved date" } });
+    replace(mobilePlanId, { archivedAt: "2026-12-01T09:00:00Z" });
+    await act(async () => {
+      await services.queryClient.invalidateQueries({ queryKey: key });
+    });
+    await screen.findByText(/This document was archived/u);
+    expect(text).toBeVisible();
+    expect(text).toHaveValue("An unsaved date");
+    expect(text).toHaveAttribute("readonly");
+    expect(
+      screen.getByRole("button", { name: "Save shared draft" }),
+    ).toBeDisabled();
+  });
+
+  it("drops the previous home's policy and draft before the new review read completes", async () => {
+    const { services } = await renderApp(plan);
+    await click("Compare draft");
+    await click("Details");
+    await screen.findByRole("combobox", { name: "Reviewers for Mobile app" });
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+
+    const index = projectDocuments.findIndex(({ id }) => id === mobilePlanId);
+    const item = projectDocuments[index];
+
+    assert.isDefined(item);
+    projectDocuments[index] = {
+      ...item,
+      projectKey: "PLAT",
+      linkedProjectKeys: ["MOB"],
+      version: item.version + 1,
+    };
+    const release = holdReads("*/api/v1/documents/:reference/review-requests");
+
+    try {
+      await act(async () => {
+        await services.queryClient.invalidateQueries({ queryKey: key });
+      });
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("button", { name: "Approve and publish draft 1" }),
+        ).toBeNull();
+      });
+      expect(
+        screen.queryByRole("region", { name: "Document reviews" }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+
+    await expect(
+      screen.findByRole("combobox", { name: "Reviewers for Platform API" }),
+    ).resolves.toHaveValue("off");
+  });
+
+  it("learns of a replacement draft without a live event and closes the old comparison", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+
+    try {
+      await renderApp(plan);
+      await click("Compare draft");
+      await saveElsewhere();
+      expect(
+        screen.getByRole("button", { name: "Approve and publish draft 1" }),
+      ).toBeEnabled();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(treeRefreshMs);
+      });
+      await screen.findByRole("button", { name: "Request review of draft 2" });
+      expect(
+        screen.queryByRole("button", { name: "Approve and publish draft 1" }),
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never applies a stale approval to a replacement request", async () => {
+    await renderApp(plan);
+    await click("Compare draft");
+    await saveElsewhere();
+    await send("POST", requests, { draftNumber: 2 });
+    await click("Approve and publish draft 1");
+    await screen.findByRole("alert");
+    expect(
+      screen.getByRole("article", { name: "Mobile release plan" }),
+    ).toHaveTextContent("15 January");
+    await expect(
+      screen.findByRole("button", { name: "Compare draft" }),
+    ).resolves.toHaveAttribute("aria-expanded", "false");
+  });
+});
