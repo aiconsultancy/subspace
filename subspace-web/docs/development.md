@@ -336,8 +336,9 @@ lint rules cannot:
 
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
-- the entry (the JavaScript and CSS that `index.html` loads) is at most
-  123,000 bytes after Brotli at quality 11;
+- the JavaScript and CSS that `index.html` loads fit the
+  [entry budget](../scripts/conventions/check-dist.ts) after Brotli compression
+  at quality 11;
 - no style sheet holds a font as a `data:` URL, which the API's
   `font-src 'self'` refuses, and the entry declares no font beyond basic
   Latin (`src/styles/all-fonts.css` loads those later);
