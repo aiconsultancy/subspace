@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 
 import { focusInView, staysInPlace } from "@/lib/focus-in-view.ts";
@@ -9,6 +9,10 @@ import { useCommenting } from "./use-commenting.ts";
 import { usePlacedThreads } from "./use-placed-threads.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
+
+// Both the editor and the reader can mount during the same visit.
+// An arrival belongs to the navigation, never to a particular sidebar.
+const arrivals = new WeakSet<object>();
 
 const find = (selector: string) =>
   document.querySelector<HTMLElement>(selector);
@@ -42,33 +46,19 @@ export function useDocumentComments(
     [root, ...replies].some(({ id }) => id === target),
   );
 
-  const arrived = useRef<{ target: string; visit: string | undefined }>(
-    undefined,
-  );
-
-  // A link may reveal a hidden sidebar. Wait until it is visible to focus
-  // the row, moving the page to the passage first when the pane is sticky.
   useLayoutEffect(() => {
-    if (!target) {
-      arrived.current = undefined;
+    if (!target || !visible || !linked || arrivals.has(visit)) return;
+
+    if (hidden || tab !== "comments") {
+      arrivals.add(visit);
 
       return;
     }
 
-    if (
-      !visible ||
-      !linked ||
-      tab !== "comments" ||
-      hidden ||
-      (arrived.current?.target === target && arrived.current.visit === visit)
-    )
-      return;
-
     const comment = find(`#comment-${target}`);
 
     if (!comment) return;
-
-    arrived.current = { target, visit };
+    arrivals.add(visit);
 
     if (staysInPlace(comment)) {
       const mark = find(markSelector(linked.root.id));

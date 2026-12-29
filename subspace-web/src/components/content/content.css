@@ -31,6 +31,9 @@
   /* Prose has a readable measure, while wide document blocks keep the whole pane. */
   .document-prose
     .markdown
+    li:not(:has(:is(.code-block, .markdown-table-scroll, figure, img, pre))),
+  .document-prose
+    .markdown
     > :is(h3, h4, h5, h6, ul, ol, blockquote):not(
       :has(:is(.code-block, .markdown-table-scroll, figure, img, pre))
     ) {

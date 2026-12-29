@@ -17,8 +17,8 @@ interface SidebarView {
 
 interface Choice extends SidebarView {
   readonly documentId: string;
-  /** The entry in the browser's history where it was made. */
-  readonly visit: string | undefined;
+  /** Each navigation gets a location object, including history traversal. */
+  readonly visit: object;
 }
 
 const lastChoice = oncePer((_: Services) => externalStore<Choice | null>(null));
@@ -28,7 +28,7 @@ const initialView: SidebarView = { tab: "comments", hidden: false };
 export function useDocumentSidebar(documentId: string) {
   const choice = lastChoice(useServices());
   const last = useExternalStore(choice);
-  const visit = useLocation({ select: ({ state }) => state.key });
+  const visit = useLocation({ structuralSharing: false });
   const target = useTargetComment();
 
   const stands =

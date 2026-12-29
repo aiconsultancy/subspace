@@ -52,6 +52,7 @@ export function BesideText({
           <PaneDivider
             divider={divider}
             label="Resize document sidebar"
+            controls="document-sidebar"
             className={`${documentSide} self-start`}
           />
         ) : null}

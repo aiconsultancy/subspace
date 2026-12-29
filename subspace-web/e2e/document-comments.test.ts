@@ -297,6 +297,7 @@ test.describe("document sidebar", () => {
   }) => {
     await page.goto(`${brief}?${asContributor}`);
     const handle = divider(page);
+    await expect(handle).toHaveAttribute("aria-controls", "document-sidebar");
     await expect(handle).toBeVisible();
     const width = Number(await handle.getAttribute("aria-valuenow"));
     expect(width).toBeGreaterThan(500);
@@ -389,6 +390,15 @@ test.describe("document sidebar", () => {
     await expect(box).toHaveValue("An unfinished thought");
 
     await hide.click();
+    await page.goBack();
+    await expect(
+      page.getByRole("heading", { name: "Inbox", exact: true }),
+    ).toBeVisible();
+    await page.goForward();
+    await expect(
+      thread(page, "Is it a goal or a hope?").getByRole("article").first(),
+    ).toBeFocused();
+    await hide.click();
     await page.getByRole("button", { name: "Edit document" }).click();
     await expect(
       page.getByRole("textbox", { name: "Markdown content" }),
@@ -396,6 +406,9 @@ test.describe("document sidebar", () => {
     await expect(sidebar(page)).toBeHidden();
     await show.click();
     await expect(box).toHaveValue("An unfinished thought");
+    await expect(
+      thread(page, "Is it a goal or a hope?").getByRole("article").first(),
+    ).not.toBeFocused();
   });
 });
 
