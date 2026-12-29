@@ -22,6 +22,66 @@ async function rows() {
 
 describe("the decisions log", () => {
   describe("the decisions log", () => {
+    it.each([
+      [
+        "/projects/PLAT/decisions",
+        "?status=all&maker=agent&q=rotate",
+        "Projects",
+        undefined,
+      ],
+      [
+        "/decisions",
+        "?project=PLAT&status=all&maker=agent&q=rotate",
+        "Decisions",
+        "PLAT",
+      ],
+    ])(
+      "returns to the filtered log at %s",
+      async (path, query, section, project) => {
+        const { router } = await renderApp(path + query);
+        const user = userEvent.setup();
+        await user.click(
+          await screen.findByRole("link", { name: /^D-00042-PLAT: /u }),
+        );
+
+        const trail = await screen.findByRole("navigation", {
+          name: "Breadcrumb",
+        });
+
+        await user.click(
+          within(trail).getByRole("link", { name: "Decisions" }),
+        );
+        await rows();
+        expect(router.state.location.pathname).toBe(path);
+        expect(router.state.location.search).toMatchObject({
+          status: "all",
+          maker: "agent",
+          q: "rotate",
+        });
+        expect(router.state.location.search.project).toBe(project);
+        expect(
+          within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+            current: "page",
+          }),
+        ).toHaveTextContent(section);
+      },
+    );
+
+    it.each(["", "?projectLog=true&project=%20"])(
+      "links direct visits with search %j back to the global log",
+      async (search) => {
+        await renderApp("/decisions/D-00042-PLAT" + search);
+
+        const trail = await screen.findByRole("navigation", {
+          name: "Breadcrumb",
+        });
+
+        expect(
+          within(trail).getByRole("link", { name: "Decisions" }),
+        ).toHaveAttribute("href", "/decisions");
+      },
+    );
+
     it("opens on Proposed with counts and rows", async () => {
       const { container } = await renderApp("/decisions");
 

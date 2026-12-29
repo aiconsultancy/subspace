@@ -2,10 +2,11 @@ import { linkOptions } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { PageTabs } from "@/components/patterns/PageTabs.tsx";
+import { useHubProject } from "./use-hub-project.ts";
 import { useProjectEvidenceSupport } from "@/integrations/project-evidence/support.ts";
 
 import type { PageHeaderProps } from "@/components/patterns/PageHeader.tsx";
-import type { Project } from "@/integrations/projects/types.ts";
+import type { ProjectRead } from "./use-hub-project.ts";
 
 /**
  * A project's pages. An `activeOnly` page cannot open an archived project,
@@ -13,7 +14,6 @@ import type { Project } from "@/integrations/projects/types.ts";
  */
 function pagesOf(projectKey: string) {
   const params = { projectKey };
-  const search = { project: projectKey };
 
   return [
     {
@@ -22,21 +22,24 @@ function pagesOf(projectKey: string) {
     },
     {
       label: "Issues",
-      link: linkOptions({ to: "/issues", search }),
+      link: linkOptions({ to: "/projects/$projectKey/issues", params }),
       activeOnly: true,
     },
-    { label: "Decisions", link: linkOptions({ to: "/decisions", search }) },
+    {
+      label: "Decisions",
+      link: linkOptions({ to: "/projects/$projectKey/decisions", params }),
+    },
     {
       label: "Documents",
       link: linkOptions({
-        to: "/documents",
-        search: { ...search, tab: undefined, q: undefined, cursor: undefined },
+        to: "/projects/$projectKey/documents",
+        params,
       }),
       activeOnly: true,
     },
     {
       label: "Evidence",
-      link: linkOptions({ to: "/project-evidence", search }),
+      link: linkOptions({ to: "/projects/$projectKey/evidence", params }),
       activeOnly: true,
       needsEvidence: true,
     },
@@ -47,45 +50,49 @@ function pagesOf(projectKey: string) {
   ] as const;
 }
 
-/** What the tabs need to know about their project. */
-export type HubProject = Pick<Project, "archived" | "key" | "name">;
-
 export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
-  /** The one project the page shows; none while it shows several or knows none. */
-  readonly project: HubProject | null | undefined;
+  /** Overview and Settings also read the project directly. */
+  readonly query?: ProjectRead;
   readonly current: ReturnType<typeof pagesOf>[number]["label"];
 }
 
-/**
- * The `PageHeader` of a page that can show one project: while it does, a
- * row of tabs links the project's other pages.
- */
+/** Shows project navigation only inside an open project. */
 export function ProjectPageHeader({
-  project,
+  query,
   current,
   title,
   description,
   actions,
-  width = "wide",
+  width = "full",
 }: ProjectPageHeaderProps) {
   const hasEvidence = useProjectEvidenceSupport();
 
-  const tabs = project ? (
+  const { key, project, tabKey } = useHubProject(query);
+  const identity = project ? `${project.key} · ${project.name}` : key;
+
+  const tabs = tabKey ? (
     <PageTabs
-      label={`${project.name} pages`}
-      tabs={pagesOf(project.key).filter(
+      label={`${project?.name ?? tabKey} pages`}
+      tabs={pagesOf(tabKey).filter(
         (page) =>
-          !("activeOnly" in page && project.archived) &&
+          !("activeOnly" in page && project?.archived) &&
           !("needsEvidence" in page && !hasEvidence),
       )}
       current={current}
-    />
+      disabled={project === undefined}
+    >
+      <p className="mb-1 truncate text-[13px] font-medium min-[720px]:hidden">
+        {identity}
+      </p>
+    </PageTabs>
   ) : null;
 
   return (
     <PageHeader
       title={title}
-      description={description}
+      description={
+        current === "Overview" ? description : (identity ?? description)
+      }
       actions={actions}
       width={width}
       tabs={tabs}

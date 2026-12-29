@@ -18,16 +18,10 @@ interface CatalogueResultsProps {
 
 /** What the Documents page shows for the chosen project and view. */
 export function CatalogueResults({ page, project }: CatalogueResultsProps) {
-  const { data, list } = page;
+  const { data, list, returnSearch } = page;
 
   const refresh = () => {
     void list.refetch();
-  };
-
-  const search = {
-    catalogueProject: project.key,
-    catalogueQ: page.query,
-    catalogueCursor: page.cursor,
   };
 
   return (
@@ -47,13 +41,17 @@ export function CatalogueResults({ page, project }: CatalogueResultsProps) {
         <CatalogueList
           data={data}
           project={project}
-          search={search}
+          search={returnSearch}
           onRefresh={refresh}
         />
       )}
       <CataloguePager page={page} />
       {data?.kind === "tree" ? (
-        <OtherDocuments project={project} pages={data.items} search={search} />
+        <OtherDocuments
+          project={project}
+          pages={data.items}
+          search={returnSearch}
+        />
       ) : null}
       {page.tab === "project" && !page.denied ? (
         <CatalogueFiles project={project} />

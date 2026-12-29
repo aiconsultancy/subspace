@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { answeredMeanwhile, outcomeHeading } from "./answering.ts";
+import { useDecisionReturn } from "./use-decision-return.ts";
 import {
   useDecision,
   useDecisionRevisions,
@@ -23,6 +24,7 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
  * editors are dropped.
  */
 export function useDecisionPage(reference: string) {
+  const origin = useDecisionReturn();
   const identity = useIdentity();
   const directory = useProjectDirectory();
   const decision = useDecision(reference);
@@ -51,6 +53,7 @@ export function useDecisionPage(reference: string) {
   });
 
   return {
+    origin,
     decision,
     /** The decision to show: undefined while it loads or once it is gone. */
     record,

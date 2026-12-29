@@ -6,7 +6,7 @@ import { useLogDecision } from "@/integrations/decisions/mutations.ts";
 import { useServices } from "@/app/services-context.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { splitFieldErrors, writeProblem } from "@/lib/api/messages.ts";
-import { loggedState } from "./history-state.ts";
+import { loggedState } from "./decision-return.ts";
 import { referenceProblem } from "./lifecycle.ts";
 import {
   checkFields,
@@ -17,15 +17,21 @@ import {
 } from "./log-decision.ts";
 
 import type { LogDraft, LogErrors } from "./log-decision.ts";
+import type { DecisionReturnSearch } from "./decision-return.ts";
+
+export interface LogDecisionOrigin {
+  readonly returnSearch: DecisionReturnSearch;
+  readonly onClose: () => void;
+}
 
 /**
  * Sending a Log a decision draft: the form's own checks, then the
  * predecessor it replaces, then the log itself. A logged decision opens its
- * own page; `onLogged` runs first so the drawer stops guarding its draft.
+ * own page; the drawer closes first so it stops guarding its draft.
  */
 export function useLogSubmit(
   projectIds: readonly string[],
-  onLogged: () => void,
+  { returnSearch, onClose }: LogDecisionOrigin,
 ) {
   const { api, queryClient } = useServices();
   const navigate = useNavigate();
@@ -72,10 +78,11 @@ export function useLogSubmit(
     try {
       const decision = await log.mutateAsync(logBody(draft, predecessor.id));
 
-      onLogged();
+      onClose();
       await navigate({
         to: "/decisions/$decisionId",
         params: { decisionId: decision.identifier },
+        search: returnSearch,
         state: loggedState,
       });
     } catch (error) {

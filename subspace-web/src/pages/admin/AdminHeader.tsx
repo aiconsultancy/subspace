@@ -15,7 +15,6 @@ export interface AdminHeaderProps extends Omit<
 > {
   /** The page this header is on, by its title in the list of pages. */
   readonly title: AdminPage["title"];
-  /** Every page has one: without it the bar is shorter and the tabs move up. */
   readonly description: string;
 }
 
@@ -48,9 +47,9 @@ export function AdminHeader({ title, description, actions }: AdminHeaderProps) {
   return (
     <PageHeader
       title={title}
+      width={title === "Organisation" ? "narrow" : "full"}
       description={description}
       actions={actions}
-      width="narrow"
       tabs={
         <div className="flex flex-wrap items-center justify-between gap-2">
           <PageTabs
