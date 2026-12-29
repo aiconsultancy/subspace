@@ -4,7 +4,6 @@ import { openRequests } from "./requests.ts";
 import { StatusAttention } from "./StatusAttention.tsx";
 import { StatusNews } from "./StatusNews.tsx";
 import { StatusOfficer } from "./StatusOfficer.tsx";
-import { StatusRequests } from "./StatusRequests.tsx";
 import { StatusSource } from "./StatusSource.tsx";
 
 import type { ChannelStatus } from "@/integrations/channels/types.ts";
@@ -18,7 +17,7 @@ export interface StatusSheetProps {
   readonly read: boolean;
 }
 
-/** A channel's status: who wrote it, what it needs from the person, and the news. */
+/** A channel's status: the officer's briefing, open requests and next step. */
 export function StatusSheet({
   fleet,
   channel,
@@ -51,10 +50,9 @@ export function StatusSheet({
           fleet={fleet}
           channel={channel}
           briefing={current}
-          lead={lead}
+          requests={requests}
         />
       </div>
-      <StatusRequests requests={requests} />
       <StatusSource
         fleet={fleet}
         channel={channel}

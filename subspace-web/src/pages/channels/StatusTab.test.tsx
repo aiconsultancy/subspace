@@ -32,7 +32,7 @@ const starbaseOf = (fleet: string) =>
 describe("Status", () => {
   it("shows separate publication and unchanged check times", async () => {
     await openChannels(channelPath(ships.beacon));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
     expect(
       within(main().getByText(/^Updated/u)).getByRole("time"),
     ).toHaveAttribute("datetime", "2026-12-03T17:20:00Z");
@@ -66,7 +66,7 @@ describe("Status", () => {
     ).toHaveAttribute("datetime", "2026-12-02T09:30:00Z");
   });
 
-  it("keeps the briefing and its issue links when a request takes the lead", async () => {
+  it("keeps the briefing and its issue links when a request arrives", async () => {
     const { services } = await openChannels(channelPath(ships.harbour));
 
     await findHeadline("The comment limit is holding under load");
@@ -118,14 +118,16 @@ describe("Status", () => {
     expect(main().getByText("Status unverified")).toBeVisible();
   });
 
-  it("leads with the request, then the officer's words", async () => {
+  it("leads with the briefing and lists the requests separately", async () => {
     await openChannels(channelPath(ships.beacon));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
 
-    expect(main().getByText("Your decision · D-00042-PLAT")).toBeVisible();
-    expect(main().getByText("Captain")).toBeVisible();
     expect(
-      main().getByText("Changing plan works, and waits for three answers."),
+      main().getByRole("heading", { name: "Waiting on you · 2" }),
+    ).toBeVisible();
+    expect(main().queryByText(/Your decision/u)).toBeNull();
+    expect(
+      main().getByText("Rotate agent API tokens every 30 days"),
     ).toBeVisible();
     expect(
       main()
@@ -147,47 +149,74 @@ describe("Status", () => {
       "href",
       "https://github.com/marsh/tracker/pull/43",
     );
-    expect(main().getByText("3 requests", { selector: "p" })).toBeVisible();
+    expect(
+      main().getByRole("heading", { name: "Waiting on you · 3" }),
+    ).toBeVisible();
     expect(main().getAllByRole("link", { name: "View decision" })).toHaveLength(
       2,
     );
   });
 
-  it("folds more than three requests, and offers no reply to a question in the channel", async () => {
-    const user = userEvent.setup();
+  it("shows all requests with the urgent one first and keeps channel questions in context", async () => {
     await openChannels(`/channels/${trainingFleet.id}/${ships.skiff}`);
-    await findHeadline("Approve a larger offline store for the field trial");
 
-    expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
-    await user.click(main().getByRole("button", { name: "View all (4)" }));
-    expect(
-      main().getByRole("heading", {
-        name: "Send queued comments oldest first?",
-      }),
-    ).toBeVisible();
+    const heading = await findHeadline(
+      "Offline comments queue, but the order needs settling.",
+    );
+
+    const section = main().getByRole("heading", { name: "Waiting on you · 4" });
+    expect(heading).toAppearBefore(section);
+    const rows = within(main().getByRole("article")).getAllByRole("listitem");
+    expect(rows).toHaveLength(4);
+    expect(rows[0]).toHaveTextContent(
+      "Urgent · Approve a larger offline store for the field trial",
+    );
+    expect(rows[2]).toHaveTextContent("Send queued comments oldest first?");
+    expect(rows[3]).toHaveTextContent(
+      "Say how long a failed sync should keep trying",
+    );
+  });
+
+  it("offers destinations for records and leaves channel questions in context", async () => {
+    await openChannels(`/channels/${trainingFleet.id}/${ships.skiff}`);
+    await main().findByText("Send queued comments oldest first?");
+    expect(main().queryByRole("button", { name: /View all/u })).toBeNull();
     expect(
       main().getAllByRole("link", { name: /^View (?:issue|decision)$/u }),
     ).toHaveLength(3);
     expect(main().queryByRole("button", { name: /Reply/u })).toBeNull();
-
-    await user.click(main().getByRole("button", { name: "Show fewer" }));
-    expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
   });
 
-  it("folds the requests again on another fleet's channel of the same name", async () => {
+  it("keeps all requests visible when changing Starbase", async () => {
     const user = userEvent.setup();
     await openChannels(`/channels/${trainingFleet.id}/starbase`);
-    await user.click(
-      await main().findByRole("button", { name: "View all (4)" }),
-    );
-
+    await main().findByRole("heading", { name: "Waiting on you · 4" });
+    expect(
+      main().getByText("Send queued comments oldest first?"),
+    ).toBeVisible();
     await user.click(starbaseOf("Example fleet"));
-    await main().findByText("3 requests", { selector: "p" });
+    await main().findByRole("heading", { name: "Waiting on you · 3" });
+    expect(main().queryByText("Send queued comments oldest first?")).toBeNull();
     await user.click(starbaseOf("Training fleet"));
-
     await expect(
-      main().findByRole("button", { name: "View all (4)" }),
+      main().findByText("Send queued comments oldest first?"),
     ).resolves.toBeVisible();
+  });
+
+  it("keeps a request actionable while the briefing is unavailable", async () => {
+    await withdrawStatus();
+    await receiveRequest();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("No briefing available");
+    expect(main().getByText("Status unverified")).toBeVisible();
+    expect(
+      main().getByRole("heading", { name: "Waiting on you · 1" }),
+    ).toBeVisible();
+    expect(main().getByRole("link", { name: "View issue" })).toHaveAttribute(
+      "href",
+      "/issues/PLAT-14",
+    );
+    expect(main().queryByText("Nothing needed from you")).toBeNull();
   });
 
   it("says nothing is needed only when the status is current", async () => {
@@ -248,7 +277,7 @@ describe("Status", () => {
   it("reads each fleet's statuses once for everything on the page", async () => {
     const count = countRequests(server.events, statusesPath);
     await openChannels(channelPath(ships.beacon));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
     expect(count()).toBe(1);
   });
 });

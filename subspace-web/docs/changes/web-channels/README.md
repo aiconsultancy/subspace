@@ -12,8 +12,9 @@ follows without a reload.
   every minute, every 15 seconds on the page itself, and as soon as an issue
   or a decision changes.
 - **Comms** lists every request, urgent ones first, then the longest waiting.
-- **Status** shows a channel's current status, led by what it asks of you.
-  **Status history** shows the earlier ones.
+- **Status** leads with the [current briefing](../briefing-first/README.md)
+  and shows all open requests under **Waiting on you**.
+  **Status history** shows earlier briefings.
 - When a refresh fails, the last status stays for ten minutes and is marked
   as unverified.
 - **Messages** came later: see [Messages in Channels](../channel-messages/README.md).

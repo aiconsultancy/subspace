@@ -1,7 +1,6 @@
 import { AskOfficer } from "./AskOfficer.tsx";
-import { RequestHeading } from "./RequestHeading.tsx";
-import { RequestLink } from "./RequestLink.tsx";
 import { StatusHeadline } from "./StatusHeadline.tsx";
+import { StatusRequests } from "./StatusRequests.tsx";
 import { StatusText } from "./StatusText.tsx";
 
 import type {
@@ -14,45 +13,33 @@ export interface StatusNewsProps {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
   readonly briefing: ChannelBriefing | null;
-  readonly lead: ChannelRequest | undefined;
+  readonly requests: readonly ChannelRequest[];
 }
 
-/**
- * The request a status leads with, what the officer wrote, and what the
- * person can do about both.
- */
+/** Requests can change independently of the officer's briefing. */
 export function StatusNews({
   fleet,
   channel,
   briefing,
-  lead,
+  requests,
 }: StatusNewsProps) {
   return (
-    <>
-      {lead === undefined ? (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-3">
         <StatusHeadline text={briefing?.headline ?? "No briefing available"} />
-      ) : (
-        <RequestHeading request={lead} lead />
-      )}
+        {briefing === null ? null : <StatusText text={briefing.body} />}
+      </div>
+      <StatusRequests requests={requests} />
       {briefing === null ? null : (
-        <>
-          {lead === undefined ? null : <StatusText text={briefing.headline} />}
-          <StatusText text={briefing.body} />
+        <div className="flex flex-col items-start gap-3 empty:hidden">
           <StatusText text={briefing.nextStep} />
-        </>
-      )}
-      <div className="mt-2 flex flex-wrap gap-2 empty:hidden">
-        {lead === undefined ? null : (
-          <RequestLink request={lead} variant="default" />
-        )}
-        {briefing === null ? null : (
           <AskOfficer
             fleet={fleet}
             channel={channel}
             revision={briefing.revision}
           />
-        )}
-      </div>
-    </>
+        </div>
+      )}
+    </div>
   );
 }

@@ -43,7 +43,7 @@ describe("the channel that shows a ship's request", () => {
   ])("%s at the foot of Starbase", async (_case, enabled, links) => {
     askFromShip(enabled);
     await openChannels(`${fleet}/starbase`);
-    await findHeadline("Choose a limit");
+    await findHeadline("The limit is holding");
 
     expect(
       main().queryAllByRole("link", { name: "#training-skiff" }),
