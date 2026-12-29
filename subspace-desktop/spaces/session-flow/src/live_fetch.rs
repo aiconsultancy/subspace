@@ -163,6 +163,22 @@ fn finish_flow_fetch(
     cx.notify();
 }
 
+#[cfg(test)]
+pub(crate) fn refuse_test_flow_fetch(
+    board: &mut SessionFlow,
+    fleet_id: &str,
+    access: FleetAccess,
+    cx: &mut Context<SessionFlow>,
+) {
+    let target = FlowFetchTarget {
+        generation: board.live.flow_generation,
+        access,
+        fleet_id: fleet_id.to_owned(),
+        fleet_name: fleet_id.to_owned(),
+    };
+    finish_flow_fetch(board, target, Err(Error::TokenRefused), cx);
+}
+
 pub(crate) fn open_thread(
     board: &mut SessionFlow,
     request: OpenSessionFlowThread,
