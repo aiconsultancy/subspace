@@ -93,7 +93,7 @@ pub(crate) enum Coverage {
 /// Freshness governs the all-clear, never the number of messages.
 fn coverage(read_ok: bool, status: &ChannelStatus) -> Coverage {
     if !read_ok
-        || !status.enabled
+        || (!status.enabled && status.freshness != "empty")
         || status
             .current
             .as_ref()
@@ -154,7 +154,7 @@ pub(crate) fn history_page(
     previous: Option<ChannelStatus>,
 ) -> Option<ChannelStatus> {
     let mut page = match result {
-        Ok(page) if page.enabled => page,
+        Ok(page) if page.enabled || !page.actions.is_empty() => page,
         Ok(_) => return None,
         Err(error) => return if transient(&error) { previous } else { None },
     };
@@ -361,7 +361,7 @@ impl Feed {
         self.items
             .get(&key.fleet)?
             .iter()
-            .find(|item| item.enabled && item.ship_id == key.ship)
+            .find(|item| item.ship_id == key.ship && (item.enabled || !item.actions.is_empty()))
     }
 
     pub(crate) fn actions(&self) -> Vec<(&str, &Action)> {
@@ -372,7 +372,6 @@ impl Feed {
             .flat_map(|(fleet, statuses)| {
                 statuses
                     .iter()
-                    .filter(|s| s.enabled)
                     .flat_map(|s| &s.actions)
                     .map(move |a| (fleet.as_str(), a))
             })

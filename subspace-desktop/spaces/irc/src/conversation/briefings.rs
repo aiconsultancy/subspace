@@ -36,7 +36,6 @@ enum Tab {
 #[derive(Default)]
 pub(crate) struct Panel {
     tab: Tab,
-    expanded: bool,
     disconnected: bool,
     page: Option<(Scope, Route, ChannelStatus)>,
     task: Option<Task<()>>,

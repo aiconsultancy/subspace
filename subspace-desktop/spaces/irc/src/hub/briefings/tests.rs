@@ -105,12 +105,31 @@ fn managed_routes_use_ids_and_leave_transcripts_alone() {
     let mut feed = Feed::default();
     let mut disabled = fixture(None);
     disabled.enabled = false;
+    disabled.actions.clear();
     feed.items.insert(
         starbase.fleet.clone(),
         vec![disabled, fixture(Some("ship-Lark"))],
     );
     assert!(feed.item(&starbase).is_none());
     assert!(feed.item(&ship).is_some());
+}
+
+#[test]
+fn requests_before_the_first_briefing_stay_visible_and_count_once() {
+    let roster = Roster::for_catalogue(&[(&aurora(), "")], true);
+    let ship = route(&roster, "#aurora-lark").unwrap();
+    let mut pending = fixture(ship.ship.as_deref());
+    pending.enabled = false;
+    pending.current = None;
+    pending.freshness = "empty".into();
+    let mut base = pending.clone();
+    base.ship_id = None;
+    let mut feed = Feed::default();
+    feed.apply([(ship.fleet.clone(), Ok(vec![pending, base]))].into());
+    let page = feed.item(&ship).unwrap();
+    assert_eq!(coverage(true, page), Coverage::Empty);
+    assert_eq!(feed.actions().len(), 1);
+    assert!(feed.enabled[&ship.fleet].is_empty());
 }
 
 #[test]
@@ -236,6 +255,8 @@ fn older_pages_survive_network_errors_but_never_refusals_or_a_changed_head() {
     next.current = None;
     assert_eq!(history_page(Ok(next), previous), None);
     first.enabled = false;
+    assert_eq!(history_page(Ok(first.clone()), None), Some(first.clone()));
+    first.actions.clear();
     assert_eq!(history_page(Ok(first), None), None);
 }
 

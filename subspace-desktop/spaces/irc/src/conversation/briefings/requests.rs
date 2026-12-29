@@ -13,7 +13,6 @@ pub(super) fn open_request(
     conversation: &Conversation,
     key: &Route,
     item: &Action,
-    intent: Intent,
     cx: &Context<Conversation>,
 ) -> Div {
     let (fleet, item) = (key.fleet.clone(), item.clone());
@@ -31,7 +30,7 @@ pub(super) fn open_request(
     };
     let id = format!("brief-open-{}", item.id);
     h_flex().child(
-        action_button(id, intent, Some(IconName::ArrowRight), label)
+        action_button(id, Intent::Neutral, Some(IconName::ArrowRight), label)
             .with_size(Size::Medium)
             .font_weight(FontWeight::SEMIBOLD)
             .disabled(destination.is_none())
