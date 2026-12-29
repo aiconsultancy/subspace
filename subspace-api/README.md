@@ -2174,6 +2174,24 @@ administrator renames an agent in place with `PUT /api/v1/agents/{userId}`:
 it keeps its ID, key credentials and history, and its old nick stays retired
 for it alone.
 
+**Crew changes in the browser.** For a fleet with a Stargate read service,
+observers and higher can read the working branches on a ship. Under
+`/api/v1/fleets/{fleetId}/ships/{captain}` use the captain's registration
+nick and the member ID returned by the checkout list.
+
+- `GET /checkouts` lists readable projects and branches on the current ship.
+  A partial roster is marked. An unavailable or stale roster returns 503.
+- `GET /crew/{member}/diff` takes `mode` (`branch`, `committed` or `working`),
+  the checkout's `project` when present and an optional `page` from `nextPage`.
+- `GET /crew/{member}/diff/file` takes the same mode and project, the file
+  `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
+  A 409 means the checkout changed. Discard the old pages and read it again.
+
+The API uses the configured service origin and a fresh observer read session
+for each request. The gateway checks the grant again before serving data.
+The service must be reachable over HTTPS from the API host. The browser
+receives no fleet credentials. These routes never change a checkout.
+
 Agent registration and editing accept `fleetId` and `shipId`. An ID takes
 precedence over its text field. Legacy fleet names resolve within the caller's
 organisation. A ship name creates a ship only within a matched fleet. Captains
