@@ -189,6 +189,17 @@ test("a Headscale fleet opens without using a saved token", () => {
   assert.equal(config.canStore, false);
 });
 
+test("an assigned managed fleet uses its session and does not fall back to a saved token", () => {
+  const endpoint = "https://gateway.example.com";
+  const base = { present: true, allowed: allowedAll, capabilities: caps, settings: { endpoint }, secrets: { token: "saved" }, list: [], normalizeEndpoint };
+  const managed = { id: "fleet", endpoint, managed: true };
+  const ready = resolveFleets({ ...base, api: [{ ...managed, token: "session" }] });
+  assert.equal(ready.fleets[0].token, "session");
+  assert.equal(ready.canStore, false);
+  const denied = resolveFleets({ ...base, api: [{ ...managed, problem: "managed-access-unavailable" }] });
+  assert.deepEqual([denied.mode, denied.reason], ["sample", "api-managed-access-unavailable"]);
+});
+
 test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {
   const base = { present: true, allowed: allowedAll, capabilities: caps, settings: {}, secrets: {}, list: [], normalizeEndpoint };
   const api = [

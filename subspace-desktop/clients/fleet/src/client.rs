@@ -4,7 +4,7 @@
 
 use std::io::{self, BufReader, Read};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use subspace_framework::core::Secret;
@@ -65,6 +65,7 @@ pub fn crew_detail_json_limit(roster_contexts: usize) -> u64 {
 pub struct FleetClient {
     address: FleetAddress,
     token: Option<Secret>,
+    session: Option<(Option<u64>, Instant)>,
 }
 
 impl FleetClient {
@@ -74,6 +75,7 @@ impl FleetClient {
         Self {
             address,
             token: Some(token),
+            session: None,
         }
     }
 
@@ -81,7 +83,19 @@ impl FleetClient {
         Self {
             address,
             token: None,
+            session: None,
         }
+    }
+
+    pub(crate) fn with_session(
+        address: FleetAddress,
+        token: Secret,
+        account: Option<u64>,
+        expires: Instant,
+    ) -> Self {
+        let mut client = Self::new(address, token);
+        client.session = Some((account, expires));
+        client
     }
 
     pub fn address(&self) -> &FleetAddress {
@@ -90,6 +104,15 @@ impl FleetClient {
 
     pub(crate) fn token(&self) -> Option<&Secret> {
         self.token.as_ref()
+    }
+
+    pub(crate) fn authorization(&self) -> Result<Option<&Secret>, Error> {
+        if self.session.is_some_and(|(account, expires)| {
+            account != subspace_api_client::signed_in_generation() || Instant::now() >= expires
+        }) {
+            return Err(Error::TokenRefused);
+        }
+        Ok(self.token())
     }
 
     /// `GET /api/v1/fleet`: the fleet, its rear admiral, ships and host.
@@ -184,7 +207,7 @@ impl FleetClient {
             .get(url.as_str())
             .header("Accept", "application/json")
             .header("Cache-Control", "no-store");
-        if let Some(token) = &self.token {
+        if let Some(token) = self.authorization()? {
             request = request.header("Authorization", format!("Bearer {}", token.expose()));
         }
         let mut response = check_status(request.call().map_err(|_| Error::Unreachable)?)?;

@@ -92,7 +92,7 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
   const motion = allowed.settings ? (settings?.motion === "Reduced" ? "Reduced" : "Full") : null;
   const perfReadout = allowed.settings && settings?.perfReadout === "On";
   const provisioned = apiFleets(api, normalizeEndpoint);
-  const managed = provisioned.some((entry) => entry.headscale);
+  const managed = Array.isArray(api) && api.some((entry) => entry?.headscale || entry?.managed);
   const canStore = !managed && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
   const fromSettings = settingsFleet({ allowed, settings, secrets, capabilities, normalizeEndpoint });
   const fleets = mergeFleets({
@@ -101,7 +101,7 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
     local: managed ? [] : localFleets({ list, secrets, allowed, normalizeEndpoint }),
   });
   if (!fleets.some((entry) => entry.headscale || entry.token)) {
-    return { mode: "sample", reason: sampleReason(fromSettings.problem, fleets), motion, perfReadout, fleets: [], canStore };
+    return { mode: "sample", reason: sampleReason(managed ? null : fromSettings.problem, fleets), motion, perfReadout, fleets: [], canStore };
   }
   const selected = Array.isArray(api) ? api.find((item) => item?.selected === true) : null;
   const selectedEndpoint = selected ? normalizeEndpoint(selected.endpoint) : null;

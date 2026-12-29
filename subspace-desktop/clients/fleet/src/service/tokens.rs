@@ -21,6 +21,8 @@ pub enum TokenError {
     Store(StoreError),
     #[error("Paste the token to test the connection.")]
     NoToken,
+    #[error("Sign in to Subspace to use this fleet's managed connection.")]
+    ManagedAccess,
     #[error(
         "The Fleet API address changed since its token was saved. Paste the token for the new address."
     )]
@@ -106,12 +108,16 @@ impl FleetApi {
             }
             FleetState::AddressChanged { .. } => TokenError::AddressChanged,
             FleetState::StoreUnavailable => TokenError::Store(StoreError::Unavailable),
+            FleetState::ManagedUnavailable => TokenError::ManagedAccess,
             _ => TokenError::NoToken,
         })
     }
 
     fn address(&self, fleet: &str) -> Result<FleetAddress, TokenError> {
         let record = self.record(fleet).ok_or(TokenError::UnknownFleet)?;
+        if self.managed(record) {
+            return Err(TokenError::ManagedAccess);
+        }
         directory::address_of(record).map_err(|_| TokenError::Address(Error::InvalidAddress))
     }
 }

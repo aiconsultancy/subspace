@@ -105,6 +105,7 @@ function sessionGrant(
 }
 
 const session = Schema.Struct({ session: Schema.String, expiresIn: Schema.Int });
+const readSession = Schema.Struct({ ...session.fields, origin: Schema.String });
 
 export const managementGroup = HttpApiGroup.make("fleetManagement")
   .add(crewCheckouts, crewDiff, crewPatch)
@@ -132,7 +133,7 @@ export const managementGroup = HttpApiGroup.make("fleetManagement")
     HttpApiEndpoint.post("fleetReadSession", paths.read, {
       params: { fleetId: Uuid },
       payload: Schema.Struct({ service: FleetReadService }),
-      success: session,
+      success: readSession,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
@@ -211,12 +212,13 @@ export const managementHandlers =
       HttpServerResponse.jsonUnsafe(body, { headers: { "Cache-Control": "private, no-store" } });
     const issue = (fleetId: string, purpose: Purpose) =>
       Effect.map(authorise(fleetId, purpose), ({ issued }) => privateResponse(issued));
-    const gateway = (fleetId: string) =>
+    const readAccess = (fleetId: string, service: FleetReadService) =>
       Effect.gen(function* () {
-        const { issued, origin } = yield* authorise(fleetId, "stargate");
+        const { issued, origin } = yield* authorise(fleetId, service);
         if (!origin) return yield* Effect.fail(problem(403, "Fleet service unavailable."));
-        return { origin, session: issued.session };
+        return { ...issued, origin };
       });
+    const gateway = (fleetId: string) => readAccess(fleetId, "stargate");
     return handlers
       .handle("crewCheckouts", ({ params }) =>
         gateway(params.fleetId).pipe(
@@ -239,7 +241,7 @@ export const managementHandlers =
       .handle("managementSession", ({ params: { fleetId } }) => issue(fleetId, "management"))
       .handle("officerCodeSession", ({ params: { fleetId } }) => issue(fleetId, "officerCode"))
       .handle("fleetReadSession", ({ params: { fleetId }, payload: { service } }) =>
-        issue(fleetId, service),
+        readAccess(fleetId, service).pipe(Effect.map(privateResponse)),
       );
   };
 

@@ -21,6 +21,7 @@
 mod follow;
 mod queue;
 mod retry;
+mod sessions;
 mod tokens;
 mod watch;
 
@@ -58,6 +59,7 @@ pub struct FleetInfo {
     pub record: FleetRecord,
     /// The recorded address, checked, when it is usable.
     pub address: Option<FleetAddress>,
+    pub managed: bool,
     pub state: FleetState,
 }
 
@@ -78,9 +80,10 @@ struct Deferred {
     asked: Instant,
 }
 
-/// What the service keeps of its token reads.
+/// What the service keeps of its credential reads.
 #[derive(Default)]
 struct Reads {
+    sessions: BTreeMap<String, sessions::Read>,
     /// When each fleet's unreadable token was last read again, or allowed
     /// to be: the interval runs from here.
     last: BTreeMap<String, Instant>,
@@ -121,8 +124,7 @@ pub struct FleetApi {
     store: Arc<TokenStore>,
     fleets: Vec<FleetRecord>,
     tokens: BTreeMap<String, TokenLoad>,
-    /// The token reads: when each was last read again and which are
-    /// current.
+    /// The managed session and saved-token reads.
     reads: Reads,
     interest: Interest,
     feeds: BTreeMap<String, Followed>,
@@ -213,9 +215,15 @@ impl FleetApi {
             self.supersede(&gone);
         }
         let new = directory::retain_tokens(&mut self.tokens, &fleets);
+        self.sync_sessions(&fleets, cx);
         self.fleets = fleets;
         for fleet in new {
-            self.load_token(fleet, cx);
+            if self
+                .record(&fleet)
+                .is_some_and(|record| !self.managed(record))
+            {
+                self.load_token(fleet, cx);
+            }
         }
         self.changed(cx);
     }
@@ -263,14 +271,6 @@ impl FleetApi {
     pub fn state(&self, fleet: &str) -> FleetState {
         self.fleet(fleet)
             .map_or(FleetState::NotConfigured, |info| info.state)
-    }
-
-    /// A ready client for one-shot reads, with the token saved for the
-    /// fleet's recorded address, or the state that explains why there is
-    /// none. Run its calls in the background.
-    pub fn client(&self, fleet: &str) -> Result<FleetClient, FleetState> {
-        let record = self.record(fleet).ok_or(FleetState::NotConfigured)?;
-        directory::ready_client(record, self.token_load(fleet))
     }
 
     /// A ready client and the access scope it was created for.
@@ -326,12 +326,14 @@ impl FleetApi {
             .crew_fingerprint(ship, member, project)
     }
 
-    /// The fleets the built-in Fleet Console may use, each with its token
-    /// only for the address it was saved for.
+    /// The fleets the built-in Fleet Console may use, each with a credential
+    /// scoped to its endpoint.
     pub fn shared_fleets(&self) -> Vec<SharedFleet> {
         self.fleets
             .iter()
-            .map(|record| directory::shared_fleet(record, self.token_load(&record.id)))
+            .map(|record| {
+                directory::shared_fleet(record, self.client(&record.id), self.managed(record))
+            })
             .collect()
     }
 
@@ -342,15 +344,6 @@ impl FleetApi {
     fn token_load(&self, fleet: &str) -> &TokenLoad {
         static LOADING: TokenLoad = TokenLoad::Loading;
         self.tokens.get(fleet).unwrap_or(&LOADING)
-    }
-
-    fn info(&self, record: &FleetRecord) -> FleetInfo {
-        let link = self.feeds.get(&record.id).map(|followed| followed.link);
-        FleetInfo {
-            address: directory::address_of(record).ok(),
-            state: directory::state_of(record, self.token_load(&record.id), link),
-            record: record.clone(),
-        }
     }
 
     /// Reads again every saved token the secret store could not read, as

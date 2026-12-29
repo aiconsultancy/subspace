@@ -1,6 +1,5 @@
 //! `fleets.get`: the fleets the Subspace API assigns to the person's
-//! initiatives, with the address it records for each and, only for that
-//! address, the token saved in **Settings › Fleets**
+//! initiatives, with an endpoint and its managed session or saved token
 //! (`subspace_client_fleet::FleetApi`). Only the app's own built-in Fleet
 //! Console, under its board ID and marked `builtIn`, may ask, and only with
 //! its `secrets` grant: no other web Space sees the fleets or their tokens.
@@ -73,6 +72,7 @@ pub(crate) fn fleet_json(fleet: &SharedFleet) -> Value {
         "token": fleet.token.as_ref().map(|token| token.expose()),
         "problem": fleet.problem,
         "headscale": fleet.headscale,
+        "managed": fleet.managed,
     })
 }
 
