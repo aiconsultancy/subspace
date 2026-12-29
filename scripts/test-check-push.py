@@ -131,18 +131,20 @@ class CheckPush(unittest.TestCase):
         ])
         self.assertNotIn(("subspace-ios", ("make", "core-tear")),
                          self.checks("subspace-ios/Subspace/App/RootView.swift"))
+        # Nothing compiles the core's documentation.
+        self.assertEqual(self.checks("subspace-ios/core/README.md"), [("subspace-ios", ("make", "lint-checks"))])
 
     def test_inputs_are_path_prefixes(self):
         dependents = HOOK["dependents"]
         self.assertEqual(dependents(["subspace-desktop/clients/irc/src/lib.rs"]), {"subspace-ios"})
         self.assertEqual(dependents(["subspace-desktop/Cargo.toml"]), {"subspace-ios"})
         self.assertEqual(dependents(["subspace-framework/src/lib.rs"]), {"subspace-desktop", "subspace-ios"})
-        self.assertEqual(dependents(["subspace-web/docs/sample-data.md"]), {"subspace-ios"})
         self.assertEqual(dependents([".github/workflows/ios.yml"]), {"subspace-ios"})
         # Not below a prefix, documentation of a Cargo input, or not read at all.
         for path in ("subspace-desktop/clients/irc-extra/src/lib.rs", "subspace-desktop/Cargo.lock",
                      "subspace-desktop/clients/irc/README.md", "subspace-desktop/scripts/capture.py",
-                     "subspace-web/src/main.tsx", ".github/actions/ios-setup/action.yml"):
+                     "subspace-web/src/main.tsx", "subspace-web/docs/sample-data.md",
+                     ".github/actions/ios-setup/action.yml"):
             with self.subTest(path=path):
                 self.assertEqual(dependents([path]), set())
 
@@ -326,6 +328,49 @@ class PushHistory(unittest.TestCase):
     def test_changed_hook_map_keeps_ios_checks(self):
         # subspace-ios/scripts/test_checks.py reads this hook's map of inputs.
         self.assert_ios_link_target_deletion_routes_docs("scripts/check-push.py")
+
+    def test_removed_framework_guide_keeps_desktop_documentation_checks(self):
+        guide = "subspace-framework/docs/guide.md"
+        self.commit(guide, "# Guide\n")
+        self.git("switch", "-qc", "feature")
+        self.git("rm", "-q", "--", guide)
+        self.git("commit", "-qm", "Remove the guide")
+        before = self.git("rev-parse", "HEAD")
+        self.git("switch", "-q", "main")
+        page = "subspace-desktop/docs/page.md"
+        self.commit(page, "[Guide](../../subspace-framework/docs/guide.md)\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        paths = self.paths(before)
+        self.assertEqual(paths, [page, guide])
+        self.assertEqual(list(HOOK["project_checks"](paths)),
+                         [("subspace-framework", DOCS), ("subspace-desktop", DOCS)])
+
+    def test_code_branch_inherits_no_documentation(self):
+        web = "subspace-web/src/main.tsx"
+        before, _ = self.merge_main(web, main_path="subspace-ios/docs/guide.md")
+        self.assertEqual(self.paths(before), [web])
+
+    def test_inherited_documentation_starts_no_expensive_check(self):
+        guide = "subspace-framework/docs/guide.md"
+        self.git("switch", "-qc", "feature")
+        before = self.commit(guide)
+        self.git("switch", "-q", "main")
+        inherited = ["subspace-desktop/docs/evidence/after.png", "subspace-ios/core/README.md"]
+        for path in [*inherited, "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png"]:
+            self.commit(path)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.commit(guide, "# Guide, updated\n")
+        self.git("merge", "-q", "--no-edit", "main")
+        paths = self.paths(before)
+        self.assertEqual(paths, sorted([guide, *inherited]))
+        self.assertEqual(list(HOOK["project_checks"](paths)), [
+            ("subspace-ios", ("make", "lint-checks")),
+            ("subspace-framework", DOCS),
+            ("subspace-desktop", DOCS),
+        ])
 
     def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
         skill = "agent-skills/skills/subspace-evidence/SKILL.md"

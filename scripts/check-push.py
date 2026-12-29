@@ -27,12 +27,14 @@ CARGO_DEPENDENCIES = {
 }
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
-    # The targets of the links in the iOS documentation, the iOS workflows and
-    # this map, which subspace-ios/scripts/test_checks.py reads to keep it so.
-    "subspace-ios": {".github/workflows", "AGENTS.md", "agent-skills", "docs", "scripts/check-push.py",
-                     "subspace-web/docs", "tools"},
+    # The iOS workflows, and this map, which subspace-ios/scripts/test_checks.py
+    # reads to keep it so.
+    "subspace-ios": {".github/workflows", "scripts/check-push.py"},
     "subspace-web": {"subspace-api"},
 }
+# The projects whose checks follow links in their documentation. When a
+# branch changes documentation, they check what main changed in theirs.
+DOCUMENTED = {"subspace-framework", "subspace-desktop", "subspace-ios"}
 MAIN = "refs/remotes/origin/main"
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
@@ -101,7 +103,10 @@ def branch_paths(before, after, pushed):
     commits = git("log", "--format=", "--no-show-signature", *PATH_DIFF,
                   f"{before}..{after}", "--not", MAIN, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
-    inherited = {path for path in pushed - own if path.partition("/")[0] in dependents(own)}
+    readers = dependents(own)
+    documented = DOCUMENTED if any(documentation(PurePosixPath(path)) for path in own) else set()
+    inherited = {path for path in pushed - own if path.partition("/")[0] in readers
+                 or path.partition("/")[0] in documented and documentation(PurePosixPath(path))}
     return own | inherited, f"the branch's own changes since main at {new[:12]}, because it brings in main"
 
 
@@ -130,7 +135,7 @@ def project_checks(paths):
         for file in files
     ):
         yield "subspace-ios", ("make", "lint-checks")
-    if any(file.parts[:2] == ("subspace-ios", "core") for file in files):
+    if any(file.parts[:2] == ("subspace-ios", "core") and is_code(file) for file in files):
         yield "subspace-ios", ("make", "core-tear")
 
     fully_checked = set()
