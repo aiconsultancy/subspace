@@ -1281,9 +1281,17 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn("Never merge your own pull request: hand it to another captain, or to a person if there is no "
                       "other captain, with its URL and full head SHA.", peers)
         self.assertNotIn("Handle the merge yourself", peers)
-        # The marker that selects it is the peer-merge adapter's.
-        self.assertIn("peer_merges = source.has(\"peer_merge_authors\")",
+        # render_fleet chooses it by peer_merge: stargate#496's refusal of a captain's own pull request.
+        self.assertIn("peer_merges = source.has(\"peer_merge\")",
                       (Path(runtime.__file__).parent / "runtime.py").read_text())
+        path = Path("scripts/github-review.ts")
+        for contents, supported in (("", False), ('check(ok, "Ask a different registered captain to merge this PR.");',
+                                                  True)):
+            features = setup_stubs.real_features(Path("/fixture"), files=lambda _: [path],
+                                                 read=lambda *_, text=contents: {path: text})
+            self.assertEqual(features.has("peer_merge"), supported)
+        # It never refuses an install: no requirement names it.
+        self.assertNotIn("peer_merge", {row.feature for row in runtime.stargate_requirements(cfg)})
 
     def test_named_captain_merge_target_keeps_legacy_merge_off(self):
         config = example_config()

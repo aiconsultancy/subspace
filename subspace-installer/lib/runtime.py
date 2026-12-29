@@ -2767,6 +2767,9 @@ STARGATE_FEATURES = {
     "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
     "engineer_probe": Feature(IRC_SCHEMA, "engineerProbe: Schema.optional"),
     "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
+    # stargate#496: a captain merges only another captain's pull request (#497 then drops the approval check). It
+    # only chooses the captain's merge instructions (render_fleet), never a requirement.
+    "peer_merge": Feature("scripts/github-review.ts", "Ask a different registered captain to merge this PR"),
     "peer_merge_authors": Feature("plugins/opencode/github/local-app.ts",
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
                                       ("plugins/opencode/github/local-app.ts", "policy.trustedRemoteAuthors ="),)),
@@ -5872,10 +5875,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     install_screenshots(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
     pr_close = source.has("pr_close")
-    # Stargate's peer-merge rule (stargate#496, #497: only another registered captain's pull request, no human
-    # approval check) shipped in v0.58.0 together with, and before, trustedRemoteAuthors, which peer_merge_authors
-    # detects: a release with that marker merges only peers' pull requests, one without it only the captain's own.
-    peer_merges = source.has("peer_merge_authors")
+    # Whether the installed Stargate merges only another captain's pull request (peer_merge), or only the captain's
+    # own: the captain's merge instructions follow it.
+    peer_merges = source.has("peer_merge")
     homes = {}
     documents = {}
     for person in cfg["members"]:
