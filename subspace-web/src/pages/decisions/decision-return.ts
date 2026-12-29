@@ -1,6 +1,6 @@
 import { linkOptions } from "@tanstack/react-router";
 
-import { PROJECT_KEY_PATTERN } from "@/lib/refs/ref-pattern.ts";
+import { PROJECT_KEY_PATTERN } from "@/lib/refs/project-key.ts";
 import { readBoolean } from "@/lib/search-params.ts";
 
 import { readDecisionsSearch } from "./address-values.ts";
