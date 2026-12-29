@@ -2,7 +2,7 @@ import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
-import { useInitiatives } from "@/integrations/initiatives/queries.ts";
+import { useInitiativeDirectory } from "@/integrations/initiatives/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { initiativeTree, treeOrder } from "@/pages/admin/roster.ts";
 import { InitiativeBranch } from "./components/InitiativeBranch.tsx";
@@ -14,7 +14,7 @@ export function InitiativeDirectory({
 }: {
   readonly newOwner: string | undefined;
 }) {
-  const directory = useInitiatives({ fresh: true });
+  const directory = useInitiativeDirectory();
   const tree = initiativeTree(directory.data ?? []);
 
   return (

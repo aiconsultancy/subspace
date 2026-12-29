@@ -1,8 +1,10 @@
-import { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-import { useInitiativeSetting } from "./initiative-draft-context.ts";
+import {
+  useInitiativeSetting,
+  useInitiativeWrites,
+} from "./initiative-draft-context.ts";
 import { useInitiativeParentChoices } from "./use-initiative-parent-choices.ts";
 
 import type {
@@ -19,7 +21,7 @@ export function useInitiativeDraft<Area extends keyof InitiativeEdits>(
   initiative: Initiative,
   area: Area,
 ) {
-  const write = useInitiativeSettingsChange(initiative.id);
+  const write = useInitiativeWrites()[area];
   const [forms, setForms] = useInitiativeSetting("forms");
 
   const draft: VersionedDraft<InitiativeEdits[Area]> | undefined =

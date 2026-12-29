@@ -1,6 +1,8 @@
 import { createContext, use } from "react";
 
 import type { Dispatch, SetStateAction } from "react";
+import type { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
+import type { useStakeholderChange } from "@/integrations/initiatives/stakeholders.ts";
 import type {
   InitiativeDetail,
   Stakeholder,
@@ -40,16 +42,32 @@ export interface InitiativeDrafts {
 }
 
 export const InitiativeDraftContext = createContext<{
+  writes: Record<
+    keyof InitiativeEdits,
+    ReturnType<typeof useInitiativeSettingsChange>
+  > & {
+    stakeholder: ReturnType<typeof useStakeholderChange>;
+  };
   drafts: InitiativeDrafts;
   setDrafts: Dispatch<SetStateAction<InitiativeDrafts>>;
 } | null>(null);
 
-export function useInitiativeSetting<Area extends keyof InitiativeDrafts>(
-  area: Area,
-) {
+function useDraftScope() {
   const context = use(InitiativeDraftContext);
 
   if (!context) throw new Error("Initiative settings need a draft scope.");
+
+  return context;
+}
+
+export function useInitiativeWrites() {
+  return useDraftScope().writes;
+}
+
+export function useInitiativeSetting<Area extends keyof InitiativeDrafts>(
+  area: Area,
+) {
+  const context = useDraftScope();
 
   return [
     context.drafts[area],

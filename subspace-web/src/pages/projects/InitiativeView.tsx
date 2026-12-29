@@ -43,7 +43,12 @@ export function InitiativeView({
     page.initiative?.ancestorArchived === true;
 
   return (
-    <InitiativeDraftScope key={me.userId} denied={denied} archived={archived}>
+    <InitiativeDraftScope
+      key={`${me.userId}:${initiativeId}`}
+      initiativeId={initiativeId}
+      denied={denied}
+      archived={archived}
+    >
       {page.initiative ? (
         <InitiativeContent
           initiative={page.initiative}
