@@ -121,7 +121,7 @@ pub struct Irc {
     dock: dock::IrcDock,
     join: Option<join::Dialog>,
     initiative_menu: initiatives::Picker,
-    crew_diff_menu: Entity<subspace_framework::dashboard::anchored::Anchor>,
+    crew_diff_menu: Option<WeakEntity<subspace_framework::dashboard::anchored::Anchor>>,
     drafts: view::drafts::Picker,
     toolbar: Option<Entity<subspace_framework::dashboard::overflow_toolbar::OverflowToolbar>>,
     /// The pane toolbar's leading pickers, which overflow into a menu.
@@ -413,7 +413,7 @@ impl Dashboard for Irc {
             // Open from its own button or the overflow menu's chevron.
             (self.initiative_menu.is_open()
                 || self.drafts.menu.is_some()
-                || self.crew_diff_menu.read(cx).is_open())
+                || toolbar::crew_menu_open(self, cx))
             .then_some(Modal::Menu)
         }
     }

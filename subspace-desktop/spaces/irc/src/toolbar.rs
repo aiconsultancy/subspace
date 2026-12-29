@@ -57,7 +57,7 @@ pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<Ov
 }
 
 mod menus;
-pub(crate) use menus::{any_menu_open, close_menus};
+pub(crate) use menus::{any_menu_open, close_menus, crew_menu_open};
 
 /// A command of the More menu, which runs `run` when chosen.
 #[derive(Clone)]
