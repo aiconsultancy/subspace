@@ -360,18 +360,24 @@ class FirstUsageCollection(unittest.TestCase):
         self.assertEqual(line, 'python3 "$app/lib/runtime.py" check-usage-collection || true')
         app = self.root / "app"
         (app / "lib").mkdir(parents=True)
-        # A stand-in for the installed runtime.py: the real one, its paths in this fixture, systemctl failing.
+        # A stand-in for the installed runtime.py: the real one with its paths in this fixture, and a recording
+        # systemctl that fails first on the child's PATH.
         (app / "lib/runtime.py").write_text(
-            f"import sys; sys.path[0] = {str(TREE / 'lib')!r}\nimport runtime, subprocess\nfrom pathlib import Path\n"
+            f"import sys; sys.path[0] = {str(TREE / 'lib')!r}\nimport runtime\nfrom pathlib import Path\n"
             f"runtime.UNITS = Path({str(self.units)!r}); runtime.USAGE_SNAPSHOT = Path({str(self.snapshot)!r})\n"
             "runtime.USAGE_CHECK_SECONDS = 1\n"
-            "runtime.subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 1)\n"
             "runtime.main(sys.argv[1:])\n")
+        stubs, calls = self.root / "bin", self.root / "systemctl-calls"
+        stubs.mkdir()
+        (stubs / "systemctl").write_text(f'#!/bin/sh\necho "$*" >> {calls}\nexit 1\n')
+        (stubs / "systemctl").chmod(0o755)
         for close in ("", "2>&-", "2>/dev/full"):
             with self.subTest(close or "a pipe"):
+                calls.unlink(missing_ok=True)
                 program = f"set -euo pipefail\napp={app}\n{'exec ' + close if close else ''}\n{line}\necho installed\n"
                 result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=60,
-                                        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"})
+                                        env={"PATH": f"{stubs}:{Path(sys.executable).parent}:/usr/bin:/bin"})
+                self.assertEqual(calls.read_text(), f"start -- {COLLECTOR}\n", "only the fixture's systemctl ran")
                 self.assertEqual((result.returncode, result.stdout), (0, "installed\n"), result.stderr)
                 self.assertEqual(result.stderr, "" if close else runtime.USAGE_CHECK_WARNING + "\n")
 

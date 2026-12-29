@@ -2408,8 +2408,9 @@ calling the tools through the bridge have not run against one.
 Signed enrolment authenticates officers. It does not grant anyone permission
 to send them IRC requests. The installer requires a compatible external API for
 [managed IRC grants](../subspace-api/docs/fleet-access.md#managed-irc).
-Stargate reads them from v0.58.0, the default pin; an older gateway checkout
-requires account lists. Although the API source
+Stargate reads them from v0.58.0, the default pin; a gateway checkout
+without `fleetPolicy.permissionSource` requires account lists. Although the API
+source
 includes the grant endpoint, installer policy still excludes the bundled API.
 The installer refuses `irc.permissionSource: "subspace"` on loopback port 3000
 or with a gateway checkout without `fleetPolicy.permissionSource`. It never switches
@@ -2917,11 +2918,14 @@ Who may merge what depends on the installed Stargate:
 - **v0.58.0 and later** (the default pin): a captain may merge only another
   registered captain's pull request, or a trusted remote captain's
   (`peerMergeAuthors` below), never its own. Stargate no longer checks for a
-  human approval; GitHub's branch rules are the only limit, so an operator who
-  wants one must require reviews in those rules. A fleet with one captain
-  has nobody to merge its pull requests: a person merges them, or
-  `peerMergeAuthors` names a captain in another fleet. Captains are told to
-  hand their own pull requests to another captain or a person.
+  human approval: GitHub's branch rules are the only place one is required,
+  so an operator who wants one must require reviews there. Stargate still
+  checks the head, the target branch and that the pull request is mergeable.
+  A fleet with one captain has nobody to merge its pull requests: a person
+  merges them, or another fleet's captain does, once that fleet's own
+  `peerMergeAuthors` names this captain's App for the repository and lets its
+  captain merge there. Captains are told to hand their own pull requests to
+  another captain who may merge in that repository, or to a person.
 - **v0.57.0 and earlier**: a captain may merge only its own App's pull request,
   and only after a human approved the exact head.
 

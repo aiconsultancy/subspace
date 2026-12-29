@@ -414,7 +414,7 @@ cannot support the required checks.""",
 
 def role_documents(cfg, person, references, home, *, flint=False, pr_close=False, peer_merges=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts. peer_merges: the
-    installed Stargate merges only another captain's pull request, without checking a human approval."""
+    installed Stargate lets a captain merge only another captain's pull request, never its own."""
     role = person["role"].replace("_", "-")
     api = cfg.get("api") or {}
     has_tracker = api.get("agentMcpUrl") or api.get("enrolment")
@@ -580,7 +580,8 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                 f"You may squash-merge other captains' pull requests from the root of your own checkout of {repos}. "
                 f"Check repository approvals and CI first, then use the `merge` operation in {github_tool}. "
                 f"Pass the full SHA you reviewed in {expected_head}. Never merge your own pull request: hand it to "
-                "another captain, or to a person if there is no other captain, with its URL and full head SHA.\n"
+                "another captain who may merge in that repository, or to a person if there is none, with its URL "
+                "and full head SHA.\n"
             )
         else:
             instructions += (

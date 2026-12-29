@@ -4004,14 +4004,11 @@ def accounts_published(path, since_ns):
     its own entry. It does not show that Claude or Codex answered, or that anyone has signed in: every entry may be
     "unavailable". Anything unreadable or malformed is not published."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(descriptor, "rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns < since_ns or info.st_size > USAGE_SNAPSHOT_LIMIT:
-                return False
-            data = file.read(USAGE_SNAPSHOT_LIMIT + 1)
-        snapshot = json.loads(data) if len(data) <= USAGE_SNAPSHOT_LIMIT else None
-    except (OSError, ValueError):
+        data, info = installer_io.read_regular(path, USAGE_SNAPSHOT_LIMIT)
+        if info.st_mtime_ns < since_ns:
+            return False
+        snapshot = json.loads(data)
+    except (OSError, ValueError, RecursionError):
         return False
     accounts = snapshot.get("accounts") if isinstance(snapshot, dict) else None
     return isinstance(accounts, list) and bool(accounts)
@@ -4029,11 +4026,11 @@ def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=tim
     except (OSError, ValueError):
         return True
     deadline = clock() + USAGE_CHECK_SECONDS
-    while True:
+    while (left := deadline - clock()) > 0:  # A sleep that overran the deadline ends the tries.
         since = wall()
         try:
             started = run(["systemctl", "start", "--", service], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, timeout=max(1.0, deadline - clock())).returncode == 0
+                          stderr=subprocess.DEVNULL, timeout=left).returncode == 0
         except (OSError, subprocess.SubprocessError):
             started = False
         if started and accounts_published(USAGE_SNAPSHOT, since):
