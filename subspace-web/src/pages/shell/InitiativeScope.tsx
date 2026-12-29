@@ -1,7 +1,10 @@
+import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
+import { allProjects } from "@/integrations/projects/selection.ts";
 import { useInitiativeScope } from "@/lib/hooks/use-initiative-scope.ts";
+import { RailItem } from "./RailItem.tsx";
 import { railHeadingClass, railLinkClass } from "./rail-classes.ts";
 
 interface InitiativeScopeProps {
@@ -15,6 +18,9 @@ export function InitiativeScope({
   onNavigate,
 }: InitiativeScopeProps) {
   const scope = useInitiativeScope();
+  const search = useSearch({ strict: false });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const navigate = useNavigate();
 
   const choices = [
     { id: null, name: "All initiatives" },
@@ -45,6 +51,21 @@ export function InitiativeScope({
                   collapsed && "justify-center",
                 )}
                 onClick={() => {
+                  // A scope change starts a fresh project filter on standalone lists.
+                  if (
+                    id !== scope.initiativeId &&
+                    search.project &&
+                    search.project !== allProjects
+                  )
+                    void navigate({
+                      to: pathname,
+                      replace: true,
+                      search: {
+                        ...search,
+                        project: undefined,
+                        cursor: undefined,
+                      },
+                    });
                   scope.selectInitiative(id);
                   onNavigate();
                 }}
@@ -64,6 +85,17 @@ export function InitiativeScope({
             </li>
           );
         })}
+        {scope.selected ? (
+          <RailItem
+            to="/projects"
+            search={{ initiative: scope.selected.id }}
+            label="Open overview"
+            icon="initiative"
+            active={false}
+            collapsed={collapsed}
+            onNavigate={onNavigate}
+          />
+        ) : null}
         {scope.error || scope.refreshFailed ? (
           <li>
             <button

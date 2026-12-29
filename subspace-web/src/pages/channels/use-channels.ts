@@ -58,14 +58,6 @@ export function useChannels() {
 
   const listed = fleets?.filter((item) => filter.includes(item));
 
-  // A direct channel link can keep one more chat open without including it in Comms.
-  const connected = fleets?.filter(
-    (item) => filter.includes(item) || item.id === open,
-  );
-
-  const needsScope =
-    open === undefined && (filter.pending || filter.error !== null);
-
   return {
     /** Known to operate no fleet, so Channels is closed to the person. */
     closed: operated.data?.length === 0,
@@ -77,7 +69,6 @@ export function useChannels() {
         filter.scope.retry(),
       ]),
     fleets,
-    connected: needsScope ? undefined : connected,
     /** When the person's roles were last read, which an access change repeats. */
     readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */

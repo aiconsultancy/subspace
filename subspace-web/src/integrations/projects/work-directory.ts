@@ -4,8 +4,8 @@ import { unlessGone } from "@/lib/api/errors.ts";
 import { useInitiativeScope } from "@/lib/hooks/use-initiative-scope.ts";
 import { projectByKey, useProjectDirectory } from "./directory.ts";
 
-/** Project routes and record links are independent of the global work filter. */
-export function useWorkDirectory(inProject = false) {
+/** An explicit project link can open a readable project outside the work filter. */
+export function useWorkDirectory(inProject = false, projectKey?: string) {
   const scope = useInitiativeScope();
   const directory = useProjectDirectory();
   const scoped = !inProject && scope.initiativeId !== null;
@@ -24,22 +24,16 @@ export function useWorkDirectory(inProject = false) {
 
   const error = scoped && scope.error ? scope.error : directory.error;
 
-  // Changing initiative invalidates an old project filter, but an unknown
-  // project must still show the usual missing-project state.
-  function outside(key: string | undefined) {
-    return (
-      scoped &&
-      key !== undefined &&
-      projectByKey(readable ?? [], key) !== undefined &&
-      !projectByKey(data ?? [], key)
-    );
-  }
+  const outsideProject =
+    scoped && data && projectKey && !projectByKey(data, projectKey)
+      ? projectByKey(readable ?? [], projectKey)
+      : undefined;
 
   return {
-    data,
+    data: outsideProject && data ? [...data, outsideProject] : data,
     scope,
     scoped,
-    outside,
+    outsideProject,
     error,
     isPending: data === undefined && error === null,
     isRefetchError: directory.isRefetchError || (scoped && scope.refreshFailed),

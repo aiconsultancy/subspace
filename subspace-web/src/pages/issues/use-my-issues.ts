@@ -44,10 +44,8 @@ export function useMyIssues(
 ) {
   const identity = useIdentity();
 
-  const { selection, refetch, projectIds } = useIssueProjectScope(
-    projectReference,
-    true,
-  );
+  const { selection, refetch, projectIds, linkedInitiativeId } =
+    useIssueProjectScope(projectReference, true);
 
   const project = selection.status === "selected" ? selection.project : null;
   const key = project?.key;
@@ -114,6 +112,7 @@ export function useMyIssues(
   return {
     tab,
     selection,
+    linkedInitiativeId,
     project,
     fields,
     applied,

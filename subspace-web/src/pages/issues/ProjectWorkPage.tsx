@@ -54,6 +54,7 @@ export function ProjectWorkPage({
       <ProjectPageHeader
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
+        linkedInitiativeId={page.linkedInitiativeId}
         width="full"
         description={trackersOnly ? undefined : issueDescription}
         actions={

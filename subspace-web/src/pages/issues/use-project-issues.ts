@@ -31,11 +31,8 @@ export function useProjectIssues(
 ) {
   const identity = useIdentity();
 
-  const { selection, refetch, projectIds } = useIssueProjectScope(
-    projectKey,
-    false,
-    inProject,
-  );
+  const { selection, refetch, projectIds, linkedInitiativeId } =
+    useIssueProjectScope(projectKey, false, inProject);
 
   const view = readView(requestedView);
   const { empty, isInitiallyFolded } = issueViews[view];
@@ -119,6 +116,7 @@ export function useProjectIssues(
     all,
     project,
     selection,
+    linkedInitiativeId,
     list,
     /** The project's workflow states, for the board's columns. */
     states: workflow.data,

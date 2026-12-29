@@ -1,13 +1,24 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useSearch } from "@tanstack/react-router";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { sortByName } from "@/integrations/identity/identity.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
-import { apiErrorFor, unlessGone } from "@/lib/api/errors.ts";
+import { unlessGone } from "@/lib/api/errors.ts";
 import { readStored, writeStored } from "@/lib/storage.ts";
 
 const changed = "subspace:initiative";
-const fallback = new Map<string, string | null>();
+const all = "all";
+const fallback = new Map<string, string>();
+
+const storedScope = (key: string) =>
+  fallback.get(key) ?? readStored("local", key);
+
+function saveScope(key: string, value: string) {
+  if (writeStored("local", key, value)) fallback.delete(key);
+  else fallback.set(key, value);
+  globalThis.dispatchEvent(new Event(changed));
+}
 
 function subscribe(notify: () => void) {
   function storage({ key }: StorageEvent) {
@@ -30,44 +41,70 @@ export function useInitiativeScope() {
   const { me } = useIdentity();
   const key = `subspace.initiative.${me.userId}`;
 
-  const initiativeId = useSyncExternalStore(subscribe, () =>
-    fallback.has(key) ? (fallback.get(key) ?? null) : readStored("local", key),
+  const saved = useSyncExternalStore(subscribe, () => storedScope(key));
+
+  const legacy = useSearch({
+    from: "/_shell/channels",
+    shouldThrow: false,
+    select: (search) => search.initiative,
+  });
+
+  const requested = (saved === all ? null : (saved ?? legacy)) ?? null;
+
+  const { data, error, isPending, refetch } = useInitiatives({
+    includeArchived: true,
+  });
+
+  const readable = unlessGone(data, error);
+
+  const allInitiatives = useMemo(
+    () =>
+      sortByName(
+        (readable ?? []).filter(
+          (item) => !item.archived && !item.ancestorArchived,
+        ),
+      ),
+    [readable],
   );
 
-  const { data, error, isPending, refetch } = useInitiatives();
-  const readable = unlessGone(data, error);
-  const allInitiatives = useMemo(() => sortByName(readable ?? []), [readable]);
-  const selected = allInitiatives.find((item) => item.id === initiativeId);
+  const selected = allInitiatives.find((item) => item.id === requested);
+
+  const unavailable = requested !== null && readable !== undefined && !selected;
+  const initiativeId = unavailable ? null : requested;
+
+  useEffect(() => {
+    if (
+      unavailable &&
+      error === null &&
+      saved !== null &&
+      storedScope(key) === saved
+    )
+      saveScope(key, all);
+  }, [error, key, saved, unavailable]);
 
   const initiatives = useMemo(
     () =>
       initiativeId === null
-        ? allInitiatives
-        : allInitiatives.filter(
+        ? (readable ?? [])
+        : (readable ?? []).filter(
             (item) =>
               item.id === initiativeId ||
               item.path.some((parent) => parent.id === initiativeId),
           ),
-    [allInitiatives, initiativeId],
+    [readable, initiativeId],
   );
-
-  function selectInitiative(id: string | null) {
-    if (writeStored("local", key, id)) fallback.delete(key);
-    else fallback.set(key, id);
-    globalThis.dispatchEvent(new Event(changed));
-  }
-
-  const unavailable = initiativeId !== null && !selected;
-  const missing = unavailable ? apiErrorFor(404, null) : null;
 
   return {
     initiativeId,
     selected,
     allInitiatives,
+    readableInitiatives: readable,
     initiatives,
-    selectInitiative,
+    selectInitiative: (id: string | null) => {
+      saveScope(key, id ?? all);
+    },
     pending: isPending,
-    error: readable === undefined ? error : missing,
+    error: readable === undefined ? error : null,
     refreshFailed: readable !== undefined && error !== null,
     retry: refetch,
   };

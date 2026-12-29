@@ -1,6 +1,7 @@
 import { getRouteApi } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 
 import { MyIssuesList } from "./MyIssuesList.tsx";
 import { NewIssueAction } from "./components/NewIssueAction.tsx";
@@ -33,6 +34,7 @@ export function MyIssuesPage() {
           />
         }
       />
+      <OutsideInitiative initiativeId={page.linkedInitiativeId} />
       <div className="flex flex-col gap-4">
         {page.readOnlyNames === null ? null : (
           <ReadOnlyNote names={page.readOnlyNames} />

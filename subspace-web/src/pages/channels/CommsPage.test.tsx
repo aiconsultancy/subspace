@@ -139,6 +139,9 @@ describe("the messages in Comms", () => {
     await main().findByRole("link", { name: "Comms, 4 requests" });
     expect(shown()).toBe(0);
     await press("button", "Mark all read");
+
+    for (let index = 0; index < 101; index += 1)
+      say("rui", `Release plan update ${String(index)}`);
     await user.click(screen.getByRole("button", { name: "All initiatives" }));
     await messages().findByRole("link", { name: /^Mention, unread/u });
     expect(shown()).toBe(2);

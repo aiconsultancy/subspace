@@ -55,6 +55,8 @@ export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
   /** Overview and Settings also read the project directly. */
   readonly query?: ProjectRead;
   readonly current: ReturnType<typeof pagesOf>[number]["label"];
+  /** Standalone work links can name a project while the rail keeps its scope. */
+  readonly linkedInitiativeId?: string | null | undefined;
 }
 
 /** Shows project navigation only inside an open project. */
@@ -62,6 +64,7 @@ export function ProjectPageHeader({
   query,
   current,
   title,
+  linkedInitiativeId,
   description,
   actions,
   width = "full",
@@ -98,7 +101,9 @@ export function ProjectPageHeader({
         width={width}
         tabs={tabs}
       />
-      <OutsideInitiative initiativeId={project?.initiativeId} />
+      <OutsideInitiative
+        initiativeId={project ? project.initiativeId : linkedInitiativeId}
+      />
     </>
   );
 }

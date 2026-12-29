@@ -40,7 +40,7 @@ export function ChannelPage() {
       </div>
     );
 
-  const matches = filter.scope.allInitiatives.filter((item) =>
+  const matches = filter.scope.readableInitiatives?.filter((item) =>
     item.effectiveFleetIds?.includes(fleet.id),
   );
 
@@ -48,7 +48,7 @@ export function ChannelPage() {
     <>
       {filter.includes(fleet) ? null : (
         <OutsideInitiative
-          initiativeId={matches.length === 1 ? matches[0]?.id : null}
+          initiativeId={matches?.length === 1 ? matches[0]?.id : null}
         />
       )}
       <OpenChannel

@@ -9,21 +9,27 @@ import { NoAccessPage } from "@/pages/shell/NoAccessPage.tsx";
 
 import { ChannelsFrame } from "./ChannelsFrame.tsx";
 import { useChannels } from "./use-channels.ts";
+import { useChannelChats } from "./use-comms.ts";
 
 /**
  * The frame of every Channels page: the list beside the open channel. On a
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { closed, failure, fleets, connected, filter, readAt, retry } =
+  const { closed, failure, fleets, listed, filter, readAt, retry } =
     useChannels();
 
   const { fleet: fleetId } = useParams({ strict: false });
+
+  const pending =
+    fleets === undefined ||
+    (fleetId === undefined && (filter.pending || filter.error !== null));
 
   const atList =
     useMatch({ from: "/_shell/channels/", shouldThrow: false }) !== undefined;
 
   useWatchAllProjects();
+  useChannelChats(fleets ?? [], readAt);
 
   if (closed)
     return (
@@ -44,7 +50,7 @@ export function ChannelsPage() {
         }
         width="fill"
       />
-      {connected === undefined ? (
+      {pending ? (
         <div className="p-4 sm:p-6">
           {failure === null ? (
             <Skeleton variant="rows" count={6} label="Loading channels" />
@@ -60,9 +66,11 @@ export function ChannelsPage() {
         </div>
       ) : (
         <ChannelsFrame
-          fleets={connected}
+          empty={
+            fleets.length === 0 ||
+            (listed?.length === 0 && fleetId === undefined)
+          }
           initiative={filter.scope.selected?.name}
-          readAt={readAt}
           atList={atList}
         />
       )}

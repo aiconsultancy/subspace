@@ -100,17 +100,16 @@ export function useProjectSelection(
   fromUrl: string | undefined,
   inProject: boolean,
 ) {
-  const directory = useWorkDirectory(inProject);
-  const outside = directory.outside(fromUrl);
+  const directory = useWorkDirectory(inProject, fromUrl?.trim());
   const error = directory.error === null ? null : toApiError(directory.error);
+  const selection = resolveProjectSelection(fromUrl, directory.data, error);
 
   return {
-    outside,
-    selection: resolveProjectSelection(
-      outside ? undefined : fromUrl,
-      directory.data,
-      error,
-    ),
+    linkedInitiativeId:
+      selection.status === "selected"
+        ? directory.outsideProject?.initiativeId
+        : undefined,
+    selection,
     refetch: directory.refetch,
     refreshFailed: directory.isRefetchError,
   };

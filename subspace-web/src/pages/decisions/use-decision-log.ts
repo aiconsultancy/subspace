@@ -31,13 +31,12 @@ export function useDecisionLog() {
 
   const identity = useIdentity();
   const { queryClient } = useServices();
-  const directory = useWorkDirectory(filterState.inProject);
-  const projects = directory.data ?? [];
   const { project: asked } = filterState.filters;
+  const directory = useWorkDirectory(filterState.inProject, asked ?? undefined);
+  const projects = directory.data ?? [];
 
   const filters = {
     ...filterState.filters,
-    project: directory.outside(asked ?? undefined) ? null : asked,
     ...(directory.scoped && {
       projectIds: projects.map(({ id }) => id).toSorted(),
     }),

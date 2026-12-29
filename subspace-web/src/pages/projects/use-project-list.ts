@@ -26,7 +26,10 @@ export function useProjectList(tabTitle: string) {
   const scoped = identity.me.initiativeAccessMode === "scoped";
 
   const names = new Map(
-    scope.allInitiatives.map((initiative) => [initiative.id, initiative.name]),
+    scope.readableInitiatives?.map((initiative) => [
+      initiative.id,
+      initiative.name,
+    ]),
   );
 
   const showMembership =

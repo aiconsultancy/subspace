@@ -23,10 +23,16 @@ export function useIssueProjectScope(
   defaultAll: boolean,
   inProject = false,
 ) {
-  const directory = useWorkDirectory(inProject);
+  const explicit = fromUrl?.trim();
+
+  const directory = useWorkDirectory(
+    inProject,
+    explicit === allProjects ? undefined : explicit,
+  );
+
   const saved = useSyncExternalStore(subscribeToLastProject, readLastProject);
   const projects = directory.data?.filter(({ archived }) => !archived);
-  const explicit = directory.outside(fromUrl) ? undefined : fromUrl?.trim();
+
   const error = directory.error === null ? null : toApiError(directory.error);
 
   const all = directory.scoped
@@ -41,10 +47,19 @@ export function useIssueProjectScope(
 
   const selection: IssueProjectSelection = all
     ? { status: "all", projects: projects ?? [] }
-    : resolveProjectSelection(explicit, directory.data, error, saved);
+    : resolveProjectSelection(
+        explicit === allProjects ? undefined : explicit,
+        directory.data,
+        error,
+        saved,
+      );
 
   return {
     selection,
+    linkedInitiativeId:
+      selection.status === "selected"
+        ? directory.outsideProject?.initiativeId
+        : undefined,
     refetch: directory.refetch,
     projectIds:
       directory.scoped && all

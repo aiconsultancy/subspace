@@ -36,9 +36,7 @@ export function useCataloguePage() {
 
   // The tree is read whole. An old address can still have a page of its list.
   const cursor =
-    directory.outside || (tab === "project" && params.q === undefined)
-      ? undefined
-      : params.cursor;
+    tab === "project" && params.q === undefined ? undefined : params.cursor;
 
   const pageKey = (at: string) =>
     JSON.stringify([projectKey, tab, params.q, at]);
@@ -51,11 +49,7 @@ export function useCataloguePage() {
 
   // Preserve the resolved project when this view becomes a Back destination.
   useEffect(() => {
-    if (
-      !inProject &&
-      (params.project === undefined || directory.outside) &&
-      projectKey !== null
-    )
+    if (!inProject && params.project === undefined && projectKey !== null)
       void navigate({
         replace: true,
         search: (previous) => ({
@@ -64,14 +58,7 @@ export function useCataloguePage() {
           cursor,
         }),
       });
-  }, [
-    inProject,
-    navigate,
-    params.project,
-    projectKey,
-    directory.outside,
-    cursor,
-  ]);
+  }, [inProject, navigate, params.project, projectKey, cursor]);
 
   const search = useUrlSearchDraft(params.q ?? "", (q) => {
     void navigate({

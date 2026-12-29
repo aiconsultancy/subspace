@@ -5,17 +5,16 @@ import { countComms } from "./comms-count.ts";
 import { CommsLink } from "./CommsLink.tsx";
 import { FleetGroup } from "./FleetGroup.tsx";
 import { useChannels } from "./use-channels.ts";
-import { useCommsMessages, useReadStart } from "./use-comms.ts";
+import { useCommsMessages } from "./use-comms.ts";
 import { useReturnFocus } from "./use-return-focus.ts";
 
 /** Every channel the person can open, by fleet, with what each needs from them. */
 export function ChannelList({ className }: { readonly className?: string }) {
-  const { connected = [], listed = [], requests, filter } = useChannels();
+  const { listed = [], requests, filter } = useChannels();
 
   const list = useRef<HTMLElement>(null);
   const messages = useCommsMessages(listed);
 
-  useReadStart(connected);
   useReturnFocus(list);
 
   return (

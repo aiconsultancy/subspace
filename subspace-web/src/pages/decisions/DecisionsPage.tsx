@@ -39,6 +39,7 @@ export function DecisionsPage() {
       <ProjectPageHeader
         current="Decisions"
         title="Decisions"
+        linkedInitiativeId={log.directory.outsideProject?.initiativeId}
         description="What was decided, by whom and why, for the projects you can see."
         actions={
           log.loggable.length > 0 ? (
