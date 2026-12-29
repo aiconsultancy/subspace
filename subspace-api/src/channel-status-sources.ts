@@ -168,6 +168,22 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
   });
 }
 
+// A personal request can point to the recipient's own issue. Read only the
+// requested keys from projects that the officer can see in this fleet.
+export function personalIssueTargets(
+  tx: SourceTx,
+  org: string,
+  projectIds: string[],
+  references: string[],
+) {
+  const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return read<{ id: string; projectId: string; reference: string; assigneeId: string }>(sql`
+    select id, project_id as "projectId", identifier as reference, assignee_id as "assigneeId"
+    from issues where organisation_id=${org} and archived_at is null and type='issue'
+      and project_id in (${ids(projectIds)}) and identifier in (${ids(references)})
+      and assignee_id is not null`);
+}
+
 function work(tx: SourceTx, org: string, fleet: string, projects: readonly Project[]) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
   const scope = ids(projects.map((p) => p.id));
@@ -465,6 +481,7 @@ export function channelStatusSources(
     return {
       complete,
       readers,
+      visibleProjectIds: visible.map((p) => p.id),
       // Authority generations fence stale drafts. Request ownership survives
       // reactivation only for the original officer in the same assignment.
       requestOwner(id: string) {

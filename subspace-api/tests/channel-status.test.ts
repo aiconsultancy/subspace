@@ -468,7 +468,12 @@ function verifyBatch(owner: Member, admiral: Member) {
     );
   });
 }
-function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
+function verifyOfficer(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  f: ReturnType<typeof fixture>,
+) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
     const shipId = captain.agentShipId!;
@@ -873,34 +878,121 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     const restored = yield* channelStatus(signed(captain), fleet, { shipId });
     expect(restored.actions.some((a) => a.title === manual.title)).toBe(true);
     expect((yield* channelStatus(signed(admiral), fleet, { shipId })).actions).toHaveLength(0);
+    yield* verifyIssueCorrection(f, owner, captain, manual, base);
+    yield* alter(sql`delete from channel_requests returning channel_key`);
+  });
+}
+
+function verifyIssueCorrection(
+  f: ReturnType<typeof fixture>,
+  owner: Member,
+  captain: Member,
+  manual: NonNullable<Publication["actions"]>[number],
+  base: Pick<Publication, "headline" | "body" | "nextStep" | "confirmed" | "issueReferences">,
+) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    const shipId = f.ship.id;
+    const read = () => channelStatus(owner, fleet, { shipId });
+    const officer = () => channelStatus(signed(captain), fleet, { shipId }).pipe(Effect.map(fence));
+    const publish = (briefing: Publication) =>
+      reconcileChannelStatus(signed(captain), fleet, { briefing });
+    const other = { ...f.owner, id: crypto.randomUUID(), subject: "another-reader" };
+    const issue = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: 2,
+      identifier: "WEB-2",
+      assigneeId: owner.id,
+    };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.users).values(other),
+      sqlite: ({ db }) => db.insert(sqlite.users).values(other),
+    });
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(issue),
+      sqlite: ({ db }) => db.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) }),
+    });
     const others = Array.from({ length: 4 }, (_, i) => ({
       ...manual,
       id: crypto.randomUUID(),
       title: `Confirm step ${i + 1}`,
     }));
-    yield* publish({ ...base, ...fence(restored), actions: others });
-    const beforeCorrection = yield* read();
-    const corrected = { ...manual, id: crypto.randomUUID(), reference: "WEB-1" };
-    const correction = {
+    const approval = {
+      ...manual,
+      kind: "approval" as const,
+      id: crypto.randomUUID(),
+      reference: issue.identifier,
+      title: "Approve the rollout",
+    };
+    yield* publish({
       ...base,
       ...(yield* officer()),
+      issueReferences: ["WEB-1", issue.identifier],
+      actions: [...others, approval],
+    });
+    expect((yield* read()).issueReferences).toEqual(["WEB-1"]);
+    expect((yield* read()).actions.some((a) => a.title === approval.title)).toBe(true);
+    yield* publish({ ...base, ...(yield* officer()), resolve: [approval.id] });
+    const before = yield* read();
+    expect(before.current?.headline).toBe(base.headline);
+    expect(before.actions.filter((a) => a.kind === "question")).toHaveLength(5);
+    const corrected = { ...manual, id: crypto.randomUUID(), reference: issue.identifier };
+    const correction = {
+      ...(yield* officer()),
+      headline: "",
+      body: "",
+      nextStep: "",
+      confirmed: false,
+      issueReferences: [issue.identifier],
       resolve: [manual.id],
       actions: [corrected],
     };
-    const correctedReceipt = yield* publish(correction);
-    expect(yield* publish(correction)).toEqual(correctedReceipt);
+    const reject = (changes: Partial<Publication>, status = 400) =>
+      Effect.gen(function* () {
+        expect(yield* Effect.flip(publish({ ...correction, ...changes }))).toMatchObject({
+          status,
+        });
+      });
+    yield* reject({ resolve: [], actions: [{ ...corrected, id: manual.id }] }, 409);
+    yield* reject({ issueReferences: [] });
+    yield* reject({ actions: [] });
+    yield* reject({
+      issueReferences: ["channel"],
+      actions: [{ ...corrected, reference: "channel" }],
+    });
+    yield* reject({ actions: [{ ...corrected, assigneeId: other.id }] });
+    yield* reject({ headline: "WEB-2 needs review." });
+    yield* reject({ actions: [{ ...corrected, kind: "merge", reference: "example/app#9" }] });
+    yield* reject({
+      issueReferences: ["WEB-99"],
+      actions: [{ ...corrected, reference: "WEB-99" }],
+    });
+    yield* alter(sql`update issues set archived_at=created_at where id=${issue.id} returning id`);
+    yield* reject({});
+    yield* alter(sql`update issues set archived_at=null where id=${issue.id} returning id`);
+    expect((yield* read()).actions).toEqual(before.actions);
+
+    const receipt = yield* publish(correction);
+    expect(receipt).toMatchObject({ changed: false, revision: before.current?.revision });
+    expect(yield* publish(correction)).toEqual(receipt);
     const page = yield* read();
-    expect(page.current?.headline).toBe(base.headline);
+    expect(page.current).toEqual(before.current);
+    expect(page.confirmed).toBe(false);
+    expect(page.issueReferences).toEqual(["WEB-1"]);
     const retained = (a: (typeof page.actions)[number]) => a.title !== manual.title;
-    expect(page.actions.filter(retained)).toEqual(beforeCorrection.actions.filter(retained));
-    expect(page.actions.filter((a) => !retained(a)).map((a) => a.reference)).toEqual(["WEB-1"]);
+    expect(page.actions.filter(retained)).toEqual(before.actions.filter(retained));
+    expect(page.actions.filter((a) => !retained(a)).map((a) => a.reference)).toEqual([
+      issue.identifier,
+    ]);
     yield* publish({
       ...base,
       ...(yield* officer()),
       resolve: [corrected.id, ...others.map((a) => a.id)],
     });
     expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
-    yield* alter(sql`delete from channel_requests returning channel_key`);
+    yield* alter(sql`delete from issues where id=${issue.id} returning id`);
+    yield* alter(sql`delete from users where id=${other.id} returning id`);
   });
 }
 
@@ -1572,7 +1664,7 @@ test("SQLite scopes officers and reconciles each channel independently", async (
           ...sqliteIssueActivity(db, () => Effect.void),
         }),
       );
-      yield* verifyOfficer(owner!, ra!, captain!).pipe(
+      yield* verifyOfficer(owner!, ra!, captain!, f).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -1921,7 +2013,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           });
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
-          yield* verifyOfficer(owner!, ra!, captain!);
+          yield* verifyOfficer(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);

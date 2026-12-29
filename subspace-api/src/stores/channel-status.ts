@@ -845,6 +845,7 @@ export function reconcile(
           org,
           fleet,
           readers: sources.readers,
+          visibleProjectIds: sources.visibleProjectIds,
           origin: sources.requestOwner(member.id),
           decisions: source.decisions,
           work: source.work,
@@ -861,7 +862,7 @@ export function reconcile(
       next = {
         ...maintenance,
         observed: observed(source),
-        dependencies: source.authoredDependencies(write.issueReferences),
+        dependencies: source.authoredDependencies(maintenance.issueReferences),
       };
     }
     if (privateWrite) {
