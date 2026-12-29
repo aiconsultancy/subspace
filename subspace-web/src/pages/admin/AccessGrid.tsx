@@ -18,6 +18,14 @@ export interface AccessGridProps {
 export function AccessGrid({ page }: AccessGridProps) {
   const { selected } = page;
 
+  const createAction = page.canCreateInitiative ? (
+    <Button asChild size="sm">
+      <Link to="/initiatives" search={{ create: true }}>
+        New initiative
+      </Link>
+    </Button>
+  ) : null;
+
   // Two columns from 901 px, as long as a phone's notch leaves them the room
   // that a window of that width has beside the menu.
   return (
@@ -33,16 +41,26 @@ export function AccessGrid({ page }: AccessGridProps) {
         {selected === null ? (
           <section className={`${panelFrameClass} px-4 sm:px-5`}>
             <EmptyState
-              heading="No initiatives"
+              heading={
+                page.missingInitiative
+                  ? "Initiative unavailable"
+                  : "No initiatives"
+              }
               level={3}
               actions={
-                page.canCreateInitiative ? (
-                  <Button asChild size="sm">
-                    <Link to="/initiatives" search={{ create: true }}>
-                      New initiative
-                    </Link>
+                page.missingInitiative ? (
+                  <Button
+                    size="sm"
+                    disabled={page.initiatives.isFetching}
+                    onClick={() => {
+                      void page.initiatives.refetch();
+                    }}
+                  >
+                    Refresh initiatives
                   </Button>
-                ) : null
+                ) : (
+                  createAction
+                )
               }
             />
           </section>

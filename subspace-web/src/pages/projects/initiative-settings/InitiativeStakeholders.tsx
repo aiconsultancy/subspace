@@ -6,10 +6,10 @@ import { Button } from "@/components/ui/button.tsx";
 import {
   sameStakeholder,
   stakeholderEdits,
-  useStakeholderChange,
 } from "@/integrations/initiatives/stakeholders.ts";
 
 import { StakeholderForm } from "./StakeholderForm.tsx";
+import { useInitiativeWrites } from "./initiative-draft-context.ts";
 import { useStakeholderFormDraft } from "./use-stakeholder-form-draft.ts";
 
 import type { StakeholderWriteResult } from "@/integrations/initiatives/stakeholders.ts";
@@ -31,7 +31,7 @@ export function InitiativeStakeholders({
 }) {
   const [removing, setRemoving] = useState<Stakeholder | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const write = useStakeholderChange(initiative.id);
+  const write = useInitiativeWrites().stakeholder;
 
   const { editing, open, close, denied, errorText } = useStakeholderFormDraft(
     write.error,

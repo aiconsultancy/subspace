@@ -47,7 +47,7 @@ export function NewInitiative({
     parent === "" || parents.some((item) => item.id === parent);
 
   const ready =
-    directoryReady &&
+    (parent === "" || directoryReady) &&
     !write.isPending &&
     name.trim() !== "" &&
     ownerAvailable &&

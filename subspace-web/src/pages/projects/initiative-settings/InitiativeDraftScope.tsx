@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
+import { useStakeholderChange } from "@/integrations/initiatives/stakeholders.ts";
 
 import { InitiativeDraftContext } from "./initiative-draft-context.ts";
 
@@ -9,16 +11,27 @@ import type { InitiativeDrafts } from "./initiative-draft-context.ts";
 
 /** Holds form inputs while the current initiative is re-read after an access change. */
 export function InitiativeDraftScope({
+  initiativeId,
   denied,
   archived,
   children,
 }: {
+  readonly initiativeId: string;
   readonly denied: boolean;
   readonly archived: boolean;
   readonly children: ReactNode;
 }) {
   const { sessionResets } = useServices();
   const [drafts, setDrafts] = useState<InitiativeDrafts>({});
+
+  // The editors may unmount during an access recheck. Keep their pending
+  // writes and success callbacks alive for exactly as long as their inputs.
+  const writes = {
+    details: useInitiativeSettingsChange(initiativeId),
+    owner: useInitiativeSettingsChange(initiativeId),
+    channels: useInitiativeSettingsChange(initiativeId),
+    stakeholder: useStakeholderChange(initiativeId),
+  };
 
   useEffect(
     () =>
@@ -33,7 +46,7 @@ export function InitiativeDraftScope({
     setDrafts(drafts.panel === undefined ? {} : { panel: drafts.panel });
 
   return (
-    <InitiativeDraftContext value={{ drafts, setDrafts }}>
+    <InitiativeDraftContext value={{ drafts, setDrafts, writes }}>
       {children}
     </InitiativeDraftContext>
   );

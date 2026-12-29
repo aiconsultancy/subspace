@@ -115,6 +115,63 @@ describe("an initiative's page", () => {
     expect(screen.getByRole("button", { name: "Save details" })).toBeEnabled();
   });
 
+  it("keeps a stakeholder save pending through an access recheck and closes the form on success", async () => {
+    const user = userEvent.setup();
+    const path = `/initiatives/${initiativeIds.platform}`;
+    const { live, services } = await renderLive(`${path}#initiative-settings`);
+    const posted = Promise.withResolvers<void>();
+    const finishPost = Promise.withResolvers<void>();
+    const finishRecheck = Promise.withResolvers<void>();
+    let posts = 0;
+
+    onTestFinished(() => {
+      finishPost.resolve();
+      finishRecheck.resolve();
+    });
+
+    const formName = { name: "Add stakeholder" };
+    const saveName = { name: "Save stakeholder" };
+    await user.click(await screen.findByRole("button", formName));
+    const form = within(screen.getByRole("form", formName));
+    await user.type(form.getByRole("textbox", { name: "Name" }), "Alex Vale");
+    await user.type(form.getByRole("textbox", { name: "Role" }), "Design lead");
+    await user.type(
+      form.getByRole("textbox", { name: "Slack handle" }),
+      "@alex",
+    );
+    await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+
+    server.use(
+      http.post(`*/api/v1${path}/stakeholders`, async () => {
+        posts += 1;
+        posted.resolve();
+        await finishPost.promise;
+      }),
+      http.get(`*/api/v1${path}`, async () => {
+        await finishRecheck.promise;
+      }),
+    );
+
+    await user.click(form.getByRole("button", saveName));
+    await posted.promise;
+    act(() => live.accessChanged());
+    await screen.findByText("Loading initiative");
+    expect(screen.queryByRole("form", formName)).toBeNull();
+    finishRecheck.resolve();
+
+    const restored = within(await screen.findByRole("form", formName));
+    const save = restored.getByRole("button", saveName);
+    expect(save).toBeDisabled();
+    await user.click(save);
+    finishPost.resolve();
+
+    await screen.findByRole("button", { name: "Edit Alex Vale" });
+    await waitFor(() =>
+      expect(screen.queryByRole("form", formName)).toBeNull(),
+    );
+    expect(posts).toBe(1);
+  });
+
   it("sets the overview tab title on a cold load and after a rename", async () => {
     const user = userEvent.setup();
     await renderApp(

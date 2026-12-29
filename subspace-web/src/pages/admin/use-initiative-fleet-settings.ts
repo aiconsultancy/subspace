@@ -97,10 +97,7 @@ export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
 
   const error = write.error && toApiError(write.error);
 
-  const stale =
-    error?.kind === "versionConflict" &&
-    draft !== undefined &&
-    draft.version !== initiative.version;
+  const stale = draft !== undefined && draft.version !== initiative.version;
 
   function reviewFleetDraft() {
     if (draft) setDraft({ ...draft, version: initiative.version });

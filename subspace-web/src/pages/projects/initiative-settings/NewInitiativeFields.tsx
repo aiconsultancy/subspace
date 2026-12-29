@@ -105,7 +105,6 @@ export function NewInitiativeFields({
         <NativeSelect
           id={`${id}-parent`}
           value={parent}
-          disabled={!directoryReady}
           aria-describedby={
             parentUnavailable ? `${id}-parent-unavailable` : undefined
           }

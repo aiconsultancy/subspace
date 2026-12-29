@@ -27,9 +27,9 @@ export function useAccessPage() {
   const tree = initiativeTree(list);
 
   const selected =
-    list.find((item) => item.id === search.initiative) ??
-    treeOrder(tree)[0] ??
-    null;
+    search.initiative === undefined
+      ? (treeOrder(tree)[0] ?? null)
+      : (list.find((item) => item.id === search.initiative) ?? null);
 
   const rosters = useAccessRosters(selected, list);
   const { roster, ancestors, rows } = rosters;
@@ -60,6 +60,7 @@ export function useAccessPage() {
     initiatives,
     tree,
     selected,
+    missingInitiative: search.initiative !== undefined && selected === null,
     canCreateInitiative: identity.me.kind === "human" && identity.me.isAdmin,
     parent: rosters.chain[1] ?? null,
     rosters,

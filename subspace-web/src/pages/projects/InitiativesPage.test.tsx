@@ -30,6 +30,7 @@ describe("Initiatives", () => {
       "New product",
     );
     const parent = screen.getByLabelText("Parent initiative");
+    await within(parent).findByRole("option", { name: "Platform launch" });
     await user.selectOptions(parent, initiativeIds.platform);
     await expect(axe(container)).resolves.toHaveNoViolations();
     await user.click(screen.getByRole("button", { name: "Create initiative" }));
@@ -50,7 +51,7 @@ describe("Initiatives", () => {
     expect(screen.queryByRole("link", { name: "New initiative" })).toBeNull();
   });
 
-  it("keeps the draft and opens the saved initiative when directory refreshes fail", async () => {
+  it("opens a saved initiative and waits for its directory entry in Access after a failed refresh", async () => {
     const user = userEvent.setup();
     const { services } = await renderApp("/initiatives?create=true");
 
@@ -61,7 +62,7 @@ describe("Initiatives", () => {
     const parent = screen.getByRole("combobox", { name: "Parent initiative" });
 
     await user.type(name, "Workspace improvements");
-    await waitFor(() => expect(parent).toBeEnabled());
+    await within(parent).findByRole("option", { name: "Platform launch" });
     await user.selectOptions(parent, initiativeIds.platform);
     server.use(
       http.get("*/api/v1/initiatives", () =>
@@ -72,15 +73,85 @@ describe("Initiatives", () => {
       services.queryClient.invalidateQueries({ queryKey: initiativeKeys.all }),
     );
 
-    await expect(
-      screen.findByText(/Showing what was last read/u),
-    ).resolves.toBeVisible();
+    await screen.findByText(/Showing what was last read/u);
     expect(name).toHaveValue("Workspace improvements");
     expect(parent).toHaveValue(initiativeIds.platform);
     await user.click(screen.getByRole("button", { name: "Create initiative" }));
     await expect(
       screen.findByRole("heading", { name: "Workspace improvements" }),
     ).resolves.toBeVisible();
+
+    await user.click(
+      screen.getByRole("button", { name: "Initiative settings" }),
+    );
+    await user.click(screen.getByRole("link", { name: "Manage access" }));
+    await screen.findByRole("heading", { name: "Initiative unavailable" });
+    expect(
+      screen.getByRole("button", { name: /^Platform launch/u }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    const refresh = screen.getByRole("button", { name: "Refresh initiatives" });
+    await waitFor(() => expect(refresh).toBeEnabled());
+    server.resetHandlers();
+    await user.click(refresh);
+    await expect(
+      screen.findByRole("region", { name: "Workspace improvements" }),
+    ).resolves.toBeVisible();
+  });
+
+  it("creates a parentless initiative when the directory fails its first load", async () => {
+    const user = userEvent.setup();
+    const posts: unknown[] = [];
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({}, { status: 503 }),
+      ),
+      http.post("*/api/v1/initiatives", async ({ request }) => {
+        posts.push(await request.clone().json());
+      }),
+    );
+    await renderApp("/initiatives?create=true");
+
+    await screen.findByRole("button", { name: "Try again" });
+    const parent = screen.getByRole("combobox", { name: "Parent initiative" });
+    expect(parent).toBeEnabled();
+    expect(parent).toHaveDisplayValue("No parent");
+    await user.type(
+      screen.getByRole("textbox", { name: "Initiative name" }),
+      "Workspace improvements",
+    );
+    const submit = screen.getByRole("button", { name: "Create initiative" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+    await screen.findByRole("heading", { name: "Workspace improvements" });
+    expect(posts).toStrictEqual([
+      {
+        name: "Workspace improvements",
+        ownerId: people.ada.id,
+        parentId: null,
+      },
+    ]);
+  });
+
+  it("shows initiatives created elsewhere after the live stream reconnects", async () => {
+    const { live, services } = await renderLive("/initiatives");
+    await screen.findByRole("link", { name: /^Platform launch/u });
+    await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+
+    const added = { name: /^Workspace improvements/u };
+
+    const saved = await services.api.client.POST("/api/v1/initiatives", {
+      body: {
+        name: "Workspace improvements",
+        ownerId: people.ada.id,
+        parentId: null,
+      },
+    });
+
+    expect(saved.response.status).toBe(201);
+    expect(screen.queryByRole("link", added)).toBeNull();
+    act(() => live.reconnect());
+    await expect(screen.findByRole("link", added)).resolves.toBeVisible();
   });
 
   it("opens a saved initiative even when live access resets the directory before the response", async () => {
@@ -142,6 +213,7 @@ describe("Initiatives", () => {
 
     await user.type(name, "Workspace improvements");
     await waitFor(() => expect(submit).toBeEnabled());
+    await within(parent).findByRole("option", { name: "Platform launch" });
     await user.selectOptions(owner, people.rui.id);
     await user.selectOptions(parent, initiativeIds.platform);
     server.use(
