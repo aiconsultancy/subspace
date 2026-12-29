@@ -173,7 +173,9 @@ def api_config(value):
         parts = urlsplit(base)
         cfg["origin"] = f"{parts.scheme}://{parts.netloc.lower()}"
         cfg["enrolment"] = True
-    if "channelStatus" in value:
+    if value.get("channelStatus") is False:
+        cfg["channelStatus"] = False
+    elif "channelStatus" in value:
         require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
         status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
         interval = status.get("intervalMinutes", 240)

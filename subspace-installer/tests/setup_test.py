@@ -4855,12 +4855,18 @@ class HostedApi(BaseHTTPRequestHandler):
 
     redirect = None  # A Location to answer every request with, as a misconfigured proxy might.
     monitoring = False
+    channel_status = False
 
     def do_GET(self):
         if self.redirect:
             return self.moved()
-        if self.path == "/openapi.json" and self.monitoring:
-            return self.reply(200, {"paths": {"/api/v1/issues/idempotent": {"post": {}}}})
+        if self.path == "/openapi.json":
+            paths = {}
+            if self.monitoring:
+                paths["/api/v1/issues/idempotent"] = {"post": {}}
+            if self.channel_status:
+                paths["/api/v1/fleets/{fleetId}/channel-status/reconcile"] = {"post": {}}
+            return self.reply(200, {"paths": paths})
         self.reply(200, {"status": "ok"}) if self.path == "/health" else self.reply(404, {})
 
     def moved(self):
@@ -5634,6 +5640,50 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         self.assertFalse(answers["api"])
         self.assertTrue(answers["agentDispatch"])
         self.assertFalse(answers["readyOffers"])
+
+    def test_channel_status_default_is_checked_and_kept_on_hosted_reruns(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), HostedApi)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        probe = {"apiUrl": f"http://127.0.0.1:{server.server_port}"}
+        fleet_setup.hosted_checks(probe, None)
+        self.assertIs(probe["channelStatusSupported"], False)
+        with patch.object(HostedApi, "channel_status", True):
+            fleet_setup.hosted_checks(probe, None)
+        self.assertIs(probe["channelStatusSupported"], True)
+
+        hosted, _ = self.answers("--api-url", "https://subspace.example.com")
+        with patch.object(fleet_setup.pwd, "getpwnam"):
+            rear, captains = fleet_setup.check_answers(hosted)
+        members = fleet_setup.roster(hosted, rear, captains)
+        supported = frozenset({"channel_status", "independent_status_fleet"})
+
+        def features(enabled):
+            return runtime.StargateFeatures(self.root, enabled, frozenset(), {}, runtime.APP / "bin/bun",
+                                            frozenset(runtime.STARGATE_FEATURES))
+
+        def planned(answers, enabled=supported):
+            config = fleet_setup.fleet_config(answers, members, "a" * 40, public_stargate().pin(), hook={})
+            fleet_setup.configure_hosted_channel_status(answers, config, features(enabled))
+            return config
+
+        eligible = {**hosted, "channelStatusSupported": True}
+        self.assertNotIn("channelStatus", planned(hosted)["api"])
+        self.assertNotIn("channelStatus", planned(eligible, frozenset({"channel_status"}))["api"])
+        self.assertEqual(planned(eligible)["api"]["channelStatus"], {})
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json",
+                               {"api": {"enrolment": True, "channelStatus": {"intervalMinutes": 90}}})
+        self.assertEqual(planned(eligible)["api"]["channelStatus"], {"intervalMinutes": 90})
+        opted_out, _ = self.answers("--no-channel-status", saved=eligible)
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", planned(opted_out))
+        self.assertIs(planned(eligible)["api"]["channelStatus"], False)
+        opted_in, _ = self.answers("--channel-status", saved=eligible)
+        self.assertEqual(planned(opted_in)["api"]["channelStatus"], {})
+        with self.assertRaisesRegex(fleet_setup.SetupError, "compatible Stargate pin"):
+            planned(opted_in, frozenset())
+        fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"harness": {"type": "claude-sdk"}})
+        self.assertNotIn("channelStatus", planned(eligible)["api"])
 
     def test_unsupported_hosted_dispatch_leaves_saved_configuration_untouched(self):
         saved, _ = self.answers("--api-url", "https://subspace.example.com")

@@ -3028,6 +3028,8 @@ class AgentDispatchTests(unittest.TestCase):
 
     def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
         api = self.config["api"]
+        api["channelStatus"] = False
+        self.assertIs(validate(self.config, self.secrets)["api"]["channelStatus"], False)
         api["channelStatus"] = {}
         with self.assertRaisesRegex(Invalid, "requires signed officer access"):
             validate(self.config, self.secrets)

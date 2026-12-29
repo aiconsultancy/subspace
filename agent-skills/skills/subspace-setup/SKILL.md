@@ -235,6 +235,10 @@ You are their local agent: start every text you write in the tracker with
 `--as "<your exact model and version>"` to the IRC helper. The
 `subspace-tracker` and `subspace-irc` skills hold the rest of the rules.
 
+After installing or upgrading a hosted fleet whose setup enabled channel
+status, open its Starbase and a ship channel in Channels. Verify that each shows
+the briefing from its assigned officer after an ordinary work turn.
+
 ## Troubleshooting
 
 | What you see | What to do |
