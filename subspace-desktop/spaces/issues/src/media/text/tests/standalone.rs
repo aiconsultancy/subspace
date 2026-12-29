@@ -222,7 +222,7 @@ fn a_file_chosen_for_one_issue_is_not_added_to_another(cx: &mut TestAppContext) 
         attachment_error(&board, cx).as_deref(),
         Some("Choose a supported file of up to 10 MB.")
     );
-    cx.run_until_parked();
+    Hub::drain_attachment_uploads_for_test().expect("upload pool did not drain");
     assert_eq!(posts.load(Ordering::SeqCst), 0, "nothing was sent");
     serve_standalone_for_test(None);
 }
