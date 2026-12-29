@@ -31,7 +31,11 @@ fn comment(id: &str, parent: Option<&str>) -> Value {
 }
 
 fn documents() -> Offline {
-    offline_with(|request| {
+    with_home("project", false, false)
+}
+
+fn with_home(kind: &'static str, deleted: bool, resolved: bool) -> Offline {
+    offline_with(move |request| {
         let path = request.path.split('?').next().unwrap();
         let data = match (request.method.as_str(), path) {
             ("GET", "/api/v1/me") => json!({"userId": "fixture-me", "kind": "human",
@@ -41,12 +45,20 @@ fn documents() -> Offline {
                 "id": DOCUMENT, "orgId": "org-1", "title": "Runbook", "content": "Ship it.",
                 "version": 2, "revisionNumber": 2, "archivedAt": null, "documentType": null,
                 "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": null,
-                "home": {"kind": "project", "id": "project-SUB", "name": "Subspace fixture"}
+                "home": {"kind": kind, "id": if kind == "project" { "project-SUB" } else { "example" }, "name": "Subspace fixture"}
             }),
             ("GET", "/api/v1/documents/document-1/comments/reply") => {
                 comment("reply", Some("root"))
             }
-            ("GET", "/api/v1/documents/document-1/comments/root") => comment("root", None),
+            ("GET", "/api/v1/initiatives/example") => json!({"access": {"canEditWork":true}}),
+            ("GET", "/api/v1/documents/document-1/comments/root") => {
+                let mut root = comment("root", None);
+                if deleted {
+                    root["deletedAt"] = json!("2026-12-01T10:01:00Z");
+                }
+                root["resolved"] = json!(resolved);
+                root
+            }
             ("POST", "/api/v1/documents/document-1/comments") => {
                 return Some((201, comment("new", Some("root")).to_string()));
             }
@@ -130,4 +142,27 @@ fn documents_have_a_filter_only_where_the_service_has_their_comments(cx: &mut Te
     let (_, view) = opened(&without, cx);
     assert!(has(view, "issues-inbox-chip:Decisions"));
     assert!(!has(view, CHIP));
+}
+
+#[gpui_kit::test]
+fn the_initiative_and_the_thread_root_decide_whether_to_offer_reply(cx: &mut TestAppContext) {
+    for (deleted, resolved) in [(false, false), (true, false), (false, true)] {
+        let offline = with_home("initiative", deleted, resolved);
+        let (board, view) = opened(&offline, cx);
+        view.update(|window, cx| window.click(MENTION, cx));
+        settle_board(&board, view, |board| {
+            board
+                .inbox
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.result.is_some())
+                && board
+                    .inbox
+                    .records
+                    .get(&crate::inbox::Target::Document(DOCUMENT.into()))
+                    .is_some()
+        });
+        render(view);
+        assert_eq!(has(view, "issues-inbox-reply"), !deleted && !resolved);
+    }
 }

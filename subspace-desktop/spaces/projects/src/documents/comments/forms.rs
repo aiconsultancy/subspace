@@ -1,6 +1,7 @@
 //! The forms that a person writes comments in. Their text is the discussion's,
 //! so that another window shows it as it is typed.
 
+use crate::search::Home;
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
 use subspace_api_client::mentions::completion::{member_markup, people_read};
@@ -33,13 +34,13 @@ const HINT: &str = "Select text to comment on a passage.";
 #[derive(Default)]
 pub(super) struct Mentions {
     pub(super) people: Option<Entity<MentionPeople>>,
-    source: Option<(AccountScope, String)>,
+    source: Option<(AccountScope, Home)>,
 }
 
 impl Mentions {
-    pub(super) fn follow(&mut self, project: Option<String>, cx: &mut Context<CommentsPane>) {
+    pub(super) fn follow(&mut self, home: Option<Home>, cx: &mut Context<CommentsPane>) {
         let scope = AccountScope::now();
-        let source = project.map(|project| (scope, project));
+        let source = home.map(|home| (scope, home));
         if self.source == source {
             return;
         }
@@ -49,10 +50,18 @@ impl Mentions {
             .get_or_insert_with(|| cx.new(|_| MentionPeople::default()));
         people.update(cx, |people, cx| {
             people.clear(cx);
-            if let Some((scope, project)) = source {
-                let key = project.clone();
+            if let Some((scope, home)) = source {
+                let key = match &home {
+                    Home::Project(id) => format!("project:{id}"),
+                    Home::Initiative(id) => format!("initiative:{id}"),
+                };
                 let read = people_read(move || {
-                    scope.run(|client| client.mention_candidates(&project)).ok()
+                    scope
+                        .run(|client| match &home {
+                            Home::Project(id) => client.mention_candidates(id),
+                            Home::Initiative(_) => client.visible_mention_candidates(),
+                        })
+                        .ok()
                 });
                 people.set_source(&key, read, cx);
             }
@@ -165,7 +174,9 @@ impl CommentsPane {
             let told = Told {
                 sending: sending.as_ref() == Some(&Place::Form(slot.clone())),
                 // One write at a time, so that none is lost without a word.
-                held: sending.is_some() || self.reading.read_only.is_some(),
+                held: sending.is_some()
+                    || self.reading.read_only.is_some()
+                    || !self.discussion.read(cx).accepts(slot),
                 hint: *slot == Slot::New && self.reading.latest && draft.passage.is_none(),
             };
             let form = match self.forms.remove(slot) {

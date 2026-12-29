@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Task, WeakEntity};
 use subspace_api_client::{Error, documents::DocumentUpdate, signed_in_generation};
 
-use super::discussion::Discussion;
+use super::discussion::{Discussion, Wrote};
 use crate::requests::AccountScope;
 
 pub(super) struct Shared(Entity<Discussions>);
@@ -135,12 +135,23 @@ impl Discussions {
     pub(super) fn apply(&mut self, update: &DocumentUpdate, cx: &mut Context<Self>) -> bool {
         self.known.retain(|_, known| known.upgrade().is_some());
         for (id, known) in &self.known {
+            if let DocumentUpdate::Changed(hint) = update
+                && hint.document_id == *id
+                && hint.touches_document_and_pages()
+            {
+                _ = known.update(cx, |_, cx| cx.emit(Wrote));
+                continue;
+            }
             let changed = match update {
                 DocumentUpdate::Changed(hint) => hint.document_id == *id && hint.touches_comments(),
                 DocumentUpdate::Resumed | DocumentUpdate::AccessChanged => true,
             };
             if changed {
-                _ = known.update(cx, Discussion::read);
+                let comment = match update {
+                    DocumentUpdate::Changed(hint) => hint.comment_id.as_deref(),
+                    _ => None,
+                };
+                _ = known.update(cx, |discussion, cx| discussion.changed(comment, cx));
             }
         }
         !self.known.is_empty()

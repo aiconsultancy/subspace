@@ -111,8 +111,7 @@ fn typed(board: &Board, slot: &Slot, view: &VisualTestContext) -> Option<String>
 
 fn refused(board: &Board, view: &VisualTestContext) -> Option<String> {
     discussion(board, view).read_with(view, |discussion, _| {
-        let (_, words) = discussion.refused.as_ref()?;
-        Some(words.clone())
+        discussion.refused.values().next().cloned()
     })
 }
 

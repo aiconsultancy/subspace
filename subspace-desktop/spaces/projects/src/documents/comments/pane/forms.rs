@@ -112,8 +112,7 @@ impl CommentsPane {
         tokens: &Tokens,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let refused = self.discussion.read(cx).refused.as_ref();
-        let (_, words) = refused.filter(|(at, _)| at == place)?;
+        let words = self.discussion.read(cx).refused.get(place)?;
         Some(
             div()
                 .w_full()

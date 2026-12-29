@@ -108,6 +108,17 @@ fn a_live_change_shows_without_closing_what_is_written(cx: &mut TestAppContext) 
         assert!(!has("document-comment-body:elsewhere", view), "{kind:?}");
         update(hint(DOCUMENT), view);
         assert!(has("document-comment-body:elsewhere", view), "{kind:?}");
+        service
+            .record()
+            .publish("Revised", "Published elsewhere", "Mira");
+        let revision = serde_json::json!({"documentId": DOCUMENT, "action": "revision.created"});
+        update(
+            DocumentUpdate::Changed(serde_json::from_value(revision).unwrap()),
+            view,
+        );
+        board.read_with(view, |board, _| {
+            assert_eq!(board.documents.open.active().unwrap().title(), "Revised");
+        });
         let kept = typed(&board, &reply, view);
         assert_eq!(kept.as_deref(), Some("Today's"), "{kind:?}");
     }
@@ -131,6 +142,8 @@ fn a_thread_resolved_elsewhere_keeps_the_reply_that_is_being_written(cx: &mut Te
         }
         reload(&board, view);
         assert!(has("document-thread-resolved:first", view), "{kind:?}");
+        super::send(&board, &reply, view);
+        assert!(service.writes().is_empty());
         let kept = typed(&board, &reply, view);
         assert_eq!(kept.as_deref(), Some("Today's"), "{kind:?}");
     }
@@ -197,5 +210,29 @@ fn an_edit_while_the_delete_question_is_open_needs_fresh_confirmation(cx: &mut T
         assert!(!has("document-comment-delete-confirm:other", view));
         assert!(has("document-comment-delete:other", view));
         assert!(service.writes().is_empty());
+    }
+}
+
+#[gpui_kit::test]
+fn an_edit_deleted_elsewhere_can_be_copied_but_not_submitted(cx: &mut TestAppContext) {
+    for kind in SHARED {
+        let service = serving(kind, |comments| {
+            comments.root("own", "Ada", "Original");
+        });
+        let (board, view) = opened(cx);
+        press(&board, "document-comment-edit:own", view);
+        let edit = Slot::Edit("own".into());
+        write(&board, &edit, "My changes", view);
+        let before = typed(&board, &edit, view);
+        {
+            let mut record = service.record();
+            let own = record.comments.as_mut().unwrap().get("own");
+            own.deleted = true;
+            own.version = 2;
+        }
+        reload(&board, view);
+        super::send(&board, &edit, view);
+        assert!(service.writes().is_empty());
+        assert_eq!(typed(&board, &edit, view), before);
     }
 }

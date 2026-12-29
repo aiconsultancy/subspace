@@ -92,7 +92,7 @@ impl CommentsPane {
         content: Option<&Published>,
         cx: &mut Context<Self>,
     ) {
-        self.mentions.follow(reading.project.clone(), cx);
+        self.mentions.follow(reading.home.clone(), cx);
         self.reading = reading;
         let discussion = self.discussion.read(cx);
         let threads = discussion.threads.as_deref().map_or(&[][..], Vec::as_slice);

@@ -95,18 +95,24 @@ impl Issues {
         }
         self.inbox.counts_asked += 1;
         let asked = (self.inbox.era(), self.inbox.counts_asked);
-        let documents = self.inbox.documents;
         cx.spawn(async move |this, cx| {
             let (documents, read) = cx
                 .background_spawn(async move {
                     let read = hub.call(|client| client.notification_counts());
-                    let asked = || hub.call(|client| client.supports_document_comments()).ok();
-                    (documents.or_else(asked), read)
+                    let supported = hub.call(|client| client.supports_document_comments()).ok();
+                    (supported, read)
                 })
                 .await;
             _ = this.update(cx, |this, cx| {
-                if this.inbox.current(asked.0) {
-                    this.inbox.documents = documents;
+                if this.inbox.current(asked.0)
+                    && asked.1 == this.inbox.counts_asked
+                    && let Some(supported) = documents
+                {
+                    this.inbox.documents = Some(supported);
+                    let chip = subspace_issues_core::inbox::Chip::Documents;
+                    if !supported && this.inbox.filter.chips.contains(&chip) {
+                        this.toggle_inbox_chip(chip, cx);
+                    }
                 }
                 this.counts_read(asked, read, cx);
             });

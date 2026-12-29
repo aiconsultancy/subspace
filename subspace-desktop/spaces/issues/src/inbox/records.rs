@@ -40,7 +40,7 @@ impl Target {
                 .decision(id)
                 .map(|decision| Record::Decision(Box::new(decision))),
             Self::Document(id) => client
-                .read_core_document(id)
+                .read_document_with_access(id)
                 .map(|document| Record::Document(Box::new(document))),
         }
     }

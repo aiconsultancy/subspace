@@ -119,7 +119,10 @@ impl Projects {
         let Some(first) = kept.next() else {
             // An initiative page may also be linked from a project outside it.
             return match home {
-                Home::Initiative(_) => self.visible_projects().find(open),
+                Home::Initiative(_) => self
+                    .visible_projects()
+                    .find(open)
+                    .or_else(|| self.visible_projects().next()),
                 Home::Project(_) => None,
             };
         };

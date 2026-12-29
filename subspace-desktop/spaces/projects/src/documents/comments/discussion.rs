@@ -33,7 +33,8 @@ pub(crate) struct Discussion {
     pub(super) error: Option<String>,
     pub(super) drafts: HashMap<Slot, Draft>,
     pub(super) sending: Option<Place>,
-    pub(super) refused: Option<(Place, String)>,
+    pub(super) refused: HashMap<Place, String>,
+    pub(super) bodies: Bodies,
     /// Only true after a positive capability check.
     pub(super) served: bool,
     pub(super) read: Option<Task<()>>,
@@ -42,7 +43,10 @@ pub(crate) struct Discussion {
 
 impl EventEmitter<Wrote> for Discussion {}
 
+type Bodies = HashMap<String, gpui_kit::SharedString>;
+
 struct Threads {
+    bodies: Bodies,
     me: Me,
     threads: Vec<DocumentThread>,
 }
@@ -52,9 +56,14 @@ fn read(client: &Client, document: &str, me: Option<Me>) -> Result<Threads, Erro
         Some(me) => me,
         None => client.me()?,
     };
+    let threads = client.document_threads(document)?;
+    let bodies = comments(Some(&threads))
+        .map(|comment| (comment.id.clone(), prepared(comment)))
+        .collect();
     Ok(Threads {
         me,
-        threads: client.document_threads(document)?,
+        bodies,
+        threads,
     })
 }
 
@@ -77,7 +86,8 @@ impl Discussion {
             error: None,
             drafts: HashMap::new(),
             sending: None,
-            refused: None,
+            refused: HashMap::new(),
+            bodies: HashMap::new(),
             served: false,
             read: None,
             write: None,
@@ -105,9 +115,56 @@ impl Discussion {
         self.comments().find(|comment| comment.id == id)
     }
 
+    /// Keep a draft available for copying if its target can no longer take it.
+    pub(super) fn accepts(&self, slot: &Slot) -> bool {
+        match slot {
+            Slot::New => true,
+            Slot::Edit(id) => self.find(id).is_some_and(|item| item.deleted_at.is_none()),
+            Slot::Reply(id) => self
+                .find(id)
+                .is_some_and(|item| item.deleted_at.is_none() && !item.resolved),
+        }
+    }
+
     /// Whether closing the app now would lose something the person typed.
     pub(super) fn unsent(&self) -> bool {
         self.sending.is_some() || self.drafts.values().any(Draft::unsent)
+    }
+
+    /// A single live change normally needs just the changed comment. If we
+    /// missed its parent or two changes overlap, read a consistent list.
+    pub(super) fn changed(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        let scope = AccountScope::now();
+        let Some(id) =
+            id.filter(|_| self.scope == scope && self.threads.is_some() && self.read.is_none())
+        else {
+            return self.read(cx);
+        };
+        let (document, id) = (self.document.clone(), id.to_owned());
+        let pending = cx.background_spawn(async move {
+            scope.run(|client| client.document_comment(&document, &id))
+        });
+        self.read = Some(cx.spawn(async move |this, cx| {
+            let result = pending.await;
+            _ = this.update(cx, |this, cx| {
+                this.read = None;
+                if !scope.is_current() {
+                    return;
+                }
+                if let Ok(comment) = result
+                    && comment
+                        .parent_comment_id
+                        .as_ref()
+                        .is_none_or(|root| this.find(root).is_some())
+                {
+                    this.apply(comment);
+                    this.go_over_current();
+                    cx.notify();
+                } else {
+                    this.read(cx);
+                }
+            });
+        }));
     }
 
     /// Reads the threads again, in place of a read that is running. What shows
@@ -148,6 +205,7 @@ impl Discussion {
 
     fn forget_threads(&mut self) {
         self.threads = None;
+        self.bodies.clear();
         self.error = None;
         self.changes += 1;
     }
@@ -156,7 +214,12 @@ impl Discussion {
     /// the person typed.
     fn finish_read(&mut self, result: Result<Threads, Error>) {
         match result {
-            Ok(Threads { me, threads }) => {
+            Ok(Threads {
+                me,
+                threads,
+                bodies,
+            }) => {
+                self.bodies = bodies;
                 self.served = true;
                 self.me = Some(me);
                 self.error = None;
@@ -185,11 +248,12 @@ impl Discussion {
             let refused = std::mem::take(&mut draft.refused);
             let Slot::Edit(id) = slot else { continue };
             let current = comments(self.threads.as_deref()).find(|comment| comment.id == *id);
-            if let Some(current) =
-                current.filter(|current| refused && current.version > draft.version)
-            {
+            if let Some(current) = current.filter(|current| {
+                refused && current.deleted_at.is_none() && current.version > draft.version
+            }) {
                 draft.version = current.version;
-                self.refused = Some((Place::Form(slot.clone()), CHANGED.to_owned()));
+                self.refused
+                    .insert(Place::Form(slot.clone()), CHANGED.to_owned());
             }
         }
     }
@@ -207,10 +271,12 @@ impl Discussion {
             .find(|comment| comment.id == saved.id);
         if let Some(known) = known {
             if known.version <= saved.version {
+                self.bodies.insert(saved.id.clone(), prepared(&saved));
                 *known = saved;
             }
             return;
         }
+        self.bodies.insert(saved.id.clone(), prepared(&saved));
         match &saved.parent_comment_id {
             None => threads.push(DocumentThread::new(saved, Vec::new())),
             Some(root) => {
@@ -220,4 +286,18 @@ impl Discussion {
             }
         }
     }
+}
+
+/// Prepare each body once when the thread arrives, outside the render loop.
+fn prepared(comment: &DocumentComment) -> gpui_kit::SharedString {
+    use subspace_api_client::markdown::{MentionStatus, Options, prepare_markdown};
+    let mentions: Vec<_> = comment
+        .mentions
+        .iter()
+        .filter_map(|mention| {
+            let name = mention.display_name.as_deref()?;
+            Some(MentionStatus::new(&mention.user_id, name))
+        })
+        .collect();
+    prepare_markdown(&comment.body, &Options::new(&[], &mentions)).into()
 }

@@ -71,7 +71,7 @@ impl Discussion {
 
     /// Takes away what was refused at `place`.
     pub(super) fn settle(&mut self, place: &Place) {
-        self.refused.take_if(|(at, _)| at == place);
+        self.refused.remove(place);
     }
 
     pub(super) fn submit(&mut self, slot: &Slot, text: &str, cx: &mut Context<Self>) {
@@ -83,16 +83,19 @@ impl Discussion {
             self.send(slot, cx);
         } else {
             // Another window has already changed the shared text.
-            self.refused = Some((
+            self.refused.insert(
                 Place::Form(slot.clone()),
                 "The text changed in another window. Check it before sending.".into(),
-            ));
+            );
             cx.notify();
         }
     }
 
     pub(super) fn send(&mut self, slot: &Slot, cx: &mut Context<Self>) {
         let place = Place::Form(slot.clone());
+        if !self.accepts(slot) {
+            return;
+        }
         let Some(draft) = self.drafts.get(slot) else {
             return;
         };
@@ -104,7 +107,7 @@ impl Discussion {
         let intent = match CommentIntent::new(&draft.text, parent) {
             Ok(intent) => intent,
             Err(error) => {
-                self.refused = Some((place, error.to_string()));
+                self.refused.insert(place, error.to_string());
                 cx.notify();
                 return;
             }
@@ -155,7 +158,7 @@ impl Discussion {
         if self.sending.is_some() || scope != self.scope {
             return;
         }
-        self.refused = None;
+        self.settle(&place);
         self.sending = Some(place.clone());
         let submitted = match &place {
             Place::Form(slot) => self.drafts.get(slot).map(|draft| draft.text.clone()),
@@ -207,7 +210,7 @@ impl Discussion {
                 {
                     draft.refused = true;
                 }
-                self.refused = Some((place, words));
+                self.refused.insert(place, words);
             }
         }
         cx.emit(Wrote);

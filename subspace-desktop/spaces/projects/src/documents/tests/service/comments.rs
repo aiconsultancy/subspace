@@ -137,6 +137,9 @@ impl Stored {
         let comments = self.comments.as_mut()?;
         let about = about.trim_start_matches('/');
         if method == "GET" {
+            if let Some(item) = comments.all.iter().find(|item| item.id == about) {
+                return Some((200, comments.json(item)));
+            }
             return Some(comments.list(about.strip_suffix("/replies"), query));
         }
         if let Some(refusal) = self.refusal.take() {

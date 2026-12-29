@@ -75,11 +75,11 @@ fn question(
 ) -> AnyElement {
     let discussion = pane.discussion.read(cx);
     let place = Place::Delete(id.clone());
-    let refused = discussion.refused.as_ref().filter(|(at, _)| *at == place);
+    let refused = discussion.refused.get(&place);
     let question = DeleteQuestion {
         scope: SCOPE.into(),
         id: id.clone().into(),
-        notice: refused.map(|(_, words)| words.clone().into()),
+        notice: refused.map(|words| words.clone().into()),
         deleting: discussion.sending.as_ref() == Some(&place),
     };
     let keep = cx.listener(|this, _, _, cx| this.ask_delete(None, cx));

@@ -36,7 +36,7 @@ pub(super) enum Slot {
 }
 
 /// What a write began at, which is where its refusal shows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Place {
     Form(Slot),
     Delete(String),

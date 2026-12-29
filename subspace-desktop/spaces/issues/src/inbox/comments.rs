@@ -2,7 +2,9 @@
 //! a change of account retires the first read, even for the same comment.
 
 use gpui_kit::{AppContext as _, Context, Task};
-use subspace_api_client::{Backend, Client, Error, model::Notification};
+use subspace_api_client::{
+    Backend, Client, Error, documents::DocumentHomeKind, model::Notification,
+};
 
 use super::{Record, Target};
 use crate::Issues;
@@ -54,11 +56,15 @@ impl Source {
                     return Err(Error::NotFound);
                 }
                 let fields = item.fields;
-                (
-                    fields.body,
-                    fields.parent_comment_id.unwrap_or(fields.id),
-                    fields.resolved,
-                )
+                let Some(root) = fields.parent_comment_id else {
+                    return Ok((fields.body, fields.id, fields.resolved));
+                };
+                // A notification quotes a reply, but the thread's root decides
+                // whether the person can answer it.
+                let closed = client.document_comment(id, &root).map_or(true, |parent| {
+                    parent.id != root || parent.deleted_at.is_some() || parent.resolved
+                });
+                (fields.body, root, closed)
             }
         })
     }
@@ -148,7 +154,19 @@ impl Issues {
             Record::Issue(_) => return None,
             Record::Decision(decision) => &decision.item.project_id,
             Record::Document(document) if document.archived_at.is_none() => {
-                &document.home.as_ref()?.id
+                let home = document.home.as_ref()?;
+                match home.kind {
+                    DocumentHomeKind::Project => &home.id,
+                    DocumentHomeKind::Initiative => {
+                        let access = home.initiative_access.as_ref()?;
+                        return (access.can_edit_work
+                            && !access.archived
+                            && !comment.resolved
+                            && self.is_ready())
+                        .then_some(&comment.root);
+                    }
+                    _ => return None,
+                }
             }
             Record::Document(_) => return None,
         };

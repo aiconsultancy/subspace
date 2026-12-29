@@ -30,9 +30,8 @@ pub(super) struct Reading {
     /// Whether the threads come after the text, in the page, for want of the
     /// inspector.
     pub(super) in_page: bool,
-    /// The project whose people a comment can mention. An initiative's
-    /// document has none.
-    pub(super) project: Option<String>,
+    /// The document's own home sets the scope for mention suggestions.
+    pub(super) home: Option<crate::search::Home>,
 }
 
 // qual:allow(coupling, oi) reason: "The Space combines the active tab, project permissions and initiative membership for the discussion."
@@ -43,9 +42,17 @@ impl Projects {
             read_only: record.and_then(|record| self.comments_read_only(record, document, cx)),
             latest: document.shows_latest(),
             in_page,
-            project: record
-                .and_then(|record| self.home_project(record))
-                .map(|project| project.id.clone()),
+            home: record
+                .and_then(|record| record.home.as_ref())
+                .and_then(|home| match home.kind {
+                    DocumentHomeKind::Project => {
+                        Some(crate::search::Home::Project(home.id.clone()))
+                    }
+                    DocumentHomeKind::Initiative => {
+                        Some(crate::search::Home::Initiative(home.id.clone()))
+                    }
+                    _ => None,
+                }),
         }
     }
 

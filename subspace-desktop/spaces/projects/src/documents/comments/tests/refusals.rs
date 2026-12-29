@@ -56,7 +56,9 @@ fn a_comment_that_is_too_long_is_refused_in_the_services_words(cx: &mut TestAppC
 #[gpui_kit::test]
 fn a_comment_whose_reply_is_lost_is_kept_and_called_uncertain(cx: &mut TestAppContext) {
     for kind in SHARED {
-        let service = serving(kind, |_| {});
+        let service = serving(kind, |comments| {
+            comments.root("other", "Ada", "Other thread");
+        });
         let (board, view) = opened(cx);
         write(&board, &Slot::New, "Which build?", view);
         service.record().loses_reply = true;
@@ -68,8 +70,11 @@ fn a_comment_whose_reply_is_lost_is_kept_and_called_uncertain(cx: &mut TestAppCo
         );
         let kept = typed(&board, &Slot::New, view);
         assert_eq!(kept.as_deref(), Some("Which build?"), "{kind:?}");
+        service.record().loses_reply = false;
+        press(&board, "document-comment-resolve:other", view);
+        assert_eq!(refused(&board, view).as_deref(), Some(words.as_str()));
         // The threads are read again, so that the person can see it.
-        assert!(has("document-comment-body:comment-1", view), "{kind:?}");
+        assert!(has("document-comment-body:comment-2", view), "{kind:?}");
     }
 }
 

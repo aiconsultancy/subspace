@@ -4,10 +4,7 @@ use gpui_kit::{
     AnyElement, Context, Div, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, TestSupportExt as _, div,
 };
-use subspace_api_client::{
-    documents::DocumentComment,
-    markdown::{MentionStatus, Options, prepare_markdown},
-};
+use subspace_api_client::documents::DocumentComment;
 use subspace_framework::dashboard::{
     Tokens,
     comment_thread::{CommentFacts, CommentRow},
@@ -46,10 +43,17 @@ pub(super) fn comment(
     let form = pane.form(&slot, tokens, cx);
     // While it is edited, its text shows once it is no longer what the person
     // started from: somebody else changed it.
-    let started = pane.discussion.read(cx).drafts.get(&slot);
+    let discussion = pane.discussion.read(cx);
+    let started = discussion.drafts.get(&slot);
     let changed = started.is_none_or(|draft| draft.original() != comment.body);
     let row = CommentRow::new(SCOPE, comment.id.clone(), facts)
-        .children((!deleted && changed).then(|| body(comment)))
+        .children(
+            discussion
+                .bodies
+                .get(&comment.id)
+                .filter(|_| !deleted && changed)
+                .map(|markdown| body(comment, markdown.clone())),
+        )
         .children(form)
         .children(actions::of_comment(pane, comment, tokens, cx))
         .render(tokens);
@@ -64,16 +68,7 @@ pub(super) fn comment(
 }
 
 /// The comment's Markdown, with its mentions as people's names.
-fn body(comment: &DocumentComment) -> AnyElement {
-    let mentions: Vec<_> = comment
-        .mentions
-        .iter()
-        .filter_map(|mention| {
-            let name = mention.display_name.as_deref()?;
-            Some(MentionStatus::new(&mention.user_id, name))
-        })
-        .collect();
-    let markdown = prepare_markdown(&comment.body, &Options::new(&[], &mentions));
+fn body(comment: &DocumentComment, markdown: SharedString) -> AnyElement {
     let id = format!("document-comment-body:{}", comment.id);
     let text = SharedString::from(format!("document-comment-text:{}", comment.id));
     div()

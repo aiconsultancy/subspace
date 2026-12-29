@@ -21,11 +21,11 @@ pub(super) struct Quote {
 }
 
 impl Quote {
-    pub(super) fn new(passage: &DocumentPassage, text: &str) -> Self {
+    pub(super) fn new(passage: &DocumentPassage, revision: u32, text: &str) -> Self {
         Self {
             words: passage.words(),
             revision: passage.revision_number,
-            range: passage.locate(text),
+            range: passage.locate_in_revision(revision, text),
         }
     }
 }
@@ -54,7 +54,7 @@ impl Placement {
             return;
         }
         self.made_from = made_from;
-        self.new = new.map(|passage| Quote::new(passage, text));
+        self.new = new.map(|passage| Quote::new(passage, revision, text));
         self.threads = threads
             .iter()
             .enumerate()
@@ -64,7 +64,7 @@ impl Placement {
                     .root
                     .passage
                     .as_ref()
-                    .map(|passage| Quote::new(passage, text)),
+                    .map(|passage| Quote::new(passage, revision, text)),
             })
             .collect();
         // The threads come oldest first, and stay so where this ties.
