@@ -1,33 +1,72 @@
+import { cn } from "cn";
+
+import { PaneDivider } from "@/components/patterns/PaneDivider.tsx";
+import { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
+
 import type { ReactNode } from "react";
 
 interface BesideTextProps {
   /** The text, to read or to edit, and what stands above and below it. */
   readonly children: ReactNode;
   readonly side: ReactNode;
+  readonly sidebar?: boolean;
   readonly sideHidden?: boolean;
 }
 
-/**
- * A document's text with a column beside it, or under it on a phone. Beside
- * the text the column stays in place and scrolls by itself. Its padding, 1.5,
- * gives the focus rings of its edges their room, so what it holds stands at
- * 20 from the top, as the other pages' columns do. Under the trail alone its
- * end is on the screen before the page scrolls. Each notice above it takes
- * the end below the screen until the page has scrolled as far.
- */
+const documentSide =
+  "@min-[780px]/document:sticky @min-[780px]/document:top-18.5 @min-[780px]/document:h-[calc(100dvh-10rem)]";
+
+const revisionSide =
+  "min-[981px]:sticky min-[981px]:top-18.5 min-[981px]:-m-1.5 min-[981px]:h-[calc(100dvh-10rem)] min-[981px]:overflow-y-auto min-[981px]:p-1.5 min-[981px]:**:scroll-my-1.5";
+
+/** A document with an independently scrolling side column that stacks below on narrow screens. */
 export function BesideText({
   children,
   side,
+  sidebar = false,
   sideHidden = false,
 }: BesideTextProps) {
+  const { ref, width, divider, fits } = usePaneWidth({
+    key: "subspace.documents.width",
+    side: "right",
+    initial: (available) => available * 0.35,
+    min: 310,
+    reserve: 470,
+  });
+
   return (
-    <div className="grid items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-      <div className="flex min-w-0 flex-col gap-4">{children}</div>
+    <div ref={sidebar ? ref : undefined} className="@container/document">
       <div
-        hidden={sideHidden}
-        className="flex min-w-0 flex-col gap-4 min-[981px]:sticky min-[981px]:top-18.5 min-[981px]:-m-1.5 min-[981px]:h-[calc(100dvh-10rem)] min-[981px]:overflow-y-auto min-[981px]:p-1.5 min-[981px]:**:scroll-my-1.5"
+        className={cn(
+          "grid items-start gap-y-6",
+          sidebar &&
+            !sideHidden &&
+            "@min-[780px]/document:grid-cols-[minmax(0,1fr)_0px_var(--document-sidebar-width,35%)] @min-[780px]/document:gap-x-3",
+          !sidebar &&
+            "min-[981px]:grid-cols-[minmax(0,1fr)_300px] min-[981px]:gap-x-6",
+        )}
+        style={fits ? { "--document-sidebar-width": `${width}px` } : undefined}
       >
-        {side}
+        <div className="flex min-w-0 flex-col gap-4">{children}</div>
+        {sidebar && fits && !sideHidden ? (
+          <PaneDivider
+            divider={divider}
+            label="Resize document sidebar"
+            className={`${documentSide} self-start`}
+          />
+        ) : null}
+        <div
+          id={sidebar ? "document-sidebar" : undefined}
+          hidden={sideHidden}
+          className={cn(
+            "flex min-w-0 flex-col gap-4",
+            sidebar
+              ? `${documentSide} @min-[780px]/document:col-start-3 @min-[780px]/document:-m-1.5 @min-[780px]/document:overflow-y-auto @min-[780px]/document:p-1.5 @min-[780px]/document:**:scroll-my-1.5`
+              : revisionSide,
+          )}
+        >
+          {side}
+        </div>
       </div>
     </div>
   );

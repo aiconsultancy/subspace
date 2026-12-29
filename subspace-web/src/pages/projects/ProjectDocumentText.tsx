@@ -16,7 +16,7 @@ export function ProjectDocumentText({
   children,
 }: ProjectDocumentTextProps) {
   return (
-    <article aria-label={title} className={panelClass}>
+    <article aria-label={title} className={`document-prose ${panelClass}`}>
       <h2 className="sr-only">{title}</h2>
       {empty ? (
         <p className="text-muted-foreground">This document is empty.</p>

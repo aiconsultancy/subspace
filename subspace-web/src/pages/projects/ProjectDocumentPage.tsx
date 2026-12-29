@@ -63,6 +63,7 @@ export function ProjectDocumentPage() {
           available={page.requested.kind !== "invalid"}
           ready={page.older === null || page.snapshot?.number === page.older}
           action={<DocumentActions document={document} />}
+          sidebar
           renderEditor={(editor) => (
             <BesideDraft document={document} hidden={hidden}>
               {editor}

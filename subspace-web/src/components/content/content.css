@@ -28,6 +28,20 @@
     max-inline-size: 78ch;
   }
 
+  /* Prose has a readable measure, while wide document blocks keep the whole pane. */
+  .document-prose
+    .markdown
+    > :is(h3, h4, h5, h6, ul, ol, blockquote):not(
+      :has(:is(.code-block, .markdown-table-scroll, figure, img, pre))
+    ) {
+    max-inline-size: 78ch;
+  }
+
+  .document-prose .markdown-table-scroll,
+  .document-prose .markdown table {
+    width: 100%;
+  }
+
   .markdown :is(h3, h4, h5, h6) {
     margin-block: 1.1em 0.5em;
     color: var(--strong);

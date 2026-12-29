@@ -17,6 +17,8 @@ export interface CommentRowProps {
   };
   readonly author: ChipPerson;
   readonly badge?: ReactNode;
+  /** Disable while a parent coordinates revealing and focusing a linked row. */
+  readonly autoFocusLink?: boolean;
   /** Pass null when the person may not. */
   readonly onEdit: (() => void) | null;
   readonly onRemove: (() => void) | null;
@@ -27,10 +29,11 @@ export function CommentRow({
   comment,
   author,
   badge,
+  autoFocusLink = true,
   onEdit,
   onRemove,
 }: CommentRowProps) {
-  const { id, tabIndex, ref } = useCommentAnchor(comment.id);
+  const { id, tabIndex, ref } = useCommentAnchor(comment.id, autoFocusLink);
   const { body, createdAt, editedAt, deletedAt } = comment;
 
   return (

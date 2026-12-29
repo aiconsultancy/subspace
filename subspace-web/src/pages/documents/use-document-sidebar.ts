@@ -10,37 +10,43 @@ import type { Services } from "@/app/services.ts";
 
 type SideTab = "comments" | "details";
 
-interface Choice {
+interface SidebarView {
+  readonly tab: SideTab;
+  readonly hidden: boolean;
+}
+
+interface Choice extends SidebarView {
   readonly documentId: string;
   /** The entry in the browser's history where it was made. */
   readonly visit: string | undefined;
-  readonly tab: SideTab;
 }
 
 const lastChoice = oncePer((_: Services) => externalStore<Choice | null>(null));
+const initialView: SidebarView = { tab: "comments", hidden: false };
 
-/**
- * What the column beside a document shows. The choice outlasts the column,
- * which is drawn anew for each revision and for the editor. It ends with
- * another document, and each time a link to a comment is opened, which shows
- * the comments.
- */
-export function useSideTab(documentId: string) {
+/** The sidebar choice outlasts the reader and editor. Opening a comment link reveals the comments. */
+export function useDocumentSidebar(documentId: string) {
   const choice = lastChoice(useServices());
   const last = useExternalStore(choice);
   const visit = useLocation({ select: ({ state }) => state.key });
+  const target = useTargetComment();
 
-  const linked = useTargetComment() !== undefined;
+  const stands =
+    last?.documentId === documentId &&
+    (target === undefined || last.visit === visit);
+
+  const { tab, hidden } = stands ? last : initialView;
 
   const setTab = useCallback(
-    (tab: SideTab) => {
-      choice.set({ documentId, visit, tab });
+    (next: SideTab) => {
+      choice.set({ documentId, visit, tab: next, hidden: false });
     },
     [choice, documentId, visit],
   );
 
-  const stands =
-    last?.documentId === documentId && (!linked || last.visit === visit);
+  const setHidden = (next: boolean) => {
+    choice.set({ documentId, visit, tab, hidden: next });
+  };
 
-  return [stands ? last.tab : "comments", setTab] as const;
+  return { tab, setTab, hidden, setHidden, visit, target };
 }

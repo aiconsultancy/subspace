@@ -5,6 +5,7 @@ import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
+import { DocumentSidebarButton } from "./DocumentSidebarButton.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactElement, ReactNode } from "react";
@@ -45,6 +46,7 @@ interface EditableDocumentProps {
   readonly startEditing?: boolean;
   /** What the header offers besides editing. */
   readonly action?: ReactNode;
+  readonly sidebar?: boolean;
   /** Puts something beside the open editor, such as comments. */
   readonly renderEditor?: (editor: ReactElement) => ReactElement;
   readonly onRefresh: () => void;
@@ -69,6 +71,7 @@ export function EditableDocument({
   ready,
   startEditing = false,
   action,
+  sidebar = false,
   renderEditor,
   onRefresh,
   onPublished,
@@ -87,6 +90,11 @@ export function EditableDocument({
   const state = enabled && !denied ? query.data : undefined;
   const restoring = older !== undefined;
 
+  const sidebarAction =
+    sidebar && available && ready ? (
+      <DocumentSidebarButton documentId={documentId} />
+    ) : null;
+
   // An open editor outlives its draft, so that nobody loses what they wrote.
   if (editing && state && state !== opened) setOpened(state);
 
@@ -102,6 +110,7 @@ export function EditableDocument({
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
           hidden={hidden}
+          sidebarAction={sidebarAction}
           state={shown}
           ended={editable ? undefined : ended}
           latest={latest}
@@ -148,6 +157,7 @@ export function EditableDocument({
         actions={
           <>
             {action}
+            {sidebarAction}
             {state && ready ? (
               <Button
                 size="sm"
