@@ -318,6 +318,35 @@ test("a new issue carries the project view it was created from", async ({
   ).toHaveAttribute("href", "/projects/PLAT/issues?q=live&layout=list");
 });
 
+test("Workspace Search opens an issue with the project board's return filters", async ({
+  page,
+}) => {
+  await page.goto(`/projects/PLAT/issues?layout=board&q=live&${asAdmin}`);
+  const trigger = page.getByRole("button", { name: "Search workspace" });
+
+  await trigger.focus();
+  await page.keyboard.press("Control+k");
+
+  const dialog = page.getByRole("dialog", { name: "Global search" });
+  const input = dialog.getByRole("combobox", { name: /Search issues/u });
+
+  await input.fill("plat-31");
+  await expect(
+    dialog.getByRole("option", {
+      name: /Stream issue changes to the web app/u,
+      selected: true,
+    }),
+  ).toBeVisible();
+  await input.press("Enter");
+  await expect(page).toHaveURL(
+    /\/issues\/PLAT-31\?project=PLAT&q=live&layout=board$/u,
+  );
+  await page.reload();
+  await expect(
+    issueBreadcrumb(page).getByRole("link", { name: "Issues", exact: true }),
+  ).toHaveAttribute("href", "/projects/PLAT/issues?q=live&layout=board");
+});
+
 test("Workspace Search creation retains the project Issues view", async ({
   page,
 }) => {
