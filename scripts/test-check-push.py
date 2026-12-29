@@ -158,6 +158,7 @@ class CheckPush(unittest.TestCase):
                 routed = HOOK["routed_checks"]
                 self.assertEqual(routed(["subspace-web/kept.ts"]), self.checks("subspace-web/kept.ts"))
                 self.assertEqual(routed(["subspace-web/gone.ts"]), [*self.checks("subspace-web/gone.ts"), LINK_CHECK])
+                self.assertIn(LINK_CHECK, routed(["subspace-web/kept.ts", "subspace-web/gone.ts"]))
                 # lint-checks runs the link check already.
                 self.assertEqual(routed(["subspace-ios/gone.md"]), [("subspace-ios", ("make", "lint-checks"))])
 

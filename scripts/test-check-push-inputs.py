@@ -53,16 +53,18 @@ class CargoInputs(unittest.TestCase):
         self.assertTrue(outside_paths(ROOT, "subspace-desktop"))
         self.assert_covers("subspace-desktop", outside_paths(ROOT, "subspace-desktop"))
 
-    def test_a_workspace_patch_outside_the_project_counts(self):
+    def test_path_dependencies_and_a_workspace_patch_outside_the_project_count(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "desktop").mkdir()
+            (root / "desktop/app").mkdir(parents=True)
             (root / "desktop/Cargo.toml").write_text('[workspace]\n[patch.crates-io]\nx = { path = "../vendor/x" }\n')
+            (root / "desktop/app/Cargo.toml").write_text('[package]\nname = "app"\n[dependencies]\n'
+                                                       'lib = { path = "../../lib" }\nown = { path = "../own" }\n')
             # A commit hook's Git variables must not reach this repository.
             env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
             subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
             subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
-            self.assertEqual(outside_paths(root, "desktop", env), ["vendor/x"])
+            self.assertEqual(outside_paths(root, "desktop", env), ["lib", "vendor/x"])
 
 
 if __name__ == "__main__":
