@@ -75,17 +75,16 @@ impl Session {
         identity: Option<&SharedString>,
         marks: Colors,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Colors {
         let matches = self.highlights(id, identity, cx);
         let registered = self.registered(id, identity);
-        let Some(entry) = self.entries.get_mut(&registered) else {
-            return;
-        };
-        if marks.is_empty() && entry.marks.is_empty() {
-            return;
+        if let Some(entry) = self.entries.get_mut(&registered)
+            && (!marks.is_empty() || !entry.marks.is_empty())
+        {
+            entry.marks = marks;
+            entry.highlight(matches.clone(), cx);
         }
-        entry.marks = marks;
-        entry.highlight(matches, cx);
+        matches
     }
     /// What was painted behind the text `id`.
     #[cfg(test)]

@@ -302,8 +302,7 @@ fn highlighted(
     scope.map_or_else(Vec::new, |scope| {
         let marks = passages.map_or_else(Vec::new, |passages| passages.colors.clone());
         scope.session.update(cx, |session, cx| {
-            session.mark(id, scope.identity.as_ref(), marks, cx);
-            session.highlights(id, scope.identity.as_ref(), cx)
+            session.mark(id, scope.identity.as_ref(), marks, cx)
         })
     })
 }

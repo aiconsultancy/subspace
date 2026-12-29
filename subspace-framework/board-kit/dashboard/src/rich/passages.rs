@@ -308,6 +308,14 @@ fn selected_in(
             .and_then(|held| held.under)
             .or_else(|| Some(window.mouse_position() - bounds.origin)),
     };
+    if let Some(anchor) = under
+        && !window
+            .content_mask()
+            .bounds
+            .contains(&(bounds.origin + anchor))
+    {
+        return None;
+    }
     Some(Selected {
         passage: range.and_then(|range| map.source(range)),
         under,

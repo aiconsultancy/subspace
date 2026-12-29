@@ -334,3 +334,19 @@ fn a_passage_scrolls_into_view_once(cx: &mut TestAppContext) {
     draw(cx);
     assert_eq!(scroll.offset().y, px(0.), "it does not go back there");
 }
+
+#[gpui_kit::test]
+fn the_comment_offer_leaves_with_the_selection(cx: &mut TestAppContext) {
+    let source = format!("{TEXT}\n\n{}", "A line of text.\n\n".repeat(40));
+    let (fixture, cx) = open(&source, &[], cx);
+    fixture.select("The", " it,", cx);
+    let offered =
+        |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("comment").is_some());
+    assert!(offered(cx));
+    fixture.page.update(cx, |page, cx| {
+        page.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    draw(cx);
+    assert!(!offered(cx));
+}

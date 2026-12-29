@@ -169,9 +169,10 @@ impl Snapshot {
                 continue;
             };
             let mut start = mark.start;
-            for (hit, _) in matches {
-                if hit.end <= start || mark.end <= hit.start {
-                    continue;
+            let first = matches.partition_point(|(hit, _)| hit.end <= start);
+            for (hit, _) in &matches[first..] {
+                if mark.end <= hit.start {
+                    break;
                 }
                 if start < hit.start {
                     shown.push((start..hit.start, *color));
