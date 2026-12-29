@@ -44,15 +44,16 @@ fn open_tracker_editor(
 
 fn choose_tracker_edit(cx: &mut VisualTestContext, property: &str, option: &str) {
     cx.update(|w, cx| {
-        w.click(
+        crate::tests::click_id(
+            w,
             gpui_kit::SharedString::from(format!("issue-property-edit:{property}")),
             cx,
         )
     });
     super::properties::wait_for_option(cx, 1);
     cx.update(|w, cx| {
-        w.input(option, cx);
-        w.press("enter", cx);
+        crate::tests::commit_text(w, option, cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     assert!(has(cx, "issue-tracker-children-yes"));
@@ -63,7 +64,8 @@ fn tracker_assignment(cx: &mut TestAppContext, answer: &str, expected: serde_jso
     choose_tracker_edit(cx, "Assignee", "Orbit");
     assert!(patch_bodies(&fixture).is_empty());
     cx.update(|w, cx| {
-        w.click(
+        crate::tests::click_id(
+            w,
             gpui_kit::SharedString::from(format!("issue-tracker-children-{answer}")),
             cx,
         )
@@ -92,12 +94,12 @@ fn tracker_state_cancellation_closes_the_picker_and_confirmation_moves_children(
 ) {
     let (fixture, board, cx) = open_tracker_editor(cx);
     choose_tracker_edit(cx, "State", "Todo");
-    cx.update(|w, cx| w.click("issue-tracker-children-no", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-tracker-children-no", cx));
     render(cx);
     assert!(patch_bodies(&fixture).is_empty());
     assert!(!has(cx, "issue-inline-editor"));
     choose_tracker_edit(cx, "State", "Todo");
-    cx.update(|w, cx| w.click("issue-tracker-children-yes", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-tracker-children-yes", cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -109,7 +111,7 @@ fn tracker_state_cancellation_closes_the_picker_and_confirmation_moves_children(
 fn reselecting_the_trackers_derived_state_can_move_its_children(cx: &mut TestAppContext) {
     let (fixture, board, cx) = open_tracker_editor(cx);
     choose_tracker_edit(cx, "State", "Backlog");
-    cx.update(|w, cx| w.click("issue-tracker-children-yes", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-tracker-children-yes", cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),
@@ -120,33 +122,33 @@ fn reselecting_the_trackers_derived_state_can_move_its_children(cx: &mut TestApp
 #[gpui_kit::test]
 fn tracker_parent_and_child_changes_wait_for_both_confirmations(cx: &mut TestAppContext) {
     let (fixture, board, cx) = open_tracker_editor(cx);
-    cx.update(|w, cx| w.press("e", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "e", cx));
     render(cx);
     for (field, option) in [
         ("issue-edit-state", "Todo"),
         ("issue-edit-assignee", "Orbit"),
     ] {
         super::properties::tab_to_visible_field(cx, field);
-        cx.update(|w, cx| w.press("space", cx));
+        cx.update(|w, cx| crate::tests::press_key(w, "space", cx));
         super::properties::wait_for_option(cx, 1);
         cx.update(|w, cx| {
-            w.input(option, cx);
-            w.press("enter", cx);
+            crate::tests::commit_text(w, option, cx);
+            crate::tests::press_key(w, "enter", cx);
         });
         render(cx);
     }
     super::properties::tab_to_visible_field(cx, "issue-parent-picker");
-    cx.update(|w, cx| w.press("space", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "space", cx));
     super::properties::wait_for_option(cx, 1);
     cx.update(|w, cx| {
-        w.press("down", cx);
-        w.press("enter", cx);
+        crate::tests::press_key(w, "down", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     assert!(crate::tests::labelled(cx, "Parent: SUB-3"));
 
     let answer = |cx: &mut VisualTestContext, id: &'static str| {
-        cx.update(|w, cx| w.click(id, cx));
+        cx.update(|w, cx| crate::tests::click_id_current(w, id, cx));
         render(cx);
     };
     answer(cx, "issue-editor-save");
@@ -181,7 +183,7 @@ fn tracker_parent_and_child_changes_wait_for_both_confirmations(cx: &mut TestApp
 fn the_tracker_assignment_prompt_can_be_cancelled_without_a_write(cx: &mut TestAppContext) {
     let (fixture, board, cx) = open_tracker_editor(cx);
     choose_tracker_edit(cx, "Assignee", "Orbit");
-    cx.update(|w, cx| w.click("issue-tracker-children-cancel", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-tracker-children-cancel", cx));
     render(cx);
     assert!(!has(cx, "issue-inline-editor"));
     assert!(board.read_with(cx, |board, _| board.editor.is_none()));

@@ -6,7 +6,9 @@
 use std::cmp::Reverse;
 
 use subspace_client_fleet::FleetSnapshot;
-use subspace_client_fleet::model::{Activity, CrewMember, Ship, ShipDetail, Task};
+use subspace_client_fleet::model::{
+    Activity, CrewContext, CrewMember, Git, Ship, ShipDetail, Task,
+};
 
 /// The most characters of a ship's, captain's or crew member's name shown.
 pub(crate) const MAX_NAME_CHARS: usize = 32;
@@ -16,6 +18,7 @@ pub(crate) const MAX_TASK_CHARS: usize = 120;
 pub(crate) const MAX_WORD_CHARS: usize = 40;
 /// The most crew lines shown before expanding the Ship tab's roster.
 pub(crate) const MAX_CREW: usize = 24;
+const SHORT_COMMIT_CHARS: usize = 12;
 
 /// One ship, as the Fleet API reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +58,8 @@ pub(crate) struct CrewLine {
     /// The member's Fleet API route key, not their display name.
     pub id: String,
     pub name: String,
+    /// Checkouts in the live ship feed, in project order.
+    pub checkouts: Vec<Checkout>,
     /// Whether the member has a current task, as Stargate counts busy.
     pub working: bool,
     /// The current task's summary.
@@ -64,6 +69,57 @@ pub(crate) struct CrewLine {
     /// Since when, in epoch milliseconds: the task's start while working,
     /// else when the member went idle.
     pub since: Option<i64>,
+}
+
+/// Keep the gateway's exact project key separate from bounded menu text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    pub project: Option<String>,
+    pub label: String,
+    pub reference: CheckoutRef,
+}
+
+/// The repository and full ref as reported by the fleet, independent of the label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckoutRef {
+    repository: Option<String>,
+    name: String,
+}
+
+impl CheckoutRef {
+    fn of(git: &Git) -> Self {
+        Self {
+            repository: git.repository.clone(),
+            name: git.branch.as_ref().map_or_else(
+                || git.head.clone().unwrap_or_default(),
+                |name| format!("refs/heads/{name}"),
+            ),
+        }
+    }
+
+    pub(crate) fn matches(&self, context: &CrewContext) -> bool {
+        context
+            .git
+            .as_ref()
+            .is_some_and(|git| git.error.is_none() && *self == Self::of(git))
+    }
+}
+
+impl Checkout {
+    pub(crate) fn from_context(context: &CrewContext) -> Option<Self> {
+        let git = context.git.as_ref().filter(|git| git.error.is_none())?;
+        let project = present(context.project.as_deref(), MAX_WORD_CHARS)
+            .unwrap_or_else(|| "Default project".into());
+        let branch = present(git.branch.as_deref(), MAX_TASK_CHARS).or_else(|| {
+            present(git.head.as_deref(), SHORT_COMMIT_CHARS)
+                .map(|head| format!("Detached at {head}"))
+        });
+        Some(Self {
+            project: context.project.clone(),
+            reference: CheckoutRef::of(git),
+            label: branch.map_or_else(|| project.clone(), |name| format!("{project} · {name}")),
+        })
+    }
 }
 
 impl ShipLive {
@@ -103,10 +159,12 @@ pub(crate) fn all(snapshot: &FleetSnapshot) -> Option<Vec<ShipLive>> {
 /// Stargate keeps an earlier detail after a failed read, so no crew member
 /// shows on a task they were last seen on. The overview's totals stand
 /// in.
+pub(crate) fn detail_current(ship: &Ship, detail: &ShipDetail) -> bool {
+    ship.available && detail.ship.available && !detail.detail_stale
+}
+
 fn live(ship: &Ship, detail: Option<&ShipDetail>) -> ShipLive {
-    let current =
-        |detail: &&ShipDetail| ship.available && detail.ship.available && !detail.detail_stale;
-    let current_detail = detail.filter(current);
+    let current_detail = detail.filter(|detail| detail_current(ship, detail));
     let members = current_detail.map(|detail| detail.crew_members.as_slice());
     let readable = ship.available;
     let detail_pending =
@@ -173,6 +231,11 @@ fn line(member: &CrewMember) -> CrewLine {
     CrewLine {
         id: member.id.clone(),
         name: name_or(&member.name, &member.id),
+        checkouts: member
+            .contexts
+            .iter()
+            .filter_map(Checkout::from_context)
+            .collect(),
         working: task.is_some(),
         task: task.and_then(|task| present(Some(&task.summary), MAX_TASK_CHARS)),
         phase: task.and_then(|task| present(Some(&task.phase), MAX_WORD_CHARS)),

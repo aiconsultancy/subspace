@@ -26,7 +26,7 @@ enum Source {
 impl Source {
     fn read(client: &Client, project: String, document: String) -> Result<Self, Error> {
         if client.supports_core_documents()? {
-            let record = client.read_core_document(&document)?;
+            let record = client.read_document_with_access(&document)?;
             return Ok(Self::Record(Box::new(record)));
         }
         let target = DocumentTarget::Project { project, document };

@@ -17,7 +17,6 @@ impl Client {
         self.supports_document_feature(Feature::DocumentFavourites)
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn document_favourites(&self, page: &PageRequest) -> Result<Page<DocumentPage>, Error> {
         self.read_documents(Request {
             path: vec!["me", "document-favourites"],
@@ -29,7 +28,6 @@ impl Client {
 
     /// Adds the document at the end or keeps its place if already present.
     /// Use a position to add or move it explicitly.
-    // qual:api — for the Projects Space document views.
     pub fn set_document_favourite(
         &self,
         document: &str,
@@ -47,7 +45,6 @@ impl Client {
         )
     }
 
-    // qual:api — for the Projects Space document views.
     pub fn remove_document_favourite(&self, document: &str) -> Result<(), DocumentWriteError> {
         self.write_document_empty(
             Request {

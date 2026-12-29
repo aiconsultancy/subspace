@@ -1,15 +1,44 @@
-//! Navigate cached Search hits, and the projects a document is used in, as
-//! their live project or milestone becomes available.
+//! Navigate cached Search hits, the projects a document is used in, and the
+//! person’s favourite documents, as their live project or milestone
+//! becomes available.
 use gpui_kit::Context;
-use subspace_api_client::signed_in_generation;
+use subspace_api_client::{
+    documents::{DocumentHomeKind, ProjectDocument},
+    projects::PlanningProject,
+    signed_in_generation,
+};
 use subspace_framework::dashboard::full_text::Hit;
 
 use crate::{ProjectSection, Projects, navigation};
 
 pub(super) struct Destination {
-    project: String,
-    milestone: Option<String>,
+    home: Home,
+    then: Then,
     account: Option<u64>,
+}
+
+/// Where something is kept. What an initiative keeps shows in its projects.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Home {
+    Project(String),
+    Initiative(String),
+}
+
+impl Home {
+    pub(super) fn as_ref(&self) -> subspace_api_client::documents::DocumentHomeRef<'_> {
+        use subspace_api_client::documents::DocumentHomeRef;
+        match self {
+            Self::Project(id) => DocumentHomeRef::Project(id),
+            Self::Initiative(id) => DocumentHomeRef::Initiative(id),
+        }
+    }
+}
+
+/// What opens in the project.
+enum Then {
+    Overview,
+    Milestone(String),
+    Document(Box<ProjectDocument>),
 }
 
 // qual:allow(coupling, oi) reason: "Search navigation follows the Space’s account, project and milestone selection."
@@ -19,41 +48,77 @@ impl Projects {
         if self.editing_held() {
             return;
         }
-        let (project, milestone) = match hit.document.kind.as_str() {
-            "project" => (hit.document.navigation.clone(), None),
+        let (project, then) = match hit.document.kind.as_str() {
+            "project" => (hit.document.navigation.clone(), Then::Overview),
             "milestone" => {
                 let Some(project) = hit.document.parent_id.clone() else {
                     return;
                 };
-                (project, Some(hit.document.navigation.clone()))
+                (project, Then::Milestone(hit.document.navigation.clone()))
             }
             _ => return,
         };
-        self.open_destination(project, milestone, cx);
+        self.open_destination(Home::Project(project), then, cx);
     }
 
     /// Opens a project the document is used in, in whichever initiative.
     pub(super) fn open_project(&mut self, project: String, cx: &mut Context<Self>) {
         if !self.editing_held() {
-            self.open_destination(project, None, cx);
+            self.open_destination(Home::Project(project), Then::Overview, cx);
         }
     }
 
-    fn open_destination(
-        &mut self,
-        project: String,
-        milestone: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    /// A favourite belongs to its home even when another initiative is open.
+    pub(crate) fn open_favourite(&mut self, document: ProjectDocument, cx: &mut Context<Self>) {
+        if self.editing_held() {
+            return;
+        }
+        let home = document.home.as_ref().and_then(|home| match home.kind {
+            DocumentHomeKind::Project => Some(Home::Project(home.id.clone())),
+            DocumentHomeKind::Initiative => Some(Home::Initiative(home.id.clone())),
+            _ => None,
+        });
+        if let Some(home) = home {
+            self.open_destination(home, Then::Document(Box::new(document)), cx);
+        } else {
+            self.open_project_document(document, cx);
+        }
+    }
+
+    fn open_destination(&mut self, home: Home, then: Then, cx: &mut Context<Self>) {
         self.search_destination = Some(Destination {
-            project,
-            milestone,
+            home,
+            then,
             account: self.account,
         });
         self.navigate_search_project(cx);
         if self.directory_task.is_none() && self.search_destination.is_some() {
             self.refresh(cx);
         }
+    }
+
+    /// The project that shows what `home` keeps: for an initiative the open
+    /// one, if it belongs to it, or else its first.
+    fn project_of(&self, home: &Home) -> Option<&PlanningProject> {
+        let keeps = |project: &&PlanningProject| match home {
+            Home::Project(id) => project.id == *id,
+            Home::Initiative(id) => project.initiative_id.as_ref() == Some(id),
+        };
+        let open = |project: &&PlanningProject| Some(&project.id) == self.selected.as_ref();
+        let mut kept = self.directory_projects().filter(keeps);
+        let Some(first) = kept.next() else {
+            // An initiative page may also be linked from a project outside it.
+            return match home {
+                Home::Initiative(_) => self.visible_projects().find(open),
+                Home::Project(_) => None,
+            };
+        };
+        Some(
+            std::iter::once(first)
+                .chain(kept)
+                .find(open)
+                .unwrap_or(first),
+        )
     }
 
     pub(super) fn navigate_search_project(&mut self, cx: &mut Context<Self>) {
@@ -63,35 +128,53 @@ impl Projects {
         if destination.account != signed_in_generation() {
             return;
         }
-        if self
-            .visible_projects()
-            .any(|project| project.id == destination.project)
-        {
-            self.select(&destination.project, cx);
-            if let Some(milestone) = &destination.milestone {
-                if self.milestone(milestone).is_some() {
-                    self.open_milestone(milestone, cx);
-                } else if self.record_task.is_some() {
-                    self.search_destination = Some(destination);
-                }
-            } else {
+        let found = self.project_of(&destination.home).map(|project| {
+            let initiative = project.initiative_id.clone();
+            (project.id.clone(), self.in_scope(project), initiative)
+        });
+        match found {
+            Some((project, true, _)) => self.arrive(&project, destination, cx),
+            Some((_, false, Some(initiative))) => {
+                self.search_destination = Some(destination);
+                self.initiatives
+                    .update(cx, |catalog, cx| catalog.pick(&initiative, cx));
+            }
+            _ => self.search_destination = Some(destination),
+        }
+    }
+
+    fn arrive(&mut self, project: &str, destination: Destination, cx: &mut Context<Self>) {
+        self.select(project, cx);
+        match &destination.then {
+            Then::Overview => {
                 self.show_page(navigation::Destination::Page(ProjectSection::Overview), cx);
             }
-            return;
+            Then::Milestone(milestone) if self.milestone(milestone).is_some() => {
+                self.open_milestone(milestone, cx);
+            }
+            Then::Milestone(_) if self.record_task.is_some() => {
+                self.search_destination = Some(destination);
+            }
+            Then::Milestone(_) => {}
+            Then::Document(linked) => self.open_project_document(*linked.clone(), cx),
         }
-        let initiative = self
-            .projects
-            .as_ref()
-            .and_then(|rows| rows.as_ref().ok())
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|project| project.id == destination.project)
-            })
-            .and_then(|project| project.initiative_id.clone());
-        self.search_destination = Some(destination);
-        if let Some(id) = initiative {
-            self.initiatives
-                .update(cx, |catalog, cx| catalog.pick(&id, cx));
+    }
+
+    /// Says so when the projects that were just read have no place for the
+    /// document of a link.
+    pub(super) fn miss_linked_document(&mut self, cx: &mut Context<Self>) {
+        let missing = self.search_destination.as_ref().is_some_and(|destination| {
+            matches!(destination.then, Then::Document(_))
+                && self.project_of(&destination.home).is_none()
+        });
+        if missing {
+            self.search_destination = None;
+            let message = subspace_framework::dashboard::Toast::info(
+                "Couldn’t find a project for this document.",
+            );
+            cx.emit(subspace_framework::dashboard::DashboardEvent::Toast(
+                message,
+            ));
         }
     }
 }

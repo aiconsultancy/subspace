@@ -1,0 +1,13 @@
+{
+  "title": "Pages and favourites",
+  "description": "Expand a branch to see its pages. Starred documents stay at the top of the navigator in every project.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "tree-before.png"
+    },
+    {
+      "image": "tree.png"
+    }
+  ]
+}

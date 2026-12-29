@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -39,7 +40,7 @@ CONTEXT_FIELDS = set('project activity provisioned observed current queuedCount 
 class FleetFixtureTests(unittest.TestCase):
     def setUp(self):
         self.server = FIXTURE.FleetServer(0, TOKEN, tick=0.2)
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         self.addCleanup(self.close)
 
@@ -98,7 +99,7 @@ class FleetFixtureTests(unittest.TestCase):
     def test_the_engineer_status_is_served_on_the_fleet_route(self):
         self.close()
         self.server = FIXTURE.FleetServer(0, TOKEN, tick=0, engineer='canary')
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         status, fleet, _ = self.get('/api/v1/fleet')
         self.assertEqual((status, fleet['engineer']['rollout']['state']), (200, 'canary-deploy'))
@@ -262,7 +263,7 @@ class FleetFixtureTests(unittest.TestCase):
 
     def test_a_server_refusing_streams_still_serves_reads(self):
         busy = FIXTURE.FleetServer(0, TOKEN, tick=0, refuse_events=True)
-        worker = threading.Thread(target=busy.serve_forever, daemon=True)
+        worker = threading.Thread(target=busy.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(busy.origin + '/api/v1/events', headers={'Authorization': f'Bearer {TOKEN}'})
@@ -424,7 +425,8 @@ class FleetFixtureTests(unittest.TestCase):
         inbox = self.server.subscribe()
         self.addCleanup(self.server.unsubscribe, inbox)
         self.assertEqual(self.get(path + '/crew/quill', method='HEAD')[:2], (200, None))
-        status, held, _ = self.get(path + '/crew/quill')
+        with patch.object(FIXTURE, 'QUILL_CHECKOUT_DELAY_MS', 100):
+            status, held, _ = self.get(path + '/crew/quill')
         old = held['member']['contexts'][1]
         self.assertEqual((status, held['ship'], held['taskText']), (200, 'aurora-lark', 'full'))
         self.assertEqual((old['project'], old['git']['branch'], old['pullRequest']['number']),

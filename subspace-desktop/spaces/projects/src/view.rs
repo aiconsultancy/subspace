@@ -14,18 +14,19 @@ mod timeline;
 mod toolbar;
 
 pub(crate) use navigator::project_label;
+pub(crate) use overview::section;
 
 use chrono::NaiveDate;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, KeyContext,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 use subspace_api_client::initiatives::{NO_MEMBERSHIPS, not_a_member};
 use subspace_framework::dashboard::{
-    Dashboard as _, Tokens,
+    DASHBOARD_CONTEXT, Dashboard as _, Tokens,
     action::{Intent, action_button},
     feedback, rich,
     row_menu::MenuChat,
@@ -59,7 +60,11 @@ impl Render for Projects {
                 workspace.inspector(inspector::render(self, &tokens, cx))
             })
             .pane(pane);
+        let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
+        context.add(DASHBOARD_CONTEXT);
+        context.add(Self::ID);
         v_flex()
+            .key_context(context)
             .track_focus(&self.focus)
             .size_full()
             .relative()

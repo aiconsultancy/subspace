@@ -22,7 +22,7 @@ use subspace_framework::lucide::IconName;
 
 use crate::{
     Projects, Write,
-    documents::{archive, draft},
+    documents::{archive, draft, pages},
     initiative, project_editor,
 };
 
@@ -36,6 +36,7 @@ pub(super) enum Editor {
     Project(Box<project_editor::Form>),
     Delete(delete::Delete),
     Archive(archive::Archive),
+    Move(Box<pages::Move>),
     /// Asks before the draft on show is discarded.
     Discard(FocusHandle),
 }
@@ -192,7 +193,7 @@ impl Projects {
             Some(Editor::Form(form)) => form.write(cx),
             Some(Editor::Project(form)) => form.write(cx).map(Write::Project),
             Some(Editor::Delete(delete)) => Ok(delete.write()),
-            Some(Editor::Archive(_) | Editor::Discard(_)) | None => return,
+            Some(Editor::Archive(_) | Editor::Move(_) | Editor::Discard(_)) | None => return,
         };
         match write {
             Ok(write) => self.send(write, window, cx),
@@ -214,6 +215,7 @@ pub(super) fn render(
         Editor::Project(form) => project_editor::render(this, form, tokens, cx),
         Editor::Delete(delete) => delete::render(this, delete, tokens, cx),
         Editor::Archive(archive) => archive::render(this, archive, tokens, cx),
+        Editor::Move(moving) => pages::render_move(this, moving, tokens, cx),
         Editor::Discard(focus) => draft::render_discard(this, focus, tokens, cx),
     })
 }

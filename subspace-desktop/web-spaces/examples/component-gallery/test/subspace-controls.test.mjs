@@ -28,11 +28,12 @@ after(async () => {
 async function openCard(page, name, theme = 'cupertino-dark') {
   const card = inventory.find(item => item.name === name);
   assert.ok(card, `Canonical card exists: ${name}`);
-  await page.goto(`${origin}/?theme=${theme}&card=${card.id}&capture=1`);
+  if (!page.url().startsWith(origin)) {
+    await page.goto(origin);
+  }
+  await page.getByLabel('Theme', { exact: true }).selectOption(theme);
+  await page.getByLabel('Component', { exact: true }).selectOption(card.id);
   await page.getByRole('article', { name, exact: true }).waitFor();
-  // Interaction checks are not raster captures. Let tall native fixture sets
-  // scroll so all controls remain reachable below the 600px capture boundary.
-  await page.addStyleTag({ content: '[data-capture="true"], [data-capture="true"] body { height:auto; overflow:auto } .gallery-viewport { height:auto }' });
 }
 
 async function focused(locator) {
@@ -50,11 +51,21 @@ test('all 48 owned canonical cards render semantic React DOM in both themes', as
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   try {
+    await page.goto(origin);
+    const themeSelect = page.getByLabel('Theme', { exact: true });
+    const componentSelect = page.getByLabel('Component', { exact: true });
     for (const theme of ['one-dark', 'cupertino-dark']) {
+      await themeSelect.selectOption(theme);
       for (const card of owned) {
-        await openCard(page, card.name, theme);
-        assert.ok(await page.locator('.sc-sample').count() > 0, `${card.name}: samples exist`);
-        assert.equal(await page.locator('img, canvas').count(), 0, `${card.name}: no image substitute`);
+        await componentSelect.selectOption(card.id);
+        const article = page.getByRole('article', { name: card.name, exact: true });
+        await article.waitFor();
+        const facts = await article.evaluate(element => ({
+          samples: element.querySelectorAll('.sc-sample').length,
+          images: element.querySelectorAll('img, canvas').length,
+        }));
+        assert.ok(facts.samples > 0, `${card.name}: samples exist`);
+        assert.equal(facts.images, 0, `${card.name}: no image substitute`);
       }
     }
     assert.deepEqual(errors, []);

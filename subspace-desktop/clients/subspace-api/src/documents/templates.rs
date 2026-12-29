@@ -34,15 +34,38 @@ pub struct DocumentTemplateRow {
 
 const FEATURE: Option<Feature> = Some(Feature::DocumentTemplates);
 
+/// Where a copy goes. A project form checks the version it opened on.
+#[derive(Clone, Copy)]
+pub enum TemplateTarget<'a> {
+    Project {
+        id: &'a str,
+        version: u32,
+    },
+    Initiative(&'a str),
+    Child {
+        home: DocumentHomeRef<'a>,
+        parent: &'a str,
+    },
+}
+
+impl TemplateTarget<'_> {
+    fn home(self) -> serde_json::Value {
+        match self {
+            Self::Project { id, .. } => DocumentHomeRef::Project(id),
+            Self::Initiative(id) => DocumentHomeRef::Initiative(id),
+            Self::Child { home, .. } => home,
+        }
+        .payload()
+    }
+}
+
 // qual:allow(coupling, oi) reason: "Template operations share the scoped document transport and page requests."
 impl Client {
-    // qual:api — for the Projects Space document views.
     pub fn supports_document_templates(&self) -> Result<bool, Error> {
         self.supports_document_feature(Feature::DocumentTemplates)
     }
 
     /// Lists templates applicable to a home.
-    // qual:api — for the Projects Space document views.
     pub fn document_templates(
         &self,
         home: DocumentHomeRef<'_>,
@@ -59,16 +82,21 @@ impl Client {
     }
 
     /// Copies the chosen template's text and type into a new document.
-    // qual:api — for the Projects Space document views.
     pub fn create_document_from_template(
         &self,
-        home: DocumentHomeRef<'_>,
-        parent: Option<&str>,
+        target: TemplateTarget<'_>,
         title: &str,
         template: &str,
+        type_id: Option<&str>,
     ) -> Result<CoreDocument, DocumentWriteError> {
-        let mut body = json!({"title": title, "home": home.payload(), "templateId": template});
-        if let Some(parent) = parent {
+        let mut body = json!({"title": title, "home": target.home(), "templateId": template});
+        if let TemplateTarget::Project { id, version } = target {
+            body["referenceContext"] =
+                json!({"target":{"kind":"project","id":id},"version":version});
+        }
+        // Keep the type shown in the form, including an explicit no type.
+        body["documentTypeId"] = json!(type_id);
+        if let TemplateTarget::Child { parent, .. } = target {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());
             }

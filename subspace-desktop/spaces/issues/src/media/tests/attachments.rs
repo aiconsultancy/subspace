@@ -53,6 +53,6 @@ fn click_attachment(board: &Entity<crate::Issues>, cx: &mut VisualTestContext, i
         scroll.set_offset(point(px(0.), y.clamp(-scroll.max_offset().y, px(0.))));
     });
     render(cx);
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, id, cx));
     render(cx);
 }

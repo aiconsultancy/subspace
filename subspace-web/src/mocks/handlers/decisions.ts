@@ -24,7 +24,7 @@ import {
   updateDecision,
 } from "./decisions-writes.ts";
 import { everyone } from "@/mocks/fixtures/people.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { isUuid, mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import type {
@@ -84,7 +84,15 @@ function matchesIssue(record: FixtureDecision, issue: string) {
 /** The decisions the persona can read that match the query, without status. */
 function filtered(url: URL) {
   const query = url.searchParams;
-  const project = query.get("project")?.trim().toUpperCase() ?? "";
+  const reference = query.get("project")?.trim() ?? "";
+  const project = projectOf(reference);
+
+  if (reference !== "" && !project) return [];
+
+  const projectIds = new Set(
+    query.getAll("projectIds").map((id) => id.toLowerCase()),
+  );
+
   const maker = query.get("madeByType") ?? "";
   const q = query.get("q")?.trim() ?? "";
   const issue = query.get("issue") ?? "";
@@ -98,7 +106,9 @@ function filtered(url: URL) {
   return allRecords().filter(
     (record) =>
       canReadKey(record.projectKey) &&
-      (project === "" || record.projectKey === project) &&
+      (!project || record.projectKey === project.key) &&
+      (projectIds.size === 0 ||
+        projectIds.has(projectOf(record.projectKey)?.id ?? "")) &&
       (maker === "" || record.madeByType === maker) &&
       (q === "" || matchesText(record, q)) &&
       (issue === "" || matchesIssue(record, issue)) &&
@@ -109,14 +119,17 @@ function filtered(url: URL) {
 
 function queryProblem(url: URL) {
   const maker = url.searchParams.get("madeByType");
-  const project = url.searchParams.get("project");
+  const project = url.searchParams.get("project")?.trim() ?? "";
+
+  if (!url.searchParams.getAll("projectIds").every((id) => isUuid(id)))
+    return problem(400, "Use a UUID for each project.");
 
   if (maker !== null && !makerTypes.has(maker))
     return problem(400, "Use human or agent for madeByType.", {
       errors: { madeByType: ["Use human or agent."] },
     });
 
-  if (project !== null && project.trim() !== "" && !projectOf(project))
+  if (project !== "" && !isUuid(project) && !projectOf(project))
     return problem(404, "Project not found.");
 
   return null;

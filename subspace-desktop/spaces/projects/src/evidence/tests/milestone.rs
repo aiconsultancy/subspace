@@ -4,18 +4,20 @@ use subspace_api_client::project_evidence::ProjectEvidenceRead;
 use subspace_framework::dashboard::{full_text::Hit, icon_button::IconButtonSize};
 
 use super::{Read, finish_read, hold_read};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::narrow_no_frame;
 use crate::{
     ProjectSection, Projects,
     documents::tests::{content, row},
     view::{
         scroll_state,
-        tests::{Page, narrow, settle},
+        tests::{Page, settle},
     },
 };
 
 #[gpui_kit::test]
 fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         board.section = ProjectSection::Evidence;
         hold_read(board, Read::Refresh(1), cx);
@@ -29,7 +31,7 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
         assert!(board.milestone_pages.detail.is_some());
     });
     settle(view);
-    view.update(|window, cx| window.click("milestone-back", cx));
+    view.update(|window, cx| click_and_draw(window, "milestone-back", cx));
     settle(view);
     view.update(|window, cx| {
         let board = board.read(cx);
@@ -41,7 +43,7 @@ fn milestone_back_uses_overview_when_evidence_becomes_unsupported(cx: &mut TestA
 
 #[gpui_kit::test]
 fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         board.section = ProjectSection::Documents;
         board.read_fixture_documents(cx);
@@ -53,7 +55,7 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
         assert!(board.milestone_pages.detail.is_some());
         assert!(!board.documents.busy());
     });
-    view.update(|window, cx| window.click("milestone-back", cx));
+    view.update(|window, cx| click_and_draw(window, "milestone-back", cx));
     settle(view);
     view.update(|window, cx| {
         assert!(board.read(cx).section == ProjectSection::Documents);
@@ -64,7 +66,7 @@ fn milestone_back_shows_documents_loaded_while_detail_was_open(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     for section in [ProjectSection::Overview, ProjectSection::Documents] {
         board.update(view, |board, cx| {
             board.section = section;
@@ -81,7 +83,7 @@ fn milestone_back_restores_the_document_reader_and_its_scroll(cx: &mut TestAppCo
         });
         settle(view);
         view.update(|window, cx| {
-            window.click("milestone-back", cx);
+            click_and_draw(window, "milestone-back", cx);
             board.update(cx, |board, _| {
                 assert!(board.documents.reading(), "Back reads the document");
                 let open = &mut board.documents.open;

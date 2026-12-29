@@ -263,6 +263,19 @@ test("the counts route is not taken by the decision ID route, nor the reverse", 
   expect(calls).toEqual(["transaction"]);
 });
 
+test("the list and counts accept one or repeated project UUIDs and validate every value", async () => {
+  for (const route of ["/decisions", "/decisions/counts"]) {
+    reply =
+      route === "/decisions"
+        ? { items: [], nextCursor: null }
+        : { proposed: 0, accepted: 0, rejected: 0, superseded: 0, withdrawn: 0, total: 0 };
+    const url = `${route}?projectIds=${projectId}`;
+    expect((await get(url)).status).toBe(200);
+    expect((await get(`${url}&projectIds=${org}`)).status).toBe(200);
+    expect((await get(`${url}&projectIds=invalid`)).status).toBe(400);
+  }
+});
+
 test("counts validate the list's filters and ignore parameters the list would not know", async () => {
   reply = { proposed: 0, accepted: 0, rejected: 0, superseded: 0, withdrawn: 0, total: 0 };
   for (const query of ["madeByType=robot", "tag=%00", "project=EX%00A", "q=%00"]) {

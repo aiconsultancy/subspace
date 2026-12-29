@@ -2,6 +2,15 @@
 # Exercise channel packaging offline, before the real Rust metadata is built.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# A host session can export linkage overrides (Linux desktops set
+# XDG_CACHE_HOME); packaging refuses them. Each case below sets the override
+# it tests, so start without inherited ones.
+unset XDG_CACHE_HOME CARGO_NET_OFFLINE \
+    ORT_LIB_PATH ORT_LIB_LOCATION ORT_LIB_PROFILE ORT_VCPKG_TARGET \
+    ORT_IOS_XCFWK_PATH ORT_IOS_XCFWK_LOCATION ORT_EXT_IOS_XCFWK_PATH \
+    ORT_EXT_IOS_XCFWK_LOCATION ORT_PREFER_DYNAMIC_LINK ORT_SKIP_DOWNLOAD \
+    ORT_OFFLINE ORT_CXX_STDLIB CXXSTDLIB ORT_CUDA_VERSION CUDA_HOME \
+    NV_CUDA_CUDART_VERSION ORT_CACHE_DIR DOCS_RS
 input="$(mktemp -d "${TMPDIR:-/tmp}/subspace-channel-metadata.XXXXXX")"
 trap 'rm -rf "${input:?}"' EXIT
 write_channel_metadata() {

@@ -26,7 +26,7 @@ use self::{
     editor::{DraftEditor, DraftEvent},
     keeper::{DraftResult, Keeper},
 };
-use super::{OpenDocument, OpenDocuments, published::Published};
+use super::{OpenDocument, OpenDocuments};
 use crate::{Projects, editor::Editor, navigation::Shown, requests::ProjectScope};
 
 const KEPT: &str = "Your draft is kept. Open the document to go on with it.";
@@ -127,7 +127,7 @@ impl Editing {
                 move |this, editor, event, window, cx| match event {
                     DraftEvent::Newer(newer) => {
                         if let Some(tab) = this.documents.open.get_mut(&document) {
-                            tab.publish(Published::from_record(newer.clone()));
+                            tab.show_write(newer.clone());
                         }
                         this.follow_text(&document, cx);
                     }
@@ -372,7 +372,7 @@ impl Projects {
             record.title.clone_from(&draft.title);
             record.content.clone_from(&draft.content);
             record.revision_number = revision;
-            tab.publish(Published::from_record(Box::new(record)));
+            tab.show_write(Box::new(record));
         }
         self.draft_ended(id, Ok(said), window, cx);
     }

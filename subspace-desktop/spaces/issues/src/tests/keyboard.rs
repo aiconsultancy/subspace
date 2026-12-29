@@ -58,7 +58,7 @@ fn slash_focuses_search_and_enter_reads_and_returns_to_the_list(cx: &mut TestApp
     cx.update(|window, _| {
         assert_eq!(window.find("issues-search").focused(), Some(true));
     });
-    cx.update(|window, cx| window.input("fee amendments", cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, "fee amendments", cx));
     press(cx, "3");
     cx.update(|_, cx| {
         assert_eq!(board.read(cx).tab, Tab::Active, "digits type in the field");

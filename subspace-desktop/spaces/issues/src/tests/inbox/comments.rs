@@ -40,7 +40,7 @@ fn timeline() -> Value {
 }
 
 fn select(board: &Entity<Issues>, cx: &mut VisualTestContext, id: &'static str) {
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, id, cx));
     settle_board(board, cx, |board| {
         board
             .inbox
@@ -64,19 +64,19 @@ fn reply_uses_the_selected_thread_and_drafts_do_not_cross_records(cx: &mut TestA
             .any(|r| r.path.contains("/comments/"))
     );
     select(&board, cx, MENTION);
-    cx.update(|window, cx| window.click("issues-inbox-reply", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-reply", cx));
     render(cx);
-    cx.update(|window, cx| window.input("Ready", cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, "Ready", cx));
     select(&board, cx, DECISION_COMMENT);
-    cx.update(|window, cx| window.click("issues-inbox-reply", cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, "issues-inbox-reply", cx));
     render(cx);
     cx.update(|window, cx| {
-        window.input("Design", cx);
-        window.press("secondary-enter", cx);
+        crate::tests::commit_text(window, "Design", cx);
+        crate::tests::press_key(window, "secondary-enter", cx);
     });
     settle_board(&board, cx, |board| board.inbox.replies.len() == 1);
     cx.update(|_, cx| assert!(!board.read(cx).quit_warnings(cx).is_empty()));
-    cx.update(|window, cx| window.click(MENTION, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, MENTION, cx));
     settle_board(&board, cx, |b| {
         b.inbox.preview.as_ref().is_some_and(|p| p.result.is_some())
     });
@@ -92,7 +92,7 @@ fn reply_uses_the_selected_thread_and_drafts_do_not_cross_records(cx: &mut TestA
             .editor
             .clone();
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        window.press("secondary-enter", cx);
+        crate::tests::press_key(window, "secondary-enter", cx);
     });
     settle_board(&board, cx, |b| b.inbox.replies.is_empty());
     let requests = offline.mock.requests();
@@ -118,7 +118,7 @@ fn opening_a_mention_reveals_its_activity_and_back_keeps_the_inbox(cx: &mut Test
     let offline = comments();
     let (board, cx) = opened(&offline, cx);
     select(&board, cx, MENTION);
-    cx.update(|window, cx| window.click("issues-inbox-open", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-open", cx));
     settle_board(&board, cx, |b| {
         b.issue_view
             .snapshot
@@ -154,7 +154,7 @@ fn a_mismatched_comment_does_not_expose_text_or_enable_a_reply(cx: &mut TestAppC
         Some((200, data.to_string()))
     });
     let (board, cx) = opened(&offline, cx);
-    cx.update(|window, cx| window.click(MENTION, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, MENTION, cx));
     settle_board(&board, cx, |board| {
         board
             .inbox

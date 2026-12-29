@@ -66,7 +66,7 @@ fn issue_documents_are_visible_and_a_pinned_link_reads_the_saved_revision(cx: &m
     render(cx);
     assert!(has(cx, "document-reader"));
     assert!(!read("/api/v1/documents/SUB-DOC-1"));
-    cx.update(|window, cx| window.click("document-back", cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, "document-back", cx));
     render(cx);
     assert!(has(cx, "issues-detail"));
 }
@@ -101,14 +101,16 @@ fn a_document_opens_by_its_key_or_from_its_issue(cx: &mut TestAppContext) {
         ("document-2", "/api/v1/issues/1/issue-documents/document-2"),
     ] {
         render(cx);
-        cx.update(|window, cx| window.click(format!("issue-document:{document}"), cx));
+        cx.update(|window, cx| {
+            crate::tests::click_id_current(window, format!("issue-document:{document}"), cx)
+        });
         settle_board(&board, cx, |_| {
             let requests = fixture.mock.requests();
             requests.iter().any(|request| request.path == path)
         });
         render(cx);
         assert!(has(cx, "document-reader"));
-        cx.update(|window, cx| window.click("document-back", cx));
+        cx.update(|window, cx| crate::tests::click_id_current(window, "document-back", cx));
     }
 }
 
@@ -128,7 +130,7 @@ fn the_document_reader_keeps_its_page_on_escape_and_shell_dismissal(cx: &mut Tes
     });
     press(cx, "escape");
     assert!(has(cx, "document-reader"));
-    cx.update(|window, cx| window.click("document-back", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "document-back", cx));
     render(cx);
     assert!(has(cx, "issues-detail"));
 }

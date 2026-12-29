@@ -6,6 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::{Entity, VisualTestContext, test::TestWindowExt as _};
 use subspace_api_client::documents::{DocumentContent, ProjectDocument};
+use subspace_framework::dashboard::DashboardEvent;
 
 use super::*;
 use crate::view::tests::{settle, writable_record};
@@ -20,6 +21,8 @@ pub(crate) fn row(id: &str, title: &str) -> ProjectDocument {
         document_type: None,
         last_edited_at: None,
         already_referenced: false,
+        version: None,
+        home: None,
     }
 }
 
@@ -91,7 +94,7 @@ pub(crate) fn toasts(
     said
 }
 
-pub(crate) fn click(id: &'static str, view: &mut VisualTestContext) {
+pub(crate) fn click(id: impl Into<gpui_kit::ElementId>, view: &mut VisualTestContext) {
     view.update(|window, cx| window.click(id, cx));
     settle(view);
 }

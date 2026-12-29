@@ -51,6 +51,22 @@ async fn a_credential_source_is_asked_again_at_each_reconnect() {
         Timeouts::default(),
     ));
     for connect in 1..=2 {
+        if connect == 2 {
+            // The reconnect is one second of tokio time; advance it without
+            // sleeping, then resume real time for the socket I/O.
+            tokio::time::pause();
+            let mut seen = 0;
+            let reconnecting = super::status(&events, &mut seen, |status| {
+                matches!(status, ConnectionStatus::Reconnecting { attempt: 1, .. })
+            })
+            .await;
+            assert!(matches!(
+                reconnecting,
+                ConnectionStatus::Reconnecting { attempt: 1, .. }
+            ));
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            tokio::time::resume();
+        }
         let (mut socket, _) = tokio::time::timeout(WAIT, listener.accept())
             .await
             .unwrap()

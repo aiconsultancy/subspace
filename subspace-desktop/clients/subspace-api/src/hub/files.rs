@@ -5,6 +5,9 @@ pub(super) mod recovery;
 mod removal;
 mod uploads;
 
+#[cfg(feature = "test-support")]
+pub(super) use uploads::drain_for_test;
+
 pub(super) use bytes::{FileRead, bytes};
 #[cfg(test)]
 pub(super) use uploads::UploadIssue;
