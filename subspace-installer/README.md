@@ -4344,11 +4344,18 @@ checks them and the Fleet API's ships, and lets work in again. After a
 `reboot`, the same checks run once the VM is back.
 
 If the fleet is busy, the command changes nothing, says why and exits with
-status 75. With `--wait` it tries again for that many minutes first. If a
-service is already failing, it changes nothing either, but exits with status 1
-without waiting, so fix that service first. Someone typing directly into an
-OpenCode session is not held, so ask people to stay out of attached sessions
-during a restart.
+status 75. With `--wait` it tries again for that many minutes first. Someone
+typing directly into an OpenCode session is not held, so ask people to stay
+out of attached sessions during a restart.
+
+If a running service does not stay up while it is checked beforehand, the
+command also changes nothing, but exits with status 1 and does not try again.
+A service that has already stopped, or is between crashes, may be left out, so
+look for one first:
+
+```sh
+systemctl list-units --all --state=failed,activating 'subspace-*'
+```
 
 **If a check fails once the gateways are stopped**, they stay stopped so that
 no new requests reach agents on a broken fleet. A running engine can still tell

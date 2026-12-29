@@ -207,7 +207,8 @@ class Fleet:
             stopped = runtime.stop_units(self.gateways)
             with suppress(OSError):
                 print("subspace-fleet: The restart did not finish. "
-                      + ("The gateways stay stopped, also across a reboot, so no new work starts. Fix the cause"
+                      + ("The gateways stay stopped, also across a reboot, so no new requests reach agents. "
+                         "Fix the cause"
                          if stopped else "A gateway may still be running. Stop it, fix the cause")
                       + ", then run 'sudo subspace-fleetctl resume'.", file=sys.stderr)
             raise
