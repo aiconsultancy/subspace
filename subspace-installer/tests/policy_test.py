@@ -30,6 +30,7 @@ from fixture import example_config, firewall_names, firewall_users, officer_secr
 import fleet_records  # noqa: E402
 import github_app
 from github_policy import PolicyError, check_push, cli_permissions, merge_repository
+import install_trace  # noqa: E402
 import installer_io
 from network import ip_address, rules
 import officer_code
@@ -1334,6 +1335,30 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn("Never merge your own pull request: hand it to another captain who is allowed to merge it into "
                       "its target branch, or to a person if there is none, with its URL and full head SHA.", peers)
         self.assertNotIn("Handle the merge yourself", peers)
+        self.assertNotIn("trusted GitHub Apps", peers)
+        # The Apps githubPolicy.peerMergeAuthors names for a repository in the captain's merge list, per repository.
+        config["repositories"].append({"id": "site", "url": "https://github.com/example/site.git"})
+        config["githubPolicy"] = {"captainMergeRepositories": ["example/project", "example/site"], "peerMergeAuthors": {
+            "example/project": [{"app": "example-engineer", "botUserId": 777}]}}
+        cases = {
+            "one repository": "In `project` you may also merge pull requests from these trusted GitHub Apps: "
+                              "`example-engineer`.",
+            "two repositories": "You may also merge pull requests from these trusted GitHub Apps: in `project`, "
+                                "`example-engineer`; in `site`, `remote-captain`, `other-captain`.",
+        }
+        for name, sentence in cases.items():
+            with self.subTest(name):
+                if name == "two repositories":
+                    config["githubPolicy"]["peerMergeAuthors"]["example/site"] = [
+                        {"app": "remote-captain", "botUserId": 888}, {"app": "other-captain", "botUserId": 999}]
+                cfg = validate(config, officer_secrets(), check_files=False)
+                captain = cfg["members"][1]
+                text = roles.role_documents(cfg, captain, None, Path("/home"),
+                                            features=stargate_with("merge_target", "peer_merge"))["instructions"]
+                self.assertTrue(text.split("## Merging pull requests\n\n", 1)[1].split("\n", 1)[0].endswith(
+                    "with its URL and full head SHA. " + sentence))
+                older = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+                self.assertNotIn("trusted GitHub Apps", older)
         # render_fleet passes the detected peer_merge (sessions_test renders it); the marker is stargate#496's
         # refusal of a captain's own pull request.
         path = Path("scripts/github-review.ts")
@@ -4518,32 +4543,40 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
                 text, _ = self.main("plan", lambda url: True)
         self.assertIn("Trusted remote captain Apps for example/project: remote-captain.", text)
 
-    def test_the_plan_tells_the_operator_the_selected_stargate_s_merge_rule(self):
+    RULE = ("Captain squash merges: a captain can merge only another captain's pull request, or one from a trusted "
+            "App in githubPolicy.peerMergeAuthors. Stargate no longer checks for a human approval, so require reviews "
+            "in GitHub's branch rules if a person must approve.")
+
+    def test_the_plan_tells_the_operator_the_selected_stargate_s_merge_rule_once(self):
         path = self.work / "fleet.json"
         config = json.loads(path.read_text())
         config["usageGuard"] = {"enabled": False}
-        config["githubPolicy"] = {"captainMergeRepositories": ["example/project"]}
+        config["repositories"].append({"id": "site", "url": "https://github.com/example/site.git"})
+        config["githubPolicy"] = {"captainMergeRepositories": ["example/project"],
+                                  "captainMergeTargets": {"example/site": "main"}}
         path.write_text(json.dumps(config))
-        enabled = ("Captain squash merges enabled for example/project. Each captain needs a GitHub App with Contents "
-                   "write.")
-        rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a human "
-                "approval: require reviews in GitHub's branch rules if a person must approve.")
-        for supported in (False, True):
-            with self.subTest(peer_merge=supported), feature("peer_merge", supported):
+        enabled = ["Captain squash merges enabled for example/project. Each captain needs a GitHub App with Contents "
+                   "write.",
+                   "Captain squash merges enabled for example/site into main. Each captain needs a GitHub App with "
+                   "Contents write."]
+        ignored = ("Captain squash merges for example/site into main are configured, but this Stargate ignores "
+                   "captainMergeTargets, so captains cannot merge there.")
+        cases = {  # name: (features, lines)
+            "v0.58 (merge_target and peer_merge)": ({"merge_target": True, "peer_merge": True}, [*enabled, self.RULE]),
+            "merge_target only": ({"merge_target": True, "peer_merge": False}, enabled),
+            "v0.57 (neither)": ({"merge_target": False, "peer_merge": False}, [enabled[0], ignored]),
+        }
+        for name, (features, lines) in cases.items():
+            with self.subTest(name), feature("merge_target", features["merge_target"]), \
+                    feature("peer_merge", features["peer_merge"]):
                 text, _ = self.main("plan", lambda url: True)
-                lines = [line for line in text.splitlines() if line.startswith("Captain squash merges enabled")]
-                self.assertEqual(lines, [enabled + (rule if supported else "")])
+                self.assertEqual([line for line in text.splitlines() if line.startswith("Captain squash merges")],
+                                 lines)
 
     def test_a_real_run_says_the_peer_merge_rule_once_the_stargate_is_known(self):
-        """install_prepare, as install.sh install and upgrade run it, prints the merge lines only for a fleet whose
-        captains merge and a selected Stargate with peer_merge; guided setup's read-only prepare and a restore don't."""
+        """install_prepare, as install.sh install, upgrade and guided setup's prepare-stargate run it, prints the rule
+        alone, only for a fleet whose captains merge and a selected Stargate with peer_merge; a restore doesn't."""
         merging = {"captainMergeRepositories": ["example/project"], "captainMergeTargets": {"example/site": "main"}}
-        rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a human "
-                "approval: require reviews in GitHub's branch rules if a person must approve.")
-        expected = [f"Captain squash merges enabled for example/project. Each captain needs a GitHub App with "
-                    f"Contents write.{rule}",
-                    f"Captain squash merges enabled for example/site into main. Each captain needs a GitHub App with "
-                    f"Contents write.{rule}"]
 
         class Stop(Exception):
             pass
@@ -4564,16 +4597,54 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             return output.getvalue().splitlines()
 
         none = {"captainMergeRepositories": [], "captainMergeTargets": {}}
+        peers = stargate_with("merge_target", "peer_merge")
         cases = {  # name: (fleet, features, options, lines)
-            "a real run with peer_merge": (merging, stargate_with("peer_merge"), {}, expected),
-            "a real run without peer_merge": (merging, stargate_with(), {}, []),
-            "a fleet without captain merges": (none, stargate_with("peer_merge"), {}, []),
-            "guided setup's prepare after its plan": (merging, stargate_with("peer_merge"), {"read_only": True}, []),
-            "a restore": (merging, stargate_with("peer_merge"), {"restore": Path("/restore.json")}, []),
+            "install.sh install or upgrade": (merging, peers, {}, [self.RULE]),
+            "guided setup's prepare-stargate (read-only)": (merging, peers, {"read_only": True}, [self.RULE]),
+            "a Stargate without peer_merge": (merging, stargate_with("merge_target"), {}, []),
+            "a fleet without captain merges": (none, peers, {}, []),
+            "a restore": (merging, peers, {"restore": Path("/restore.json")}, []),
         }
         for name, (fleet, features, options, lines) in cases.items():
             with self.subTest(name):
                 self.assertEqual(prepared(fleet, features, **options), lines)
+
+    def test_each_way_runs_one_step_that_says_the_rule(self):
+        """Which runtime step each install.sh way runs: prepare says the rule (test above), plan says it (test
+        before), and each way runs exactly one of them, or for a restore one that stays silent. A prepared apply
+        follows its own prepare-stargate; guided setup runs either prepare-stargate or a dry run, never both."""
+        def before(root):
+            from install_restore_test import restore_file
+
+            restore_file(root)
+            (root / "input/baseline.json").write_text("{}\n")
+            (root / "checkout").mkdir()
+            (root / "prepared").mkdir()
+            for name in ("fleet.json", "secrets.json"):
+                (root / "prepared" / name).write_text("{}\n")
+
+        fleet = ["--config", "<root>/input/fleet.json"]
+        ways = {  # name: (arguments, the runtime steps that can print the rule)
+            "install": (["install", *fleet], [["prepare"]]),
+            "upgrade": (["upgrade"], [["prepare"]]),
+            "upgrade --reapply": (["upgrade", "--reapply"], [["prepare", "--reapply"]]),
+            "install.sh --dry-run and guided setup's dry run": (["upgrade", "--dry-run"], [["plan"]]),
+            "guided setup's real run (prepare-stargate)": (
+                ["prepare-stargate", "<root>/checkout", "<root>/out", *fleet, "--secrets",
+                 "<root>/input/fleet.secrets.json", "--installed-baseline", "<root>/input/baseline.json"],
+                [["prepare", "--read-only"]]),
+            "a prepared apply": (["apply-prepared", "<root>/prepared"], []),
+            "a restore": (["upgrade", "--restore", "<root>/restore/restore.json"],
+                          [["prepare", "--reapply", "--restore"]]),
+        }
+        for name, (arguments, steps) in ways.items():
+            with self.subTest(name):
+                run = install_trace.install_run(Path(__file__).resolve().parents[1], arguments=arguments,
+                                                installed=True, before=before)
+                found = [[call[2], *(option for option in ("--reapply", "--restore", "--read-only") if option in call)]
+                         for call in run["calls"] if call[0] == "python3" and len(call) > 2
+                         and call[1].endswith("/runtime.py") and call[2] in ("prepare", "plan")]
+                self.assertEqual(found, steps)
 
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {

@@ -2926,11 +2926,12 @@ Claude captains use the same operation through `github_officer.operate`.
 Who may merge what depends on the installed Stargate:
 
 - **v0.58.0 and later**: a captain may merge only another registered
-  captain's pull request, or a trusted remote captain's (`peerMergeAuthors`
-  below), never its own. Stargate no longer checks for a human approval:
-  GitHub's branch rules are the only place one is required, so an operator
-  who wants one must require reviews there. Stargate still checks the head,
-  the target branch and that the pull request is mergeable.
+  captain's pull request, or one from a trusted App in `peerMergeAuthors`
+  (below), such as a remote captain or the Chief Engineer's App, never its
+  own. Stargate no longer checks for a human approval: GitHub's branch rules
+  are the only place one is required, so an operator who wants one must
+  require reviews there. Stargate still checks the head, the target branch
+  and that the pull request is mergeable.
   A fleet with one captain has nobody to merge its pull requests: a person
   merges them, or another fleet's captain does, once that fleet's own
   `peerMergeAuthors` names this captain's App for the repository and lets its

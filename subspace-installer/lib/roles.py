@@ -585,6 +585,19 @@ def role_documents(cfg, person, references, home, *, flint=False, features=None)
                        "Never merge your own pull request: hand it to another captain who is allowed to merge it into "
                        "its target branch, or to a person if there is none, with its URL and full head SHA.")
                       if peer_merges else ("pull requests", "Handle the merge yourself."))
+        # With peer_merge, the Apps githubPolicy.peerMergeAuthors names for a repository (remote captains, the Chief
+        # Engineer's App) are trusted authors there too (the registry's trustedRemoteAuthors).
+        names = officer_github_repositories(cfg)
+        trusted = {key: [author["app"] for author in cfg.get("peerMergeAuthors", {}).get(names.get(key), [])]
+                   for key in merge_repos} if peer_merges else {}
+        trusted = {key: apps for key, apps in trusted.items() if apps}
+        if len(trusted) == 1:
+            (key, apps), = trusted.items()
+            own += (f" In `{key}` you may also merge pull requests from these trusted GitHub Apps: "
+                    + ", ".join(f"`{app}`" for app in apps) + ".")
+        elif trusted:
+            listed = (f"in `{key}`, " + ", ".join(f"`{app}`" for app in apps) for key, apps in trusted.items())
+            own += " You may also merge pull requests from these trusted GitHub Apps: " + "; ".join(listed) + "."
         instructions += (
             "\n## Merging pull requests\n\n"
             f"You may squash-merge {whose} from the root of your own checkout of {repos}. "
