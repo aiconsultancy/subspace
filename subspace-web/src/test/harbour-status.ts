@@ -149,3 +149,14 @@ export async function receiveRequest() {
     ],
   });
 }
+
+export async function generateStatus() {
+  const { current } = await harbourHistory();
+
+  if (current === null) throw new Error("Harbour has no status.");
+
+  await changeStatus({
+    current: { ...current, generated: true },
+    confirmed: false,
+  });
+}

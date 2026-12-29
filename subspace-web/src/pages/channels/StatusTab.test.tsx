@@ -14,6 +14,7 @@ import {
 } from "@/test/channels-page.ts";
 import {
   forgetStatus,
+  generateStatus,
   omitCheckTime,
   receiveRequest,
   withdrawStatus,
@@ -51,6 +52,10 @@ describe("Status", () => {
     await expect(
       main().findByText("Keep the new comment limit?"),
     ).resolves.toBeVisible();
+    expect(main().getByRole("link", { name: "Revision 24" })).toBeVisible();
+    expect(
+      main().getByText("The comment limit is holding under load"),
+    ).toBeVisible();
     expect(
       within(main().getByText(/^Updated/u)).getByRole("time"),
     ).toHaveAttribute("datetime", "2026-12-02T09:22:00Z");
@@ -59,6 +64,19 @@ describe("Status", () => {
         "time",
       ),
     ).toHaveAttribute("datetime", "2026-12-02T09:30:00Z");
+  });
+
+  it("identifies a renewed generated briefing without implying officer confirmation", async () => {
+    await generateStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("The comment limit is holding under load");
+    expect(
+      main().getByRole("link", { name: "Revision 24 · Generated" }),
+    ).toBeVisible();
+    expect(
+      main().getByText(/^Last checked.*Briefing unchanged/u),
+    ).toBeVisible();
+    expect(main().queryByText("Nothing needed from you")).toBeNull();
   });
 
   it("does not substitute publication time for an unknown check", async () => {

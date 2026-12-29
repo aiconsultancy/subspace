@@ -42,7 +42,7 @@ export function StatusSheet({
           briefing={current}
           channel={channel}
           checkedAt={status.checkedAt ?? undefined}
-          unchanged={coverage === "current"}
+          unchanged={coverage === "current" || coverage === "unconfirmed"}
         />
       )}
       <div className="flex flex-col gap-3">

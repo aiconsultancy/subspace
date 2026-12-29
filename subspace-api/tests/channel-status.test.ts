@@ -1193,10 +1193,15 @@ function verifyCondensed(
     });
     expect(full.actions).toHaveLength(1);
     expect(yield* refresh()).toEqual({ ...original, changed: false });
+    const baseTime = Date.now() - minute;
+    const shipTime = baseTime - 2 * minute;
+    yield* alter(sql`update channel_statuses set checked_at=${baseTime}
+      where fleet_id=${fleet} and ship_id is null returning revision`);
     const refreshed = yield* read();
+    expect(refreshed.checkedAt).toBe(new Date(baseTime).toISOString());
 
     // A ship can stop checking in while Starbase and its other ship are healthy.
-    yield* alter(sql`update channel_statuses set checked_at=${Date.now() - 3 * minute}
+    yield* alter(sql`update channel_statuses set checked_at=${shipTime}
       where channel_key=${other.agentShipId!} returning revision`);
     const gap = {
       freshness: "unverified",
@@ -1209,6 +1214,9 @@ function verifyCondensed(
     expect(channels.find((item) => item.shipId === null)).toMatchObject(gap);
     expect(channels.find((item) => item.shipId === captain.agentShipId)?.freshness).toBe("current");
     expect((yield* reconcileChannelStatus(signed(other), fleet, {})).changed).toBe(false);
+    const renewed = (yield* channelStatuses(owner, fleet)).items;
+    const ship = renewed.find((item) => item.shipId === other.agentShipId);
+    expect(Date.parse(ship!.checkedAt!)).toBeGreaterThan(shipTime);
     expect(yield* read()).toEqual(refreshed);
 
     // Withdrawing the issue invalidates the tracker facts and the first ship.
