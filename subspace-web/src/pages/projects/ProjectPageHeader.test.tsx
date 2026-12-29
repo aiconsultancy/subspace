@@ -114,6 +114,17 @@ describe("a project's tabs", () => {
     },
   );
 
+  it.each(["issues", "decisions", "documents", "evidence"])(
+    "rejects a blank project key on the %s tab",
+    async (tab) => {
+      await renderApp(`/projects/%20/${tab}?project=MOB`);
+
+      await expect(
+        screen.findByRole("heading", { name: "Page not found" }),
+      ).resolves.toBeVisible();
+    },
+  );
+
   it("keeps the Issues link from Evidence inside the project", async () => {
     const { router } = await renderApp("/projects/PLAT/evidence");
     await userEvent.click(

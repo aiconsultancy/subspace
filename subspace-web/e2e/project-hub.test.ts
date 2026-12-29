@@ -193,3 +193,37 @@ test("project filters and the current tab survive refresh and Back", async ({
     "page",
   );
 });
+
+test("a decision links back to the filtered project log after refresh and in a new tab", async ({
+  page,
+  context,
+}) => {
+  const log = "/projects/PLAT/decisions?status=all&maker=agent&q=rotate";
+  await page.goto(`${log}&${asAdmin}`);
+  const decision = page.getByRole("link", { name: /^D-00042-PLAT: /u });
+  const href = await decision.getAttribute("href");
+
+  if (href === null) throw new Error("The decision link has no address.");
+
+  const returnLink = (tab: Page) =>
+    tab
+      .getByRole("navigation", { name: "Breadcrumb" })
+      .getByRole("link", { name: "Decisions" });
+
+  await decision.click();
+  await expect(returnLink(page)).toHaveAttribute("href", log);
+  await page.reload();
+  await returnLink(page).click();
+  await expect(
+    page.getByRole("searchbox", { name: "Search decisions" }),
+  ).toHaveValue("rotate");
+  await expect(page).toHaveURL(log);
+
+  const newTab = await context.newPage();
+  const address = new URL(href, page.url());
+  address.searchParams.set("as", "admin");
+  address.searchParams.set("latency", "0");
+  await newTab.goto(address.href);
+  await returnLink(newTab).click();
+  await expect(newTab).toHaveURL(log);
+});

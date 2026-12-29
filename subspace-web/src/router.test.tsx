@@ -98,6 +98,7 @@ const layouts: readonly string[] = [
   "/_shell",
   "/_shell/admin",
   "/_shell/channels",
+  "/_shell/projects/$projectKey",
 ];
 
 describe("routes", () => {

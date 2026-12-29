@@ -20,6 +20,7 @@ export function DecisionLink({
     <Link
       to="/decisions/$decisionId"
       params={{ decisionId: identifier }}
+      search={(previous) => previous}
       className={inText ? inTextLinkClass : valueLinkClass}
     >
       {identifier}
