@@ -83,8 +83,15 @@ describe("Subspace initiative fleets", () => {
       { name: "#second-starbase", about: "Starbase: people and the rear admiral who answers every message" },
       { name: "#second-command", about: "Fleet command: officers coordinate; an officer answers only when named" },
       { name: "#second-wren",
-        about: "Ship Wren: captain second-former (inactive), captain second-wren answers every message" },
+        about: "Ship Wren: captain second-wren answers every message (inactive: second-former)" },
     ]]);
+  });
+
+  test("never describes an inactive captain listed last as a responder", async () => {
+    const fleet = { ...second, agents: [...second.agents].reverse() };
+    const { entries } = await resolve([{ fleet }]);
+    assert.equal(entries[0].channels[2].about,
+      "Ship Wren: captain second-wren answers every message (inactive: second-former)");
   });
 
   test("routes each active captain's fallback channel unless the ship records a channel", async () => {
@@ -93,8 +100,8 @@ describe("Subspace initiative fleets", () => {
     const { channels, entries } = await resolve([{ fleet: first }, { fleet }]);
     assert.deepEqual(channels[1], ["#second-starbase", "#second-command", "#second-wren", "#second-swift"]);
     assert.deepEqual(entries[1].channels.slice(2), [
-      { name: "#second-wren", about: "Ship Wren: captain second-former (inactive), captain second-wren answers every message" },
-      { name: "#second-swift", about: "Ship Wren: captain second-former (inactive), captain second-swift answers every message" },
+      { name: "#second-wren", about: "Ship Wren: captain second-wren answers every message (inactive: second-former)" },
+      { name: "#second-swift", about: "Ship Wren: captain second-swift answers every message (inactive: second-former)" },
     ]);
     assert.deepEqual(serversFor(entries, "#second-swift"), [OTHER_IRC]);
 
@@ -102,7 +109,7 @@ describe("Subspace initiative fleets", () => {
     const recorded = await resolve([{ fleet }]);
     assert.deepEqual(recorded.channels[0], ["#second-starbase", "#second-command", "#wren-ship"]);
     assert.deepEqual(recorded.entries[0].channels[2], { name: "#wren-ship",
-      about: "Ship Wren: captain second-former (inactive), captain second-wren, captain second-swift answers every message" });
+      about: "Ship Wren: captain second-wren, captain second-swift answer every message (inactive: second-former)" });
   });
 
   test("routes the channels of active captains without a matching ship", async () => {
