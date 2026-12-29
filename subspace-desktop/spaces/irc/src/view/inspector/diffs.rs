@@ -1,8 +1,8 @@
 //! The focused ship's checkouts, available without opening the inspector.
 
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::{App, Context, IntoElement as _, WeakEntity};
-use subspace_client_fleet::{FleetApi, navigation::OpenCrewDiff};
+use gpui_kit::{App, Context, IntoElement as _, SharedString, WeakEntity};
+use subspace_client_fleet::{FleetApi, FleetSnapshot, FleetState, navigation::OpenCrewDiff};
 use subspace_client_irc::BufferKey;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::contracts::{self, MessageKey};
@@ -13,7 +13,7 @@ use subspace_framework::dashboard::{
 };
 
 use crate::Irc;
-use crate::live::ShipLive;
+use crate::live::{FleetLive, ShipLive};
 
 pub(super) fn available(fleet: &str, cx: &App) -> bool {
     FleetApi::current(cx).is_some_and(|api| api.read(cx).supports_crew_diffs(fleet))
@@ -42,7 +42,10 @@ struct Choice {
 
 fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
     let mut items = Vec::new();
-    for member in &ship.members {
+    // Crew activity reorders the inspector. Keep the menu and its focus stable.
+    let mut members: Vec<_> = ship.members.iter().collect();
+    members.sort_by_key(|member| &member.id);
+    for member in members {
         for checkout in &member.checkouts {
             items.push(Choice {
                 label: format!("{} · {}", member.name, checkout.label),
@@ -60,6 +63,13 @@ fn choices(ship: &ShipLive, fleet: &str, buffer: &BufferKey) -> Vec<Choice> {
     items
 }
 
+fn active_ship(snapshot: &FleetSnapshot, id: &str) -> Option<ShipLive> {
+    if !snapshot.supports_crew_diffs() {
+        return None;
+    }
+    FleetLive::new(FleetState::Followed(snapshot.link), Some(snapshot)).ship(id)
+}
+
 fn current(board: &Irc, activating: bool, cx: &App) -> Option<Vec<Choice>> {
     if board.comms.active {
         return None;
@@ -74,7 +84,7 @@ fn current(board: &Irc, activating: bool, cx: &App) -> Option<Vec<Choice>> {
     // a newer snapshot can already be waiting in the fleet stream.
     let ship = if activating {
         let snapshot = FleetApi::current(cx)?.read(cx).snapshot(fleet)?;
-        crate::live::ship::of(&snapshot, &ship.id)?
+        active_ship(&snapshot, &ship.id)?
     } else {
         ship
     };
@@ -142,6 +152,7 @@ pub(crate) fn unit(board: &Irc, cx: &Context<Irc>) -> Option<OverflowUnit> {
     // The overflow projection reuses handlers by unit key and position.
     // Rebuild it on ref changes, even for identical shortened labels.
     let key = overflow_key(&items);
+    let menu_key = SharedString::from(format!("menu:{key}"));
     let entries = overflow_entries(&items, &owner);
     let multiple = items.len() > 1;
     let button = move || {
@@ -170,8 +181,8 @@ pub(crate) fn unit(board: &Irc, cx: &Context<Irc>) -> Option<OverflowUnit> {
                 }
                 // The window owns this state only while the inline trigger is
                 // present. The board keeps a weak handle for modal dismissal.
-                let anchor = window
-                    .use_keyed_state("irc-crew-diff-menu", cx, |_, cx| anchored::Anchor::new(cx));
+                let anchor =
+                    window.use_keyed_state(menu_key.clone(), cx, |_, cx| anchored::Anchor::new(cx));
                 _ = owner.update(cx, |board, _| {
                     board.crew_diff_menu = Some(anchor.downgrade())
                 });
@@ -214,6 +225,27 @@ mod tests {
     use super::*;
     use crate::live::{ship, tests::snapshot};
     use subspace_client_irc::{NetworkId, Target};
+
+    #[test]
+    fn activation_requires_a_live_overview_and_capability_in_the_same_read() {
+        use subspace_client_fleet::Link;
+        let mut feed = snapshot();
+        let id = "aurora-lark";
+        assert!(active_ship(&feed, id).is_none());
+        feed.overview.as_mut().unwrap().gateway = Some(
+            serde_json::from_value(serde_json::json!({
+                "features": [{"key":"api.crewDiffs", "enabled":true}]
+            }))
+            .unwrap(),
+        );
+        assert!(active_ship(&feed, id).is_some());
+        feed.link = Link::Reconnecting;
+        assert!(active_ship(&feed, id).is_none());
+        feed.link = Link::Polling;
+        assert!(active_ship(&feed, id).is_some());
+        feed.overview.as_mut().unwrap().overview_stale = true;
+        assert!(active_ship(&feed, id).is_none());
+    }
 
     #[test]
     fn only_current_checkouts_offer_a_round_trip_to_the_exact_project() {
