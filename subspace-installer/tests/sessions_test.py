@@ -431,6 +431,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
+        self.start(patch.object(runtime.nett_install, "TMPFILES",
+                                root / "tmpfiles.d" / runtime.nett_install.TMPFILES.name))
         self.start(patch.object(runtime.mockups, "SOCKETS", root / "run" / "previews"))
         self.real_write = runtime.write
         self.real_install_toolchains = runtime.install_toolchains
