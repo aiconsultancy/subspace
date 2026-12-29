@@ -31,6 +31,7 @@ export function IssueNotices({
   const search = useIssueReturnSearch();
   const origin = useIssueOrigin(search);
   const saved = useProjectIssueReturn(issue.projectKey);
+  const globalView = saved?.to === "/issues" ? saved : undefined;
 
   const showProjectView =
     origin &&
@@ -46,7 +47,7 @@ export function IssueNotices({
       <Breadcrumbs
         items={[
           origin ??
-            saved ?? {
+            globalView ?? {
               label: "Issues",
               to: "/issues",
               search: { project: issue.projectKey },
