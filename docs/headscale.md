@@ -497,7 +497,9 @@ until the clients support the exchange.
    If either check fails, leave the current sites in place.
 5. Apply the reviewed installer configuration. Export the installed catalogue
    with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
-   it with the file registered in step 3. Use the export to reconcile future
+   its `stargate` field with the HTTPS origin submitted to `--stargate-for`.
+   For a full replacement, compare the whole export with the file from step 3.
+   Use the export to reconcile future
    configuration changes. To withdraw a route, remove it from the fleet
    configuration, reapply, then publish the updated object.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop

@@ -129,6 +129,18 @@ bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
 JSON
 ```
 
+For the installer-managed Compose API, run this from a root shell on the
+API host with the same fleet UUID and origin.
+
+```sh
+docker compose --project-name subspace-api --project-directory /opt/subspace/api \
+  --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
+  -f /root/fleet/api.override.yaml exec -u 0 -T api \
+  bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
+{"stargate":"https://stargate.example.com"}
+JSON
+```
+
 The command takes a canonical, non-loopback HTTPS origin. It reports
 `registered: true` when it adds the origin and `registered: false` when the
 same origin is already registered. A different registered origin is refused.

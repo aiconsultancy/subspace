@@ -53,6 +53,7 @@ type Snapshot = {
 type Adapter = {
   readonly organisation: () => string;
   readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
+  readonly setDesktopUrl: (id: string) => Effect.Effect<void, unknown>;
   readonly deactivateOwner: (externalId: string) => Effect.Effect<void, unknown>;
   readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
   readonly access: (
@@ -203,6 +204,13 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
     services: (result) => provide(replaceFleetServices(result.fleetId, {})),
     bootstrap: (result) => provide(bootstrapFleetAccess(result.fleetId, initialGrants(result))),
 
+    setDesktopUrl: (id) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(sqlite.fleets)
+          .set({ fleetApiUrl: "https://desktop.example.com" })
+          .where(eq(sqlite.fleets.id, id));
+      }),
     deactivateOwner: (externalId) =>
       Effect.gen(function* () {
         const [organisation] = yield* db
@@ -324,6 +332,15 @@ function postgresAdapter(url: string): Adapter {
         Effect.provide(databaseLayer(url)),
       ),
 
+    setDesktopUrl: (id) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(postgres.fleets)
+            .set({ fleetApiUrl: "https://desktop.example.com" })
+            .where(eq(postgres.fleets.id, id));
+        }),
+      ),
     deactivateOwner: (externalId) =>
       withDb((db) =>
         Effect.gen(function* () {
@@ -514,6 +531,9 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const provision = (fleetApiUrl: string) =>
           a.provision({ ...spec, fleet: { ...spec.fleet, fleetApiUrl } });
         const result = yield* a.provision(spec);
+        yield* a.setDesktopUrl(result.fleetId);
+        yield* a.provision(spec);
+        expect((yield* a.access(result)).services.stargate).toBeNull();
         for (const address of [
           "http://127.0.0.1:8484",
           "https://127.1.2.3",
