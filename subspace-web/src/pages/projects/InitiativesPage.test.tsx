@@ -101,7 +101,10 @@ describe("Initiatives", () => {
       name: /initiative list did not load/u,
     });
     expect(
-      screen.getByRole("button", { name: /^Platform launch/u }),
+      within(screen.getByRole("list", { name: "Initiatives" })).getByRole(
+        "button",
+        { name: /^Platform launch/u },
+      ),
     ).toHaveAttribute("aria-pressed", "false");
 
     const refresh = screen.getByRole("button", { name: "Try again" });
@@ -142,7 +145,10 @@ describe("Initiatives", () => {
       screen.queryByRole("heading", { name: "Initiative unavailable" }),
     ).toBeNull();
     expect(
-      screen.getByRole("button", { name: /^Platform launch/u }),
+      within(screen.getByRole("list", { name: "Initiatives" })).getByRole(
+        "button",
+        { name: /^Platform launch/u },
+      ),
     ).toBeVisible();
     finishDirectory.resolve();
     await expect(

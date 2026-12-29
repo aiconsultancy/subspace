@@ -4,27 +4,26 @@ import { cn } from "cn";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { PaneDivider } from "@/components/patterns/PaneDivider.tsx";
 import { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
-import { useFleetChats } from "@/integrations/chat/use-chats.ts";
 
 import { retainListDividerFocus } from "./channel-focus.ts";
 import { useSingleColumn } from "./use-single-column.ts";
 import { ChannelList } from "./ChannelList.tsx";
 
-import type { FleetChannels } from "./channels.ts";
-
 export interface ChannelsFrameProps {
-  readonly fleets: readonly FleetChannels[];
-  /** When the person's roles in the fleets were read. */
-  readonly readAt: number;
+  readonly initiative: string | undefined;
+  readonly empty: boolean;
   /** In a single column the list and the channel are separate screens. */
   readonly atList: boolean;
 }
 
 /**
- * The list beside the open channel, and the fleets' chats that fill both; or,
- * for someone whose fleets are not set up, why there is no channel list.
+ * The scoped channel list, its divider and the open conversation.
  */
-export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
+export function ChannelsFrame({
+  empty,
+  atList,
+  initiative,
+}: ChannelsFrameProps) {
   const single = useSingleColumn();
 
   const { ref, width, divider } = usePaneWidth({
@@ -36,17 +35,13 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
     reserve: 320,
   });
 
-  useFleetChats(
-    fleets.flatMap(({ chat }) => chat ?? []),
-    readAt,
-  );
-
-  if (fleets.length === 0)
+  if (empty)
     return (
       <div className="p-4 sm:p-6">
         <EmptyState framed heading="No channels yet">
-          None of your fleets has been set up. A fleet’s channels show here once
-          it is.
+          {initiative
+            ? `No fleets you operate are linked to ${initiative} or its sub-initiatives. Choose another initiative or All initiatives.`
+            : "None of your fleets has been set up. A fleet’s channels show here once it is."}
         </EmptyState>
       </div>
     );

@@ -1,4 +1,4 @@
-import { waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -128,6 +128,22 @@ describe("the messages in Comms", () => {
     await press("button", "Mark all read");
     expect(shown()).toBe(0);
     await press("checkbox", "Unread only");
+    expect(shown()).toBe(2);
+  });
+
+  it("leaves other fleets unread when marking the selected initiative read", async () => {
+    const { user } = await openComms();
+    await user.click(
+      await screen.findByRole("button", { name: "Mobile client" }),
+    );
+    await main().findByRole("link", { name: "Comms, 4 requests" });
+    expect(shown()).toBe(0);
+    await press("button", "Mark all read");
+
+    for (let index = 0; index < 101; index += 1)
+      say("rui", `Release plan update ${String(index)}`);
+    await user.click(screen.getByRole("button", { name: "All initiatives" }));
+    await messages().findByRole("link", { name: /^Mention, unread/u });
     expect(shown()).toBe(2);
   });
 

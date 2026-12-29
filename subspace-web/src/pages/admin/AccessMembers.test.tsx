@@ -92,7 +92,11 @@ describe("an initiative's members", () => {
 
     await renderApp(platform);
     await members("Platform launch");
-    await user.click(screen.getByRole("button", { name: /^Mobile client/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+      }),
+    );
 
     const table = await members("Mobile client");
 
@@ -100,7 +104,11 @@ describe("an initiative's members", () => {
       table.getByRole("combobox", { name: "Role for Rui Barros" }),
       "viewer",
     );
-    await user.click(screen.getByRole("button", { name: /^Platform launch/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Platform launch/u,
+      }),
+    );
 
     const other = await members("Platform launch");
 

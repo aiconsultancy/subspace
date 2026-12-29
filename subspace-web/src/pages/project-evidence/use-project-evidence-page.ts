@@ -23,7 +23,7 @@ export function useProjectEvidencePage() {
     from: inProject ? "/projects/$projectKey/evidence" : "/project-evidence/",
   });
 
-  const directory = useProjectSelection(requested);
+  const directory = useProjectSelection(requested, inProject);
   const { selection } = directory;
 
   const filters = {

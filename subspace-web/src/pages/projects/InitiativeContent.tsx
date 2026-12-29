@@ -4,6 +4,7 @@ import { DailyUpdates } from "./components/DailyUpdates.tsx";
 import { InitiativeCrumbs } from "./components/InitiativeCrumbs.tsx";
 import { RoleLine } from "./components/RoleLine.tsx";
 import { InitiativeProjects } from "./InitiativeProjects.tsx";
+import { OutsideInitiative } from "./OutsideInitiative.tsx";
 import { InitiativeHeader } from "./initiative-settings/InitiativeHeader.tsx";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
@@ -35,6 +36,7 @@ export function InitiativeContent({
         canManage={canManage}
       />
       <InitiativeCrumbs initiative={initiative} nameOf={nameOf} />
+      <OutsideInitiative initiativeId={initiative.id} />
       {admin ? null : <RoleLine initiative={initiative} nameOf={nameOf} />}
       <InitiativeProjects
         initiative={initiative}

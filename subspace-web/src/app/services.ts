@@ -17,7 +17,11 @@ import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
 import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
-import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
+import {
+  liveCacheOptions,
+  refreshWorkScope,
+  watchStreamScope,
+} from "./live-cache.ts";
 
 import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -118,6 +122,9 @@ export function createServices(options: ServicesOptions = {}): Services {
 
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
+
+    if (event.type === "ready" && event.reconnected)
+      refreshWorkScope(queryClient);
   });
 
   // Records and their key tiles are forgotten with the access they were read under.

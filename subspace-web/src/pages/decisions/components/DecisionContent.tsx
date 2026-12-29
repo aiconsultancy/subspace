@@ -1,3 +1,4 @@
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { RecordLayout } from "@/components/patterns/RecordLayout.tsx";
 
 import { AnswerSection } from "./AnswerSection.tsx";
@@ -33,6 +34,7 @@ export function DecisionContent({
 
   return (
     <>
+      <OutsideInitiative initiativeId={page.project?.initiativeId} />
       <DecisionNotices
         decision={decision}
         viewOnly={page.viewOnly}

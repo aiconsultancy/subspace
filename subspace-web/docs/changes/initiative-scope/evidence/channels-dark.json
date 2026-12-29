@@ -1,0 +1,12 @@
+{
+  "title": "Filter Channels and Comms together (dark theme)",
+  "description": "Selecting Mobile client leaves the training fleet in the list. Its requests also set the Channels badge and the Comms count.",
+  "panels": [
+    {
+      "image": "channels-dark-before.png"
+    },
+    {
+      "image": "channels-dark-after.png"
+    }
+  ]
+}

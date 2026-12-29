@@ -193,7 +193,7 @@ for (const [width, height] of [
   [390, 480],
   [1100, 320],
 ] as const)
-  test(`the filter and Comms keep their height above a long list at ${width} px`, async ({
+  test(`Comms keeps its height above a long list at ${width} px`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height });
@@ -209,8 +209,8 @@ for (const [width, height] of [
     const row = await channel.boundingBox();
     const comms = list.getByRole("link", { name: /^Comms/u });
 
-    for (const other of [list.getByLabel("Initiative"), comms])
-      expect((await other.boundingBox())?.height).toBe(row?.height);
+    expect((await comms.boundingBox())?.height).toBe(row?.height);
+    await expect(list.getByLabel("Initiative")).toHaveCount(0);
   });
 
 test("shows the list and the channel as separate screens on a phone", async ({

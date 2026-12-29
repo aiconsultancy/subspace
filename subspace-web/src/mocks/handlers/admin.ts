@@ -185,7 +185,11 @@ function initiativeDto(
     (project) => project.initiativeId === item.id && !project.archived,
   );
 
-  const path = chainOf(item.id).toReversed().slice(0, -1);
+  const chain = chainOf(item.id);
+  const path = chain.toReversed().slice(0, -1);
+
+  const effective = chain.find((row) => row.fleetIds?.length)?.fleetIds ?? [];
+
   const ancestorArchived = path.some((above) => above.archived);
 
   const health = (value: (typeof own)[number]["health"]) =>
@@ -208,7 +212,8 @@ function initiativeDto(
         : access,
     fleetId: null,
     fleet: null,
-    fleetIds: [],
+    fleetIds: [...(item.fleetIds ?? [])],
+    effectiveFleetIds: [...effective],
     parentId: item.parentId,
     level: path.length + 1,
     path: path.map((above) => ({

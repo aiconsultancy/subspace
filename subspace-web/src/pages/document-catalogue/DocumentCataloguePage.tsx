@@ -24,6 +24,7 @@ export function DocumentCataloguePage() {
       <ProjectPageHeader
         current="Documents"
         title="Documents"
+        linkedInitiativeId={page.directory.linkedInitiativeId}
         actions={
           selection.status === "selected" ? (
             <NewDocumentAction

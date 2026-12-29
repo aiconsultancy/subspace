@@ -28,7 +28,7 @@ export function useCataloguePage() {
   });
 
   const { catalogueTrail } = useServices();
-  const directory = useProjectSelection(requested);
+  const directory = useProjectSelection(requested, inProject);
   const { selection } = directory;
   const project = selection.status === "selected" ? selection.project : null;
   const projectKey = project?.key ?? null;
@@ -55,9 +55,10 @@ export function useCataloguePage() {
         search: (previous) => ({
           ...previous,
           project: projectKey,
+          cursor,
         }),
       });
-  }, [inProject, navigate, params.project, projectKey]);
+  }, [inProject, navigate, params.project, projectKey, cursor]);
 
   const search = useUrlSearchDraft(params.q ?? "", (q) => {
     void navigate({

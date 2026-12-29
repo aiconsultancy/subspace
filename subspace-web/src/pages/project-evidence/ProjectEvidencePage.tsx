@@ -14,6 +14,7 @@ export function ProjectEvidencePage() {
       <ProjectPageHeader
         current="Evidence"
         title="Project evidence"
+        linkedInitiativeId={page.directory.linkedInitiativeId}
         description="Screenshots and notes that show each issue was solved, project by project."
         width="full"
       />

@@ -1,12 +1,10 @@
 import { useServices } from "@/app/services-context.ts";
 import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
   useInitiative,
   useInitiatives,
 } from "@/integrations/initiatives/queries.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import { useProjectRows } from "./use-project-rows.ts";
@@ -53,12 +51,8 @@ export function useInitiativePage(
   );
 
   const rowProgress = useProjectRows(projects, () => {
-    void queryClient.invalidateQueries({ queryKey: projectKeys.directory });
     void queryClient.invalidateQueries({
       queryKey: fleetDirectoryQuery(api).queryKey,
-    });
-    void queryClient.invalidateQueries({
-      queryKey: initiativeKeys.all,
     });
   });
 

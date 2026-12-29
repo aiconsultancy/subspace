@@ -8,7 +8,10 @@ const access = "/admin/access?as=admin&latency=0";
 
 async function openPayments(page: Page) {
   await page.goto(access);
-  await page.getByRole("button", { name: /^Payments/u }).click();
+  await page
+    .getByRole("main")
+    .getByRole("button", { name: /^Payments/u })
+    .click();
   await expect(
     page.getByRole("region", { name: "Members of Payments" }),
   ).toBeVisible();
@@ -52,14 +55,15 @@ test.describe("Access by keyboard", () => {
   test("chooses an initiative from the tree", async ({ page }) => {
     await page.goto(access);
 
-    const mobile = page.getByRole("button", { name: /^Mobile client/u });
+    const main = page.getByRole("main");
+    const mobile = main.getByRole("button", { name: /^Mobile client/u });
 
     await expect(mobile).toHaveAttribute("aria-pressed", "true");
     await mobile.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await expect(
-      page.getByRole("button", { name: /^Payments/u }),
+      main.getByRole("button", { name: /^Payments/u }),
     ).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/initiative=/u);

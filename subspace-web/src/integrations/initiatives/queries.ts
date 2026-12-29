@@ -3,11 +3,9 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
-  useQueryClient,
 } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useLiveRefresh } from "@/integrations/live/hooks.ts";
 
 import { fetchDailyUpdates, fetchInitiative, fetchInitiatives } from "./api.ts";
 import { initiativeKeys } from "./keys.ts";
@@ -47,17 +45,6 @@ export function useInitiatives({
     enabled,
     ...(fresh && { staleTime: 0 }),
   });
-}
-
-/** Re-read both active and archived lists after a gap in live updates. */
-export function useInitiativeDirectory() {
-  const client = useQueryClient();
-
-  useLiveRefresh([], () => {
-    void client.invalidateQueries({ queryKey: initiativeKeys.all });
-  });
-
-  return useInitiatives({ fresh: true });
 }
 
 export function useInitiative(id: string) {

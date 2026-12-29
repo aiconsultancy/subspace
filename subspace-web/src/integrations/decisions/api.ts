@@ -24,6 +24,8 @@ export function countsQuery(filters: DecisionFilters): DecisionQuery {
 
   if (filters.project !== null) query.project = filters.project;
 
+  if (filters.projectIds) query.projectIds = filters.projectIds;
+
   if (filters.maker !== null) query.madeByType = filters.maker;
 
   if (filters.assignedToMe) query.assignedToMe = "true";

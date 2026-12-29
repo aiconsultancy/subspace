@@ -1,5 +1,6 @@
 import { linkOptions } from "@tanstack/react-router";
 
+import { OutsideInitiative } from "./OutsideInitiative.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { PageTabs } from "@/components/patterns/PageTabs.tsx";
 import { useHubProject } from "./use-hub-project.ts";
@@ -54,6 +55,8 @@ export interface ProjectPageHeaderProps extends Omit<PageHeaderProps, "tabs"> {
   /** Overview and Settings also read the project directly. */
   readonly query?: ProjectRead;
   readonly current: ReturnType<typeof pagesOf>[number]["label"];
+  /** Standalone work links can name a project while the rail keeps its scope. */
+  readonly linkedInitiativeId?: string | null | undefined;
 }
 
 /** Shows project navigation only inside an open project. */
@@ -61,6 +64,7 @@ export function ProjectPageHeader({
   query,
   current,
   title,
+  linkedInitiativeId,
   description,
   actions,
   width = "full",
@@ -88,14 +92,19 @@ export function ProjectPageHeader({
   ) : null;
 
   return (
-    <PageHeader
-      title={title}
-      description={
-        current === "Overview" ? description : (identity ?? description)
-      }
-      actions={actions}
-      width={width}
-      tabs={tabs}
-    />
+    <>
+      <PageHeader
+        title={title}
+        description={
+          current === "Overview" ? description : (identity ?? description)
+        }
+        actions={actions}
+        width={width}
+        tabs={tabs}
+      />
+      <OutsideInitiative
+        initiativeId={project ? project.initiativeId : linkedInitiativeId}
+      />
+    </>
   );
 }

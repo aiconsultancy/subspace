@@ -42,9 +42,15 @@ describe("the shell", () => {
       within(
         await within(rail).findByRole("list", { name: "Your initiatives" }),
       )
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toStrictEqual(["Mobile client", "Platform launch"]);
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toStrictEqual([
+      "All initiatives",
+      "Mobile client",
+      "Payments",
+      "Platform launch",
+      "Research",
+    ]);
     await expect(
       within(rail).findByText("awaiting access", { exact: false }),
     ).resolves.toBeInTheDocument();

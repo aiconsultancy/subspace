@@ -8,6 +8,7 @@ import {
   operatedFleetsQuery,
 } from "@/integrations/fleets/queries.ts";
 
+import { useFleetScope } from "./use-fleet-scope.ts";
 import { operatedChannels } from "./channels.ts";
 import { countComms } from "./comms-count.ts";
 import { openRequests } from "./requests.ts";
@@ -31,18 +32,21 @@ export function useAllComms() {
     refetchInterval: refreshMs,
   });
 
+  const filter = useFleetScope();
+  const listed = operated.filter((item) => filter.includes(item));
+
   const { data: directory = [] } = useQuery({
     ...fleetDirectoryQuery(api),
-    enabled: operated.some(({ id }) => chats.get(id) !== null),
+    enabled: listed.some(({ id }) => chats.get(id) !== null),
   });
 
   const statuses = useChannelStatuses(
-    operated.map(({ id }) => id),
+    listed.map(({ id }) => id),
     refreshMs,
   );
 
   const messages = useCommsMessages(
-    operatedChannels(directory, operated, statuses),
+    operatedChannels(directory, listed, statuses),
   );
 
   const requests = [...statuses.values()].flatMap(({ items }) =>

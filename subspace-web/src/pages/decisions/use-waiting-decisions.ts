@@ -1,3 +1,4 @@
+import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -18,9 +19,18 @@ const countsKey = decisionKeys.counts(counted);
 function useWaitingDecisions(shown: boolean) {
   const { api } = useServices();
 
+  const directory = useWorkDirectory();
+
+  const filters = directory.scoped
+    ? {
+        ...assignedToMe,
+        projectIds: (directory.data ?? []).map(({ id }) => id).toSorted(),
+      }
+    : assignedToMe;
+
   const { data } = useQuery({
-    ...decisionCountsQuery(api, assignedToMe),
-    enabled: shown,
+    ...decisionCountsQuery(api, filters),
+    enabled: shown && filters.projectIds?.length !== 0,
   });
 
   return shown ? (data?.proposed ?? 0) : 0;

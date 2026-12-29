@@ -85,7 +85,10 @@ describe("the Access page", () => {
     ).toHaveDisplayValue("Viewer");
     expect(screen.getByText(/Owner: Jonas Weber\./u)).toBeVisible();
     expect(
-      screen.getByRole("button", { name: /^Mobile client/u, pressed: true }),
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+        pressed: true,
+      }),
     ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -95,7 +98,11 @@ describe("the Access page", () => {
     const { router } = await renderApp("/admin/access");
 
     await members("Mobile client");
-    await user.click(screen.getByRole("button", { name: /^Payments/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Payments/u,
+      }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
@@ -422,12 +429,15 @@ describe("the Access page", () => {
   });
 
   it("says when the initiatives cannot be read", async () => {
-    server.use(failing("*/api/v1/initiatives", 503, 3));
+    // Both the sidebar filter and Access read the directory, with retries.
+    server.use(http.get("*/api/v1/initiatives", () => problem(503)));
 
     await renderApp("/admin/access");
 
     await expect(
-      screen.findByRole("button", { name: "Try again" }),
+      within(await screen.findByRole("main")).findByRole("button", {
+        name: "Try again",
+      }),
     ).resolves.toBeVisible();
   });
 

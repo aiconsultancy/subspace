@@ -32,7 +32,10 @@ export function useProjectIssues(
   inProject: boolean,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useIssueProjectScope(projectKey, false);
+
+  const { selection, refetch, projectIds, linkedInitiativeId } =
+    useIssueProjectScope(projectKey, false, inProject);
+
   const view = readView(requestedView);
   const { empty, isInitiallyFolded } = issueViews[view];
 
@@ -48,7 +51,9 @@ export function useProjectIssues(
   const workflow = useWorkflow(project?.key ?? null);
 
   const query =
-    project || all ? projectIssuesQuery(project?.key, view, applied) : null;
+    project || all
+      ? projectIssuesQuery(project?.key, view, applied, projectIds)
+      : null;
 
   const returnSearch = {
     project: all ? "all" : project?.key,
@@ -113,6 +118,7 @@ export function useProjectIssues(
         ? projectIssueReturnSearch(project.key, returnSearch)
         : {},
     selection,
+    linkedInitiativeId,
     list,
     /** The project's workflow states, for the board's columns. */
     states: workflow.data,

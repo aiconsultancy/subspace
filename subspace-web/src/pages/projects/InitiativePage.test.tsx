@@ -81,7 +81,9 @@ describe("an initiative's page", () => {
       "New stakeholder",
     );
 
-    await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+    // Wait for the project stream. The initial access-only stream can
+    // still report live after it has been aborted for the handover.
+    await waitFor(() => expect(live.watched()).toContain("PLAT"));
 
     const saved = await services.api.client.POST("/api/v1/initiatives", {
       body: {
@@ -118,7 +120,7 @@ describe("an initiative's page", () => {
   it("keeps a stakeholder save pending through an access recheck and closes the form on success", async () => {
     const user = userEvent.setup();
     const path = `/initiatives/${initiativeIds.platform}`;
-    const { live, services } = await renderLive(`${path}#initiative-settings`);
+    const { live } = await renderLive(`${path}#initiative-settings`);
     const posted = Promise.withResolvers<void>();
     const finishPost = Promise.withResolvers<void>();
     const finishRecheck = Promise.withResolvers<void>();
@@ -139,7 +141,9 @@ describe("an initiative's page", () => {
       form.getByRole("textbox", { name: "Slack handle" }),
       "@alex",
     );
-    await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+    // Wait for the project stream. The initial access-only stream can
+    // still report live after it has been aborted for the handover.
+    await waitFor(() => expect(live.watched()).toContain("PLAT"));
 
     server.use(
       http.post(`*/api/v1${path}/stakeholders`, async () => {
