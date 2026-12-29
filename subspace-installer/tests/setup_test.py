@@ -1277,7 +1277,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertEqual([m["account"] for m in members], ["atlas", "ouzel", "vireo"])
         # Crew have no IRC accounts; without repositories they have no worktrees either.
         self.assertEqual(set(secrets["ircPasswords"]), {"admiral"})
-        self.assertEqual(config["crew"], {"claude": {"count": 2, "model": "claude-opus-5-5"},
+        self.assertEqual(config["crew"], {"claude": {"count": 2, "model": "claude-opus-5-6"},
                                           "codex": {"count": 2, "model": "gpt-6.2-sol"}})
         self.assertEqual(config["repositories"], [])
         # Setup names no channels: the installer makes the standard set, with a separate command channel.
@@ -1673,11 +1673,11 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("harness", config)
         self.assertEqual(answers["officerModels"], {"captain": {}, "rearAdmiral": {}})
         self.assertEqual(self.officers(config, secrets),
-                         [("claude", "claude-fable-5-2", "high")] + [("claude", "claude-opus-5-5", "xhigh")] * 4)
+                         [("claude", "claude-fable-5-2", "high")] + [("claude", "claude-opus-5-6", "xhigh")] * 4)
         roster = validate(config, secrets, check_files=False)["members"]
         for captain in roster[1:]:
             self.assertEqual([(worker["family"], worker["model"]) for worker in captain["crew"]],
-                             [("claude", "claude-opus-5-5")] * 2 + [("codex", "gpt-6.2-sol")] * 2)
+                             [("claude", "claude-opus-5-6")] * 2 + [("codex", "gpt-6.2-sol")] * 2)
         rerun = self.rerun(answers, config)
         self.assertEqual(rerun["captains"], captains)
         self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
@@ -1848,7 +1848,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"], {"type": "opencode"})
         self.assertEqual(self.officers(rebuilt, secrets), [("claude", "claude-fable-5-2", "high"),
-                                                           ("claude", "claude-opus-5-5", "xhigh")])
+                                                           ("claude", "claude-opus-5-6", "xhigh")])
         for option, value, message in (("--captain-effort", "extreme", "--captain-effort must be one of low, medium"),
                                        ("--rear-admiral-model", "claude-opus-5-5#xhigh", "--rear-admiral-model must be "
                                         "a model ID")):
@@ -1871,7 +1871,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         # The captains return to their default; the rear admiral and the crew keep what they ran.
         self.assertEqual(self.officers(rebuilt, secrets), [("codex", "gpt-6.2-sol", None),
-                                                           ("claude", "claude-opus-5-5", "xhigh")])
+                                                           ("claude", "claude-opus-5-6", "xhigh")])
         self.assertEqual(rebuilt["harness"], {"type": "opencode",
                                               "rearAdmiral": {"family": "codex", "model": "gpt-6.2-sol"}})
         self.assertEqual(rebuilt["crew"], config["crew"])
@@ -1913,7 +1913,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             direct = self.rerun(answers, config, "--captain-model", "", "--rear-admiral-model", "")
         self.assertEqual((output.getvalue(), direct["officerModels"]), ("", moved["officerModels"]))
         self.assertEqual(self.officers(fleet_setup.fleet_config(moved, members, "a" * 40, public_stargate().pin(), hook={}), secrets),
-                         [("claude", "claude-fable-5-2", "high"), ("claude", "claude-opus-5-5", "xhigh")])
+                         [("claude", "claude-fable-5-2", "high"), ("claude", "claude-opus-5-6", "xhigh")])
         # A fleet whose fleet.json already names the officers' model keeps that instead.
         config["harness"] = {"type": "opencode", "family": "codex", "model": "gpt-6.2-sol"}
         again = self.rerun(answers, config)
@@ -2373,8 +2373,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             "serviceTokenClientId": "nova@agents.example.com"})
         self.assertEqual([(row["name"], row["ship"], row["channel"], row["ircNick"], row["defaultModel"])
                           for row in registration["captains"]],
-                         [("lark", "Lark", "#lark", "lark", "claude-opus-5-5"),
-                          ("vireo", "Vireo", "#vireo", "vireo", "claude-opus-5-5")])
+                         [("lark", "Lark", "#lark", "lark", "claude-opus-5-6"),
+                          ("vireo", "Vireo", "#vireo", "vireo", "claude-opus-5-6")])
         self.assertNotIn("Password", fleet_setup.json.dumps(registration))
         # Its Fleet API is off, so the bundle says it has no address.
         self.assertIsNone(registration["fleetApiUrl"])

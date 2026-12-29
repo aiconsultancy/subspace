@@ -163,7 +163,7 @@ FAMILIES = {"claude": "claude-sonnet-5-5", "codex": "gpt-5.4"}
 # rearAdmiral blocks override them.
 OFFICER_DEFAULTS = {
     "rear_admiral": {"family": "claude", "model": "claude-fable-5-2", "effort": "high"},
-    "captain": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
+    "captain": {"family": "claude", "model": "claude-opus-5-6", "effort": "xhigh"},
 }
 # The Engineer repairs with a captain's default model unless engineer.model names another.
 ENGINEER_DEFAULT_MODEL = OFFICER_DEFAULTS["captain"]
