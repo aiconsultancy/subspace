@@ -1716,7 +1716,9 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
             else:
                 config["api"]["channelStatus"] = False
         elif requested_status is True:
-            config["api"]["channelStatus"] = {key: value for key, value in (previous_status or {}).items()
+            # New and previously disabled fleets follow the signed assignment. Keep hand-set bindings.
+            saved = previous_status if isinstance(previous_status, dict) else {"fleet": None}
+            config["api"]["channelStatus"] = {key: value for key, value in saved.items()
                                               if key not in ("enabled", "automatic")}
         elif previous_api.get("enrolment") and "channelStatus" in previous_api:
             config["api"]["channelStatus"] = previous_status
