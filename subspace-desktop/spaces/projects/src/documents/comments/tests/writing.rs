@@ -1,6 +1,6 @@
 //! Writing: a comment, a reply, an edit, a deletion and a resolution.
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, component::input::MoveToEnd};
 
 use super::{Slot, has, opened, press, send, serving, show_tab, typed, write};
 use crate::documents::tests::{click, service::SHARED, toasts};
@@ -62,7 +62,8 @@ fn a_person_edits_their_own_comments_only(cx: &mut TestAppContext) {
         press(&board, "document-comment-edit:own", view);
         let edit = Slot::Edit("own".into());
         assert_eq!(typed(&board, &edit, view).as_deref(), Some("Which build"));
-        view.simulate_keystrokes("cmd-down");
+        // To its end, as Cmd-Down on macOS and Ctrl-End elsewhere take it.
+        view.dispatch_action(MoveToEnd);
         write(&board, &edit, " is this?", view);
         send(&board, &edit, view);
         assert!(typed(&board, &edit, view).is_none(), "{kind:?}");
