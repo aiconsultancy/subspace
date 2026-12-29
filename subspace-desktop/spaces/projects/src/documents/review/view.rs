@@ -17,33 +17,26 @@ pub(in crate::documents) fn render(
     cx: &Context<Projects>,
 ) -> Option<Div> {
     let panel = &tab.review;
-    if let Some(error) = &panel.error {
-        return Some(
-            div()
-                .text_color(tokens.muted)
-                .child(format!("Review unavailable. {error}")),
-        );
-    }
-    let review = panel.state.as_ref()?;
+    let error = read_error(this, tab, tokens, cx);
+    let Some(review) = panel.state.as_ref() else {
+        return error;
+    };
     let retained = panel.stale_response().map(|response| unsent(response, cx));
     if !review.can_edit {
-        return retained;
+        return retained.or(error);
     }
-    let blocked = this.editing_held() || panel.reading() || tab.task.is_some();
-    let mut group = v_flex().min_w_0().gap_2().children(retained);
+    let blocked = this.editing_held() || !tab.review_ready();
+    let mut group = v_flex()
+        .min_w_0()
+        .gap_2()
+        .children(error)
+        .children(retained);
     let draft = review
         .draft
         .as_ref()
         .filter(|draft| draft.status != Status::Approved);
     if tab.shown_draft().is_some() {
-        let message = match draft {
-            Some(draft) => format!(
-                "Sharing a copy replaces draft {} and its review request.",
-                draft.number
-            ),
-            None => "Share a copy of your private draft to request review.".to_owned(),
-        };
-        group = group.child(div().text_sm().text_color(tokens.muted).child(message));
+        group = group.child(sharing_hint(draft, tokens));
     }
     let Some(draft) = draft else {
         return Some(
@@ -67,10 +60,49 @@ pub(in crate::documents) fn render(
     if let Some(comparison) = &panel.comparison {
         group = group.child(comparison.clone());
         if review.can_review && !stale && panel.stale_response().is_none() {
-            group = group.child(decisions(tab, panel.response.as_ref(), blocked, cx));
+            group = group.child(decisions(
+                tab,
+                panel.response.as_ref(),
+                blocked,
+                this.write_task.is_some(),
+                cx,
+            ));
         }
     }
     Some(group)
+}
+
+fn sharing_hint(draft: Option<&SharedDraft>, tokens: &Tokens) -> Div {
+    let message = match draft {
+        Some(draft) => format!(
+            "Sharing a copy replaces draft {} and its review request.",
+            draft.number
+        ),
+        None => "Share a copy of your private draft to request review.".to_owned(),
+    };
+    div().text_sm().text_color(tokens.muted).child(message)
+}
+
+fn read_error(
+    this: &Projects,
+    tab: &OpenDocument,
+    tokens: &Tokens,
+    cx: &Context<Projects>,
+) -> Option<Div> {
+    let message = tab.review.error.as_ref()?;
+    let id = tab.row.id.clone();
+    Some(
+        h_flex()
+            .gap_2()
+            .flex_wrap()
+            .text_color(tokens.muted)
+            .child(format!("Review unavailable. {message}"))
+            .child(
+                action_button("document-review-retry", Intent::Quiet, None, "Retry")
+                    .disabled(tab.review.reading() || this.editing_held())
+                    .on_click(cx.listener(move |this, _, _, cx| this.read_review(&id, cx))),
+            ),
+    )
 }
 
 fn summary(
@@ -142,12 +174,7 @@ fn response_fields(inputs: &Response, blocked: bool) -> Div {
         ))
         .child(fields::form_field(
             "Passage (optional)",
-            fields::input(
-                &inputs.quote,
-                InputRole::Configuration,
-                "Exact text from the draft",
-            )
-            .disabled(blocked),
+            fields::textarea(&inputs.quote, "Passage (optional)").disabled(blocked),
         ))
 }
 
@@ -155,6 +182,7 @@ fn decisions(
     tab: &OpenDocument,
     response: Option<&Response>,
     blocked: bool,
+    writing: bool,
     cx: &Context<Projects>,
 ) -> impl IntoElement {
     let number = tab.review.number();
@@ -162,7 +190,7 @@ fn decisions(
     let mut group = v_flex().gap_2();
     let mut actions = h_flex().flex_wrap().gap_2();
     if let Some(inputs) = response {
-        group = group.child(response_fields(inputs, blocked));
+        group = group.child(response_fields(inputs, writing));
         actions = actions.child(
             action_button(
                 "document-review-send",

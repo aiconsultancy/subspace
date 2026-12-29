@@ -51,7 +51,7 @@ fn a_service_without_reviews_keeps_direct_publication(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sharing_and_requesting_review_leave_the_private_draft_open(cx: &mut TestAppContext) {
     let service = serving(Kind::Subspace, Value::Null);
-    let (_board, view) = opened(cx);
+    let (board, view) = opened(cx);
     click("document-edit", view);
     assert!(!shows("document-draft-publish", view));
     view.simulate_input("Wait for Friday. ");
@@ -65,10 +65,28 @@ fn sharing_and_requesting_review_leave_the_private_draft_open(cx: &mut TestAppCo
     click("document-review-request", view);
     assert!(shows("document-draft", view));
     assert!(!shows("document-review-request", view));
-    let record = service.record();
-    assert_eq!(record.shared_draft["status"], "in-review");
-    assert_eq!(record.draft.as_ref().unwrap().content, private);
-    assert_eq!(record.revisions.len(), 2);
+    board.update(view, |board, cx| {
+        assert!(!board.documents.open.active().unwrap().can_share_draft(cx));
+        board.share_draft(cx);
+    });
+    settle(view);
+    {
+        let mut record = service.record();
+        assert_eq!(record.shared_draft["status"], "in-review");
+        assert_eq!(record.draft.as_ref().unwrap().content, private);
+        assert_eq!(record.revisions.len(), 2);
+        record.shared_draft["status"] = json!("changes-requested");
+        record.shared_draft["feedback"] = json!("Change the date.");
+    }
+    board.update(view, |board, cx| board.refresh_pages(cx));
+    settle(view);
+    assert!(shows("document-draft", view));
+    board.read_with(view, |board, cx| {
+        let tab = board.documents.open.active().unwrap();
+        assert!(!tab.can_share_draft(cx));
+        let draft = tab.review.state.as_ref().unwrap().draft.as_ref().unwrap();
+        assert_eq!(draft.feedback.as_deref(), Some("Change the date."));
+    });
 }
 
 #[gpui_kit::test]
@@ -115,6 +133,18 @@ fn a_refused_verdict_keeps_feedback_and_passage_for_the_same_draft(cx: &mut Test
             .update(cx, |input, cx| input.set_value("Thursday", window, cx));
     });
     settle(view);
+    board.update(view, |board, cx| {
+        let tab = board.documents.open.active_mut().unwrap();
+        tab.review.error = Some("Timed out.".into());
+        assert!(!tab.review_ready());
+        assert!(tab.review.comparing());
+        cx.notify();
+    });
+    settle(view);
+    assert!(shows("document-review-send", view));
+    assert!(shows("document-comparison-legend", view));
+    click("document-review-retry", view);
+    assert!(!shows("document-review-retry", view));
     service.record().refusal = Some((409, json!({"detail":"Passage not found."})));
     click("document-review-send", view);
     assert!(shows("document-review-send", view));
@@ -132,4 +162,35 @@ fn a_refused_verdict_keeps_feedback_and_passage_for_the_same_draft(cx: &mut Test
     click("document-review-discard", view);
     assert!(!shows("document-review-copy", view));
     assert_eq!(service.record().revisions.len(), 2);
+}
+
+#[gpui_kit::test]
+fn pasting_the_heading_with_a_repeated_line_identifies_the_passage(cx: &mut TestAppContext) {
+    use gpui_kit::{ClipboardItem, component::input::Paste};
+
+    let passage = "## Production\nRestart the service.";
+    let draft = format!("## Staging\nRestart the service.\n\n{passage}");
+    let service = serving(Kind::Subspace, in_review(7, &draft));
+    let (board, view) = opened(cx);
+    view.simulate_resize(size(px(1200.), px(1200.)));
+    click("document-review-compare", view);
+    click("document-review-feedback", view);
+    board.update_in(view, |board, window, cx| {
+        let panel = &board.documents.open.active().unwrap().review;
+        let inputs = panel.response.as_ref().unwrap();
+        inputs.feedback.update(cx, |input, cx| {
+            input.set_value("Check the timing", window, cx)
+        });
+        inputs.quote.update(cx, |input, cx| input.focus(window, cx));
+    });
+    settle(view);
+    view.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(passage.to_owned()));
+        window.dispatch_action(Box::new(Paste), cx);
+    });
+    settle(view);
+    click("document-review-send", view);
+    let record = service.record();
+    assert_eq!(record.shared_draft["passage"]["quote"], passage);
+    assert_eq!(record.shared_draft["feedback"], "Check the timing");
 }

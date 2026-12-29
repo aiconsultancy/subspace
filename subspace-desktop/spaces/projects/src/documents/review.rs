@@ -3,7 +3,10 @@
 mod view;
 pub(super) use view::render;
 
-use gpui_kit::{AppContext as _, Context, Entity, Task, Window, component::input::InputState};
+use gpui_kit::{
+    AppContext as _, Context, Entity, Task, Window,
+    component::input::{InputState, TextareaState},
+};
 use subspace_api_client::{
     Error,
     documents::reviews::{Review, ReviewAction, Status},
@@ -25,15 +28,17 @@ pub(super) struct Panel {
     error: Option<String>,
 }
 
+const PASSAGE_MAX_ROWS: usize = 4;
+
 struct Response {
     number: u32,
     feedback: Entity<InputState>,
-    quote: Entity<InputState>,
+    quote: Entity<TextareaState>,
 }
 
 impl Panel {
     pub(super) fn comparing(&self) -> bool {
-        self.comparison.is_some() && self.error.is_none()
+        self.comparison.is_some()
     }
 
     pub(super) fn reading(&self) -> bool {
@@ -92,6 +97,27 @@ impl OpenDocument {
             .state
             .as_ref()
             .is_some_and(|state| state.can_edit)
+    }
+
+    /// Replacing an identical shared draft would retire its request or feedback.
+    pub(crate) fn can_share_draft(&self, cx: &gpui_kit::App) -> bool {
+        let (Some(editing), Some(doc)) = (self.shown_draft(), self.record()) else {
+            return false;
+        };
+        let editor = editing.editor.read(cx);
+        let shared = self
+            .review
+            .state
+            .as_ref()
+            .and_then(|state| state.draft.as_ref());
+        self.review_ready()
+            && self.requires_review()
+            && self.draft_bar(cx).is_some_and(|bar| bar.can_publish)
+            && !editor.matches_snapshot(&doc.title, &doc.content, cx)
+            && !shared.is_some_and(|draft| {
+                draft.base_version == doc.version
+                    && editor.matches_snapshot(&draft.title, &draft.content, cx)
+            })
     }
 
     fn comparison(&self, cx: &mut Context<Projects>) -> Option<Entity<Comparison>> {
@@ -166,7 +192,7 @@ impl Projects {
         let (Some(editor), Some(doc)) = (tab.shown_draft(), tab.record()) else {
             return;
         };
-        if !tab.draft_bar(cx).is_some_and(|bar| bar.can_publish) {
+        if !tab.can_share_draft(cx) {
             return;
         }
         let text = editor.editor.read(cx).text(cx);
@@ -249,7 +275,11 @@ impl Projects {
             tab.review.response = Some(Response {
                 number: tab.review.number(),
                 feedback: cx.new(|cx| InputState::new(window, cx)),
-                quote: cx.new(|cx| InputState::new(window, cx)),
+                quote: cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("Paste exact Markdown. Include nearby text if it repeats.")
+                        .auto_grow(1, PASSAGE_MAX_ROWS)
+                }),
             });
         }
         cx.notify();

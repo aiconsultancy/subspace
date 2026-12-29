@@ -213,7 +213,7 @@ fn notice(
     let title = format!("Revision {number}, {saved}.");
     let mut message = format!("The marks show what has changed since, up to revision {latest}.");
     let drafting = document.editing().is_some();
-    let may_restore = !drafting && document.review_ready() && this.may_edit(document);
+    let may_restore = !drafting && this.may_edit(document);
     let mut actions = Vec::new();
     if may_restore {
         let label = if document.requires_review() {
@@ -234,7 +234,7 @@ fn notice(
                 Some(IconName::RotateCcw),
                 label,
             )
-            .disabled(older.reading() || this.editing_held())
+            .disabled(older.reading() || this.editing_held() || !document.review_ready())
             .on_click(cx.listener(|this, _, window, cx| this.restore_revision(window, cx))),
         );
     }

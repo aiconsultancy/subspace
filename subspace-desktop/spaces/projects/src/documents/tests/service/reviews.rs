@@ -28,6 +28,11 @@ impl Stored {
                 });
             }
             ("/review-requests", _) => self.shared_draft["status"] = json!("in-review"),
+            ("/review-requests/verdicts", Some("request-changes")) => {
+                self.shared_draft["status"] = json!("changes-requested");
+                self.shared_draft["feedback"] = body["feedback"].clone();
+                self.shared_draft["passage"] = body["passage"].clone();
+            }
             ("/review-requests/verdicts", Some("approve")) => {
                 let draft = self.shared_draft.clone();
                 let text = |key: &str| draft[key].as_str().unwrap();

@@ -106,12 +106,18 @@ impl PageAction {
         };
         let discard = (Self::DiscardDraft, !draft.locked);
         let publish = if document.requires_review() {
-            (Self::ShareDraft, draft.can_publish && !this.editing_held())
+            (
+                Self::ShareDraft,
+                document.can_share_draft(cx) && !this.editing_held(),
+            )
         } else {
-            (Self::PublishDraft, draft.can_publish)
+            (
+                Self::PublishDraft,
+                draft.can_publish && document.review_ready(),
+            )
         };
         std::iter::once(discard)
-            .chain((may_edit && !draft.asks && document.review_ready()).then_some(publish))
+            .chain((may_edit && !draft.asks).then_some(publish))
             .collect()
     }
 

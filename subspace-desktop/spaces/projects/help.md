@@ -123,6 +123,26 @@ text you did not choose is kept with the draft on this computer until you
 publish or discard it: select **Go back to it** or **Copy it**. The same
 choice appears if you changed the draft on another device.
 
+### Review a document
+
+If the home requires review, **Share draft** copies the title and Markdown
+from your private draft. Keep editing privately or select **Request review**
+to submit that numbered copy. To replace the request, edit the title or text
+and share again.
+From an older revision, **Propose revision** shares that version for review.
+The first revision of a new document is always published immediately.
+
+Open the document and select **Compare** beside the draft number. Switch
+between the changes, the shared draft and the published revision. Eligible
+reviewers can approve and publish that draft, or choose **Request changes**.
+Explain what to change and optionally paste a unique passage from the draft's
+Markdown. If the words appear twice, include the heading above them. The
+author sees the quote with the feedback, even while editing. Use **Retry**
+if the connection drops. Managers set the review policy in the web app.
+
+Links to imported pages open the published document in its own tab.
+A link with a heading fragment opens the document at the top.
+
 ### Project evidence
 
 Select **Project evidence** under the project to see issues with evidence in
