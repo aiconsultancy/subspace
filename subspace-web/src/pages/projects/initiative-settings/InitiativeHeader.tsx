@@ -1,14 +1,15 @@
 import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { Link, useLocation } from "@tanstack/react-router";
-import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { InitiativeFleetSettings } from "@/pages/admin/InitiativeFleetSettings.tsx";
 
 import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
 import { InitiativePeople } from "./InitiativePeople.tsx";
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
@@ -16,19 +17,18 @@ export function InitiativeHeader({
   initiative,
   admin,
   canManage,
-  scoped,
 }: {
   readonly initiative: InitiativeDetail;
   readonly admin: boolean;
   readonly canManage: boolean;
-  readonly scoped: boolean;
 }) {
   const linked = useLocation({
     select: ({ hash }) => hash === "initiative-settings",
   });
 
-  const [settings, setSettings] = useState(linked);
-  const [visited, setVisited] = useState(linked);
+  const [panel, setPanel] = useInitiativeSetting("panel");
+  const settings = panel?.open ?? linked;
+  const visited = panel?.visited ?? linked;
 
   const editable = !initiative.archived && !initiative.ancestorArchived;
   const archivedParent = initiative.path.find(({ archived }) => archived);
@@ -47,8 +47,7 @@ export function InitiativeHeader({
               aria-expanded={settings}
               aria-controls={visited ? "initiative-settings" : undefined}
               onClick={() => {
-                setVisited(true);
-                setSettings(!settings);
+                setPanel({ visited: true, open: !settings });
               }}
             >
               Initiative settings
@@ -68,17 +67,21 @@ export function InitiativeHeader({
           hidden={!settings}
           className="mb-4 max-w-(--page-narrow) space-y-3"
         >
-          {editable ? (
-            <InitiativePeople initiative={initiative} scoped={scoped} />
-          ) : null}
+          {editable ? <InitiativePeople initiative={initiative} /> : null}
           {editable ? <DetailsEditor initiative={initiative} /> : null}
           {editable && admin ? (
             <ChannelsEditor initiative={initiative} />
           ) : null}
+          {admin && editable && initiative.fleetIds !== undefined ? (
+            <InitiativeFleetSettings
+              key={initiative.id}
+              initiative={initiative}
+            />
+          ) : null}
           {admin && editable ? (
             <Button asChild size="sm" variant="outline">
               <Link to="/admin/access" search={{ initiative: initiative.id }}>
-                Fleets and repositories
+                Manage access
               </Link>
             </Button>
           ) : null}

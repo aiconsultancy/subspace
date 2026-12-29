@@ -1,24 +1,39 @@
-import { useState } from "react";
-
 import { useInitiativeSettingsChange } from "@/integrations/initiatives/settings.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
+import { useInitiativeParentChoices } from "./use-initiative-parent-choices.ts";
+
+import type {
+  InitiativeEdits,
+  VersionedDraft,
+} from "./initiative-draft-context.ts";
 import type { SettingsChange } from "@/integrations/initiatives/settings.ts";
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type {
+  Initiative,
+  InitiativeDetail,
+} from "@/integrations/initiatives/types.ts";
 
-export function useInitiativeDraft<T extends object>(initiative: Initiative) {
+export function useInitiativeDraft<Area extends keyof InitiativeEdits>(
+  initiative: Initiative,
+  area: Area,
+) {
   const write = useInitiativeSettingsChange(initiative.id);
+  const [forms, setForms] = useInitiativeSetting("forms");
 
-  const [draft, setDraft] = useState<{ version: number; values: T } | null>(
-    null,
-  );
+  const draft: VersionedDraft<InitiativeEdits[Area]> | undefined =
+    forms?.[area];
 
-  const stale = draft !== null && draft.version !== initiative.version;
+  function setDraft(next: VersionedDraft<InitiativeEdits[Area]> | undefined) {
+    setForms((current) => ({ ...current, [area]: next }));
+  }
+
+  const stale = draft !== undefined && draft.version !== initiative.version;
   const error = write.error && toApiError(write.error);
   const conflict = error?.kind === "versionConflict";
 
-  function edit(values: T) {
+  function edit(values: InitiativeEdits[Area]) {
     if (!conflict) write.reset();
     setDraft({
       version: draft?.version ?? initiative.version,
@@ -31,7 +46,7 @@ export function useInitiativeDraft<T extends object>(initiative: Initiative) {
 
     write.mutate(change(draft.version), {
       onSuccess: () => {
-        setDraft(null);
+        setDraft(undefined);
       },
     });
   }
@@ -51,8 +66,22 @@ export function useInitiativeDraft<T extends object>(initiative: Initiative) {
       write.reset();
     },
     discard: () => {
-      setDraft(null);
+      setDraft(undefined);
       write.reset();
     },
   };
+}
+
+/** Details and the parent choices used to validate their hierarchy changes. */
+export function useInitiativeDetailsDraft(initiative: InitiativeDetail) {
+  const draft = useInitiativeDraft(initiative, "details");
+
+  const current = { ...initiative, ...draft.values };
+
+  const parentChoices = useInitiativeParentChoices(
+    initiative,
+    current.parentId,
+  );
+
+  return { draft, current, parentChoices };
 }

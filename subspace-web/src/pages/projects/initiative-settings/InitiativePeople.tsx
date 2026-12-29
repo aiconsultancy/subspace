@@ -1,20 +1,18 @@
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useActivePeople } from "@/integrations/people/queries.ts";
 
 import { InitiativeOwner } from "./InitiativeOwner.tsx";
 import { InitiativeStakeholders } from "./InitiativeStakeholders.tsx";
+import { useInitiativeOwners } from "./use-initiative-owners.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
 export function InitiativePeople({
   initiative,
-  scoped,
 }: {
   readonly initiative: InitiativeDetail;
-  readonly scoped: boolean;
 }) {
-  const directory = useActivePeople(scoped ? "human" : undefined);
+  const directory = useInitiativeOwners();
   const people = directory.data ?? [];
 
   const directoryReady = directory.data !== undefined && !directory.isError;

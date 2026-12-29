@@ -13,7 +13,7 @@ import { compareNames } from "@/integrations/identity/identity.ts";
 import type { GrantPerson, GrantResult } from "./GrantDrawer.tsx";
 import type { InheritedMember } from "./roster.ts";
 
-/** The Initiatives and access page: the selection, its roster and the writes. */
+/** The Access page: the selection, its roster and the writes. */
 export function useAccessPage() {
   const search = useSearch({ from: "/_shell/admin/access" });
   const navigate = useNavigate();
@@ -60,6 +60,7 @@ export function useAccessPage() {
     initiatives,
     tree,
     selected,
+    canCreateInitiative: identity.me.kind === "human" && identity.me.isAdmin,
     parent: rosters.chain[1] ?? null,
     rosters,
     nameOf,

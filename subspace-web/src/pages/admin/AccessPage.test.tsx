@@ -50,7 +50,27 @@ async function paymentsVersion() {
   return roster.version;
 }
 
-describe("the Initiatives and access page", () => {
+describe("the Access page", () => {
+  it("links empty access to the initiative creation form", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/admin/access");
+
+    await screen.findByRole("heading", { name: "No initiatives" });
+    await user.click(
+      within(screen.getByRole("main")).getByRole("link", {
+        name: "New initiative",
+      }),
+    );
+    await expect(
+      screen.findByRole("textbox", { name: "Initiative name" }),
+    ).resolves.toBeVisible();
+  });
+
   it("shows the first initiative and who reaches it", async () => {
     const { container } = await renderApp("/admin/access");
 

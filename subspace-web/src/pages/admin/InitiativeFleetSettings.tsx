@@ -6,7 +6,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 import { useInitiativeFleetSettings } from "./use-initiative-fleet-settings.ts";
 import { useRepositoryUsage } from "./use-repository-usage.ts";
 
@@ -16,7 +16,7 @@ const repositoryPattern = /^[a-z\d-]{1,39}\/[a-z\d_.-]{1,100}$/u;
 export function InitiativeFleetSettings({
   initiative,
 }: {
-  readonly initiative: Initiative;
+  readonly initiative: InitiativeDetail;
 }) {
   const {
     fleets,
@@ -78,10 +78,12 @@ export function InitiativeFleetSettings({
           size="sm"
           variant="outline"
           disabled={
-            draft === null || stale || selected.join(",") === direct.join(",")
+            draft === undefined ||
+            stale ||
+            selected.join(",") === direct.join(",")
           }
           onClick={() => {
-            if (draft !== null) write.mutate(draft);
+            if (draft !== undefined) write.mutate(draft);
           }}
         >
           Save fleets

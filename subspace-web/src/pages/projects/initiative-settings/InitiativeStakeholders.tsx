@@ -8,10 +8,9 @@ import {
   stakeholderEdits,
   useStakeholderChange,
 } from "@/integrations/initiatives/stakeholders.ts";
-import { toApiError } from "@/lib/api/errors.ts";
-import { writeProblem } from "@/lib/api/messages.ts";
 
 import { StakeholderForm } from "./StakeholderForm.tsx";
+import { useStakeholderFormDraft } from "./use-stakeholder-form-draft.ts";
 
 import type { StakeholderWriteResult } from "@/integrations/initiatives/stakeholders.ts";
 import type {
@@ -30,24 +29,26 @@ export function InitiativeStakeholders({
   readonly people: readonly UserChoice[];
   readonly directoryReady: boolean;
 }) {
-  const [editing, setEditing] = useState<Stakeholder | "new" | null>(null);
   const [removing, setRemoving] = useState<Stakeholder | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const write = useStakeholderChange(initiative.id);
-  const error = write.error && toApiError(write.error);
-  const original = editing === "new" ? null : editing;
+
+  const { editing, open, close, denied, errorText } = useStakeholderFormDraft(
+    write.error,
+  );
+
+  const original = editing === "new" ? undefined : editing;
   const current = initiative.stakeholders.find(({ id }) => id === original?.id);
 
   const changed =
     write.data === "changed" ||
-    (original !== null && (!current || !sameStakeholder(original, current)));
-
-  const denied = error?.kind === "forbidden";
+    (original !== undefined &&
+      (!current || !sameStakeholder(original, current)));
 
   function onSuccess(result: StakeholderWriteResult) {
     if (result === "changed") return;
 
-    setEditing(null);
+    close();
     heading.current?.focus();
   }
 
@@ -79,10 +80,10 @@ export function InitiativeStakeholders({
           type="button"
           size="sm"
           variant="outline"
-          disabled={write.isPending || denied || editing !== null}
+          disabled={write.isPending || denied || editing !== undefined}
           onClick={() => {
             write.reset();
-            setEditing("new");
+            open("new");
           }}
         >
           Add stakeholder
@@ -113,10 +114,10 @@ export function InitiativeStakeholders({
                   size="sm"
                   variant="ghost"
                   aria-label={`Edit ${person.name}`}
-                  disabled={write.isPending || denied || editing !== null}
+                  disabled={write.isPending || denied || editing !== undefined}
                   onClick={() => {
                     write.reset();
-                    setEditing(person);
+                    open(person);
                   }}
                 >
                   Edit
@@ -126,7 +127,7 @@ export function InitiativeStakeholders({
                   size="sm"
                   variant="ghost"
                   aria-label={`Remove ${person.name}`}
-                  disabled={write.isPending || denied || editing !== null}
+                  disabled={write.isPending || denied || editing !== undefined}
                   onClick={() => {
                     write.reset();
                     setRemoving(person);
@@ -145,13 +146,11 @@ export function InitiativeStakeholders({
           removing them again.
         </Callout>
       ) : null}
-      {error ? (
-        <Callout tone="error">{writeProblem(error, "stakeholder")}</Callout>
-      ) : null}
+      {errorText ? <Callout tone="error">{errorText}</Callout> : null}
       {write.data === "saved" ? <output>Stakeholders updated.</output> : null}
-      {editing === null ? null : (
+      {editing === undefined ? null : (
         <StakeholderForm
-          original={original ?? undefined}
+          original={original}
           people={people}
           directoryReady={directoryReady}
           pending={write.isPending}
@@ -159,7 +158,7 @@ export function InitiativeStakeholders({
           onSave={save}
           onCancel={() => {
             if (!denied) write.reset();
-            setEditing(null);
+            close();
             heading.current?.focus();
           }}
         />

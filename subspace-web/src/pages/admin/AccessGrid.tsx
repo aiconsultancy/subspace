@@ -1,5 +1,8 @@
+import { Link } from "@tanstack/react-router";
+
 import { panelFrameClass } from "@/components/patterns/classes.ts";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
+import { Button } from "@/components/ui/button.tsx";
 
 import { AccessPanel } from "./AccessPanel.tsx";
 import { InitiativePicker } from "./InitiativePicker.tsx";
@@ -29,9 +32,19 @@ export function AccessGrid({ page }: AccessGridProps) {
         />
         {selected === null ? (
           <section className={`${panelFrameClass} px-4 sm:px-5`}>
-            <EmptyState heading="No initiatives" level={3}>
-              Initiatives are created in Subspace Desktop.
-            </EmptyState>
+            <EmptyState
+              heading="No initiatives"
+              level={3}
+              actions={
+                page.canCreateInitiative ? (
+                  <Button asChild size="sm">
+                    <Link to="/initiatives" search={{ create: true }}>
+                      New initiative
+                    </Link>
+                  </Button>
+                ) : null
+              }
+            />
           </section>
         ) : (
           <AccessPanel page={page} initiative={selected} />

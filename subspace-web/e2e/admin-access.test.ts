@@ -15,7 +15,7 @@ async function openPayments(page: Page) {
 }
 
 for (const theme of ["dark", "light"] as const) {
-  test.describe(`Initiatives and access in the ${theme} theme`, () => {
+  test.describe(`Access in the ${theme} theme`, () => {
     test.beforeEach(async ({ page }) => {
       await page.addInitScript((stored) => {
         globalThis.localStorage.setItem("subspace.theme", stored);
@@ -24,7 +24,7 @@ for (const theme of ["dark", "light"] as const) {
 
     test("has no accessibility violations", async ({ page }) => {
       await openPayments(page);
-      await expect(page).toHaveTitle("Initiatives and access · Subspace");
+      await expect(page).toHaveTitle("Access · Subspace");
 
       await expectNoViolations(page);
     });
@@ -48,7 +48,7 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test.describe("Initiatives and access by keyboard", () => {
+test.describe("Access by keyboard", () => {
   test("chooses an initiative from the tree", async ({ page }) => {
     await page.goto(access);
 

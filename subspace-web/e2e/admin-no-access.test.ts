@@ -41,7 +41,7 @@ for (const theme of ["dark", "light"] as const) {
       await expectNoViolations(page);
     });
 
-    test("closes Initiatives and access to a viewer", async ({ page }) => {
+    test("closes Access to a viewer", async ({ page }) => {
       await page.goto("/admin/access?as=viewer&latency=0");
       await expectClosed(page);
       await expect(page).toHaveURL(/\/admin\/access/u);
