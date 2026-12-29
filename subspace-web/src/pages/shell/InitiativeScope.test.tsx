@@ -146,9 +146,13 @@ describe("the initiative work filter", () => {
     );
   });
 
-  it.each(["/issues", "/issues/mine", "/trackers"])(
+  it.each([
+    ["/issues", "Issues"],
+    ["/issues/mine", "My issues"],
+    ["/trackers", "Trackers"],
+  ] as const)(
     "clears a saved project when returning to All initiatives at %s",
-    async (path) => {
+    async (path, label) => {
       localStorage.setItem(scopeKey, initiativeIds.mobile);
       const user = userEvent.setup();
       const { router } = await renderApp(path);
@@ -166,6 +170,12 @@ describe("the initiative work filter", () => {
           "all",
         ),
       );
+      await user.click(screen.getByRole("link", { name: "Projects" }));
+      await screen.findByRole("heading", { name: "Projects", level: 1 });
+      await user.click(screen.getByRole("link", { name: label }));
+      await expect(
+        screen.findByRole("combobox", { name: "Project" }),
+      ).resolves.toHaveValue("all");
     },
   );
 

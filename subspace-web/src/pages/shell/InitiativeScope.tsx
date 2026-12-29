@@ -2,7 +2,10 @@ import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
 import { cn } from "cn";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
-import { allProjects } from "@/integrations/projects/selection.ts";
+import {
+  allProjects,
+  rememberProject,
+} from "@/integrations/projects/selection.ts";
 import { useInitiativeScope } from "@/lib/hooks/use-initiative-scope.ts";
 import { RailItem } from "./RailItem.tsx";
 import { railHeadingClass, railLinkClass } from "./rail-classes.ts";
@@ -64,6 +67,9 @@ export function InitiativeScope({
                   // A scope change starts a fresh project filter on standalone lists.
                   // Without an explicit "all", issue lists restore the saved project.
                   const resetIssues = id === null && issueLists.has(path);
+
+                  if (id === null && scope.initiativeId !== null)
+                    rememberProject(allProjects);
 
                   if (
                     id !== scope.initiativeId &&
