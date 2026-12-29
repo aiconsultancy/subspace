@@ -6,7 +6,7 @@
 use std::cmp::Reverse;
 
 use subspace_client_fleet::FleetSnapshot;
-use subspace_client_fleet::model::{Activity, CrewMember, Ship, ShipDetail, Task};
+use subspace_client_fleet::model::{Activity, CrewContext, CrewMember, Ship, ShipDetail, Task};
 
 /// The most characters of a ship's, captain's or crew member's name shown.
 pub(crate) const MAX_NAME_CHARS: usize = 32;
@@ -16,6 +16,7 @@ pub(crate) const MAX_TASK_CHARS: usize = 120;
 pub(crate) const MAX_WORD_CHARS: usize = 40;
 /// The most crew lines shown before expanding the Ship tab's roster.
 pub(crate) const MAX_CREW: usize = 24;
+const SHORT_COMMIT_CHARS: usize = 12;
 
 /// One ship, as the Fleet API reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +56,8 @@ pub(crate) struct CrewLine {
     /// The member's Fleet API route key, not their display name.
     pub id: String,
     pub name: String,
+    /// Checkouts in the live ship feed, in project order.
+    pub checkouts: Vec<Checkout>,
     /// Whether the member has a current task, as Stargate counts busy.
     pub working: bool,
     /// The current task's summary.
@@ -64,6 +67,29 @@ pub(crate) struct CrewLine {
     /// Since when, in epoch milliseconds: the task's start while working,
     /// else when the member went idle.
     pub since: Option<i64>,
+}
+
+/// Keep the gateway's exact project key separate from bounded menu text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Checkout {
+    pub project: Option<String>,
+    pub label: String,
+}
+
+impl Checkout {
+    pub(crate) fn from_context(context: &CrewContext) -> Option<Self> {
+        let git = context.git.as_ref().filter(|git| git.error.is_none())?;
+        let project = present(context.project.as_deref(), MAX_WORD_CHARS)
+            .unwrap_or_else(|| "Default project".into());
+        let branch = present(git.branch.as_deref(), MAX_TASK_CHARS).or_else(|| {
+            present(git.head.as_deref(), SHORT_COMMIT_CHARS)
+                .map(|head| format!("Detached at {head}"))
+        });
+        Some(Self {
+            project: context.project.clone(),
+            label: branch.map_or_else(|| project.clone(), |name| format!("{project} · {name}")),
+        })
+    }
 }
 
 impl ShipLive {
@@ -173,6 +199,11 @@ fn line(member: &CrewMember) -> CrewLine {
     CrewLine {
         id: member.id.clone(),
         name: name_or(&member.name, &member.id),
+        checkouts: member
+            .contexts
+            .iter()
+            .filter_map(Checkout::from_context)
+            .collect(),
         working: task.is_some(),
         task: task.and_then(|task| present(Some(&task.summary), MAX_TASK_CHARS)),
         phase: task.and_then(|task| present(Some(&task.phase), MAX_WORD_CHARS)),

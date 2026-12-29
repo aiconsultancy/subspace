@@ -50,7 +50,9 @@ pub(crate) fn render(board: &mut Irc, cx: &mut Context<Irc>) -> Option<Entity<Ov
         connection(board, network, status.is_some_and(is_online)),
         join(board, join_unavailable(status)),
     ];
-    let units = vec![find(), more(board, network_items, cx), refresh(board)];
+    let mut units = Vec::new();
+    units.extend(crate::view::inspector::diffs::unit(board, cx));
+    units.extend([find(), more(board, network_items, cx), refresh(board)]);
     Some(OverflowToolbar::sync(&mut board.toolbar, units, cx))
 }
 

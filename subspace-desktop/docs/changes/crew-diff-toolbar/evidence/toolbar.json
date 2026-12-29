@@ -1,0 +1,8 @@
+{
+  "title": "Open a crew diff from the ship toolbar",
+  "crop": [292, 34, 1207, 217],
+  "panels": [
+    { "image": "before.png" },
+    { "image": "after.png" }
+  ]
+}
