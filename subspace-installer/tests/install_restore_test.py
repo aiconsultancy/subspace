@@ -266,7 +266,7 @@ class FirstUsageCollection(unittest.TestCase):
         self.units = self.root / "units"
         self.units.write_text(f"subspace-fleet-proxy.service\n{COLLECTOR}\nsubspace-fleet-usage-collect.timer\n")
         self.snapshot = self.root / "balances.json"
-        for name, value in (("UNITS", self.units), ("USAGE_SNAPSHOT", self.snapshot)):
+        for name, value in (("UNITS", self.units), ("USAGE_SNAPSHOT", self.snapshot), ("STATE", self.root)):
             patcher = patch.object(runtime, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -348,6 +348,42 @@ class FirstUsageCollection(unittest.TestCase):
                 self.assert_warned(self.check(outcome))
                 self.assertTrue(all(timeout <= runtime.USAGE_CHECK_SECONDS for _, timeout in self.calls))
 
+    def test_a_state_file_that_stargate_refuses_warns_whatever_the_reading(self):
+        state = runtime.usage_guard_file()
+        state.parent.mkdir()
+        refused = runtime.USAGE_STATE_WARNING.format(path=state) + "\n"
+
+        def regular():
+            state.write_text("{}\n")
+
+        def symlink():
+            (self.root / "target.json").write_text("{}\n")
+            state.symlink_to(self.root / "target.json")
+
+        def hard_link():
+            regular()
+            os.link(state, self.root / "other.json")
+
+        cases = {  # name: (prepare, the collector's run, expected stderr)
+            "missing": (lambda: None, self.write(), ""),
+            "regular": (regular, self.write(), ""),
+            "symlink": (symlink, self.write(), refused),
+            "hard link": (hard_link, self.write(), refused),
+            "both warnings": (symlink, 1, runtime.USAGE_CHECK_WARNING + "\n" + refused),
+        }
+        for name, (prepare, outcome, expected) in cases.items():
+            with self.subTest(name):
+                for path in (state, self.root / "target.json", self.root / "other.json"):
+                    path.unlink(missing_ok=True)
+                prepare()
+                self.assertEqual(self.check(outcome)[1], expected)
+        with self.subTest("lstat raises PermissionError"), \
+                patch.object(runtime, "usage_guard_file", return_value=Mock(**{"lstat.side_effect": PermissionError})):
+            self.assertEqual(self.check(self.write()), (True, ""))
+        with self.subTest("no collector"):
+            self.units.write_text("subspace-fleet-proxy.service\n")
+            self.assertEqual(self.check(AssertionError("started")), (True, ""))
+
     def test_without_the_collector_nothing_runs(self):
         self.units.write_text("subspace-fleet-proxy.service\n")
         self.assertEqual(self.check(AssertionError("started")), (True, ""))
@@ -407,102 +443,6 @@ class FirstUsageCollection(unittest.TestCase):
                 # The oneshot has no [Install], as runtime renders it: it is never in the strict activation batch.
                 self.assertFalse([call for call in calls if call[0] == "systemctl" and COLLECTOR in call])
 
-
-class UsageGuardStateFile(unittest.TestCase):
-    """With the collector, Stargate refuses a guard state file that is a link or has other links: so does the install,
-    before it collects the install inputs or renders the fleet."""
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.state = Path(folder.name)
-        patcher = patch.object(runtime, "STATE", self.state)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        self.path = runtime.usage_guard_file()
-        self.path.parent.mkdir()
-
-    def refused(self, collector=True):
-        with patch.object(runtime, "collects_usage", return_value=collector):
-            try:
-                runtime.require_usage_guard_state({}, None)
-            except Invalid as error:
-                return str(error)
-        return None
-
-    def test_only_a_regular_file_with_one_link_or_none_passes(self):
-        message = (f"The usage guard's state file {self.path} is not a regular file with one link, which Stargate's "
-                   "quota snapshots refuse. Replace it with a regular file that has the same contents, then run the "
-                   "installer again.")
-        self.assertIsNone(self.refused(), "missing")
-        self.path.write_text('{"policy": "fixture"}\n')
-        self.assertIsNone(self.refused(), "regular")
-        other = self.state / "quota-elsewhere.json"
-        os.link(self.path, other)
-        self.assertEqual(self.refused(), message, "hard link")
-        self.assertIsNone(self.refused(collector=False), "no collector, no refusal")
-        other.unlink()
-        self.path.rename(other)
-        self.path.symlink_to(other)
-        self.assertEqual(self.refused(), message, "symlink")
-        self.assertIsNone(self.refused(collector=False), "no collector, no refusal")
-        self.assertEqual(other.read_text(), '{"policy": "fixture"}\n', "nothing changed")
-
-    def test_both_entries_refuse_before_the_install_inputs_or_the_fleet_render(self):
-        self.path.symlink_to(self.state / "missing.json")
-        cfg = {"stargate": {"repo": "https://example.com/stargate.git", "ref": "a" * 40}}
-        with patch.object(runtime, "collects_usage", return_value=True), \
-                patch.object(runtime, "stargate_features"), patch.object(runtime, "require_stargate_capabilities"), \
-                patch.object(runtime.stargate_source_tools, "stage_pin"), \
-                patch.object(runtime, "collect_install_inputs") as collect:
-            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
-                runtime.stage_and_check(cfg, None, stage=self.state)
-            collect.assert_not_called()
-        with patch.object(runtime, "collects_usage", return_value=True), \
-                patch.object(runtime, "before_engineer_render"), \
-                patch.object(runtime, "require_stargate_capabilities"), \
-                patch.object(runtime, "resolve_hosts") as hosts, patch.object(runtime, "render_fleet") as fleet:
-            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
-                runtime.render(cfg, {}, Mock())
-            hosts.assert_not_called()
-            fleet.assert_not_called()
-
-
-    def test_a_restore_finishes_with_one_warning_and_the_same_fleet_s_upgrade_is_refused(self):
-        self.path.symlink_to(self.state / "missing.json")
-        cfg = {"stargate": {"repo": "https://example.com/stargate.git", "ref": "a" * 40}}
-        warning = (f"subspace-fleet: warning: the usage guard's state file {self.path} is not a regular file with one "
-                   "link, which Stargate's quota snapshots refuse; the usage guard cannot change its policy until it "
-                   "is replaced with a regular file that has the same contents.\n")
-        error = StringIO()
-        with patch.object(runtime, "collects_usage", return_value=True), \
-                patch.object(runtime, "stargate_features"), patch.object(runtime, "require_stargate_capabilities"), \
-                patch.object(runtime.stargate_source_tools, "StagedStargate"), \
-                patch.object(runtime.stargate_source_tools, "stage_pin"), \
-                patch("install_restore.build_path"), patch.object(runtime, "before_engineer_render"), \
-                patch.object(runtime, "after_engineer_render"), patch.object(runtime, "resolve_hosts"), \
-                patch.object(runtime, "render_fleet") as fleet, patch.object(sys, "stderr", error):
-            # A restore's prepare and render, as install.sh upgrade --restore runs them.
-            runtime.stage_and_check(cfg, None, stage=self.state, restore={"fixture": "restore"})
-            runtime.render(cfg, {}, Mock(), restore=True)
-            fleet.assert_called_once()
-            self.assertEqual(error.getvalue(), warning)
-            # The same fleet's normal upgrade is refused, in prepare and in render.
-            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
-                runtime.stage_and_check(cfg, None, stage=self.state)
-            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
-                runtime.render(cfg, {}, Mock())
-        self.assertTrue(self.path.is_symlink(), "nothing changed")
-
-    def test_a_state_file_that_cannot_be_looked_at_is_left_to_the_real_run(self):
-        # A plan's account that cannot look into the state directory: nothing to refuse here.
-        guarded = Mock()
-        guarded.lstat.side_effect = PermissionError(13, "Permission denied")
-        with patch.object(runtime, "collects_usage", return_value=True), \
-                patch.object(runtime, "usage_guard_file", return_value=guarded):
-            runtime.require_usage_guard_state({}, None)
-            runtime.require_usage_guard_state({}, None, restore=True)
-        guarded.lstat.assert_called()
 
 class RestoreRun(unittest.TestCase):
     """A restore against the normal upgrade fixture, with its extra checks and options."""

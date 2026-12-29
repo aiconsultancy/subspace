@@ -1278,8 +1278,8 @@ class FleetPolicyTests(unittest.TestCase):
         # With it (v0.58.0): only another captain's, and its own goes to another captain or a person.
         self.assertIn("squash-merge other captains' pull requests from the root of your own checkout of `project`",
                       peers)
-        self.assertIn("Never merge your own pull request: hand it to another captain who may merge in that "
-                      "repository, or to a person if there is none, with its URL and full head SHA.", peers)
+        self.assertIn("Never merge your own pull request: hand it to another captain who is allowed to merge it into "
+                      "its target branch, or to a person if there is none, with its URL and full head SHA.", peers)
         self.assertNotIn("Handle the merge yourself", peers)
         # render_fleet chooses it by peer_merge: stargate#496's refusal of a captain's own pull request.
         self.assertIn("peer_merges = source.has(\"peer_merge\")",

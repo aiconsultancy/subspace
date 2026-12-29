@@ -2914,32 +2914,6 @@ def collects_usage(cfg, source):
             and not web.management(cfg) and source.has("usage_collector"))
 
 
-def require_usage_guard_state(cfg, source, *, restore=False):
-    """With the collector, Stargate opens the guard's state file without following links and refuses anything but a
-    regular file with one link (readPinnedState), so the guard could never change its policy again: refuse the
-    install first. A restore finishes and reports it once instead (SUB-DOC-10 section 2.2). A missing file is fine;
-    nothing here changes it."""
-    if not collects_usage(cfg, source):
-        return
-    path = usage_guard_file()
-    try:
-        info = path.lstat()
-    except OSError:
-        # Missing is fine. Anything else (a plan's account that cannot look into the state directory) is left to the
-        # real run as root, which checks again.
-        return
-    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
-        return
-    if restore:
-        print(f"subspace-fleet: warning: the usage guard's state file {path} is not a regular file with one link, "
-              "which Stargate's quota snapshots refuse; the usage guard cannot change its policy until it is replaced "
-              "with a regular file that has the same contents.", file=sys.stderr)
-        return
-    require(False, f"The usage guard's state file {path} is not a regular file with one link, which Stargate's quota "
-            "snapshots refuse. Replace it with a regular file that has the same contents, then run the installer "
-            "again.")
-
-
 def subspace_agents_settings(cfg, gateway_home):
     """Stargate's subspaceAgents section for the gateway that runs as the gateway user: one entry per officer,
     named as the API registration names them (fleet_records.agent_name: its ID with plain names; the rear
@@ -4004,6 +3978,10 @@ USAGE_CHECK_WARNING = (
     "subspace-fleet: warning: the first quota reading after this install failed. The usage guard keeps its last "
     "state until a reading works, so it can neither start nor lift a pause. See sudo journalctl "
     f"--namespace=subspace-fleet -u {USAGE_COLLECTOR_UNITS[0]} -u {PREFIX}proxy.service.")
+USAGE_STATE_WARNING = (
+    "subspace-fleet: warning: Stargate refuses the usage guard's state file, which is not a regular file with one "
+    "link, so the usage guard can neither start nor lift a pause until it is replaced by a regular file with the "
+    "same contents: {path}.")
 
 
 def accounts_published(path, since_ns):
@@ -4023,17 +4001,39 @@ def accounts_published(path, since_ns):
     return isinstance(accounts, list) and bool(accounts)
 
 
+def usage_state_refused():
+    """Whether the guard's state file exists and Stargate's snapshot mode refuses it: it opens the file without
+    following links and takes only a regular file with one link (readPinnedState); v0.57.0 followed a link. Any error
+    looking at it counts as no."""
+    try:
+        info = usage_guard_file().lstat()
+    except OSError:
+        return False
+    return not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+
+
+def print_warning(line):
+    """One warning line on standard error that can never fail the caller."""
+    try:
+        if sys.stderr is not None:  # None when standard error was closed before Python started.
+            print(line, file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+
+
 def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=time.time_ns, sleep=time.sleep):
     """After an install's cutover, when the collector is installed: start it until one run reads the proxy's account
-    list and publishes it (accounts_published), within USAGE_CHECK_SECONDS, or warn once. The proxy may still be
-    starting, so one miss is retried. Never raises and prints nothing else: a quota reading must not undo a working
-    install, whose install.sh line ignores this command's status."""
+    list and publishes it (accounts_published), within USAGE_CHECK_SECONDS, or warn once; and warn if Stargate
+    refuses the guard's state file (usage_state_refused), whatever the reading. The proxy may still be starting, so
+    one miss is retried. Never raises and prints nothing else: a quota reading must not undo a working install, whose
+    install.sh line ignores this command's status."""
     service = USAGE_COLLECTOR_UNITS[0]
     try:
         if service not in fleet_sections.decode_unit_list(UNITS.read_text())[0]:
             return True
     except (OSError, ValueError):
         return True
+    published = False
     deadline = clock() + USAGE_CHECK_SECONDS
     while (left := deadline - clock()) > 0:  # A sleep that overran the deadline ends the tries.
         since = wall()
@@ -4043,16 +4043,16 @@ def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=tim
         except (OSError, subprocess.SubprocessError):
             started = False
         if started and accounts_published(USAGE_SNAPSHOT, since):
-            return True
+            published = True
+            break
         if clock() + USAGE_CHECK_RETRY >= deadline:
             break
         sleep(USAGE_CHECK_RETRY)
-    try:
-        if sys.stderr is not None:  # None when standard error was closed before Python started.
-            print(USAGE_CHECK_WARNING, file=sys.stderr, flush=True)
-    except (OSError, ValueError):
-        pass
-    return False
+    if not published:
+        print_warning(USAGE_CHECK_WARNING)
+    if usage_state_refused():
+        print_warning(USAGE_STATE_WARNING.format(path=usage_guard_file()))
+    return published
 
 
 def activate_proxy():
@@ -5775,7 +5775,6 @@ def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bu
         source = stargate_features(source_checkout(APP, "stargate", cfg["stargate"]["ref"]))
     require_stargate_capabilities(cfg, source)
     if install:
-        require_usage_guard_state(cfg, source, restore=restore)
         # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
         accounts = people.Accounts()
         admit = None if stage is None else (
@@ -7348,8 +7347,6 @@ def stage_and_check(cfg, checkout, *, stage, restore=None):
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
     require_stargate_capabilities(cfg, features)
-    if restore is None:  # A restore's render reports it once instead.
-        require_usage_guard_state(cfg, features)
     return source, features
 
 

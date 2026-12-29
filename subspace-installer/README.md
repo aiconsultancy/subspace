@@ -2488,7 +2488,9 @@ still succeeds. To find the cause, run
 `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service -u subspace-fleet-proxy.service`.
 "Could not publish usage snapshot" means the collector could not write its
 file; "Usage snapshot published" without a reading means it ran but could not
-read the proxy, so look at the proxy's lines.
+read the proxy, so look at the proxy's lines. With the collector, Stargate
+needs `/var/lib/subspace-fleet/usage-guard/quota.json` to be a regular file,
+where v0.57.0 followed a link; the same check warns if it is not.
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns
@@ -2924,7 +2926,8 @@ Who may merge what depends on the installed Stargate:
   merges them, or another fleet's captain does, once that fleet's own
   `peerMergeAuthors` names this captain's App for the repository and lets its
   captain merge there. Captains are told to hand their own pull requests to
-  another captain who may merge in that repository, or to a person.
+  another captain who is allowed to merge it into its target branch, or to a
+  person.
 - **v0.57.0 and earlier**: a captain may merge only its own App's pull request,
   and only after a human approved the exact head.
 

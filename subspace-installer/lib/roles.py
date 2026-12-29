@@ -580,8 +580,8 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                 f"You may squash-merge other captains' pull requests from the root of your own checkout of {repos}. "
                 f"Check repository approvals and CI first, then use the `merge` operation in {github_tool}. "
                 f"Pass the full SHA you reviewed in {expected_head}. Never merge your own pull request: hand it to "
-                "another captain who may merge in that repository, or to a person if there is none, with its URL "
-                "and full head SHA.\n"
+                "another captain who is allowed to merge it into its target branch, or to a person if there is none, "
+                "with its URL and full head SHA.\n"
             )
         else:
             instructions += (
