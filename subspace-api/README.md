@@ -2174,6 +2174,34 @@ administrator renames an agent in place with `PUT /api/v1/agents/{userId}`:
 it keeps its ID, key credentials and history, and its old nick stays retired
 for it alone.
 
+**Crew changes in the browser.** For a fleet with a Stargate read service,
+observers and higher can read the working branches on a ship. Under
+`/api/v1/fleets/{fleetId}/ships/{captain}` use the ship ID from Stargate's
+`/api/v1/fleet` (the captain's registration ID) and the member ID returned
+by the checkout list. On fleets installed with plain officer names, this ID
+matches the captain's IRC account.
+
+- `GET /checkouts` lists readable projects and branches on the current ship.
+  A partial roster is marked. An unavailable or stale roster returns 503.
+- `GET /crew/{member}/diff` takes `mode` (`branch`, `committed` or `working`),
+  the checkout's `project` when present and an optional `page` from `nextPage`.
+  Compare each page's `fingerprint` and `total` with the first page before
+  appending files. If either changes, discard the pages and start again.
+  If the checkout changes during the read, the API returns 409 so the
+  viewer can offer a refresh without showing a mixed snapshot.
+- `GET /crew/{member}/diff/file` takes the same mode and project, the file
+  `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
+  A 409 means the checkout changed. Discard the old pages and read it again.
+  A 400 means the gateway cannot address the requested file. Finish reading
+  the file list before fetching a patch by path. If multiple rows share a
+  display path, show only their inline patches and mark incomplete patches.
+  The gateway cannot distinguish those rows in a file request.
+
+The API uses the configured service origin and a fresh observer read session
+for each request. The gateway checks the grant again before serving data.
+The service must be reachable over HTTPS from the API host. The browser
+receives no fleet credentials. These routes never change a checkout.
+
 Agent registration and editing accept `fleetId` and `shipId`. An ID takes
 precedence over its text field. Legacy fleet names resolve within the caller's
 organisation. A ship name creates a ship only within a matched fleet. Captains

@@ -1260,6 +1260,15 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const path = `/api/v1/fleets/${fleetId}/service-read-session`;
     const issue = () => unpairing.call(path, browser, "POST", { service: "stargate" });
     expect((await issue()).status).toBe(403);
+    const shipPath = `/api/v1/fleets/${fleetId}/ships/example-ship`;
+    const diffPath = `${shipPath}/crew/worker/diff`;
+    for (const route of [
+      `${shipPath}/checkouts`,
+      `${diffPath}?mode=branch`,
+      `${diffPath}/file?mode=branch&path=file.txt&at=${"a".repeat(32)}`,
+    ]) {
+      expect((await unpairing.call(route, browser)).status).toBe(403);
+    }
     await database.client.query(
       "INSERT INTO fleet_access (fleet_id, all_members_observer) VALUES ($1, true)",
       [fleetId],
