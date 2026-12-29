@@ -1707,12 +1707,17 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     previous_api = previous.get("api") or {}
     if runtime.enrolled(config):
         requested_status = answers.get("channelStatus")
+        previous_status = previous_api.get("channelStatus") if previous_api.get("enrolment") else None
         if requested_status is False:
-            config["api"]["channelStatus"] = False
+            if isinstance(previous_status, dict):
+                config["api"]["channelStatus"] = {**previous_status, "enabled": False, "automatic": False}
+            else:
+                config["api"]["channelStatus"] = False
+        elif requested_status is True:
+            config["api"]["channelStatus"] = {key: value for key, value in (previous_status or {}).items()
+                                              if key not in ("enabled", "automatic")}
         elif previous_api.get("enrolment") and "channelStatus" in previous_api:
-            previous_status = previous_api["channelStatus"]
-            if previous_status is not False or requested_status is not True:
-                config["api"].setdefault("channelStatus", previous_status)
+            config["api"]["channelStatus"] = previous_status
     # Keep hand-set timings and omit unsupported feature keys when their effective value is off.
     if dispatch := planned_dispatch(answers, previous, config.get("api")):
         config["agentDispatch"] = dispatch
@@ -2597,28 +2602,44 @@ def configure_hosted_channel_status(answers, config, features):
     """Default to briefings only when the chosen gateway and hosted API can publish them."""
     api = config.get("api") or {}
     requested = answers.get("channelStatus")
-    if "channelStatus" in api or requested is False:
+    saved = api.get("channelStatus")
+    if saved is False or requested is False:
         return
     if not answers.get("apiUrl") or not api.get("enrolment"):
         require(requested is None, "--channel-status needs a hosted Subspace API with signed officer access.")
         return
+    status = dict(saved or {})
+    automatic = requested is None and (saved is None or status.get("automatic") is True)
+    if not automatic and status.get("enabled") is False:
+        return
+    status.pop("enabled", None)
+    if automatic:
+        status["automatic"] = True
+
+    dispatch = config.get("agentDispatch") or {}
+    checked_api = fleet_sections.api_config({**api, "channelStatus": status})
+    checked_status = runtime.bind_channel_status(checked_api, dispatch, config["slug"])
+    requirements = runtime.channel_status_requirements(checked_status, dispatch)
     inherited = (config.get("harness") or {}).get("type", "opencode")
     officers = [config["rearAdmiral"], *config["captains"]]
     shared = all(isinstance(harness := person.get("harness", {}), dict)
                  and harness.get("type", inherited) == "opencode" for person in officers)
+    reason = None
     if not shared:
-        require(requested is None, "--channel-status needs every officer on the shared OpenCode gateway.")
+        reason = "every officer must use the shared OpenCode gateway"
+    elif any(required and not features.has(feature) for required, feature, _, _ in requirements):
+        reason = "channel status needs a compatible Stargate pin"
+    elif not answers.get("channelStatusSupported"):
+        reason = "the hosted API must advertise signed channel status reconciliation"
+    if reason:
+        require(automatic, f"Cannot enable channel status: {reason}. Pass --no-channel-status to keep it off.")
+        if saved is not None:
+            api["channelStatus"] = {**status, "enabled": False}
+        say(f"Leaving channel status off: {reason}.")
         return
-    if not (features.has("channel_status") and features.has("independent_status_fleet")):
-        require(requested is None, "--channel-status needs a compatible Stargate pin.")
-        say("Leaving channel status off: the pinned Stargate lacks channel briefing support.")
-        return
-    if not answers.get("channelStatusSupported"):
-        require(requested is None, "--channel-status needs a hosted API that advertises channel status reconciliation.")
-        say("Leaving channel status off: the hosted API does not advertise channel status reconciliation.")
-        return
-    api["channelStatus"] = {}
-    say("Channel status is on for this hosted fleet.")
+    api["channelStatus"] = status
+    if saved is None or saved.get("enabled") is False:
+        say("Channel status is on for this hosted fleet.")
 
 
 def monitoring_credentials(answers, watches):
@@ -2899,6 +2920,19 @@ def hosted_api_paths(opener, origin):
         return {}
 
 
+def hosted_channel_status(paths):
+    try:
+        post = paths["/api/v1/fleets/{fleetId}/channel-status/reconcile"]["post"]
+        properties = post["requestBody"]["content"]["application/json"]["schema"]["properties"]
+    except (KeyError, TypeError):
+        return False
+    # Older hosted APIs advertise the route but reject the signed renewal and briefing payloads.
+    return isinstance(properties, dict) and {
+        "expectedOfficerId", "expectedFleetId", "expectedShipId", "intervalMinutes",
+        "beginTurn", "operationId", "baseRevision", "workVersion", "audienceVersion", "briefing",
+    } <= properties.keys()
+
+
 def hosted_checks(answers, token):
     """Checks of a hosted API on every run: that it answers (GET /health), and that a token given on this run is
     valid, which means its fleet exists. An enrolment request with an empty body is refused for its body (400)
@@ -2917,10 +2951,9 @@ def hosted_checks(answers, token):
     if filing or answers.get("channelStatus") is not False:
         paths = hosted_api_paths(opener, origin)
         filing_path = paths.get("/api/v1/issues/idempotent")
-        status_path = paths.get("/api/v1/fleets/{fleetId}/channel-status/reconcile")
         require(not filing or isinstance(filing_path, dict) and "post" in filing_path,
                 "The hosted Subspace API must advertise idempotent issue creation before it can file monitoring issues.")
-        answers["channelStatusSupported"] = isinstance(status_path, dict) and "post" in status_path
+        answers["channelStatusSupported"] = hosted_channel_status(paths)
     if not token:
         say("hosted API: no enrolment token given on this run, so none is checked. Officers already enrolled keep "
             "working without one; a new officer, or one whose key is replaced, needs a fresh token "

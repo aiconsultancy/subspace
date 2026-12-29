@@ -177,14 +177,17 @@ def api_config(value):
         cfg["channelStatus"] = False
     elif "channelStatus" in value:
         require(cfg.get("enrolment"), "api.channelStatus requires signed officer access (api.enrolment).")
-        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet")
+        status = fields(value["channelStatus"], "api.channelStatus", "intervalMinutes fleet enabled automatic")
         interval = status.get("intervalMinutes", 240)
         require(type(interval) is int and 1 <= interval <= 1440,
                 "api.channelStatus.intervalMinutes must be a whole number from 1 to 1440.")
-        cfg["channelStatus"] = {"intervalMinutes": interval}
+        settings = {"intervalMinutes": interval}
         if "fleet" in status:
-            cfg["channelStatus"]["fleet"] = checked_name(
+            settings["fleet"] = checked_name(
                 status["fleet"], r"[A-Za-z0-9][A-Za-z0-9-]{0,63}", "Channel status fleet slug or UUID")
+            cfg["channelStatusFleet"] = settings["fleet"]
+        cfg["channelStatusAutomatic"] = boolean(status.get("automatic", False))
+        cfg["channelStatus"] = settings if boolean(status.get("enabled", True)) else False
     if "agentUrl" in value:
         # The API's agent-only listener, on this VM's loopback: agents name themselves there and need no token.
         agent_url = url(value["agentUrl"], "API agent listener URL", True, ("", "/"))
