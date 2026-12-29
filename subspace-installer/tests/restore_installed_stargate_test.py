@@ -48,13 +48,15 @@ class RestoreInstalledStargate(SourcePreflightCase):
     def generation(self, ref, name):
         return self.publish(self.build(stage_stargate(REPO, ref, self.root / name)))
 
-    def prepare(self, config_ref=None):
+    def prepare(self, config_ref=None, *, legacy=False):
         self.restore.write_text(json.dumps(self.record))
         self.restore.chmod(0o600)
         config, secrets = self.root / "config.json", self.root / "secrets.json"
         fleet = example_config()
         fleet.update(stargate={"repo": REPO, "ref": config_ref or self.repo_revision},
                      repositories=[], usageGuard={"enabled": False})
+        if legacy:
+            del fleet["stargate"]["ref"]
         config.write_text(json.dumps(fleet))
         secrets.write_text(json.dumps(officer_secrets()))
         secrets.chmod(0o600)
@@ -83,6 +85,12 @@ class RestoreInstalledStargate(SourcePreflightCase):
             raise
         with patch.object(runtime.os, "geteuid", return_value=os.getuid()):
             return runtime.PreparedInstall.parse(self.stage).source
+
+    def test_restore_preserves_a_legacy_repository_only_fork(self):
+        with patch.object(runtime, "STARGATE_REF", self.repo_revision):
+            selected = self.prepare(legacy=True)
+        self.assertEqual(selected.path, self.older)
+        self.assertEqual(json.loads((self.stage / "fleet.json").read_text())["stargate"], selected.pin())
 
     def test_restores_an_older_build_without_git_transport_or_bun_cache(self):
         cache = runtime.STATE / "release-cache"

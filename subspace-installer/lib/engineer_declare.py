@@ -162,6 +162,10 @@ def stargate_fleet(source, kind, fleet):
         stargate = stargate_config(section, "Stargate source")
     except Invalid as error:
         return refused(source, kind, str(error))
+    # A direct upgrade only rewrites the installed snapshot. The setup copy describes an automatic choice,
+    # even when it still records the resolution of an earlier guided run.
+    if kind == "setup" and "resolvedRef" in section and "ref" not in section:
+        return Declaration(source, kind, State.UNPINNED, stargate["repo"], why=LATEST)
     if stargate["ref"] is None:
         if "repo" in section:
             return Declaration(source, kind, State.UNRESOLVED, stargate["repo"], why=BUILTIN)

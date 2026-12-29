@@ -253,14 +253,27 @@ class DeclarationEvidenceTests(SourceInventoryTestCase):
                     cache.merge_base(unserved, fx.u2, served)
 
 
-    def test_an_installed_fleet_json_without_stargate_selects_the_built_in_pin(self):
+    def test_direct_upgrade_advances_a_guided_resolution_without_overriding_explicit_pins(self):
+        fx = self.fx
+        fx.checkout("stargate", fx.stargate_oss, fx.st2)
+        runner = Runner(fx.started({GATEWAY: fx.gateway(fx.st2)}))
+        fleet = fx.fleet({"stargate": {"resolvedRef": fx.st2}})
+        self.answers({"stargate": {"ref": "latest"}})
+        setup = fx.inputs / "fleet.json"
+        setup.write_text(json.dumps(fx.document({"stargate": {"resolvedRef": fx.st1}})))
+        report = self.stargate(runner, fleet)
+        self.assertEqual(report["status"], "match", report["evidence"])
+        self.assertEqual(report["desiredPin"]["commit"], fx.st2)
+        setup.write_text(json.dumps(fx.document({"stargate": {"ref": fx.st1}})))
+        self.assertEqual(self.stargate(runner, fleet)["status"], "drift")
+
+    def test_an_installed_fleet_json_without_stargate_has_an_unknown_revision(self):
         fx = self.fx
         self.answers({"stargate": {"ref": fx.st1}})
         stargate = inventory(fx.config(fleet=fx.fleet({"irc": fx.remote_irc()})), Runner(),
                              fetch_upstream=False)["components"]["stargate"]
         self.assertIsNone(stargate["desiredPin"], "a lower setup answer never wins over the installer's own pin")
-        self.assertIn("unknown: installed fleet.json names no stargate ref: the installer's built-in pin applies, "
-                      "unknown here", stargate["evidence"])
+        self.assertIn(f"unknown: installed fleet.json names no stargate ref: {declare.BUILTIN}", stargate["evidence"])
         # A missing fleet.json makes no declaration: the setup answer decides.
         stargate = inventory(fx.config(), Runner(), fetch_upstream=False)["components"]["stargate"]
         self.assertEqual(stargate["desiredPin"]["commit"], fx.st1)

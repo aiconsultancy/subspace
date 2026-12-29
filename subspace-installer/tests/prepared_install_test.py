@@ -125,6 +125,23 @@ class PreparedInstallTest(SourcePreflightCase):
             self.assertEqual(staged.ref, newer)
             self.assertEqual(len(self.fetches), count)
 
+    def test_a_legacy_private_repo_without_ref_keeps_its_commit_on_repair_and_upgrade(self):
+        config, secrets = self.etc / "fleet.json", self.etc / "secrets.json"
+        fleet = example_config()
+        fleet.update(stargate={"repo": REPO}, usageGuard={"enabled": False}, repositories=[])
+        runtime.write_private(config, json.dumps(fleet).encode())
+        runtime.write_private(secrets, json.dumps(officer_secrets()).encode())
+        with patch.object(runtime, "STARGATE_REF", self.commit), \
+                patch.object(runtime, "proxy_accounts", return_value=set()), \
+                patch.object(runtime, "unserved_models", return_value=[]), \
+                patch.object(source_tools, "latest_release", side_effect=AssertionError("public lookup")):
+            for name, flags in (("repair", ["--reapply"]), ("upgrade", [])):
+                stage = self.root / name
+                stage.mkdir(mode=0o700)
+                self.prepare_runtime([*flags, str(config), str(secrets), "--stage", str(stage), "false"])
+                self.assertEqual(json.loads((stage / "fleet.json").read_text())["stargate"],
+                                 {"repo": REPO, "ref": self.commit})
+
     def test_guided_repeat_reuses_a_verified_installed_generation(self):
         scratch = self.root / "stage"
         scratch.mkdir(mode=0o700)

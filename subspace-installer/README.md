@@ -4594,9 +4594,9 @@ To install or switch to a private fork, pass
 `--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
 for the installer on the VM and keep credentials out of the URL. Only the
 public repository supports `latest`. A private fetch failure stops setup.
-For an existing repository-only fork configuration, add `stargate.ref` with
-the full commit SHA before running `install.sh`, or rerun guided setup with
-`--stargate-ref <full commit SHA>` to pin the existing repository. The
+For a legacy direct install that named only a fork, the installer records
+the previous built-in commit as an explicit pin on upgrade or repair.
+Guided setup requires `--stargate-ref <full commit SHA>` to pin a fork. The
 installer verifies a changed repository even when the commit is already cached.
 It publishes each repository and commit in its own checkout. A same-commit
 switch leaves the previous checkout, release tag and source receipt untouched.

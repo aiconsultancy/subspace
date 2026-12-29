@@ -19,7 +19,7 @@ import sys
 import tempfile
 from types import MappingProxyType
 from typing import NamedTuple
-from urllib.request import urlopen
+from urllib.request import build_opener, urlopen
 import zipfile
 
 from engineer_git import ORIGINAL_OBJECTS
@@ -317,11 +317,13 @@ def version(tag):
 
 def latest_release(repo, hint):
     """Use GitHub's published release, then peel its Git tag. Staging proves both again at the selected SHA."""
+    from engineer_forge import NoRedirect
     from engineer_releases import CatalogueError, GitHubReleases
 
     require_remote_trust()
     try:
-        tag = GitHubReleases().latest(repo)
+        # Honour the installer's HTTPS proxy just as Git and Bun do. The Engineer keeps its direct-only opener.
+        tag = GitHubReleases(build_opener(NoRedirect()).open).latest(repo)
         ref = release_tags(repo).get(tag)
         if ref:
             return tag, ref

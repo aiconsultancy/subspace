@@ -15,6 +15,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.response import addinfourl
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -144,6 +145,21 @@ class SourceTest(SourcePreflightCase):
         self.assertEqual((staged.release, staged.ref), ("v1.10.0", self.commit))
         lookup.assert_called_once()
         api.assert_called_once_with(REPO, "/releases/latest")
+
+    def test_release_lookup_honours_the_installers_https_proxy(self):
+        def answer(_handler, request):
+            self.assertEqual(request.host, "proxy.example.com:3128")
+            self.assertEqual(request.full_url, "https://api.github.com/repos/example/stargate/releases/latest")
+            body = io.BytesIO(b'{"tag_name":"v1.0.0","draft":false,"prerelease":false}')
+            response = addinfourl(body, {}, request.full_url, 200)
+            response.msg = "OK"
+            return response
+
+        with patch.dict(os.environ, {"https_proxy": "http://proxy.example.com:3128"}, clear=True), \
+                patch("urllib.request.HTTPSHandler.https_open", answer), \
+                patch.object(source_tools, "release_tags", return_value={"v1.0.0": self.commit}):
+            self.assertEqual(source_tools.latest_release("https://github.com/example/stargate.git", ""),
+                             ("v1.0.0", self.commit))
 
     def test_a_release_tag_that_moves_during_staging_is_refused(self):
         self.git(self.repo, "tag", "v1.0.0", self.commit)
