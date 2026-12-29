@@ -63,6 +63,26 @@ function recordIssueReads() {
 }
 
 describe("the initiative work filter", () => {
+  it.each(["/admin/people", "/decisions/D-00042-PLAT"])(
+    "keeps the project context of %s when switching initiative",
+    async (path) => {
+      const { router } = await renderApp(`${path}?project=PLAT`);
+      const user = userEvent.setup();
+
+      const mobile = await screen.findByRole("button", {
+        name: "Mobile client",
+      });
+
+      expect(router.state.location.search).toMatchObject({ project: "PLAT" });
+      await user.click(mobile);
+      await waitFor(() =>
+        expect(mobile).toHaveAttribute("aria-pressed", "true"),
+      );
+      expect(router.state.location.pathname).toBe(path);
+      expect(router.state.location.search).toMatchObject({ project: "PLAT" });
+    },
+  );
+
   it("includes descendant projects on a later page and scopes the issue picker", async () => {
     pagedProjects();
     const user = userEvent.setup();

@@ -7,6 +7,15 @@ import { useInitiativeScope } from "@/lib/hooks/use-initiative-scope.ts";
 import { RailItem } from "./RailItem.tsx";
 import { railHeadingClass, railLinkClass } from "./rail-classes.ts";
 
+const standaloneLists = new Set([
+  "/issues",
+  "/issues/mine",
+  "/trackers",
+  "/documents",
+  "/project-evidence",
+  "/decisions",
+]);
+
 interface InitiativeScopeProps {
   readonly collapsed: boolean;
   readonly onNavigate: () => void;
@@ -54,6 +63,7 @@ export function InitiativeScope({
                   // A scope change starts a fresh project filter on standalone lists.
                   if (
                     id !== scope.initiativeId &&
+                    standaloneLists.has(pathname.replace(/\/$/u, "")) &&
                     search.project &&
                     search.project !== allProjects
                   )
