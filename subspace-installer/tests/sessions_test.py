@@ -514,7 +514,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
 
     def test_local_render_cleans_up_only_inside_the_fixture(self):
         stale = (runtime.AGENT_TMPFILES, runtime.SUBSPACE_REQUEST,
-                 runtime.APP / "bin" / runtime.crew_mapping.COMMAND)
+                 runtime.APP / "bin" / runtime.crew_mapping.COMMAND, runtime.nett_install.TMPFILES)
         for path in stale:
             self.assertTrue(path.is_relative_to(self.root.name), path)
             path.parent.mkdir(parents=True, exist_ok=True)
