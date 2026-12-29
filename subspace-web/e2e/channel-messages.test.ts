@@ -160,6 +160,11 @@ for (const width of [1440, 820, 320])
     await expect(
       details(page).getByText("which of the two do I look at first?"),
     ).toBeVisible();
+    const thread = details(page).getByRole("region", { name: "Thread" });
+
+    expect(
+      await thread.evaluate((area) => area.scrollWidth - area.clientWidth),
+    ).toBe(0);
     expect(await sideways(page)).toBe(0);
     await expectNoViolations(page);
 
@@ -222,8 +227,29 @@ test("opens an existing thread from the message, leaving controls and selections
   const newest = messages(page).getByRole("article").last();
   await newest.click();
   await expect(details(page)).toBeHidden();
+  await newest.getByRole("note", { name: "Request status" }).click();
+  await expect(details(page)).toBeHidden();
   await newest.getByRole("link", { name: "Reply to ada" }).click();
   await expect(details(page).getByRole("textbox")).toBeFocused();
+});
+
+test("lets a double-click select a word before a thread can move it", async ({
+  page,
+}) => {
+  await page.goto(beaconMessages);
+
+  const text = answered(page).getByRole("paragraph").last();
+
+  await expect(text).toBeInViewport();
+  await page.clock.install();
+  await text.dblclick({ position: { x: 28, y: 9 } });
+  await page.clock.fastForward(500);
+  expect(
+    await text.evaluate(
+      (area) => area.ownerDocument.getSelection()?.isCollapsed,
+    ),
+  ).toBe(false);
+  await expect(details(page)).toBeHidden();
 });
 
 test("resizes both panes independently, remembers the widths and resets them", async ({
@@ -268,6 +294,50 @@ test("resizes both panes independently, remembers the widths and resets them", a
   await expect(list).toHaveAttribute("aria-valuenow", "232");
   await expect(thread).toHaveAttribute("aria-valuenow", String(half));
   await expectNoViolations(page);
+});
+
+test("keeps chosen widths across narrow windows, cancelled drags and People", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(beaconMessages);
+  await answered(page).click();
+
+  const thread = page.getByRole("separator", { name: "Resize thread" });
+  await thread.press("ArrowLeft");
+
+  const chosen = Number(await thread.getAttribute("aria-valuenow"));
+
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect
+    .poll(async () => Number(await thread.getAttribute("aria-valuenow")))
+    .toBeLessThan(chosen);
+  await thread.press("ArrowLeft");
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
+
+  const edge = await thread.boundingBox();
+
+  if (!edge) throw new Error("Missing thread divider");
+
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width / 2 + 40, edge.y + edge.height / 2);
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen - 40));
+  await thread.dispatchEvent("pointercancel");
+  await page.mouse.up();
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
+
+  const panel = details(page);
+  const people = page.getByRole("separator", { name: "Resize people" });
+  await panel.getByRole("link", { name: "People" }).click();
+  await expect(people).toHaveAttribute("aria-valuenow", "310");
+  await people.press("ArrowLeft");
+  await panel.getByRole("link", { name: "Thread" }).click();
+  await expect(thread).toHaveAttribute("aria-valuenow", String(chosen));
+  await thread.press("Enter");
+  await panel.getByRole("link", { name: "People" }).click();
+  await expect(people).toHaveAttribute("aria-valuenow", "326");
 });
 
 test("keeps the reply box at the foot of short threads and the drafts through expansion and reflow", async ({

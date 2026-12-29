@@ -14,10 +14,10 @@ interface PaneOptions {
   readonly reserve: number;
 }
 
-function readWidth(value: unknown) {
-  const size = Number(value);
+function readWidth(key: string) {
+  const size = Number(readStored("local", key));
 
-  return Number.isSafeInteger(size) && size > 0 ? size : null;
+  return { key, size: Number.isSafeInteger(size) && size > 0 ? size : null };
 }
 
 /**
@@ -34,9 +34,14 @@ export function usePaneWidth({
 }: PaneOptions) {
   const [available, setAvailable] = useState(0);
 
-  const [preferred, setPreferred] = useState(() =>
-    readWidth(readStored("local", key)),
-  );
+  const [preferred, setPreferred] = useState(() => readWidth(key));
+  const [preview, setPreview] = useState<number | null>(null);
+
+  // The same space can show different tools with independent widths.
+  if (preferred.key !== key) {
+    setPreferred(readWidth(key));
+    setPreview(null);
+  }
 
   const ref = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
@@ -63,14 +68,19 @@ export function usePaneWidth({
     Math.max(min, Math.min(Math.round(size), limit));
 
   const fallback = typeof initial === "number" ? initial : initial(available);
-  const width = clamp(preferred ?? fallback);
+  const current = clamp(preferred.size ?? fallback);
+  const width = preview === null ? current : clamp(preview);
 
-  const resize = (size: number | null, save: boolean) => {
+  const resize = (size: number | null) => {
+    setPreview(null);
+
     const next = size === null ? null : clamp(size);
 
-    setPreferred(next);
+    // Pressing against a temporary window limit must not make it permanent.
+    if (next === current) return;
 
-    if (save) writeStored("local", key, next === null ? null : String(next));
+    setPreferred({ key, size: next });
+    writeStored("local", key, next === null ? null : String(next));
   };
 
   return {
@@ -78,6 +88,6 @@ export function usePaneWidth({
     available,
     width,
     fits: limit >= min,
-    divider: { side, min, max: limit, width, resize },
+    divider: { side, min, max: limit, width, resize, setPreview },
   };
 }

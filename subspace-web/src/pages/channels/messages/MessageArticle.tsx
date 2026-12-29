@@ -2,6 +2,8 @@ import { cn } from "cn";
 
 import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 
+import { openAfterSelection } from "./open-after-selection.ts";
+
 import type { KeyboardEvent, MouseEvent, ReactNode } from "react";
 
 export interface MessageArticleProps {
@@ -56,7 +58,8 @@ export function MessageArticle({
     )
       return;
 
-    openReplies();
+    if ("key" in event) openReplies();
+    else openAfterSelection(event, openReplies);
   };
 
   return (

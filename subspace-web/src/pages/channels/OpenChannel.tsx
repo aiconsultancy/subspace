@@ -33,7 +33,10 @@ export function OpenChannel({ fleet, channel }: OpenChannelProps) {
   const isPanelOpen = conversation !== null && details !== undefined;
 
   const { ref, width, divider, fits } = usePaneWidth({
-    key: "subspace.channels.detailsWidth",
+    key:
+      opened === undefined
+        ? "subspace.channels.peopleWidth"
+        : "subspace.channels.threadWidth",
     side: "right",
     initial: opened === undefined ? 310 : (available) => available / 2,
     min: opened === undefined ? 280 : 360,

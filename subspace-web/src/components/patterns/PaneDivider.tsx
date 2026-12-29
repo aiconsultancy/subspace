@@ -18,14 +18,14 @@ const step = 16;
  */
 export function PaneDivider({
   label,
-  divider: { side, min, max, width, resize },
+  divider: { side, min, max, width, resize, setPreview },
   className,
 }: PaneDividerProps) {
   const drag = useRef<{ id: number; x: number; size: number } | null>(null);
   const direction = side === "left" ? 1 : -1;
 
   const reset = () => {
-    resize(null, true);
+    resize(null);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -42,7 +42,7 @@ export function PaneDivider({
     if (next === undefined || event.altKey || event.metaKey || event.ctrlKey)
       return;
     event.preventDefault();
-    resize(next, true);
+    resize(next);
   };
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -56,12 +56,18 @@ export function PaneDivider({
 
     if (start?.id !== event.pointerId) return;
 
-    const save = event.type !== "pointermove";
+    const size = start.size + direction * (event.clientX - start.x);
 
-    if (save) drag.current = null;
+    if (event.type === "pointermove") setPreview(size);
+    else {
+      drag.current = null;
+      resize(size);
+    }
+  };
 
-    if (event.clientX !== start.x || width !== start.size)
-      resize(start.size + direction * (event.clientX - start.x), save);
+  const cancel = () => {
+    drag.current = null;
+    setPreview(null);
   };
 
   if (max <= min) return null;
@@ -84,9 +90,8 @@ export function PaneDivider({
         onPointerDown={onPointerDown}
         onPointerMove={move}
         onPointerUp={move}
-        onLostPointerCapture={() => {
-          drag.current = null;
-        }}
+        onPointerCancel={cancel}
+        onLostPointerCapture={cancel}
         className="group absolute inset-y-0 -left-[5px] flex w-[10px] cursor-col-resize touch-none items-center justify-center select-none before:absolute before:inset-y-0 before:w-0.5 hover:before:bg-primary focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring active:before:bg-primary pointer-coarse:-left-2 pointer-coarse:w-4"
       >
         <span className="relative h-9 w-1 rounded-full bg-muted-foreground/50 group-hover:bg-primary group-focus-visible:bg-primary group-active:bg-primary" />

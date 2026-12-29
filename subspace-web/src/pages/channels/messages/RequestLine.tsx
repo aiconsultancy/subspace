@@ -47,18 +47,33 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
     .filter(Boolean)
     .join(" · ");
 
-  return (
-    <ThreadLink
-      thread={id}
-      className={`mt-1 inline-flex min-h-8 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11 ${isWaiting ? "text-warning" : "text-muted-foreground"}`}
-    >
-      <ReplySummary officers={conversation.fleet.officers} answers={answers} />
+  const className = `mt-1 inline-flex min-h-8 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-[13px] ${isWaiting ? "text-warning" : "text-muted-foreground"}`;
+
+  const summary = (
+    <>
       {reports.length === 0 ? null : <RequestMark state={state} />}
       {reports.length > 0 || isWaiting ? (
         <span className="min-w-0 wrap-anywhere">
           {[status, delivery].filter(Boolean).join(" · ")}
         </span>
       ) : null}
+    </>
+  );
+
+  if (replies === 0)
+    return (
+      <span role="note" aria-label="Request status" className={className}>
+        {summary}
+      </span>
+    );
+
+  return (
+    <ThreadLink
+      thread={id}
+      className={`${className} hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11`}
+    >
+      <ReplySummary officers={conversation.fleet.officers} answers={answers} />
+      {summary}
       <span className="sr-only">Open the thread</span>
     </ThreadLink>
   );
