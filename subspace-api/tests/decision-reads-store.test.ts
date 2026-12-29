@@ -755,7 +755,7 @@ function contract(harness: Harness) {
         ]);
         expect(identifiers(yield* reads.list({ project: "OLD" }))).toEqual(["D-00001-OLD"]);
         const selected = { projectIds: [ids.old.toUpperCase(), ids.foreignProject] };
-        expect(identifiers(yield* reads.list(selected))).toEqual(["D-00001-OLD"]);
+        expect(identifiers(yield* reads.list({ ...selected, limit: 1 }))).toEqual(["D-00001-OLD"]);
         expect(yield* reads.count(selected)).toMatchObject({ accepted: 1, total: 1 });
         expect(yield* reads.count({ ...selected, project: "NAV" })).toMatchObject({ total: 0 });
         expect(identifiers(yield* reads.list({ projectIds: [] }))).toEqual([]);
