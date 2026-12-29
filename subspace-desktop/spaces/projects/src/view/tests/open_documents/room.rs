@@ -3,8 +3,9 @@
 use gpui_kit::{TestAppContext, VisualTestContext, px, size, test::TestWindowExt as _};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
-use super::super::{NO_PANEL, Page, choose_view, narrow, open as open_window, settle};
+use super::super::{NO_PANEL, Page, choose_view, narrow_no_frame, open_no_frame, settle};
 use super::{TABS, TITLES, click, click_tab, list, open_all, opened, reply};
+use crate::view::tests::click_and_draw;
 use crate::{ProjectSection, documents::tests::row};
 
 #[gpui_kit::test]
@@ -18,7 +19,7 @@ fn the_largest_icon_buttons_keep_every_document_reachable(cx: &mut TestAppContex
 }
 
 fn every_document_is_reachable(buttons: IconButtonSize, cx: &mut TestAppContext) {
-    let (board, view) = narrow(buttons, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(buttons, Page::Overview, cx);
     list(&board, view);
     for (id, title) in TITLES {
         board.update(view, |board, cx| {
@@ -50,7 +51,7 @@ fn every_document_is_reachable(buttons: IconButtonSize, cx: &mut TestAppContext)
     });
     assert_eq!(opened(&board, view).1, "notes");
     click("projects-more-documents-button", view);
-    view.update(|window, cx| window.click(("menu-option", 2usize), cx));
+    view.update(|window, cx| click_and_draw(window, ("menu-option", 2usize), cx));
     settle(view);
     assert_eq!(opened(&board, view).1, "report");
     view.update(|window, _| {
@@ -83,7 +84,7 @@ fn a_panel_beside_the_space_takes_its_width_from_the_tabs_and_the_docks(cx: &mut
     const WINDOW: f32 = 1440.;
     const CHAT: f32 = 420.;
     let (shell, (board, view)) =
-        open_window(WINDOW, CHAT, IconButtonSize::Small, Page::Overview, cx);
+        open_no_frame(WINDOW, CHAT, IconButtonSize::Small, Page::Overview, cx);
     open_all(&board, view);
     let docks = |view: &mut VisualTestContext| {
         let docks = board.read_with(view, |board, cx| board.shown_docks(cx));
@@ -118,7 +119,7 @@ fn inside_the_list(ids: &[&'static str], view: &mut VisualTestContext) {
 
 #[gpui_kit::test]
 fn the_documents_list_stays_inside_the_narrowest_pane(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     inside_the_list(
         &[

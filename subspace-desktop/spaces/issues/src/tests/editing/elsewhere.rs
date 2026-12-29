@@ -5,7 +5,7 @@ use crate::tests::{
     offline::{offline_with, settle_board},
     render,
 };
-use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use gpui_kit::TestAppContext;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -32,8 +32,8 @@ fn a_change_elsewhere_offers_reload_without_touching_the_draft(cx: &mut TestAppC
     });
     let (board, cx) = open_editor(&fixture, cx);
     cx.update(|w, cx| {
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.input("My edit", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::commit_text(w, "My edit", cx);
     });
     render(cx);
     assert!(!has(cx, "issue-editor-reload-elsewhere"));
@@ -44,10 +44,10 @@ fn a_change_elsewhere_offers_reload_without_touching_the_draft(cx: &mut TestAppC
     render(cx);
     assert!(has(cx, "issue-editor-reload-elsewhere"));
     assert!(cx.update(|_, cx| board.read(cx).issue_editor_dirty(cx)));
-    cx.update(|w, cx| w.click("issue-editor-reload-elsewhere", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-editor-reload-elsewhere", cx));
     render(cx);
     assert!(!has(cx, "issue-editor-reload-elsewhere"));
-    cx.update(|w, cx| w.click("issue-editor-save", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-editor-save", cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     // The draft rebased on their version and kept only the person's title.
     assert_eq!(

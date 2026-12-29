@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU16, Ordering},
 };
 
-use gpui_kit::{Task, TestAppContext, test::TestWindowExt as _};
+use gpui_kit::{Task, TestAppContext};
 use subspace_api_client::{
     hub::{IssueStatus, ReadError},
     issue_evidence::IssueEvidenceRead,
@@ -215,7 +215,7 @@ fn an_offline_issue_only_offers_the_issue_level_retry(cx: &mut TestAppContext) {
         .switches
         .offline_issue
         .store(false, Ordering::Release);
-    cx.update(|window, cx| window.click("issue-offline-retry", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-offline-retry", cx));
     settle_board(&board, cx, |board| {
         board
             .issue_evidence_entry("entry-a")

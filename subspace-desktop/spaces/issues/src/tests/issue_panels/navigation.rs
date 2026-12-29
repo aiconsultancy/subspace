@@ -101,7 +101,7 @@ fn row_click_enter_and_palette_emit_the_declared_navigation(cx: &mut TestAppCont
         label(cx, "issue-pr:fixture-pr").as_deref(),
         Some("Open octo-org/api#421 in PRs: Fixture pull request, Open")
     );
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     for _ in 0..30 {
         press(cx, "tab");
         if cx.update(|window, _| window.find("issue-pr:fixture-pr").focused()) == Some(true) {
@@ -142,7 +142,7 @@ fn unavailable_prs_falls_back_with_a_notice(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, false);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
     assert_eq!(
@@ -159,7 +159,7 @@ fn secondary_click_enter_and_palette_open_the_browser(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr-browser:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr-browser:fixture-pr", cx));
     assert_eq!(cx.opened_url().as_deref(), Some(URL));
     cx.update(|_, cx| cx.open_url("https://example.test/before-enter"));
     // Clicking a Link focuses it; Enter retains the panel's native Link path.
@@ -190,7 +190,7 @@ fn invalid_pr_link_falls_back_without_navigation(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(url));
     assert_eq!(
@@ -207,7 +207,7 @@ fn unsafe_link_is_blocked_and_reports_the_failure(cx: &mut TestAppContext) {
     let (board, cx) = super::opened(&fixture, cx);
     ready(&board, cx, true);
     let (events, _subscription) = observe(&board, cx);
-    cx.update(|window, cx| window.click("issue-pr:fixture-pr", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-pr:fixture-pr", cx));
     cx.run_until_parked();
     assert!(cx.opened_url().is_none());
     assert_eq!(events.borrow().notices, ["This link cannot be opened."]);

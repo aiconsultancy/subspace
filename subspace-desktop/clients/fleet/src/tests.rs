@@ -17,8 +17,8 @@ pub(crate) use fixture::{FleetFixture, TOKEN, closed_address, eventually};
 
 fn quick() -> Pace {
     Pace {
-        first_retry: Duration::from_millis(100),
-        max_retry: Duration::from_millis(400),
+        first_retry: Duration::from_millis(20),
+        max_retry: Duration::from_millis(80),
         stable: Duration::from_secs(1),
         poll: Duration::from_millis(200),
         stream_retry: Duration::from_secs(2),

@@ -7,9 +7,11 @@ use super::{
     Availability, Filters, Read, assert_visible, complete, finish_pages, group, hold_read, page,
     row,
 };
+use crate::view::tests::click_and_draw;
+use crate::view::tests::wide_no_frame;
 use crate::{
     ProjectSection,
-    view::tests::{Page, settle, wide, writable_record},
+    view::tests::{Page, settle, writable_record},
 };
 
 #[test]
@@ -29,7 +31,7 @@ fn project_evidence_requests_ten_issues_per_page() {
 
 #[gpui_kit::test]
 fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         board.projects = Some(Ok(vec![writable_record().project]));
         board.section = ProjectSection::Evidence;
@@ -75,7 +77,7 @@ fn the_page_shows_loading_error_and_empty_then_hides_when_unsupported(cx: &mut T
 
 #[gpui_kit::test]
 fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("first", Value::Null), vec![row(2, "first", 0)]);
     first.next_cursor = Some("second".into());
     let read = Read::More("second".into());
@@ -93,7 +95,7 @@ fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestApp
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-row:TST-2").is_some());
         assert!(window.try_find("project-evidence-error").is_some());
-        window.click("project-evidence-retry", cx);
+        click_and_draw(window, "project-evidence-retry", cx);
         board.update(cx, |board, cx| {
             assert_eq!(
                 board.evidence.pending.as_ref().map(|p| &p.read),
@@ -115,7 +117,7 @@ fn a_failed_continuation_keeps_rows_and_retries_the_same_cursor(cx: &mut TestApp
 fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
     cx: &mut TestAppContext,
 ) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let mut reloaded = page(group("new", Value::Null), vec![row(3, "new", 0)]);
@@ -146,7 +148,7 @@ fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
     assert_visible("project-evidence-group:old", view);
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-more").is_none());
-        window.click("project-evidence-retry", cx);
+        click_and_draw(window, "project-evidence-retry", cx);
         let pending = board.read(cx).evidence.pending.as_ref().unwrap();
         assert_eq!(pending.read, Read::First);
     });
@@ -167,7 +169,7 @@ fn a_stale_continuation_restarts_without_hiding_rows_and_replaces_the_report(
 fn a_continuation_that_drops_a_group_keeps_the_visible_report_until_rebuilt(
     cx: &mut TestAppContext,
 ) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let second = page(group("new", Value::Null), vec![row(3, "new", 0)]);
@@ -201,7 +203,7 @@ fn a_continuation_that_drops_a_group_keeps_the_visible_report_until_rebuilt(
 
 #[gpui_kit::test]
 fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let mut first = page(group("old", Value::Null), vec![row(2, "old", 0)]);
     first.next_cursor = Some("second".into());
     let second = page(group("new", Value::Null), vec![row(2, "new", 0)]);
@@ -227,7 +229,7 @@ fn an_issue_crossing_the_cursor_renders_once_in_its_latest_group(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_missing_project_shows_the_error_and_keeps_project_evidence_available(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         board.section = ProjectSection::Evidence;
         complete(
@@ -241,7 +243,7 @@ fn a_missing_project_shows_the_error_and_keeps_project_evidence_available(cx: &m
     view.update(|window, cx| {
         assert!(board.read(cx).section == ProjectSection::Evidence);
         assert!(board.read(cx).evidence.visible());
-        window.click("project-evidence-retry", cx);
+        click_and_draw(window, "project-evidence-retry", cx);
         assert!(board.read(cx).evidence.pending.is_some());
     });
 }

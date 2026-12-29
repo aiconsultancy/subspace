@@ -189,7 +189,7 @@ fn a_list_read_started_before_add_keeps_all_three_uploads(cx: &mut TestAppContex
     let read =
         std::thread::spawn(move || hub.call(|client| client.issue_evidence(&issue, || true)));
     started.recv_timeout(Duration::from_secs(5)).unwrap();
-    cx.update(|window, cx| window.click(SUBMIT, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, SUBMIT, cx));
     let executor = cx.background_executor.clone();
     while upload_count(&api) == 0 {
         assert!(executor.tick(), "the first screenshot upload did not start");

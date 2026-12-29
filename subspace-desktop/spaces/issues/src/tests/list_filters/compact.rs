@@ -27,7 +27,7 @@ fn compact_layout_keeps_folds_and_only_shows_the_inspector_for_an_issue(cx: &mut
         assert!(keys.iter().any(|key| key.as_str() == "group:state-done"));
     });
     let key = "issue:id-SUB-1141";
-    cx.update(|window, cx| window.click(crate::view::lanes::lead_id(key), cx));
+    cx.update(|window, cx| crate::tests::click_id(window, crate::view::lanes::lead_id(key), cx));
     render(cx);
     assert_eq!(crate::tests::selected(&board, cx).as_deref(), Some(key));
     assert_eq!(docks(&board, cx).inspector, Some(true));
@@ -113,7 +113,7 @@ fn named_filters_survive_restart_and_stay_in_their_view(cx: &mut TestAppContext)
     board.update(cx, |board, cx| board.set_tab(crate::model::Tab::Active, cx));
     render(cx);
     click(cx, "issues-saved-filters");
-    cx.update(|window, cx| window.input("Urgent reviews", cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, "Urgent reviews", cx));
     render(cx);
     press(cx, "down");
     press(cx, "enter");

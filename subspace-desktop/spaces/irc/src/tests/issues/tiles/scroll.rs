@@ -1,5 +1,6 @@
 //! Keyboard focus in the scrolling body of the Thread inspector.
 use super::{channel, inject, message, open_reply, settle};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ScrollHandle, TestAppContext, VisualTestContext};
 
 fn check_visible(index: usize, scroll: &ScrollHandle, cx: &mut VisualTestContext) {
@@ -26,7 +27,9 @@ fn check_visible(index: usize, scroll: &ScrollHandle, cx: &mut VisualTestContext
 fn move_to_link(cx: &mut VisualTestContext, step: fn(&mut gpui_kit::Window, &mut gpui_kit::App)) {
     for _ in 0..=30 {
         cx.update(step);
-        settle(cx);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.render_frame(cx));
+        cx.run_until_parked();
         if super::present(cx, "irc-issue-hover-card") {
             return;
         }

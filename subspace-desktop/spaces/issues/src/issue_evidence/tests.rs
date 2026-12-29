@@ -277,7 +277,7 @@ fn a_refresh_keeps_the_rows_through_pending_equal_changed_and_failed_reads(
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Changed read"));
     assert!(has(cx, "issue-evidence-retry"));
     state.store(2, Ordering::Release);
-    cx.update(|window, cx| window.click("issue-evidence-retry", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-evidence-retry", cx));
     wait_for_evidence(&board, cx);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Changed read"));
     assert!(!has(cx, "issue-evidence-retry"));

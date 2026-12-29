@@ -2,7 +2,6 @@
 
 mod fallback;
 
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyView, Context, Focusable as _, IntoElement, Render, TestAppContext, Window};
 use subspace_framework::dashboard::{DashboardHandle, ListDashboard as _, secondary};
 
@@ -52,7 +51,7 @@ fn find_uses_the_issue_list_search_and_matches_child_titles_on_the_tracker(
     render(cx);
     press(cx, secondary!("f"));
     assert!(has(cx, "find-in-page-bar"));
-    cx.update(|window, cx| window.input("fixture child", cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, "fixture child", cx));
     render(cx);
     assert_eq!(
         label(cx, "find-match-count").as_deref(),

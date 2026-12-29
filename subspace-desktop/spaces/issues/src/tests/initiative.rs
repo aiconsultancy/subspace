@@ -45,7 +45,7 @@ fn shared_selection_limits_projects_and_the_issues_picker_updates_the_session(
     ] {
         assert!(!has(cx, id), "{id}");
     }
-    cx.update(|window, cx| window.click("issues-nav-initiative:design", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-nav-initiative:design", cx));
     render(cx);
     assert_eq!(selected_initiative(&shared, cx).as_deref(), Some("design"));
     board.read_with(cx, |board, _| {
@@ -63,7 +63,7 @@ fn shared_selection_limits_projects_and_the_issues_picker_updates_the_session(
         assert!(
             initiative.bounds().right() <= window.find("issues-project-button").bounds().left()
         );
-        window.click("issues-initiative-button", cx);
+        crate::tests::click_id(window, "issues-initiative-button", cx);
     });
     render(cx);
     cx.simulate_keystrokes("o p e r a t i o n s enter");
