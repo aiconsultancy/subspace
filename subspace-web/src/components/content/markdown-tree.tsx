@@ -90,6 +90,8 @@ const TABLE_PARTS: ReadonlySet<string> = new Set([
   "tr",
 ]);
 
+const LIST_BLOCKS = "blockquote, h3, h4, h5, h6, hr, ol, p, pre, table, ul";
+
 const REF_KINDS: readonly RefKind[] = [
   "decision",
   "document",
@@ -189,6 +191,40 @@ function convertChildren(
 
     nodes.push(convertNode(child, context, `${path}.${position}`));
   }
+
+  return nodes;
+}
+
+/** Tight lists have bare text alongside blocks. Give each run its own measure. */
+function convertMixedListItem(
+  element: Element,
+  context: TreeContext,
+  path: string,
+): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let prose: ReactNode[] = [];
+
+  const addProse = () => {
+    if (prose.length === 0) return;
+
+    nodes.push(
+      <span className="markdown-list-prose" key={nodes.length}>
+        {prose}
+      </span>,
+    );
+    prose = [];
+  };
+
+  for (const [position, child] of Array.from(element.childNodes).entries()) {
+    const node = convertNode(child, context, `${path}.${position}`);
+
+    if (child instanceof Element && child.matches(LIST_BLOCKS)) {
+      addProse();
+      nodes.push(node);
+    } else prose.push(node);
+  }
+
+  addProse();
 
   return nodes;
 }
@@ -328,6 +364,16 @@ function convertElement(
   }
 
   if (VOID_ELEMENTS.has(tag)) return createElement(tag, props);
+
+  if (
+    tag === "li" &&
+    Array.from(element.children).some((child) => child.matches(LIST_BLOCKS))
+  )
+    return createElement(
+      tag,
+      props,
+      ...convertMixedListItem(element, context, key),
+    );
 
   return createElement(tag, props, ...convertChildren(element, context, key));
 }

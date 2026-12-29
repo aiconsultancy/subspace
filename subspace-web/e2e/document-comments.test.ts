@@ -134,6 +134,33 @@ test("the editor shows when it opens over a link to a comment under it", async (
   await expectBelowTopBar(page.getByRole("textbox", { name: "Title" }));
 });
 
+test("Forward shows the linked comment after restoring scroll on a narrow screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 800, height: 560 });
+  await page.goto(`/inbox?${asContributor}`);
+  await page
+    .getByRole("link", { name: "Customer portal brief" })
+    .first()
+    .click();
+
+  const linked = thread(page, "Is it a goal or a hope?")
+    .getByRole("article")
+    .first();
+
+  await expect(linked).toBeFocused();
+  await expect(linked).toBeInViewport();
+  await page.mouse.wheel(0, -3000);
+  await expect(linked).not.toBeInViewport();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Inbox", exact: true }),
+  ).toBeVisible();
+  await page.goForward();
+  await expect(linked).toBeFocused();
+  await expect(linked).toBeInViewport();
+});
+
 test.describe("beside the text", () => {
   // Both the text and its comments are longer than this window.
   test.use({ viewport: { width: 1100, height: 560 } });
@@ -291,6 +318,34 @@ test.describe("document sidebar", () => {
 
   const divider = (page: Page) =>
     page.getByRole("separator", { name: "Resize document sidebar" });
+
+  test("keeps prose readable beside wide blocks inside a list item", async ({
+    page,
+  }) => {
+    const prose =
+      "List prose should stay readable even when its example needs the whole pane.";
+
+    await page.goto(`${brief}?${asContributor}`);
+    await page.getByRole("button", { name: "Edit document" }).click();
+    await page
+      .getByRole("textbox", { name: "Markdown content" })
+      .fill([`- ${prose}`, "  ```text", "  An example", "  ```"].join("\n"));
+    await page.getByRole("button", { name: "Publish revision" }).click();
+    await page.getByRole("button", { name: "Hide sidebar" }).click();
+
+    const item = page
+      .getByRole("article", { name: "Customer portal brief" })
+      .getByRole("listitem");
+
+    const text = await item.getByText(prose, { exact: true }).boundingBox();
+
+    const code = await item
+      .getByRole("group", { name: "Code block" })
+      .boundingBox();
+
+    if (!text || !code) throw new Error("List item blocks have no boxes");
+    expect(code.width).toBeGreaterThan(text.width * 2);
+  });
 
   test("resizes the sidebar by pointer and keyboard and restores the width after stacking", async ({
     page,

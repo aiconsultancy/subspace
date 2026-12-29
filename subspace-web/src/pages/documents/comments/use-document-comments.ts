@@ -1,3 +1,4 @@
+import { useRouterState } from "@tanstack/react-router";
 import { useCallback, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 
@@ -42,12 +43,22 @@ export function useDocumentComments(
   const { tab, setTab, hidden, visit, target } = useDocumentSidebar(documentId);
   const [active, setActive] = useCommentChoice<string>(target);
 
+  // The router restores history scroll when the destination finishes rendering.
+  const arrived = useRouterState({
+    select: ({ resolvedLocation }) => {
+      const { __TSR_key: entry } = resolvedLocation?.state ?? {};
+
+      return resolvedLocation !== undefined && entry === visit.entry;
+    },
+  });
+
   const linked = placed.threads.find(({ root, replies }) =>
     [root, ...replies].some(({ id }) => id === target),
   );
 
   useLayoutEffect(() => {
-    if (!target || !visible || !linked || arrivals.has(visit)) return;
+    if (!arrived || !target || !visible || !linked || arrivals.has(visit))
+      return;
 
     if (hidden || tab !== "comments") {
       arrivals.add(visit);
@@ -68,7 +79,7 @@ export function useDocumentComments(
     }
 
     focusInView(comment);
-  }, [linked, target, visit, tab, hidden, visible]);
+  }, [arrived, linked, target, visit, tab, hidden, visible]);
 
   /** Shows a thread and moves there. */
   const showThread = useCallback(

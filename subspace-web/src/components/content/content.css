@@ -28,6 +28,14 @@
     max-inline-size: 78ch;
   }
 
+  .document-prose .markdown-list-prose {
+    display: block;
+  }
+
+  .document-prose .markdown-list-prose:not(:has(img)) {
+    max-inline-size: 78ch;
+  }
+
   /* Prose has a readable measure, while wide document blocks keep the whole pane. */
   .document-prose
     .markdown
