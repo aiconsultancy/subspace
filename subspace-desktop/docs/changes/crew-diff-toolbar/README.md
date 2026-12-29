@@ -32,3 +32,4 @@ ship detail. It checks the destination IDs and the return conversation.
 The Twilight Two [fixture comparison](evidence/toolbar.png) shows where
 the control sits alongside Find. The [checkout menu](evidence/menu.png)
 shows both branches for a crew member working on two projects.
+Selecting the first project opens [its diff](evidence/diff.png) with Back to the channel.
