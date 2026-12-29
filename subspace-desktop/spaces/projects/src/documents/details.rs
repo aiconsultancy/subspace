@@ -17,13 +17,16 @@ use crate::{
 };
 
 /// Older shared records can have project references without a single home.
-pub(super) fn linked_project(client: &Client, id: &str) -> Result<Option<String>, Error> {
+pub(super) fn linked_projects(
+    client: &Client,
+    id: &str,
+) -> Result<std::collections::HashSet<String>, Error> {
     let uses = Uses::read(client, id)?;
     Ok(uses
         .projects
         .into_iter()
-        .min_by_key(|item| item.archived)
-        .map(|item| item.target.id))
+        .map(|item| item.target.id)
+        .collect())
 }
 
 #[derive(Default)]

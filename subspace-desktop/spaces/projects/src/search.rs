@@ -1,6 +1,8 @@
 //! Navigate cached Search hits, the projects a document is used in, and the
 //! person’s favourite documents, as their live project or milestone
 //! becomes available.
+use std::collections::HashSet;
+
 use gpui_kit::Context;
 use subspace_api_client::{
     documents::{DocumentHomeKind, ProjectDocument},
@@ -11,8 +13,13 @@ use subspace_framework::dashboard::full_text::Hit;
 
 use crate::{ProjectSection, Projects, navigation};
 
+enum Location {
+    Home(Home),
+    References(HashSet<String>),
+}
+
 pub(super) struct Destination {
-    home: Home,
+    location: Location,
     then: Then,
     account: Option<u64>,
 }
@@ -58,25 +65,25 @@ impl Projects {
             }
             _ => return,
         };
-        self.open_destination(Home::Project(project), then, cx);
+        self.open_destination(Location::Home(Home::Project(project)), then, cx);
     }
 
     /// Opens a project the document is used in, in whichever initiative.
     pub(super) fn open_project(&mut self, project: String, cx: &mut Context<Self>) {
         if !self.editing_held() {
-            self.open_destination(Home::Project(project), Then::Overview, cx);
+            self.open_destination(Location::Home(Home::Project(project)), Then::Overview, cx);
         }
     }
 
     /// A favourite belongs to its home even when another initiative is open.
     pub(crate) fn open_favourite(&mut self, document: ProjectDocument, cx: &mut Context<Self>) {
-        self.open_at_home(document, None, None, cx);
+        self.open_at_home(document, HashSet::new(), None, cx);
     }
 
     pub(super) fn open_at_home(
         &mut self,
         document: ProjectDocument,
-        linked_project: Option<String>,
+        references: HashSet<String>,
         comment: Option<String>,
         cx: &mut Context<Self>,
     ) {
@@ -88,17 +95,18 @@ impl Projects {
             DocumentHomeKind::Initiative => Some(Home::Initiative(home.id.clone())),
             _ => None,
         });
-        if let Some(home) = home.or_else(|| linked_project.map(Home::Project)) {
-            self.open_destination(home, Then::Document(Box::new(document), comment), cx);
-        } else {
-            self.open_project_document(document, cx);
-        }
+        let location = match home {
+            Some(home) => Location::Home(home),
+            None if !references.is_empty() => Location::References(references),
+            None => return self.open_project_document(document, cx),
+        };
+        self.open_destination(location, Then::Document(Box::new(document), comment), cx);
     }
 
-    fn open_destination(&mut self, home: Home, then: Then, cx: &mut Context<Self>) {
+    fn open_destination(&mut self, location: Location, then: Then, cx: &mut Context<Self>) {
         self.document_link = None;
         self.search_destination = Some(Destination {
-            home,
+            location,
             then,
             account: self.account,
         });
@@ -108,9 +116,26 @@ impl Projects {
         }
     }
 
-    /// The project that shows what `home` keeps: for an initiative the open
-    /// one, if it belongs to it, or else its first.
-    fn project_of(&self, home: &Home) -> Option<&PlanningProject> {
+    /// Wait for the directory before choosing a reference. A project outside
+    /// the current scope needs an initiative the picker can select.
+    fn project_of(&self, location: &Location) -> Option<&PlanningProject> {
+        match location {
+            Location::Home(home) => self.project_for_home(home),
+            Location::References(ids) => self
+                .directory_projects()
+                .filter(|project| ids.contains(&project.id))
+                .filter(|project| self.in_scope(project) || project.initiative_id.is_some())
+                .min_by_key(|project| {
+                    (
+                        !self.in_scope(project),
+                        project.archived,
+                        self.selected.as_ref() != Some(&project.id),
+                    )
+                }),
+        }
+    }
+
+    fn project_for_home(&self, home: &Home) -> Option<&PlanningProject> {
         let keeps = |project: &&PlanningProject| match home {
             Home::Project(id) => project.id == *id,
             Home::Initiative(id) => project.initiative_id.as_ref() == Some(id),
@@ -142,7 +167,7 @@ impl Projects {
         if destination.account != signed_in_generation() {
             return;
         }
-        let found = self.project_of(&destination.home).map(|project| {
+        let found = self.project_of(&destination.location).map(|project| {
             let initiative = project.initiative_id.clone();
             (project.id.clone(), self.in_scope(project), initiative)
         });
@@ -187,7 +212,7 @@ impl Projects {
     pub(super) fn miss_linked_document(&mut self, cx: &mut Context<Self>) {
         let missing = self.search_destination.as_ref().is_some_and(|destination| {
             matches!(destination.then, Then::Document(..))
-                && self.project_of(&destination.home).is_none()
+                && self.project_of(&destination.location).is_none()
         });
         if missing {
             self.search_destination = None;

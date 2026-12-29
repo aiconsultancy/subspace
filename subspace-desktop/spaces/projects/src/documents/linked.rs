@@ -48,18 +48,20 @@ impl Projects {
         self.document_link = Some(AccountScope::of(self).spawn(
             move |client| {
                 let document = client.read_core_document(&id)?;
-                let project = if document.home.is_none() {
-                    super::details::linked_project(client, &id)?
+                let references = if document.home.is_none() {
+                    super::details::linked_projects(client, &id)?
                 } else {
-                    None
+                    Default::default()
                 };
-                Ok::<_, subspace_api_client::Error>((document, project))
+                Ok::<_, subspace_api_client::Error>((document, references))
             },
             move |this, result, cx| {
                 this.document_link = None;
                 match result {
-                    Ok((document, project)) if document.home.is_some() || project.is_some() => {
-                        this.open_at_home(row(document), project, comment, cx);
+                    Ok((document, references))
+                        if document.home.is_some() || !references.is_empty() =>
+                    {
+                        this.open_at_home(row(document), references, comment, cx);
                     }
                     Ok(_) => cx.emit(DashboardEvent::Toast(Toast::info(
                         "Couldn’t find a project for this document.",

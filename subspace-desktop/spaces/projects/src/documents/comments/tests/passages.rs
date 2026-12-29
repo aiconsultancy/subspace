@@ -163,13 +163,22 @@ fn a_link_to_a_shared_page_without_a_home_leaves_the_old_revision(cx: &mut TestA
         {
             let mut record = service.record();
             record.without_home = true;
-            record.uses = vec![used_by_project("project-sub", "Subspace fixture")];
+            record.uses = vec![
+                used_by_project("outside", "Unassigned"),
+                used_by_project("project-sub", "Subspace fixture"),
+            ];
         }
         let (board, view) = opened(cx);
         show_tab(1, view);
         click("document-revision:1", view);
         board.update(view, |board, cx| {
             assert!(board.documents.open.active().unwrap().older.is_some());
+            let projects = board.projects.as_mut().unwrap().as_mut().unwrap();
+            let mut outside = projects[0].clone();
+            board.initiative_id.clone_from(&outside.initiative_id);
+            outside.initiative_id = None;
+            outside.id = "outside".into();
+            projects.insert(0, outside);
             board.read_document_link(DOCUMENT.into(), Some("first".into()), cx);
         });
         settle(view);
