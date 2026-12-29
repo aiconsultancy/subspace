@@ -945,7 +945,7 @@ async function start() {
     const theme = await app.bridge.theme();
     applyTheme(theme);
     app.bridge.onTheme(applyTheme);
-    app.bridge.onFleetsChanged(() => configure(false, true));
+    app.bridge.onFleetsChanged(() => notifier.holdUntil(configure(false, true)));
     app.bridge.issues.onChanged(async () => {
       if (app.sample) return;
       const scope = await app.bridge.issues.scope();

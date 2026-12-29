@@ -70,30 +70,48 @@ export function mergeAlerts(alerts, universe = "space") {
  */
 export function createNotifier({ send, now = Date.now, setTimer = setTimeout, universe = () => "space" }) {
   let pending = [];
+  let refreshing = null;
   let lastSent = -Infinity;
   let timer = null;
 
+  function schedule() {
+    if (!pending.length || timer !== null || refreshing) return;
+    timer = setTimer(flush, Math.max(0, lastSent + NOTIFY_SPACING_MS - now()));
+  }
+
   function flush() {
     timer = null;
-    if (pending.length === 0) return;
-    const batches = pending;
+    if (refreshing) return;
+    const alerts = pending.flatMap((batch) => batch.current() ? batch.alerts : []);
     pending = [];
+    if (!alerts.length) return;
     lastSent = now();
-    Promise.resolve()
-      .then(() => {
-        const alerts = batches.flatMap((batch) => batch.current() ? batch.alerts : []);
-        if (alerts.length) return send(mergeAlerts(alerts, universe()));
-      })
-      .catch(() => {});
+    try {
+      Promise.resolve(send(mergeAlerts(alerts, universe()))).catch(() => {});
+    } catch {
+      // A closing bridge may reject a notification synchronously.
+    }
   }
 
   return {
+    // A changed directory may retire an account before its new list arrives.
+    async holdUntil(refresh) {
+      refreshing = refresh;
+      try {
+        await refresh;
+      } catch {
+        if (refreshing === refresh) pending = [];
+      } finally {
+        if (refreshing === refresh) {
+          refreshing = null;
+          schedule();
+        }
+      }
+    },
     push(alerts, current = () => true) {
       if (!alerts.length) return;
       pending.push({ alerts, current });
-      if (timer !== null) return;
-      const wait = Math.max(0, lastSent + NOTIFY_SPACING_MS - now());
-      timer = setTimer(flush, wait);
+      schedule();
     },
   };
 }
