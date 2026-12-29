@@ -157,6 +157,30 @@ test("refresh expired cursors and vanished files, and reject unaddressable paths
   }
 });
 
+test("binary sizes survive and unaddressable paths cannot trigger an endless refresh", async () => {
+  const tab = "a\tb";
+  replies.push(
+    Response.json({
+      ...snapshot,
+      files: [
+        { ...file, binary: true, size: 300, patch: null },
+        { ...file, path: tab },
+      ],
+    }),
+  );
+  const result = await Effect.runPromise(changes(access, target, options));
+  expect(result.files[0]?.size).toBe(300);
+  const before = requests.length;
+  expect(
+    await Effect.runPromise(
+      Effect.flip(
+        filePatch(access, target, { ...options, path: tab, at: result.fingerprint, page: "more" }),
+      ),
+    ),
+  ).toMatchObject({ status: 400 });
+  expect(requests.length).toBe(before);
+});
+
 test("a branch summary and its next patch page use an exact checkout and fingerprint", async () => {
   replies.push(
     Response.json({ ...snapshot, privateField: "omit" }),

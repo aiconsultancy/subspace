@@ -31,6 +31,7 @@ const file = Schema.Struct({
   deletions: Schema.NullOr(Schema.Int),
   untracked: Schema.optional(Schema.Boolean),
   binary: Schema.optional(Schema.Boolean),
+  size: Schema.optional(Schema.Int),
   kind: Schema.optional(Schema.Literals(["submodule", "symlink"])),
   patch: text,
   patchNextPage: Schema.optional(cursor),
@@ -230,6 +231,13 @@ export function filePatch(
   options: Options & { path: string; at: string },
 ) {
   return Effect.gen(function* () {
+    // Stargate can include names in a list which its file route cannot address.
+    // Match diffPathAllowed before interpreting an expired cursor as a change.
+    if (
+      /[\p{Cc}\\]/u.test(options.path) ||
+      options.path.split("/").some((part) => part === "" || part === "." || part === "..")
+    )
+      return yield* Effect.fail(problem(400, "The gateway cannot address this file."));
     const result = yield* read(access, route(target) + "/file", patch, options);
     if (result.fingerprint !== options.at || result.file.path !== options.path)
       return yield* Effect.fail(changed());

@@ -40098,6 +40098,7 @@ export interface operations {
                             deletions: number | null;
                             untracked?: boolean | null;
                             binary?: boolean | null;
+                            size?: number | null;
                             kind?: ("submodule" | "symlink") | null;
                             patch: string | null;
                             patchNextPage?: string | null;
@@ -40216,6 +40217,7 @@ export interface operations {
                             deletions: number | null;
                             untracked?: boolean | null;
                             binary?: boolean | null;
+                            size?: number | null;
                             kind?: ("submodule" | "symlink") | null;
                             patch: string | null;
                             patchNextPage?: string | null;
