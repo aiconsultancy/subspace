@@ -359,12 +359,16 @@ class PushHistory(unittest.TestCase):
         self.assertEqual(checks, list(HOOK["project_checks"]([api])))
         self.assertIn(("subspace-api", ("bun", "test")), [(project, cmd[-2:]) for project, cmd in checks])
 
-    def test_api_change_keeps_web_type_paths_brought_in_from_main(self):
-        api = "subspace-api/openapi.json"
-        before, web = self.merge_main(api, main_path="subspace-web/src/lib/api/generated/schema.d.ts")
-        paths = self.paths(before)
-        self.assertCountEqual(paths, [api, web])
-        self.assertIn(("subspace-web", ("mise", "run", "check")), list(HOOK["project_checks"](paths)))
+    def test_api_change_checks_the_web_app_through_openapi_only(self):
+        # The web app reads only openapi.json of the API, which project_checks routes to it.
+        for api, web_checked in (("subspace-api/openapi.json", True), ("subspace-api/src/main.ts", False)):
+            with self.subTest(api=api):
+                self.setUp()
+                before, _ = self.merge_main(api, main_path="subspace-web/src/lib/api/generated/schema.d.ts")
+                paths = self.paths(before)
+                self.assertEqual(paths, [api])
+                checks = list(HOOK["project_checks"](paths))
+                self.assertEqual(("subspace-web", ("mise", "run", "check")) in checks, web_checked)
 
     def test_main_merge_keeps_pushed_edits_that_cancel_out(self):
         web = "subspace-web/fixture.ts"

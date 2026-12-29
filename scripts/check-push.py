@@ -30,7 +30,6 @@ CARGO_DEPENDENCIES = {
 PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
     "subspace-ios": {".github/workflows"},
-    "subspace-web": {"subspace-api"},
 }
 LINT = ("make", "lint-checks")
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
