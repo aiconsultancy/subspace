@@ -1281,9 +1281,8 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn("Never merge your own pull request: hand it to another captain who is allowed to merge it into "
                       "its target branch, or to a person if there is none, with its URL and full head SHA.", peers)
         self.assertNotIn("Handle the merge yourself", peers)
-        # render_fleet chooses it by peer_merge: stargate#496's refusal of a captain's own pull request.
-        self.assertIn("peer_merges = source.has(\"peer_merge\")",
-                      (Path(runtime.__file__).parent / "runtime.py").read_text())
+        # render_fleet passes the detected peer_merge (sessions_test renders it); the marker is stargate#496's
+        # refusal of a captain's own pull request.
         path = Path("scripts/github-review.ts")
         for contents, supported in (("", False), ('check(ok, "Ask a different registered captain to merge this PR.");',
                                                   True)):

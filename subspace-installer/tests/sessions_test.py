@@ -2296,6 +2296,20 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             for name, text in golden[mode].items():
                 self.assertEqual(rendered[mode][name], text, f"{mode}: {name}")
 
+    def test_render_fleet_passes_the_detected_peer_merge_rule_to_every_officer_s_documents(self):
+        # The captain's merge instructions follow it (policy_test checks both texts); a render that stopped passing
+        # the detected flag would give every captain the text for the other rule.
+        config, secrets = self.fleets()["plain-names"]
+        for supported in (False, True):
+            for path in sorted(Path(self.root.name).rglob("*"), reverse=True):  # A fresh fleet each time.
+                if path.is_file():
+                    path.unlink()
+            with self.subTest(peer_merge=supported), feature("peer_merge", supported), \
+                    patch.object(runtime, "role_documents", wraps=runtime.role_documents) as documents:
+                self.render_mode(config, secrets)
+                self.assertTrue(documents.call_args_list)
+                self.assertEqual({call.kwargs.get("peer_merges") for call in documents.call_args_list}, {supported})
+
     def test_the_plain_names_delegate_captain_cannot_publish_through_fleet_job_and_its_crew_can(self):
         """The installed policy of the example fleet as set up now: its captain with crew delegates, so its server's
         rules refuse fleet-job push as they refuse git push; its crew's sessions add Stargate's coding rules."""

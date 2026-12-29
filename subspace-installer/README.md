@@ -2480,21 +2480,24 @@ reports or a paired CLIProxyAPI management panel use a snapshot.
 `subspace-fleet-usage-collect.timer` runs the collector once a minute.
 On a fleet with the collector, an install, upgrade or restore with systemd
 then runs it and waits up to 45 seconds for a run that read the proxy's
-account list and published it in a fresh snapshot, not only one that exited
-cleanly. This does not show that Claude or Codex answered, or that anyone
-has signed in. If no run does, it warns that the guard keeps its last state
-until a reading works, so it can neither start nor lift a pause; the install
-still succeeds. To find the cause, run
+account list and published it as a new snapshot file, not only one that
+exited cleanly. This does not show that Claude or Codex answered, or that
+anyone has signed in. If no run does, it warns that the guard keeps its last
+state until a reading works, so it can neither start nor lift a pause; the
+install still succeeds. The whole check, its warnings included, ends after at
+most a minute. To find the cause, run
 `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service -u subspace-fleet-proxy.service`.
 "Could not publish usage snapshot" means the collector could not write its
 file; "Usage snapshot published" without a reading means it ran but could not
 read the proxy, so look at the proxy's lines. With the collector, Stargate
 needs `/var/lib/subspace-fleet/usage-guard/quota.json` to be a regular file
-with a single link, where v0.57.0 followed a symbolic link; the same check
-warns if it is not. Stargate also refuses the file if a parent directory is
-writable by its group or by everyone, or is owned by anyone but root or the
-gateway's user. The check does not cover that: the gateway's journal then says
-"Usage guard could not update its quota policy".
+with a single link, where v0.57.0 followed a symbolic link. It also refuses
+the file if any directory above it, from `/` down, is a symbolic link (such
+as `/var/lib` moved to another disk), is writable by its group or by everyone,
+or is owned by anyone but root or the gateway's user. The same check warns
+about the file and about each of these directories, naming the first one that
+breaks the rule; the gateway's journal then says "Usage guard could not update
+its quota policy".
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns
@@ -4854,6 +4857,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/headscale_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
+`python3 -B subspace-installer/tests/usage_check_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_push_test.py`,

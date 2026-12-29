@@ -3978,21 +3978,41 @@ USAGE_CHECK_WARNING = (
     "subspace-fleet: warning: the first quota reading after this install failed. The usage guard keeps its last "
     "state until a reading works, so it can neither start nor lift a pause. See sudo journalctl "
     f"--namespace=subspace-fleet -u {USAGE_COLLECTOR_UNITS[0]} -u {PREFIX}proxy.service.")
+# Where Stargate's walk to the guard's state file starts (a test seam).
+FILESYSTEM_ROOT = Path("/")
 USAGE_STATE_WARNING = (
-    "subspace-fleet: warning: Stargate refuses the usage guard's state file, which is not a regular file with one "
-    "link, so the usage guard can neither start nor lift a pause until it is replaced by a regular file with the "
-    "same contents, owner and mode: {path}.")
+    "subspace-fleet: warning: Stargate refuses the usage guard's state file {path}, which is not a regular file with "
+    "one link, so the usage guard can neither start nor lift a pause. Put a regular file there with the saved "
+    "policy, owned by the gateway's user, mode 0644.")
+USAGE_STATE_DIRECTORY_WARNING = (
+    "subspace-fleet: warning: Stargate refuses the usage guard's state file under {path}, so the usage guard can "
+    "neither start nor lift a pause. {path} must be a real directory, not a symbolic link, owned by root or the "
+    "gateway's user, and not writable by group or others.")
 
 
-def accounts_published(path, since_ns):
-    """Whether the collector read the proxy's account list and published it: path is a regular file, not a link,
-    written at or after since_ns (wall clock), within the size limit, whose accounts list is not empty. Stargate's
+def snapshot_identity(info):
+    """What tells one published snapshot from another: Stargate publishes each by a rename, so a new run's file has
+    a new identity."""
+    return info.st_dev, info.st_ino, info.st_mtime_ns
+
+
+def published_identity(path):
+    """The snapshot's identity before a run, or None if there is none to compare."""
+    try:
+        return snapshot_identity(path.lstat())
+    except OSError:
+        return None
+
+
+def accounts_published(path, before):
+    """Whether a run published a new snapshot (its identity is not before's) in which the collector read the proxy's
+    account list: a regular file, not a link, within the size limit, whose accounts list is not empty. Stargate's
     QuotaReader leaves it empty only when it could not read the proxy at all; a provider without an account still has
     its own entry. It does not show that Claude or Codex answered, or that anyone has signed in: every entry may be
     "unavailable". Anything unreadable or malformed is not published."""
     try:
         data, info = installer_io.read_regular(path, USAGE_SNAPSHOT_LIMIT)
-        if info.st_mtime_ns < since_ns:
+        if snapshot_identity(info) == before:
             return False
         snapshot = json.loads(data)
     except (OSError, ValueError, RecursionError):
@@ -4001,15 +4021,26 @@ def accounts_published(path, since_ns):
     return isinstance(accounts, list) and bool(accounts)
 
 
-def usage_state_refused():
-    """Whether the guard's state file exists and Stargate's snapshot mode refuses it: it opens the file without
-    following links and takes only a regular file with one link (readPinnedState); v0.57.0 followed a link. Any error
-    looking at it counts as no."""
+def usage_state_warning():
+    """The warning for the first path of the guard's state file that Stargate's snapshot mode refuses, else None.
+    It opens the file through withSnapshotPath (collector-snapshot.ts): every directory from / down must be a real
+    directory owned by root or the gateway's user and not writable by group or others, even before the file exists;
+    then readPinnedState takes only a regular file with one link, where v0.57.0 followed a link. Any error while
+    looking means no warning."""
+    path = usage_guard_file()
     try:
-        info = usage_guard_file().lstat()
-    except OSError:
-        return False
-    return not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        user = next(check.user for check in gateway_record() or () if check.primary)
+        owners = {0, pwd.getpwnam(user).pw_uid}
+        for directory in (*reversed(path.parent.parents), path.parent):
+            if not directory.is_relative_to(FILESYSTEM_ROOT):
+                continue
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+                return USAGE_STATE_DIRECTORY_WARNING.format(path=directory)
+        info = path.lstat()
+    except (OSError, KeyError, StopIteration, Invalid):
+        return None
+    return None if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 else USAGE_STATE_WARNING.format(path=path)
 
 
 def print_warning(line):
@@ -4021,12 +4052,12 @@ def print_warning(line):
         pass
 
 
-def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=time.time_ns, sleep=time.sleep):
-    """After an install's cutover, when the collector is installed: start it until one run reads the proxy's account
-    list and publishes it (accounts_published), within USAGE_CHECK_SECONDS, or warn once; and warn if Stargate
-    refuses the guard's state file (usage_state_refused), whatever the reading. The proxy may still be starting, so
-    one miss is retried. Never raises and prints nothing else: a quota reading must not undo a working install, whose
-    install.sh line ignores this command's status."""
+def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, sleep=time.sleep):
+    """After an install's cutover, when the collector is installed: start it until one run publishes a new snapshot
+    with the proxy's account list (accounts_published), within USAGE_CHECK_SECONDS, or warn once; and warn if
+    Stargate refuses the guard's state file or a directory above it (usage_state_warning), whatever the reading. The
+    proxy may still be starting, so one miss is retried. Never raises and prints nothing else: install.sh bounds it
+    in time and ignores its status, so a quota reading cannot undo a working install."""
     service = USAGE_COLLECTOR_UNITS[0]
     try:
         if service not in fleet_sections.decode_unit_list(UNITS.read_text())[0]:
@@ -4036,13 +4067,13 @@ def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=tim
     published = False
     deadline = clock() + USAGE_CHECK_SECONDS
     while (left := deadline - clock()) > 0:  # A sleep that overran the deadline ends the tries.
-        since = wall()
+        before = published_identity(USAGE_SNAPSHOT)
         try:
             started = run(["systemctl", "start", "--", service], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, timeout=left).returncode == 0
         except (OSError, subprocess.SubprocessError):
             started = False
-        if started and accounts_published(USAGE_SNAPSHOT, since):
+        if started and accounts_published(USAGE_SNAPSHOT, before):
             published = True
             break
         if clock() + USAGE_CHECK_RETRY >= deadline:
@@ -4050,8 +4081,8 @@ def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=tim
         sleep(USAGE_CHECK_RETRY)
     if not published:
         print_warning(USAGE_CHECK_WARNING)
-    if usage_state_refused():
-        print_warning(USAGE_STATE_WARNING.format(path=usage_guard_file()))
+    if warning := usage_state_warning():
+        print_warning(warning)
     return published
 
 
