@@ -131,3 +131,21 @@ export async function postStatus(ready?: Promise<void>) {
     }),
   );
 }
+
+/** A new request between two publications of the briefing. */
+export async function receiveRequest() {
+  await changeStatus({
+    checkedAt: "2026-12-02T09:30:00Z",
+    actions: [
+      {
+        id: "request:limit",
+        shipId: ships.harbour,
+        kind: "question",
+        reference: "PLAT-14",
+        title: "Keep the new comment limit?",
+        urgent: false,
+        createdAt: "2026-12-02T09:29:00Z",
+      },
+    ],
+  });
+}

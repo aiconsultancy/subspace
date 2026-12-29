@@ -15,6 +15,7 @@ import {
 import {
   forgetStatus,
   omitCheckTime,
+  receiveRequest,
   withdrawStatus,
 } from "@/test/harbour-status.ts";
 import { countRequests } from "@/test/live-transport.ts";
@@ -39,6 +40,25 @@ describe("Status", () => {
         "time",
       ),
     ).toHaveAttribute("datetime", "2026-12-03T17:21:00.000Z");
+  });
+
+  it("refreshes requests and the check time without republishing the briefing", async () => {
+    const { services } = await openChannels(channelPath(ships.harbour));
+
+    await findHeadline("The comment limit is holding under load");
+    await receiveRequest();
+    await refreshStatuses(services);
+    await expect(
+      main().findByText("Keep the new comment limit?"),
+    ).resolves.toBeVisible();
+    expect(
+      within(main().getByText(/^Updated/u)).getByRole("time"),
+    ).toHaveAttribute("datetime", "2026-12-02T09:22:00Z");
+    expect(
+      within(main().getByText(/^Last checked.*Briefing unchanged/u)).getByRole(
+        "time",
+      ),
+    ).toHaveAttribute("datetime", "2026-12-02T09:30:00Z");
   });
 
   it("does not substitute publication time for an unknown check", async () => {
