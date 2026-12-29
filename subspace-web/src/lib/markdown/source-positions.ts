@@ -1,3 +1,4 @@
+import { recoverCode } from "./code-source.ts";
 import { imageLabel } from "./image-label.ts";
 import {
   alignEscapes,
@@ -57,13 +58,8 @@ interface Places {
 
 interface BlockPlaces extends Places {
   readonly includeText: boolean;
-  readonly codeSources: Map<Token, CodeSource>;
-}
-
-/** Where a code token's first line starts and where its container leaves off an ending. */
-export interface CodeSource {
-  readonly start: number;
-  readonly lineEnd: number | undefined;
+  readonly source: string;
+  readonly codeSources: Map<Token, Cut>;
 }
 
 /** The attribute that carries a leaf's number in the HTML until `readPositions` takes it out. */
@@ -240,22 +236,19 @@ function placeInline(
 }
 
 function placeCode(token: Tokens.Code, raw: Cut, places: BlockPlaces): Token {
-  const start = raw.at.find((at) => at !== -1);
+  const code = recoverCode(token, raw, places.source);
 
-  if (start !== undefined)
-    places.codeSources.set(token, { start, lineEnd: raw.lineEnd });
+  if (code === null) return token;
 
-  if (
-    !places.includeText ||
-    token.text === "" ||
+  places.codeSources.set(token, code);
+
+  const shown = { ...token, text: code.text };
+
+  return !places.includeText ||
+    code.text === "" ||
     DIAGRAM.test(token.lang ?? "")
-  )
-    return token;
-
-  const fenceLines = token.codeBlockStyle === "indented" ? 0 : 1;
-  const text = alignLines(raw, token.text, fenceLines);
-
-  return text === null ? token : leafToken(token, characters(text), places);
+    ? shown
+    : leafToken(shown, characters(code), places);
 }
 
 function placeHeading(token: Tokens.Heading, raw: Cut, places: Places): Token {
@@ -327,6 +320,7 @@ function placeContents(
     if (
       text !== "" &&
       next !== "" &&
+      token.type !== "space" &&
       !text.endsWith("\n") &&
       !next.startsWith("\n")
     )
@@ -416,6 +410,7 @@ export function placeTokens(
     inline: [],
     codeSources: new Map(),
     includeText,
+    source,
   };
 
   const placed = placeBlocks(

@@ -17,7 +17,9 @@ export function diffLines(source: string, limit: number) {
   for (const { 0: text, index: start } of source.matchAll(
     /[^\n]*\n|[^\n]+$/gu,
   )) {
-    if (rows.length >= limit) return null;
+    // A combined Git diff has one prefix column per parent.
+    if (rows.length >= limit || /^(?:@@@|diff --(?:cc|combined) )/u.test(text))
+      return null;
 
     const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(text);
 

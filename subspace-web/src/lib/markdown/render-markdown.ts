@@ -19,7 +19,8 @@ import { sanitiseMarkdownHtml } from "./sanitise.ts";
 import { placeTokens, readPositions } from "./source-positions.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
-import type { CodeSource, SourcePositions } from "./source-positions.ts";
+import type { Cut } from "./source-cuts.ts";
+import type { SourcePositions } from "./source-positions.ts";
 import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 import type { Token } from "marked";
 
@@ -222,49 +223,15 @@ function originalEndings(source: string): ReadonlyMap<number, string> {
   return endings;
 }
 
-/** Recover tabs the list lexer expanded, keeping any partial tab at the indent as spaces. */
-function restoreLeadingTabs(line: string, written: string): string {
-  if (!written.includes("\t")) return line;
-
-  const spaces = /^ +/u.exec(line)?.[0] ?? "";
-  const suffix = line.slice(spaces.length);
-
-  if (spaces === "" || suffix.startsWith("\t") || !written.endsWith(suffix))
-    return line;
-
-  const prefix = written.slice(0, written.length - suffix.length);
-  const [, indent] = /(?:^|> ?)([ \t]*)$/u.exec(prefix) ?? [];
-
-  if (indent === undefined || !indent.includes("\t")) return line;
-
-  const columns = [0];
-  let column = 0;
-
-  for (const char of indent) {
-    column += char === "\t" ? 4 - (column % 4) : 1;
-    columns.push(column);
-  }
-
-  const start = column - spaces.length;
-
-  if (start < 0) return line;
-
-  const first = columns.findIndex((place) => place >= start);
-
-  return `${" ".repeat((columns[first] ?? start) - start)}${indent.slice(first)}${suffix}`;
-}
-
 /** Code text with the line endings of its original source lines. */
 function codeCopies(
   parser: ReturnType<typeof parserFor>,
   tokens: Token[],
   source: string,
-  normal: string,
-  placedSources?: ReadonlyMap<Token, CodeSource>,
+  codeSources: ReadonlyMap<Token, Cut>,
 ) {
   const copies: string[] = [];
   const endings = originalEndings(source);
-  let codeSources = placedSources;
 
   void parser.walkTokens(tokens, (token) => {
     if (token.type !== "code" || typeof token.text !== "string") return;
@@ -273,9 +240,6 @@ function codeCopies(
     const text = token.text;
 
     const fenced = token.codeBlockStyle !== "indented";
-    codeSources ??= placeTokens(tokens, normal, {
-      includeText: false,
-    }).codeSources;
     const written = codeSources.get(token);
 
     if (written === undefined) {
@@ -290,40 +254,13 @@ function codeCopies(
       return;
     }
 
-    // Container markers are removed by the lexer, but each code line still occupies a physical line.
-    const lines = text.split("\n");
-
-    if (lines.at(-1) === "") lines.pop();
-
-    let start = fenced
-      ? normal.indexOf("\n", written.start) + 1
-      : written.start;
-
-    let payload = "";
-
-    for (const line of lines) {
-      const end = normal.indexOf("\n", start);
-      const physicalLine = normal.slice(start, end === -1 ? undefined : end);
-
-      payload += restoreLeadingTabs(line, physicalLine);
-
-      if (end !== -1) payload += endings.get(end) ?? "\n";
-
-      start = end === -1 ? normal.length : end + 1;
-    }
-
-    // An unclosed fence can end with an empty quoted line whose ending was removed.
-    const finalEnd = normal.indexOf("\n", start);
-
-    if (
-      fenced &&
-      raw.endsWith("\n") &&
-      finalEnd !== -1 &&
-      finalEnd === written.lineEnd
-    )
-      payload += endings.get(finalEnd) ?? "\n";
-
-    copies.push(payload);
+    copies.push(
+      written.text.replaceAll(
+        "\n",
+        (_ending, index: number) =>
+          endings.get(written.at[index] ?? -1) ?? "\n",
+      ),
+    );
   });
 
   return copies;
@@ -365,6 +302,16 @@ function finishMarkdown(
   };
 }
 
+function hasCode(parser: ReturnType<typeof parserFor>, tokens: Token[]) {
+  let found = false;
+
+  void parser.walkTokens(tokens, (token) => {
+    if (token.type === "code") found = true;
+  });
+
+  return found;
+}
+
 /** Renders Markdown from the API to sanitised HTML and what it holds. Needs a DOM. */
 export function renderMarkdown(
   source: string | null | undefined,
@@ -376,11 +323,19 @@ export function renderMarkdown(
   const parser = parserFor(options);
   const text = passageSource(source);
   const tokens = parser.lexer(text);
-  const html = parser.parser(tokens);
+
+  if (!hasCode(parser, tokens))
+    return {
+      ...finishMarkdown(sanitiseMarkdownHtml(parser.parser(tokens)), options),
+      codeCopies: [],
+    };
+
+  const placed = placeTokens(tokens, text, { includeText: false });
+  const html = parser.parser(placed.tokens);
 
   return {
     ...finishMarkdown(sanitiseMarkdownHtml(html), options),
-    codeCopies: codeCopies(parser, tokens, source, text),
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
   };
 }
 
@@ -403,6 +358,6 @@ export function renderPlacedMarkdown(
   return {
     ...finishMarkdown(fragment, options),
     positions,
-    codeCopies: codeCopies(parser, tokens, source, text, placed.codeSources),
+    codeCopies: codeCopies(parser, tokens, source, placed.codeSources),
   };
 }

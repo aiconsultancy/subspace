@@ -29,10 +29,12 @@ export function cut(
   start: number,
   end: number = piece.text.length,
 ): Cut {
+  const following = piece.text[end] === "\n" ? piece.at[end] : undefined;
+
   return {
     text: piece.text.slice(start, end),
     at: piece.at.slice(start, end),
-    lineEnd: end >= piece.text.length ? piece.lineEnd : undefined,
+    lineEnd: end >= piece.text.length ? piece.lineEnd : following,
   };
 }
 

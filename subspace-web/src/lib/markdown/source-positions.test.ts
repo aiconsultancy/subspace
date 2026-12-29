@@ -103,6 +103,21 @@ describe("renderPlacedMarkdown", () => {
     );
   });
 
+  it("places tabs and code after an empty nested list item", () => {
+    const source =
+      "- - \r\n\r\n    ~~~diff\r\n    @@ -1 +1 @@\r\n     \tcontext\r\n    ~~~";
+
+    const { positions } = renderPlacedMarkdown(source);
+    const first = positions.text.indexOf("\tcontext");
+    const start = positions.source.indexOf("\tcontext");
+
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(positions.from[first]).toBe(start);
+    expect(positions.to[first + "\tcontext".length - 1]).toBe(
+      start + "\tcontext".length,
+    );
+  });
+
   it("places a fence after a lazily continued nested quote", () => {
     const source = "> > a\nb\n>\n> ~~~ts\r\n> first\r\n> second\r> ~~~";
     const { positions } = renderPlacedMarkdown(source);

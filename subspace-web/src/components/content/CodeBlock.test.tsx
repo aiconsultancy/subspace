@@ -56,8 +56,17 @@ describe("CodeBlock", () => {
     ["Before.\r\n\r\n~~~ts\r\nconst a = 1\r\n~~~", "const a = 1\r\n"],
     ["~~~ts\nfoo\r\nbar\n~~~", "foo\r\nbar\n"],
     ["~~~~\n~~~\n~~~~", "~~~\n"],
+    ["~~~\n\n~~~", "\n"],
+    ["> ~~~\n> foo\n>\n> ~~~", "foo\n\n"],
+    ["~~~diff\n@@ -1,2 +1,2 @@\n-a\n+b\n\n~~~", "@@ -1,2 +1,2 @@\n-a\n+b\n\n"],
     ["> ~~~ts\r\n> foo\n> bar\r\n> ~~~", "foo\nbar\r\n"],
     ["- ~~~ts\r\n  foo\n  bar\r  ~~~", "foo\nbar\r"],
+    ["- ~~~diff\r\n  +line \t\r\n", "+line \t\r\n"],
+    ["- > > ~~~\r\n  > > x\r\n  > >\r\n", "x\r\n\r\n"],
+    [
+      "- - \r\n\r\n    ~~~diff\r\n    @@ -1 +1 @@\r\n     \tcontext\r\n    ~~~",
+      "@@ -1 +1 @@\r\n \tcontext\r\n",
+    ],
     ["> ~~~ts\r\n> foo\n> bar\r\n", "foo\nbar\r\n"],
     ["> ~~~ts\r\n> foo\n> bar", "foo\nbar"],
     ["> ~~~ts\r\n> foo\n>\r\n", "foo\n\r\n"],
@@ -105,6 +114,38 @@ describe("CodeBlock", () => {
     await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
       "foo\r\nbar\n",
     );
+  });
+
+  it("preserves literal recipe tabs in displayed and copied code", async () => {
+    const user = userEvent.setup();
+    const recipe = "target:\n\techo ok\n";
+    await renderContent(
+      <Markdown source={"- ~~~makefile\n  target:\n  \techo ok\n  ~~~"} />,
+    );
+
+    const code = block().firstElementChild;
+    const selection = document.getSelection();
+
+    assert(code);
+    assert(selection);
+    selection.selectAllChildren(code);
+    expect(selection.toString()).toBe(recipe);
+    selection.removeAllRanges();
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await expect(globalThis.navigator.clipboard.readText()).resolves.toBe(
+      recipe,
+    );
+  });
+
+  it("shows a combined Git diff as selectable plain text", async () => {
+    const source =
+      "diff --cc file\n@@@ -1,2 -1,2 +1,2 @@@\n- oldA\n -oldB\n +keptA\n+ keptB\n";
+
+    await renderContent(<CodeBlock source={source} language="diff" />);
+
+    expect(block().textContent).toBe(source);
+    expect(block().querySelectorAll("*")).toHaveLength(1);
   });
 
   it("shows all 800 lines of a fifty-file patch with their gutters", async () => {
