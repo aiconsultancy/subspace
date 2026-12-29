@@ -225,7 +225,7 @@ fn reserved_theme_names(product: ProductThemes) -> Result<BTreeSet<String>, Stri
         })
 }
 
-fn theme_documents(content: &str) -> Result<BTreeMap<String, ThemeDocument>, String> {
+fn parse_theme_documents(content: &str) -> Result<BTreeMap<String, ThemeDocument>, String> {
     let document = ThemeDocument::parse(content)?;
     let names = document.names();
     validate_catalog_names(&names, &[])?;
@@ -238,6 +238,16 @@ fn theme_documents(content: &str) -> Result<BTreeMap<String, ThemeDocument>, Str
             Ok((name, variant))
         })
         .collect()
+}
+
+#[cfg(test)]
+fn theme_documents(content: &str) -> Result<BTreeMap<String, ThemeDocument>, String> {
+    super::preview_tests::cache::theme_documents(content, parse_theme_documents)
+}
+
+#[cfg(not(test))]
+fn theme_documents(content: &str) -> Result<BTreeMap<String, ThemeDocument>, String> {
+    parse_theme_documents(content)
 }
 
 fn validate_catalog_names(names: &[String], existing: &[String]) -> Result<(), String> {
