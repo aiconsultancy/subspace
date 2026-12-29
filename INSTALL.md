@@ -321,9 +321,9 @@ answer it now.
    have no IRC accounts. The user talks to the captain, who delegates to its
    crew. A captain's crew roster is fixed once the fleet first starts, so
    settle the counts now. Ask which model each kind of crew member uses.
-   The defaults are **`claude-opus-5-5` and `gpt-6.2-sol`** and the models
+   The defaults are **`claude-opus-5-6` and `gpt-6.2-sol`** and the models
    can change later with `--crew-claude-model` and `--crew-codex-model`.
-   Captains use `claude-opus-5-5` at reasoning effort `xhigh` and the rear
+   Captains use `claude-opus-5-6` at reasoning effort `xhigh` and the rear
    admiral `claude-fable-5-2` at `high`, which needs a Claude account. If the
    user has only a ChatGPT account, choose models it serves, for example
    `--captain-model gpt-5.4 --rear-admiral-model gpt-5.4`.
@@ -1347,9 +1347,9 @@ forwards that port to the VM for the login. The proxy restarts afterwards and
 the agents come online. CLIProxyAPI also supports `antigravity`, `kimi`,
 `kimi-ai`, `xai`, `devin` and `meta` accounts.
 
-The default models are `claude-opus-5-5` at reasoning effort `xhigh` for
+The default models are `claude-opus-5-6` at reasoning effort `xhigh` for
 captains, `claude-fable-5-2` at `high` for the rear admiral, and
-`claude-opus-5-5` and `gpt-6.2-sol` for Claude-family and Codex-family crew.
+`claude-opus-5-6` and `gpt-6.2-sol` for Claude-family and Codex-family crew.
 OpenCode automatically compacts Opus and Sol at 800,000 tokens and Fable at
 750,000 tokens by default.
 The default crew use a Claude account and a Codex account. Once an account

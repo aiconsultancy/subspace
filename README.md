@@ -565,7 +565,7 @@ configurable.
 - **Roles.** Humans are **admirals**. The **rear admiral** is a top model such
   as Fable or Astra. You spitball with it, raise issues and work out the shape
   of the work, and it assigns work to the captains so things keep moving.
-  **Captains** are Opus 5.5, each with a **crew** of two Claude and two Codex
+  **Captains** are Opus 5.6, each with a **crew** of two Claude and two Codex
   workers.
 - **Channels.** Every fleet has the same
   [standard channels](subspace-installer/README.md#channels). Each captain

@@ -16,7 +16,7 @@ its captain: crew have no IRC accounts.
 Stargate routes IRC conversations to the rear admiral and captains. The
 installer defaults to OpenCode V2, using CLIProxyAPI for models. Configure
 the model, reasoning effort and harness per role, and the model per crew
-family. Captains and default Claude crew use Claude Opus 5.5, the rear admiral
+family. Captains and default Claude crew use Claude Opus 5.6, the rear admiral
 uses Claude Fable 5.2, and default Codex crew use GPT-6.2 Sol.
 OpenCode automatically compacts Opus and Sol at 800,000 tokens and Fable at
 750,000 tokens by default ([officer models](#officer-models)). The dashboard
@@ -177,7 +177,7 @@ describe the available logins.
 
 ### Officer models
 
-Captains run `claude-opus-5-5` at reasoning effort `xhigh`, and the rear
+Captains run `claude-opus-5-6` at reasoning effort `xhigh`, and the rear
 admiral runs `claude-fable-5-2` at `high`, both through `claude-proxy`, so the
 model proxy needs a Claude account (`./install.sh providers login claude`).
 Crew keep their own family defaults (see [Crew and
@@ -187,7 +187,7 @@ Choose others with `subspace-setup` (or the same options on `./install.sh`):
 
 ```sh
 sudo subspace-setup --captain-model gpt-6.2-sol --captain-effort high
-sudo subspace-setup --rear-admiral-model claude-opus-5-5 --rear-admiral-effort max
+sudo subspace-setup --rear-admiral-model claude-opus-5-6 --rear-admiral-effort max
 sudo subspace-setup --captain-model '' --rear-admiral-model ''   # back to the defaults
 ```
 
@@ -201,6 +201,19 @@ sudo subspace-setup --captain-model '' --rear-admiral-model ''   # back to the d
   `harness` model or effort is set there, setup moves it into the other
   role's block, so that role keeps running it, and says so. An officer's
   own `harness` still wins, and crew are not affected.
+- The captains' default was `claude-opus-5-5` before. A fleet that names no
+  captain model moves to the new default on its next install, and its
+  captains' [saved sessions](#captain-sessions) move with their history. The
+  Chief Engineer moves too unless `engineer.model` is set, whatever the
+  captains run. Crew keep the models in `fleet.json`.
+- Only the default model brings its effort with it. A fleet that already
+  names `claude-opus-5-5` without an effort drops from `xhigh` to the
+  provider's default, and one that names `claude-opus-5-6` without an effort
+  rises to `xhigh`.
+- To stay on Opus 5.5 as before, name both:
+  `--captain-model claude-opus-5-5 --captain-effort xhigh`. If the fleet has a
+  Chief Engineer, also set `engineer.model` in `fleet.json` to
+  `claude-proxy/claude-opus-5-5#xhigh`.
 
 `subspace-setup` writes these choices as `harness.captain` and
 `harness.rearAdmiral` in `fleet.json`, for example
@@ -220,14 +233,14 @@ written for the old all-Codex default, such as `{"model": "gpt-6.2-sol"}`,
 therefore runs as it did. A model and a family that disagree are refused.
 A harness that names only a family runs that family's default for the
 role. With `codex` that is `gpt-5.4`. With `claude` it is the role's Claude
-default, `claude-opus-5-5` or `claude-fable-5-2`, rather than
+default, `claude-opus-5-6` or `claude-fable-5-2`, rather than
 `claude-sonnet-5-5` as before.
 
 How the effort reaches the model:
 
 - **OpenCode.** OpenCode gives each model reasoning variants for its
   provider package, and the installer names the variant in the model
-  reference, as in `claude-proxy/claude-opus-5-5#xhigh`. Claude models take
+  reference, as in `claude-proxy/claude-opus-5-6#xhigh`. Claude models take
   `low`, `medium`, `high`, `xhigh` and `max`. Claude 4.6 has no `xhigh`.
   Claude 3.7 and 4.0 to 4.5, except Opus 4.5, take only `high` and `max`.
   The installer reads dated IDs by their version, so
@@ -240,7 +253,7 @@ How the effort reaches the model:
 The installer refuses an effort that the officer's harness does not offer.
 
 For OpenCode, the installer sets the catalogue context to 1,000,000 tokens
-for Claude Fable 5.2 and Claude Opus 5.5, and 1,050,000 for GPT-6.2 Sol.
+for Claude Fable 5.2 and Claude Opus 5.5 and 5.6, and 1,050,000 for GPT-6.2 Sol.
 With OpenCode's default 15% reserve, the 941,176-token input budget for Opus
 and Sol yields an 800,000-token automatic compaction threshold. Fable's
 882,352-token input budget yields a 750,000-token threshold.
@@ -351,7 +364,7 @@ under a captain's `crew`. Each family takes a `count` from 0 to 10 and a
 `model`. `subspace-setup` writes the fleet-wide ones from `--crew-claude`,
 `--crew-codex`, `--crew-claude-model` and `--crew-codex-model`, and keeps a
 model set in `fleet.json` by hand when no option names one. New guided
-installs write Claude Opus 5.5 and GPT-6.2 Sol into `fleet.json`. A fleet
+installs write Claude Opus 5.6 and GPT-6.2 Sol into `fleet.json`. A fleet
 definition that omits those fields uses the legacy Claude Sonnet 5.5 and
 GPT-5.4 fallback. To select the new defaults on an existing fleet, pass
 `--crew-claude-model '' --crew-codex-model ''`. Crew run inside their
@@ -3277,7 +3290,7 @@ that reserves time for cleanup is required before enabling the gate.
 Set `engineer.enabled` to `true` and choose a dedicated IRC SASL `account`.
 `channel` defaults to Starbase. `checkIntervalSeconds` takes 60 to 86,400
 seconds (300). `model` records the model it will use
-(`claude-proxy/claude-opus-5-5#xhigh`): a `claude-proxy/` or `openai-proxy/` model
+(`claude-proxy/claude-opus-5-6#xhigh`): a `claude-proxy/` or `openai-proxy/` model
 with an optional `#effort`. Like an officer's, it needs a signed-in account
 of its family ([officer models](#officer-models)). `deploymentRepository` optionally names the
 HTTPS Git URL of the fleet's deployment repository. To add the Engineer to a
@@ -4089,9 +4102,9 @@ page and tools. Revoke the sessions in WorkOS if the fleet should lose access.
 | `rearAdmiral`, `captains[]` | Each has `id`, `name`, an `account` (with `officerNames` plain it may be left out, and is the `id` if given) and optional `channel`, `git`, `githubApp`, `harness`, `memory` (its own [memory limits](#choose-your-own)) and `serviceTokenClientId` (its [API agent record's](#subspace-api-registration) account subject). Captains also take optional `crew`, `crewNames` (each crew slot's [name](#crew-names)), `crewIds` (an installed crew member's ID kept under a new name; needs a Stargate that allows it) and `sessionRoot`: `"workspace"` (the default for a new captain) or `"repository"`, where its sessions start; a pinned root never moves (see [Captain sessions](#captain-sessions)). IDs start with a lowercase letter and use up to 20 lowercase letters, digits and hyphens; `all` and `captain` are reserved. Keep IDs and SASL accounts unique; accounts have at most 32 characters. Choose a slug and captain IDs short enough that each [standard channel](#channels) fits 50 characters. A member's optional `channel` must be its standard channel. An empty captain array is valid; the most is 18, because the rear admiral joins every standard channel and Stargate joins at most 20. |
 | Member `git` | Optional `email` and SSH `signingKey` (absolute path to the public key). Provision an agent-owned private key or an SSH agent and register its public signing key with your Git host. The rear admiral and each captain have their own Git identity and workspace under `/var/lib/subspace-fleet/agents/<id>/workspace`. Crew commit with their captain's. |
 | Member `slack` | Optional, for an OpenCode officer: its own Slack bot, with `appId`, explicit `users` and `channels`, and `mentionOnly` (default `true`). Tokens go in its [secrets directory](#secrets-directory). The rear admiral's bot pins its root and replaces `stakeholders.slack`. See [Slack for officers](#slack-for-officers). |
-| `harness` | Default `{"type":"opencode"}` with each role's [model and effort](#officer-models) (captains `claude-opus-5-5` at `xhigh`, the rear admiral `claude-fable-5-2` at `high`) and the [role's starter permissions](#instructions-permissions-and-toolchains). `family`, `model` and `effort` here apply to both roles; `captain` and `rearAdmiral` blocks, each with `family`, `model`, `effort` and `extraPermissions`, apply to one. Explicit OpenCode V2 rules in `permissions` replace the starter policy; rules in `extraPermissions` (fleet, role and officer, appended in that order) extend whichever applies. Each rule has `action`, `resource`, and `effect` (`allow`, `deny` or `ask`). Applies to the rear admiral and captains. |
+| `harness` | Default `{"type":"opencode"}` with each role's [model and effort](#officer-models) (captains `claude-opus-5-6` at `xhigh`, the rear admiral `claude-fable-5-2` at `high`) and the [role's starter permissions](#instructions-permissions-and-toolchains). `family`, `model` and `effort` here apply to both roles; `captain` and `rearAdmiral` blocks, each with `family`, `model`, `effort` and `extraPermissions`, apply to one. Explicit OpenCode V2 rules in `permissions` replace the starter policy; rules in `extraPermissions` (fleet, role and officer, appended in that order) extend whichever applies. Each rule has `action`, `resource`, and `effect` (`allow`, `deny` or `ask`). Applies to the rear admiral and captains. |
 | `captainTools` | `standard`, captains code, or `delegate`, captains with crew leave edits, commits and pushes to them and have an open shell with writes refused (see [Instructions, permissions and toolchains](#instructions-permissions-and-toolchains)). Absent means `standard`, as for a fleet installed before the setting; `subspace-setup` and `fleet.example.json` give a new fleet `delegate`. |
-| `crew` | Fleet-wide `claude` and `codex` objects with `count` (0 to 10, default 2) and `model`. Guided setup writes `claude-opus-5-5` and `gpt-6.2-sol` on new fleets. A captain's `crew` overrides the fleet values. Crew need at least one repository and an OpenCode captain. See [crew and repositories](#crew-and-repositories). |
+| `crew` | Fleet-wide `claude` and `codex` objects with `count` (0 to 10, default 2) and `model`. Guided setup writes `claude-opus-5-6` and `gpt-6.2-sol` on new fleets. A captain's `crew` overrides the fleet values. Crew need at least one repository and an OpenCode captain. See [crew and repositories](#crew-and-repositories). |
 | `repositories` | Ordered `{"id", "url", "private"}` objects that every captain checks out, each with an optional one-line `description` (at most 200 characters) and `tracker` (at most 300) for the captains' [workspace instructions](#workspace-instructions), and an optional `check` (one command line, at most 300 characters) that `--verify-toolchains` runs ([Toolchains](#toolchains)). The ID, URL and visibility are fixed once installed; the description, tracker and check may change. See [crew and repositories](#crew-and-repositories). |
 | `irc` | `mode` is `remote` or `local`. Remote requires `host` and uses TLS/6697 unless a different port is set. Local binds loopback and can use TLS with `caFile` and the two Compose TLS files. Use `allowedAccounts` for standalone human SASL account grants. The optional `permissionSource` requires [managed IRC permissions](#managed-irc-permissions). `auth` is `certificate` or `password`. See [IRC sign-in](#irc-sign-in). |
 | `irc.starbaseChannel`, `irc.commandChannel`, member `channel` | Optional, and only ever the [standard names](#channels): `#<slug>-starbase`, `#<slug>-command`, and Starbase for the rear admiral and `#<id>` for a captain (`#<slug>-<id>` with fleet-prefixed names). Any other name is refused. |

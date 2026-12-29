@@ -61,7 +61,7 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(validate(example_config(), officer_secrets(), check_files=False)["engineer"])
         self.assertEqual(enabled()["engineer"], {
             "account": "example-engineer", "channel": "#example-fleet-starbase", "checkIntervalSeconds": 300,
-            "model": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
+            "model": {"family": "claude", "model": "claude-opus-5-6", "effort": "xhigh"},
             "deploymentRepository": None, "requestAccounts": [], "requestUsers": frozenset()})
         self.assertEqual(enabled(checkIntervalSeconds=60, model="openai-proxy/gpt-6.2-sol#high",
                                  channel="#example-fleet-ouzel")["engineer"]["checkIntervalSeconds"], 60)
@@ -118,7 +118,7 @@ class ConfigTests(unittest.TestCase):
                 ("openai-proxy/gpt-6.2-sol#max",
                  r"^Reasoning effort 'max' is not available for the engineer model openai-proxy/gpt-6\.2-sol, which "
                  r"offers low, medium, high, xhigh\.$"),
-                ("anthropic/claude-opus-5-5",
+                ("anthropic/claude-opus-5-6",
                  r"^The engineer model must name the claude-proxy or openai-proxy provider\.$"),
                 (5, r"^Give the engineer model as provider/model with an optional #effort\.$")):
             with self.subTest(model=model), self.assertRaisesRegex(Invalid, message):
@@ -141,7 +141,7 @@ class ConfigTests(unittest.TestCase):
         # In the default fleet the Engineer shares the captain's model, and the line keeps them apart.
         self.assertEqual(runtime.models_line(enabled()),
                          "Models: atlas on claude-fable-5-2 at high effort; ouzel and the Chief Engineer "
-                         "on claude-opus-5-5 at xhigh effort. The model proxy needs a claude account for them.")
+                         "on claude-opus-5-6 at xhigh effort. The model proxy needs a claude account for them.")
 
     def test_request_accounts_must_be_unique_people_with_fleet_access(self):
         # Kept as given, like irc.allowedAccounts, and compared without case, as IRC compares accounts.

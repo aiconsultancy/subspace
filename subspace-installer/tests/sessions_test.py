@@ -1594,9 +1594,9 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             "officers": [
                 {"name": "Atlas", "rank": "rearAdmiral", "model": "claude-fable-5-2", "ircNick": "example-atlas",
                  "socketPath": str(sockets / "atlas/api.sock")},
-                {"name": "example-ouzel", "rank": "captain", "ship": "Ouzel", "model": "claude-opus-5-5",
+                {"name": "example-ouzel", "rank": "captain", "ship": "Ouzel", "model": "claude-opus-5-6",
                  "ircNick": "example-ouzel", "socketPath": str(sockets / "ouzel/api.sock")},
-                {"name": "example-vireo", "rank": "captain", "ship": "Vireo", "model": "claude-opus-5-5",
+                {"name": "example-vireo", "rank": "captain", "ship": "Vireo", "model": "claude-opus-5-6",
                  "ircNick": "example-vireo", "socketPath": str(sockets / "vireo/api.sock")},
             ]})
         # The token is the gateway user's alone; the sockets' directories admit each officer's engine group.

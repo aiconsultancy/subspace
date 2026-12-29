@@ -145,7 +145,7 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # The officers' model before each role had its own default. A fleet set up then keeps it until it chooses.
 LEGACY_OFFICER_MODEL = "gpt-5.4"
 # Write new crew defaults to fleet.json. Older fleets that omitted the model keep the installer's legacy fallback.
-CREW_MODEL_DEFAULTS = {"claude": "claude-opus-5-5", "codex": "gpt-6.2-sol"}
+CREW_MODEL_DEFAULTS = {"claude": "claude-opus-5-6", "codex": "gpt-6.2-sol"}
 # The API on this VM against an existing PostgreSQL (--database-url-file). The URL file is root's alone; the URL
 # is written only to the root-only api.env, single-quoted so Compose takes it literally, hence no quote in it.
 DATABASE_URL_TEXT = re.compile(r"[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]+")
@@ -710,7 +710,7 @@ def gather(args, saved, *, renaming=False):
         choice = officers.setdefault(role, {})
         if model is not None:
             require(model == "" or OFFICER_MODEL.fullmatch(model), f"--{flag}-model must be a model ID, such as "
-                    f"claude-opus-5-5. Give the reasoning effort with --{flag}-effort.")
+                    f"{runtime.OFFICER_DEFAULTS['captain']['model']}. Give the reasoning effort with --{flag}-effort.")
             # An effort belongs to its model: a new model has its default effort unless this run names one.
             choice.update(model=model, effort="")
         if effort is not None:
