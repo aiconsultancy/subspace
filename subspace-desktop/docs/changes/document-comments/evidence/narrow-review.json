@@ -1,0 +1,10 @@
+{
+  "title": "Threads in a narrow window",
+  "description": "At 390 points the discussion follows the document in the same scroll view.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "narrow.png"
+    }
+  ]
+}

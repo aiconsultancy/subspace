@@ -1,0 +1,10 @@
+{
+  "title": "Add a comment",
+  "description": "Write a comment on the whole page. Below the discussion are links, revisions and the option to stop following.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "composer-narrow.png"
+    }
+  ]
+}
