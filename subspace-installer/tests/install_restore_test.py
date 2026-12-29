@@ -249,80 +249,150 @@ class Refusals(unittest.TestCase):
                 self.assertNotIn('"extra"', run["stderr"] + run["stdout"])
 
 
-COLLECTOR = ("subspace-fleet-usage-collect.service", "subspace-fleet-usage-collect.timer")
-COLLECT = ["systemctl", "start", "--", "subspace-fleet-usage-collect.service"]
-COLLECT_WARNING = ("subspace-fleet: warning: the first quota reading after this install failed. The usage guard "
-                   "keeps its last state, so a pause stays until a reading works. See journalctl -u "
-                   "subspace-fleet-usage-collect.service.\n")
+COLLECTOR = runtime.USAGE_COLLECTOR_UNITS[0]
+CHECK = ["<root>/opt/lib/runtime.py", "check-usage-collection"]
+GOOD = {"accounts": [{"provider": "claude", "status": "ok", "observedAt": 1, "windows": []},
+                     {"provider": "codex", "status": "unavailable", "observedAt": 1, "windows": []}]}
 
 
 class FirstUsageCollection(unittest.TestCase):
-    """Once the fleet has cut over, install.sh reads quota once when the collector is installed, and only warns."""
+    """After the cutover, a fleet with the collector checks for one usable quota reading, and only ever warns."""
 
-    def run_install(self, environment=None, *, collector=True, restore=False):
-        units = (*install_trace.UNITS, *COLLECTOR) if collector else install_trace.UNITS
-        environment = {"TRACE_UNITS": " ".join(units), **(environment or {})}
-        if restore:
-            return install_trace.install_run(TREE, arguments=["upgrade", "--restore", "<root>/restore/restore.json"],
-                                             installed=True, before=restore_file, environment=environment)
-        return install_trace.install_run(TREE, arguments=["upgrade"], installed=True, environment=environment)
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.units = self.root / "units"
+        self.units.write_text(f"subspace-fleet-proxy.service\n{COLLECTOR}\nsubspace-fleet-usage-collect.timer\n")
+        self.snapshot = self.root / "balances.json"
+        for name, value in (("UNITS", self.units), ("USAGE_SNAPSHOT", self.snapshot)):
+            patcher = patch.object(runtime, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def assert_read_after_activation(self, run):
-        calls = calls_of(run)
-        self.assertEqual(calls.count(COLLECT), 1)
-        activated = next(index for index, call in enumerate(calls) if "activate-stargate" in call)
-        self.assertGreater(calls.index(COLLECT), activated, "only once the gateway that reads the snapshot runs")
+    def check(self, *runs):
+        """check_usage_collection's result and stderr, the nth systemctl start doing runs[n] (or the last one): a
+        return code, after writing its snapshot if it is a callable, or an exception to raise."""
+        now, calls = [0.0], []
 
-    def test_install_sh_names_the_collector_runtime_installs(self):
-        self.assertIn(f"\ncollector_service={runtime.USAGE_COLLECTOR_UNITS[0]}\n", (TREE / "install.sh").read_text())
-        self.assertEqual(COLLECTOR, runtime.USAGE_COLLECTOR_UNITS)
+        def run(argv, **options):
+            calls.append((argv, options["timeout"]))
+            outcome = runs[min(len(calls), len(runs)) - 1]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if callable(outcome):
+                outcome = outcome()
+            return subprocess.CompletedProcess(argv, outcome)
 
-    def test_a_reading_that_works_is_silent(self):
-        run = self.run_install()
-        self.assertEqual(run["code"], 0, run["stderr"])
-        self.assert_read_after_activation(run)
-        self.assertNotIn("quota reading", run["stderr"])
-        self.assertTrue(run["stdout"].endswith("Fleet installation complete.\n"))
+        def sleep(seconds):
+            now[0] += seconds
 
-    def test_a_failed_reading_is_one_fixed_warning_and_the_install_succeeds(self):
-        run = self.run_install({"TRACE_COLLECT": "fail"})
-        self.assertEqual(run["code"], 0, run["stderr"])
-        self.assert_read_after_activation(run)
-        self.assertEqual(run["stderr"].count("subspace-fleet: warning: the first quota reading"), 1)
-        self.assertIn(COLLECT_WARNING, run["stderr"])
-        self.assertNotIn("collector output", run["stdout"] + run["stderr"])
-        self.assertNotIn("Job for", run["stderr"])
-        self.assertTrue(run["stdout"].endswith("Fleet installation complete.\n"))
+        error = StringIO()
+        with patch.object(sys, "stderr", error):
+            result = runtime.check_usage_collection(run=run, clock=lambda: now[0], sleep=sleep)
+        self.calls = calls
+        return result, error.getvalue()
 
-    def test_without_the_collector_nothing_is_read(self):
-        run = self.run_install({"TRACE_COLLECT": "fail"}, collector=False)
-        self.assertEqual(run["code"], 0, run["stderr"])
-        self.assertFalse(any("subspace-fleet-usage-collect.service" in call for call in run["calls"]))
-        self.assertNotIn("quota reading", run["stderr"])
+    def write(self, value=GOOD, *, raw=None):
+        def publish():
+            self.snapshot.unlink(missing_ok=True)
+            self.snapshot.write_bytes(raw if raw is not None else json.dumps(value).encode())
+            return 0
+        return publish
 
-    def test_a_restore_reads_once_too_and_only_warns(self):
-        run = self.run_install({"TRACE_COLLECT": "fail"}, restore=True)
-        self.assertEqual(run["code"], 0, run["stderr"])
-        self.assert_read_after_activation(run)
-        self.assertIn(COLLECT_WARNING, run["stderr"])
+    def assert_warned(self, outcome):
+        self.assertEqual(outcome, (False, runtime.USAGE_CHECK_WARNING + "\n"))
+        self.assertLessEqual(len(self.calls), runtime.USAGE_CHECK_SECONDS // runtime.USAGE_CHECK_RETRY + 1)
 
-    def test_a_reading_that_never_ends_is_bounded_and_warns(self):
+    def test_a_usable_reading_is_silent(self):
+        self.assertEqual(self.check(self.write()), (True, ""))
+        self.assertEqual(self.calls[0][0], ["systemctl", "start", "--", COLLECTOR])
+
+    def test_a_provider_without_an_account_is_still_a_usable_reading(self):
+        fresh = {"accounts": [{"provider": "codex", "status": "unavailable", "observedAt": 1, "windows": []}]}
+        self.assertEqual(self.check(self.write(fresh)), (True, ""))
+
+    def test_one_miss_then_a_usable_reading_is_silent(self):
+        self.assertEqual(self.check(self.write({"accounts": []}), self.write()), (True, ""))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_every_unusable_reading_warns_once_at_the_end(self):
+        old = self.snapshot
+
+        def stale():
+            old.write_text(json.dumps(GOOD))
+            os.utime(old, ns=(0, 0))  # Left over from before the install.
+            return 0
+
+        def link():
+            target = self.root / "target.json"
+            target.write_text(json.dumps(GOOD))
+            old.unlink(missing_ok=True)
+            old.symlink_to(target)
+            return 0
+
+        cases = {"a failed start": 1, "a start that never returns": subprocess.TimeoutExpired("systemctl", 45),
+                 "systemctl missing": FileNotFoundError("systemctl"),
+                 "a whole reading that failed": self.write({"status": "unavailable", "accounts": []}),
+                 "an old snapshot": stale, "a link": link, "a malformed file": self.write(raw=b"{not json"),
+                 "no accounts list": self.write({"pluginAccounts": []}), "not an object": self.write([GOOD]),
+                 "an oversized file": self.write(raw=b" " * runtime.USAGE_SNAPSHOT_LIMIT + json.dumps(GOOD).encode()),
+                 "no snapshot at all": 0}
+        for name, outcome in cases.items():
+            with self.subTest(name):
+                self.snapshot.unlink(missing_ok=True)
+                self.assert_warned(self.check(outcome))
+                self.assertTrue(all(timeout <= runtime.USAGE_CHECK_SECONDS for _, timeout in self.calls))
+
+    def test_without_the_collector_nothing_runs(self):
+        self.units.write_text("subspace-fleet-proxy.service\n")
+        self.assertEqual(self.check(AssertionError("started")), (True, ""))
+        self.units.unlink()
+        self.assertEqual(self.check(AssertionError("started")), (True, ""))
+
+    def test_the_warning_reaches_standard_error_and_a_closed_or_full_one_never_fails(self):
+        code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1]); import runtime; from pathlib import Path\n"
+                "runtime.UNITS = Path(sys.argv[2]); runtime.USAGE_SNAPSHOT = Path(sys.argv[3])\n"
+                "runtime.USAGE_CHECK_SECONDS = 1\n"
+                "runtime.check_usage_collection(run=lambda argv, **_: subprocess.CompletedProcess(argv, 1))\n"
+                "print('checked')")
+        for close in ("", "2>&-", "2>/dev/full"):
+            with self.subTest(close or "a pipe"):
+                result = subprocess.run(["bash", "-c", f'"$@" {close}', "-", sys.executable, "-B", "-c", code,
+                                         str(TREE / "lib"), str(self.units), str(self.snapshot)],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual((result.returncode, result.stdout), (0, "checked\n"), result.stderr)
+                self.assertEqual(result.stderr, "" if close else runtime.USAGE_CHECK_WARNING + "\n")
+
+    def test_install_sh_ignores_the_check_s_status(self):
         script = (TREE / "install.sh").read_text()
-        start = script.index("collector_service=")
-        definition = script[start:script.index("\n}\n", start) + 3]
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "units").write_text("subspace-fleet-proxy.service\nsubspace-fleet-usage-collect.service\n")
-            stubs = Path(folder) / "bin"
-            stubs.mkdir()
-            (stubs / "systemctl").write_text("#!/bin/bash\necho \"systemctl output\"; exec sleep 600\n")
-            (stubs / "systemctl").chmod(0o755)
-            program = f"set -euo pipefail\netc={folder}\n{definition}\ncollector_check_seconds=1\n" \
-                      "check_usage_collection\necho checked\n"
-            began = time.monotonic()
-            result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=60,
-                                    env={"PATH": f"{stubs}:/usr/bin:/bin"})
-            self.assertLess(time.monotonic() - began, 15)
-        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "checked\n", COLLECT_WARNING))
+        self.assertIn('\n        python3 "$app/lib/runtime.py" check-usage-collection || true\n', script)
+
+    def test_the_install_paths_that_run_it(self):
+        environment = {"TRACE_UNITS": " ".join((*install_trace.UNITS, *runtime.USAGE_COLLECTOR_UNITS)),
+                       "TRACE_ONESHOT": COLLECTOR}
+        fleet = ["--config", "<root>/input/fleet.json"]
+        paths = {  # name: (arguments, installed before, whether it checks)
+            "fresh install": (["install", *fleet], False, True),
+            "upgrade": (["upgrade"], True, True),
+            "reapply": (["upgrade", "--reapply"], True, True),
+            "restore": (["upgrade", "--restore", "<root>/restore/restore.json"], True, True),
+            "--no-systemd": (["upgrade", "--no-systemd"], True, False),
+            "dry run": (["upgrade", "--dry-run"], True, False),
+        }
+        for name, (arguments, installed, checks) in paths.items():
+            with self.subTest(name):
+                run = install_trace.install_run(TREE, arguments=arguments, installed=installed,
+                                                environment=environment, before=restore_file)
+                self.assertEqual(run["code"], 0, run["stderr"])
+                calls = calls_of(run)
+                checked = [index for index, call in enumerate(calls) if call[1:3] == CHECK]
+                self.assertEqual(len(checked), int(checks))
+                if checks:
+                    activated = next(index for index, call in enumerate(calls) if "activate-stargate" in call)
+                    self.assertGreater(checked[0], activated, "only once the gateway that reads the snapshot runs")
+                # The oneshot has no [Install], as runtime renders it: it is never in the strict activation batch.
+                self.assertFalse([call for call in calls if call[0] == "systemctl" and COLLECTOR in call])
 
 
 class RestoreRun(unittest.TestCase):

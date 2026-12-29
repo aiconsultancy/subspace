@@ -1010,22 +1010,6 @@ after_cutover=()
 # Whether the retired usage collector could not be retired after the cutover (prepare_fleet_cutover): reported once
 # the gateways are ready, never through pre-activation cleanup.
 collector_retirement_failed=false
-# The quota collector's oneshot service (runtime.py USAGE_COLLECTOR_UNITS), and how long the first reading after an
-# install may take: its own TimeoutStartSec=15s, perhaps after a timer run already in progress, and some margin.
-collector_service=subspace-fleet-usage-collect.service
-collector_check_seconds=45
-
-# Once the fleet has cut over, read quota once when the collector is installed. A failed reading only warns: the
-# fleet runs, and a quota reading must not undo a working upgrade. Bounded, and silent but for the one warning.
-check_usage_collection() {
-    grep -qxF -- "$collector_service" "$etc/units" 2>/dev/null || return 0
-    if ! timeout --kill-after=5 "$collector_check_seconds" systemctl start -- "$collector_service" >/dev/null 2>&1
-    then
-        printf '%s\n' "subspace-fleet: warning: the first quota reading after this install failed. The usage guard \
-keeps its last state, so a pause stays until a reading works. See journalctl -u $collector_service." >&2
-    fi
-    return 0
-}
 start_engineer() {
     if "$no_systemd"; then return; fi
     # Render has reconciled the Engineer's sudo. Start the enabled units or finish retiring old ones before checking
@@ -1402,8 +1386,9 @@ install_fleet() {
         # After the commit point: the fleet runs, and the next install retries the retirement (exit 76).
         if "$collector_retirement_failed"; then die 'Could not retire the usage collector; run the installer again.'; fi
         # Here the proxy and the collector timer have started with the gateway (start_services), and activation has
-        # confirmed the gateway that reads the snapshot: a failed reading now is the collector's alone.
-        check_usage_collection
+        # confirmed the gateway that reads the snapshot: the first quota reading (runtime.py check_usage_collection)
+        # only warns, and nothing it does changes the install's outcome.
+        python3 "$app/lib/runtime.py" check-usage-collection || true
     fi
     if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
         # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never

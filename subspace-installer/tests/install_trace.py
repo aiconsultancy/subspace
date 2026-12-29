@@ -118,8 +118,10 @@ elif script == "runtime.py" and verb == "render":
     etc, systemd = Path(root) / "etc", Path(root) / "systemd"
     units = os.environ["TRACE_UNITS"].split() + os.environ["TRACE_ENGINEER_UNITS"].split()
     (etc / "units").write_text("".join(unit + "\n" for unit in units))
+    oneshots = os.environ.get("TRACE_ONESHOT", "").split()  # Timer jobs, which runtime renders with no [Install].
     for unit in units:
-        (systemd / unit).write_text(f"[Unit]\nDescription={unit}\n\n[Install]\nWantedBy=multi-user.target\n")
+        install = "" if unit in oneshots else "\n[Install]\nWantedBy=multi-user.target\n"
+        (systemd / unit).write_text(f"[Unit]\nDescription={unit}\n{install}")
 elif name == "dpkg":
     print("amd64")
 elif name == "dpkg-query":
@@ -138,13 +140,6 @@ elif name == "systemctl" and verb == "is-active":
     state = "activating" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else "active"
     print(state)
     sys.exit(0 if state == "active" else 3)
-elif name == "systemctl" and args == ["start", "--", "subspace-fleet-usage-collect.service"]:
-    # The first quota reading after an install (TRACE_COLLECT=fail fails it).
-    if os.environ.get("TRACE_COLLECT") == "fail":
-        print("collector output, never shown", flush=True)
-        print("Job for subspace-fleet-usage-collect.service failed.", file=sys.stderr)
-        sys.exit(1)
-    sys.exit(0)
 elif name == "systemctl" and verb in ("start", "restart") and set(args) & set(os.environ.get("TRACE_DEAD",
                                                                                             "").split()):
     sys.exit(1)  # An engine whose working directory is gone: its start fails, and with it the batch.

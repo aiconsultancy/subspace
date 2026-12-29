@@ -3966,6 +3966,73 @@ def usage_collector_units(cfg, source, management_key, stage, account):
     return USAGE_COLLECTOR_UNITS
 
 
+# The first reading after an install (check_usage_collection): one overall limit, a pause between tries, and the
+# snapshot's size limit (Stargate's own, maxSnapshotBytes in src/backends/quota/collector-snapshot.ts).
+USAGE_CHECK_SECONDS = 45
+USAGE_CHECK_RETRY = 3
+USAGE_SNAPSHOT_LIMIT = 128 * 1024
+USAGE_CHECK_WARNING = (
+    "subspace-fleet: warning: the first quota reading after this install failed. The usage guard keeps its last "
+    "state, so a pause stays until a reading works. See sudo journalctl --namespace=subspace-fleet -u "
+    f"{USAGE_COLLECTOR_UNITS[0]}.")
+
+
+def usable_snapshot(path, since_ns):
+    """Whether path is a regular file, not a link, written at or after since_ns (wall clock), within the size limit,
+    whose accounts list is not empty: Stargate's QuotaReader leaves it empty only when the whole reading failed, and a
+    provider without an account still has its own entry. Anything else, unreadable or malformed included, is not."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(descriptor, "rb") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime_ns < since_ns or info.st_size > USAGE_SNAPSHOT_LIMIT:
+                return False
+            data = file.read(USAGE_SNAPSHOT_LIMIT + 1)
+        snapshot = json.loads(data) if len(data) <= USAGE_SNAPSHOT_LIMIT else None
+    except (OSError, ValueError):
+        return False
+    accounts = snapshot.get("accounts") if isinstance(snapshot, dict) else None
+    return isinstance(accounts, list) and bool(accounts)
+
+
+def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=time.time_ns, sleep=time.sleep):
+    """After an install's cutover, when the collector is installed: start it until one run publishes a usable
+    snapshot (usable_snapshot), within USAGE_CHECK_SECONDS, or warn once. The proxy may still be starting, so one
+    miss is retried. Never raises and prints nothing else: a quota reading must not undo a working install."""
+    service = USAGE_COLLECTOR_UNITS[0]
+    try:
+        if service not in fleet_sections.decode_unit_list(UNITS.read_text())[0]:
+            return True
+    except (OSError, ValueError):
+        return True
+    deadline = clock() + USAGE_CHECK_SECONDS
+    while True:
+        since = wall()
+        try:
+            started = run(["systemctl", "start", "--", service], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, timeout=max(1.0, deadline - clock())).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            started = False
+        if started and usable_snapshot(USAGE_SNAPSHOT, since):
+            return True
+        if clock() + USAGE_CHECK_RETRY >= deadline:
+            break
+        sleep(USAGE_CHECK_RETRY)
+    stream = sys.stderr  # None when standard error was closed before Python started.
+    try:
+        descriptor = stream.fileno() if stream is not None else None
+    except (OSError, ValueError):
+        descriptor = None  # Not a file (a test's capture): write to the stream itself.
+    try:
+        if descriptor is not None:
+            os.write(descriptor, f"{USAGE_CHECK_WARNING}\n".encode())  # Unbuffered: nothing left to fail at exit.
+        elif stream is not None:
+            print(USAGE_CHECK_WARNING, file=stream, flush=True)
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def activate_proxy():
     stage = ETC / "staged-proxy"
     proxy = stage / "proxy.json"
@@ -7715,6 +7782,8 @@ def run_command(verb, tail):
         print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
     elif verb == "collector-units":
         print(*USAGE_COLLECTOR_UNITS, sep="\n")
+    elif verb == "check-usage-collection":
+        check_usage_collection()
     elif verb == "activate-proxy":
         activate_proxy()
     elif verb == "share-previews":

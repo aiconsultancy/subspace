@@ -2478,10 +2478,13 @@ The guard uses the fleet's loopback CLIProxyAPI management route. When the
 installed Stargate supports `usage collect`, fleets without Slack quota
 reports or a paired CLIProxyAPI management panel use a snapshot.
 `subspace-fleet-usage-collect.timer` runs the collector once a minute.
-After an install, upgrade or restore with systemd, `install.sh` runs the
-collector once and warns if that reading fails: the guard then keeps its
-last state, so a pause stays until a reading works. The install still
-succeeds; `journalctl -u subspace-fleet-usage-collect.service` shows why.
+On a fleet with the collector, an install, upgrade or restore with systemd
+then runs it and waits up to 45 seconds for a usable reading: a fresh
+snapshot with at least one account, not only a run that exited cleanly. If
+none comes, it warns that the guard keeps its last state, so a pause stays
+until a reading works; the install still succeeds, and
+`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service`
+shows why.
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns
