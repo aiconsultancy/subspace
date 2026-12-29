@@ -1,4 +1,5 @@
 import { Link, getRouteApi } from "@tanstack/react-router";
+import { useLayoutEffect, useRef } from "react";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
@@ -13,6 +14,13 @@ export function InitiativesPage() {
   const { me } = useIdentity();
   const { create } = route.useSearch();
   const canCreate = me.isAdmin && me.kind === "human";
+  const trigger = useRef<HTMLAnchorElement>(null);
+  const wasCreating = useRef(create);
+
+  useLayoutEffect(() => {
+    if (wasCreating.current && !create) trigger.current?.focus();
+    wasCreating.current = create;
+  }, [create]);
 
   return (
     <>
@@ -21,7 +29,7 @@ export function InitiativesPage() {
         actions={
           canCreate && !create ? (
             <Button size="sm" asChild>
-              <Link to="/initiatives" search={{ create: true }}>
+              <Link ref={trigger} to="/initiatives" search={{ create: true }}>
                 <Icon name="plus" />
                 New initiative
               </Link>

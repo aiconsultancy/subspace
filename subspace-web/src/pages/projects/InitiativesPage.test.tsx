@@ -11,6 +11,18 @@ import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 describe("Initiatives", () => {
+  it("returns keyboard focus to New initiative after Cancel", async () => {
+    const user = userEvent.setup();
+    await renderApp("/initiatives?create=true");
+    const cancel = await screen.findByRole("link", { name: "Cancel" });
+    cancel.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(document.activeElement).toHaveAccessibleName("New initiative");
+    });
+    expect(screen.queryByLabelText("Initiative name")).toBeNull();
+  });
+
   it("creates a child and opens its overview without granting a membership", async () => {
     const user = userEvent.setup();
     const { router, container } = await renderApp("/initiatives");

@@ -54,8 +54,9 @@ describe("fleet and repository settings on access recheck", () => {
         finishRecheck.resolve();
       });
 
-      const { live, services } = await renderLive(
-        `${path}#initiative-settings`,
+      const { live, services } = await renderLive(path);
+      await user.click(
+        await screen.findByRole("button", { name: "Initiative settings" }),
       );
 
       await edit(user);
