@@ -33,8 +33,8 @@ PROJECT_DEPENDENCIES = {
     "subspace-web": {"subspace-api"},
 }
 # The projects whose checks follow links in their documentation. A link breaks
-# when its target goes, so when a branch removes documentation that main has,
-# they check what main changed in theirs.
+# when its target goes, so when a branch removes a path that main has, they
+# check the documentation that main changed in theirs.
 DOCUMENTED = {"subspace-framework", "subspace-desktop", "subspace-ios"}
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
@@ -107,8 +107,7 @@ def range_paths(before, after):
                   f"{before}..{after}", "--not", main, "--")
     own = diff(new, after) | (pushed & diff(old, before)) | path_set(commits)
     readers = dependents(own)
-    removed = diff(new, after, "--diff-filter=D")
-    documented = DOCUMENTED if any(documentation(PurePosixPath(path)) for path in removed) else set()
+    documented = DOCUMENTED if diff(new, after, "--diff-filter=D") else set()
     inherited = {path for path in pushed - own if path.partition("/")[0] in readers
                  or path.partition("/")[0] in documented and documentation(PurePosixPath(path))}
     return own | inherited, f"the branch's own changes since main at {new[:12]}, because it brings in main"

@@ -352,6 +352,23 @@ class PushHistory(unittest.TestCase):
         before, _ = self.merge_main("subspace-framework/docs/other.md", main_path="subspace-ios/docs/guide.md")
         self.assertEqual(self.paths(before), ["subspace-framework/docs/other.md"])
 
+    def test_removed_link_target_that_is_not_documentation_keeps_ios_link_checks(self):
+        self.assert_ios_link_target_deletion_routes_docs("tools/capn/capn.py")
+
+    def test_removing_a_page_that_main_added_keeps_its_links_checked(self):
+        page = "subspace-framework/docs/new.md"
+        self.git("switch", "-qc", "feature")
+        before = self.commit("subspace-installer/fixture.sh")
+        self.git("switch", "-q", "main")
+        self.commit(page)
+        self.commit("subspace-ios/docs/guide.md", "[New](../../subspace-framework/docs/new.md)\n")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("switch", "-q", "feature")
+        self.git("merge", "-q", "--no-edit", "main")
+        self.git("rm", "-q", "--", page)
+        self.git("commit", "-qm", "Remove the page")
+        self.assertEqual(self.paths(before), [page, "subspace-installer/fixture.sh", "subspace-ios/docs/guide.md"])
+
     def test_inherited_documentation_starts_no_expensive_check(self):
         guide = "subspace-framework/docs/guide.md"
         self.commit(guide)
