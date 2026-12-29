@@ -120,6 +120,17 @@ def pin_literals(text):
     return tuple(found[name] for name in PIN_NAMES)
 
 
+def follows_latest(text):
+    """Read the installer release policy without importing a candidate runtime."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        raise PinError("runtime.py is not valid Python source") from None
+    return any(isinstance(row, ast.Assign) and len(row.targets) == 1
+               and isinstance(row.targets[0], ast.Name) and row.targets[0].id == "STARGATE_DEFAULT"
+               and isinstance(row.value, ast.Constant) and row.value.value == "latest" for row in tree.body)
+
+
 def parse_pin(text):
     return Pin(*(node.value for node in pin_literals(text)))
 

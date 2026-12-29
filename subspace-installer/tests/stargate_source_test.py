@@ -135,11 +135,36 @@ class SourceTest(SourcePreflightCase):
     def test_latest_release_passes_the_peeled_tag_into_staging_without_looking_it_up_again(self):
         self.git(self.repo, "tag", "v1.9.9", self.commit)
         self.git(self.repo, "tag", "-a", "v1.10.0", self.commit, "-m", "Fixture release")
-        with patch.object(source_tools, "release_tags", wraps=source_tools.release_tags) as lookup:
+        self.git(self.repo, "tag", "v2.0.0", self.commit)  # A newer tag without a release.
+        with patch("engineer_releases.GitHubReleases.read",
+                   return_value={"tag_name": "v1.10.0", "draft": False, "prerelease": False}) as api, \
+                patch.object(source_tools, "release_tags", wraps=source_tools.release_tags) as lookup:
             tag, ref = source_tools.latest_release(REPO, "Fixture remote unavailable.")
             staged = stage_stargate(REPO, ref, self.root / "stage", release=tag)
         self.assertEqual((staged.release, staged.ref), ("v1.10.0", self.commit))
         lookup.assert_called_once()
+        api.assert_called_once_with(REPO, "/releases/latest")
+
+    def test_a_release_tag_that_moves_during_staging_is_refused(self):
+        self.git(self.repo, "tag", "v1.0.0", self.commit)
+        with patch("engineer_releases.GitHubReleases.latest", return_value="v1.0.0"):
+            tag, ref = source_tools.latest_release(REPO, "")
+        self.git(self.repo, "commit", "--allow-empty", "-qm", "Second commit")
+        self.git(self.repo, "tag", "-f", tag)
+        with self.assertRaisesRegex(runtime.Invalid, "release tag moved"):
+            stage_stargate(REPO, ref, self.root / "candidate", release=tag)
+
+    def test_latest_release_requires_a_published_stable_release_and_its_git_tag(self):
+        for row in ({"draft": True}, {"prerelease": True}, {"tag_name": "v1.2.3-rc.1"}, {"draft": None}):
+            metadata = {"tag_name": "v1.2.3", "draft": False, "prerelease": False, **row}
+            with self.subTest(row=row), patch("engineer_releases.GitHubReleases.read", return_value=metadata), \
+                    patch.object(source_tools, "release_tags") as git, \
+                    self.assertRaisesRegex(runtime.Invalid, "Could not look up.*stargate.ref"):
+                source_tools.latest_release(REPO, "")
+            git.assert_not_called()
+        with patch("engineer_releases.GitHubReleases.latest", return_value="v1.2.3"), \
+                self.assertRaisesRegex(runtime.Invalid, "release tag v1.2.3 is missing"):
+            source_tools.latest_release(REPO, "")
 
     def test_staged_checkout_rejects_mismatched_receipt_and_dirty_files(self):
         stage = stage_stargate(REPO, self.commit, self.root / "stage")

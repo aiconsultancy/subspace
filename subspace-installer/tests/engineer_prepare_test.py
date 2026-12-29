@@ -50,6 +50,8 @@ class PrepareTests(unittest.TestCase):
         bootstrap = patch.object(runtime, "require_bootstrap", return_value=None)
         bootstrap.start()
         self.addCleanup(bootstrap.stop)
+        self.enterContext(patch.object(runtime.stargate_source_tools, "latest_release",
+                                       return_value=(runtime.STARGATE_RELEASE, runtime.STARGATE_REF)))
         self.stage_pin = self.enterContext(patch.object(runtime.stargate_source_tools, "stage_pin"))
         self.enterContext(patch.object(runtime, "installed_stargate", return_value=None))
         self.enterContext(patch.object(runtime.engineer_observe, "systemctl_show",

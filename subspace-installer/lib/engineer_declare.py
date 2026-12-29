@@ -28,7 +28,7 @@ from git_source import display_url
 # Where pins.json's GitHub owner/repository names resolve. Only offline tests point it at local fixtures, as they do
 # fleet_sections' default remotes (STARGATE_REPO, SUBSPACE_REPO, IRC being built from Subspace) and HTTPS_GIT_URL.
 GITHUB = "https://github.com/"
-BUILTIN, UNKNOWN_PIN = "the installer's built-in pin applies, unknown here", "its pin is unknown here"
+BUILTIN, UNKNOWN_PIN = "the selected commit is unknown here", "its pin is unknown here"
 LATEST = "the latest release applies, unknown here"
 LOCAL_IRC = "local IRC is chosen; setup picks its ref, unknown here"
 AMBIGUOUS_IRC = "no repository is recorded; this could be a payload-built commit or a direct Subspace checkout"
@@ -154,7 +154,7 @@ def decode_fleet(sections):
 
 def stargate_fleet(source, kind, fleet):
     """A fleet.json's stargate section, as the installer's stargate_config() reads it: a missing section is {}, and
-    a missing ref selects the installer's built-in pin, which is unavailable here. Keep an explicit repository as
+    a missing ref and resolvedRef leave the chosen commit unknown. Keep an explicit repository as
     independent evidence even when its revision cannot be determined."""
     sections, _ = fleet
     try:

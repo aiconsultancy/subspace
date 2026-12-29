@@ -316,15 +316,23 @@ def version(tag):
 
 
 def latest_release(repo, hint):
+    """Use GitHub's published release, then peel its Git tag. Staging proves both again at the selected SHA."""
+    from engineer_releases import CatalogueError, GitHubReleases
+
+    require_remote_trust()
     try:
-        require_remote_trust()
-        tags = release_tags(repo)
+        tag = GitHubReleases().latest(repo)
+        ref = release_tags(repo).get(tag)
+        if ref:
+            return tag, ref
+        reason = f"The release tag {tag} is missing."
+    except CatalogueError as error:
+        reason = str(error)
     except (OSError, subprocess.SubprocessError):
-        tags = {}
-    require(tags, f"Could not look up Stargate's latest release at {repo}. {hint} "
-            "Or pin a release with --stargate-ref <full SHA>.")
-    tag = max(tags, key=version)
-    return tag, tags[tag]
+        reason = "Git could not read the release tag."
+    raise Invalid(f"Could not look up Stargate's latest release at {repo}. {reason} "
+                  f"Check access to api.github.com and github.com. {hint} "
+                  "Or pin a commit with --stargate-ref <full SHA> or stargate.ref.")
 
 
 def matching_release(repo, ref):

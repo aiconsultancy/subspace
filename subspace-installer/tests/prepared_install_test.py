@@ -82,25 +82,42 @@ class PreparedInstallTest(SourcePreflightCase):
                 patch.object(runtime, "unreadable_repositories", return_value=[]), \
                 patch.object(runtime, "proxy_accounts", return_value=set()), \
                 patch.object(runtime, "unserved_models", return_value=[]):
-            for ref in (self.commit, newer):
+            for tag, ref in (("v1.0.0", self.commit), ("v1.1.0", newer)):
+                self.git(self.repo, "tag", tag, ref)
                 stage = self.root / ref
                 stage.mkdir()
-                with patch.object(runtime, "STARGATE_REF", ref):
+                with patch("engineer_releases.GitHubReleases.latest", return_value=tag) as lookup:
                     stage.chmod(0o700)
                     self.prepare_runtime([str(config), str(secrets), "--stage", str(stage), "false"])
                 staged = source_tools.read_checkout(stage / "stargate", source_tools.engineer_trust.trusted_uids())
+                lookup.assert_called_once_with(runtime.STARGATE_REPO)
                 self.assertEqual((stage / "bun").read_bytes(), BUN_BINARY)
                 self.assertEqual(staged.pin(), {"repo": runtime.STARGATE_REPO, "ref": ref})
                 installed = self.etc / "fleet.json"
                 installed.write_bytes((stage / "fleet.json").read_bytes())
                 installed.chmod(0o600)
                 self.assertNotIn("ref", json.loads(installed.read_text()).get("stargate", {}))
+                self.assertEqual(json.loads(installed.read_text())["stargate"]["resolvedRef"], ref)
                 config = installed
+            # Failed discovery cannot silently reapply the previous release or change the installed snapshot.
+            before = installed.read_bytes()
+            failed = self.root / "failed"
+            failed.mkdir(mode=0o700)
+            with patch("engineer_releases.GitHubReleases.latest", return_value="v1.2.0"), \
+                    self.assertRaisesRegex(runtime.Invalid, "release tag v1.2.0 is missing"):
+                self.prepare_runtime([str(config), str(secrets), "--stage", str(failed), "false"])
+            self.assertFalse((failed / "stargate").exists())
+            self.assertEqual(installed.read_bytes(), before)
+            repair = self.root / "repair"
+            repair.mkdir(mode=0o700)
+            with patch.object(source_tools, "latest_release", side_effect=AssertionError("upgrade during repair")):
+                self.prepare_runtime(["--reapply", str(config), str(secrets), "--stage", str(repair), "false"])
+            self.assertEqual(json.loads((repair / "fleet.json").read_text())["stargate"]["resolvedRef"], newer)
             checked_out = stage_stargate(runtime.STARGATE_REPO, newer, self.root / "clean-source").path
             count = len(self.fetches)
             receipt = self.root / "handoff"
             receipt.mkdir()
-            with patch.object(runtime, "STARGATE_REF", newer):
+            with patch.object(source_tools, "latest_release", side_effect=AssertionError("second lookup")):
                 receipt.chmod(0o700)
                 self.prepare_runtime(["--stargate-checkout", str(checked_out), str(config), str(secrets),
                                       "--stage", str(receipt), "false"])
