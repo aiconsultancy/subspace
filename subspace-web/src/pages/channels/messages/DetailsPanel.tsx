@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { useId, useRef } from "react";
 
 import { getRouteApi } from "@tanstack/react-router";
@@ -8,7 +9,7 @@ import { PeoplePanel } from "./PeoplePanel.tsx";
 import { ThreadPanel } from "./ThreadPanel.tsx";
 import { usePanelFocus } from "./use-panel-focus.ts";
 
-import type { KeyboardEvent } from "react";
+import type { KeyboardEvent, Ref, RefCallback } from "react";
 import type { Conversation } from "./conversation.ts";
 
 export interface DetailsPanelProps {
@@ -17,6 +18,11 @@ export interface DetailsPanelProps {
   readonly opened: string | undefined;
   /** Whether there is a thread to go back to. */
   readonly hasThread: boolean;
+  /** When no width fits, the panel takes the whole conversation. */
+  readonly width: number | undefined;
+  readonly toggleExpanded: (() => void) | undefined;
+  readonly closeRef: Ref<HTMLAnchorElement>;
+  readonly retainFocus: RefCallback<HTMLElement>;
 }
 
 const route = getRouteApi("/_shell/channels/$fleet/$channel");
@@ -26,6 +32,10 @@ export function DetailsPanel({
   conversation,
   opened,
   hasThread,
+  width,
+  toggleExpanded,
+  closeRef,
+  retainFocus,
 }: DetailsPanelProps) {
   const navigate = route.useNavigate();
   const panel = useRef<HTMLElement>(null);
@@ -50,14 +60,25 @@ export function DetailsPanel({
       aria-labelledby={heading}
       tabIndex={-1}
       onKeyDown={onKeyDown}
-      className="absolute inset-0 z-10 flex flex-col bg-sidebar outline-none @2xl:static @2xl:w-78 @2xl:shrink-0 @2xl:border-l @2xl:border-line"
+      style={{ width }}
+      className={cn(
+        "flex min-w-0 flex-col bg-sidebar outline-none",
+        width === undefined
+          ? "absolute inset-0 z-10"
+          : "shrink-0 border-l border-line",
+      )}
     >
       <h2 id={heading} className="sr-only">
         Channel details
       </h2>
       <DetailsHeader
+        closeRef={closeRef}
+        retainFocus={retainFocus}
         shown={opened === undefined ? "people" : "thread"}
         hasThread={hasThread}
+        expanded={width === undefined}
+        toggleExpanded={toggleExpanded}
+        place={`${conversation.fleet.name} · ${conversation.channel.name}`}
       />
       {opened === undefined ? (
         <PeoplePanel conversation={conversation} />

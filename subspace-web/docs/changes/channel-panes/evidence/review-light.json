@@ -1,0 +1,5 @@
+{
+  "title": "Channel threads open beside their highlighted message",
+  "crop": [210, 92, 1600, 910],
+  "panels": [{ "image": "before-light.png" }, { "image": "after-light.png" }]
+}

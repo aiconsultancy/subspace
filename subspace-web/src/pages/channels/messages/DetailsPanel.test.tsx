@@ -1,12 +1,14 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { chatServer } from "@/mocks/chat.ts";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { channelPath, main, openChannels } from "@/test/channels-page.ts";
 import { sizeLists } from "@/test/list-size.ts";
+import { server as api } from "@/test/msw-server.ts";
 
 const channel = `#${exampleFleet.slug}-starbase`;
 const messages = `${channelPath("starbase")}?tab=messages`;
@@ -102,6 +104,61 @@ describe("the panel beside a channel", () => {
       "aria-current",
       "page",
     );
+  });
+
+  it("lets a read-only member inspect a request before the first reply", async () => {
+    sizeLists();
+    api.use(
+      http.get("*/api/v1/me/fleets", () =>
+        HttpResponse.json({
+          items: [
+            {
+              id: exampleFleet.id,
+              name: exampleFleet.name,
+              role: "admiral",
+              canMessage: false,
+            },
+          ],
+        }),
+      ),
+    );
+
+    const user = userEvent.setup();
+
+    await openChannels(messages);
+    await findToggle();
+
+    const id = say("@example-perseus, is the build ready?");
+
+    server()?.say({
+      channel,
+      nick: "example-perseus",
+      command: "NOTICE",
+      text: "accepted",
+      tags: { "+draft/reply": id, "+stargate/progress": "accepted" },
+      time: Date.now(),
+    });
+
+    const request = await main().findByRole("link", { name: /View request/u });
+    request.focus();
+    server()?.say({
+      channel,
+      nick: "example-perseus",
+      command: "PRIVMSG",
+      text: "Ready",
+      tags: { "+draft/reply": id },
+      time: Date.now(),
+    });
+    await waitFor(() => expect(request).toHaveAccessibleName(/1 reply/u));
+    expect(request).toHaveFocus();
+    await user.click(request);
+
+    const panel = within(await findPanel());
+
+    await expect(
+      panel.findByRole("heading", { name: "Status" }),
+    ).resolves.toBeVisible();
+    expect(panel.queryByRole("textbox")).not.toBeInTheDocument();
   });
 
   it("is ready to write in after Reply, and not when it opens again", async () => {

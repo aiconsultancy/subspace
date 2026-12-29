@@ -18,6 +18,8 @@ export interface MessageRowProps {
   readonly continues: boolean;
   /** In its thread's panel, which shows the progress and replies itself. */
   readonly inThread?: boolean;
+  readonly selected?: boolean;
+  readonly openReplies?: (() => void) | undefined;
   /**
    * -1 for all but one in a list where the arrow keys go from one to the
    * next; what is in the message has the same.
@@ -31,6 +33,8 @@ export function MessageRow({
   line,
   continues,
   inThread = false,
+  selected = false,
+  openReplies,
   tabIndex = 0,
 }: MessageRowProps) {
   const { fleet, channel, chat, view } = conversation;
@@ -52,6 +56,8 @@ export function MessageRow({
       from={sender.name}
       continues={continues}
       inThread={inThread}
+      selected={selected}
+      openReplies={openReplies}
       tabIndex={tabIndex}
     >
       <MessageGutter sender={sender} time={time} continues={continues} />
