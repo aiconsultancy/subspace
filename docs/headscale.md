@@ -499,9 +499,11 @@ until the clients support the exchange.
    with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
    its `stargate` field with the HTTPS origin submitted to `--stargate-for`.
    For a full replacement, compare the whole export with the file from step 3.
-   Use the export to reconcile future
-   configuration changes. To withdraw a route, remove it from the fleet
-   configuration, reapply, then publish the updated object.
+   Before replacing the catalogue, compare the export with the complete
+   registration on the API host and retain services managed elsewhere. To
+   withdraw a route, remove it from the fleet configuration, reapply, then
+   remove only that route from the complete catalogue and publish the result.
+   A changed replacement invalidates OpenCode pairings.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
    with a client that supports fleet grants. Check both services with an
