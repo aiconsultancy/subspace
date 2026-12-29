@@ -197,7 +197,7 @@ export function checkouts(access: Access, captain: string) {
       for (const context of contexts) {
         const { git } = context;
         if (!git || git.error !== undefined) {
-          if (context.provisioned === "ready") partial = true;
+          if (git?.error !== undefined || context.provisioned === "ready") partial = true;
           continue;
         }
         // The gateway can report Git metadata for older captains that

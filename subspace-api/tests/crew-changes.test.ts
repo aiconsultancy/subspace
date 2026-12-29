@@ -251,10 +251,12 @@ test("refuse mixed snapshots, incorrect identities, redirects and withdrawn acce
   expect((await summaryFailure()).status).toBe(403);
 });
 
-test("report only missing or unreadable ready checkouts as partial", async () => {
+test("report Git errors and missing ready checkouts as partial", async () => {
   for (const [provisioned, metadata, partial] of [
     ["ready", null, true],
     ["ready", { error: "timed out" }, true],
+    ["pending", { error: "timed out" }, true],
+    ["unprovisioned", { error: "unreadable" }, true],
     ["pending", null, false],
     ["unprovisioned", null, false],
   ] as const) {
