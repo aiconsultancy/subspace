@@ -85,7 +85,10 @@ describe("the Access page", () => {
     ).toHaveDisplayValue("Viewer");
     expect(screen.getByText(/Owner: Jonas Weber\./u)).toBeVisible();
     expect(
-      screen.getByRole("button", { name: /^Mobile client/u, pressed: true }),
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+        pressed: true,
+      }),
     ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -95,7 +98,11 @@ describe("the Access page", () => {
     const { router } = await renderApp("/admin/access");
 
     await members("Mobile client");
-    await user.click(screen.getByRole("button", { name: /^Payments/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Payments/u,
+      }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
