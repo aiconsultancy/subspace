@@ -1147,6 +1147,8 @@ class LiveSiteTests(unittest.TestCase):
                 try:
                     connection.request(method, path, body=body, headers={"Host": host, **(headers or {})})
                     response = connection.getresponse()
+                    # A browser rejects duplicate allow-origin fields, even when the values agree.
+                    self.assertLessEqual(len(response.headers.get_all("Access-Control-Allow-Origin", [])), 1)
                     return response.status, dict(response.getheaders()), response.read()
                 finally:
                     connection.close()
