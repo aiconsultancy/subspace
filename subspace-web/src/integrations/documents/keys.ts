@@ -7,13 +7,17 @@ import {
   projectDocumentKey,
 } from "./read-keys.ts";
 
-import type { DraftTarget } from "./types.ts";
+import type { DocumentHome, DraftTarget } from "./types.ts";
 
 /**
  * Query keys for documents. Project documents sit under the project's key,
  * so a project refresh covers them; issue documents under the reference.
  */
 export const documentKeys = {
+  allReviews: [...documentReads, "shared-reviews"] as const,
+  sharedReview: (id: string) => [...documentKeys.allReviews, id] as const,
+  reviewAtHome: (id: string, home: DocumentHome | undefined) =>
+    [...documentKeys.sharedReview(id), home?.kind, home?.id] as const,
   draft: (path: DraftTarget) => [...documentReads, "draft", path] as const,
   /** Every issue document's reads. */
   issueDocuments: documentReads,

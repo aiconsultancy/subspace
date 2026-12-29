@@ -52,6 +52,11 @@ to another project or to an initiative. **Details**, beside the document,
 names its home project or initiative and lists the projects and issues that
 [link to it](docs/changes/linked-documents/README.md).
 
+When a project or initiative requires [document review](docs/changes/document-reviews/README.md),
+choose **New shared draft** or share a copy from your private editor.
+**Compare draft** shows proposed changes above the published revision.
+Home managers can set the review policy in **Details**.
+
 Select text in a project's or an initiative's document and choose **Comment**
 to [comment on that passage](docs/changes/document-comments/README.md), or use
 **Add a comment** for the whole document. Threads are in **Comments**, beside

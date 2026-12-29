@@ -4,7 +4,7 @@ import { isProblem, problem } from "../../problems";
 import { requireDocument } from "../document-reads/policy";
 import type { DocumentWriteStore } from "../issue-document-writes/contract";
 import { changeDocumentWith, issueDocumentEditRefusal } from "../issue-document-writes/policy";
-import { saveStoredDocument } from "../documents/changes";
+import { requireVersion, saveStoredDocument } from "../documents/changes";
 import type { DocumentRow, ProjectDocumentEdits } from "../documents/contract";
 import { requireDocumentEditor } from "../documents/rights";
 import { requireRevision } from "../documents/summaries";
@@ -128,6 +128,13 @@ export function runDraftAction(
     }
     if (!draft || draft.token !== action.token.toLowerCase())
       return yield* Effect.fail(draftChanged(latestRevision));
+    // A home move changes the document version without changing its published revision.
+    if (
+      action.kind === "publish" &&
+      document.kind === "project" &&
+      action.documentVersion !== undefined
+    )
+      yield* requireVersion(document.stored, action.documentVersion);
     const publishedRevision =
       action.kind === "publish"
         ? yield* publishDraft(store, member, target.documentId, document, draft)

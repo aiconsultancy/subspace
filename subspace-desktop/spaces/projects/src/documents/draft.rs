@@ -14,12 +14,15 @@ pub(super) use keeper::DIRECTORY;
 mod tests;
 
 pub(crate) use page::render_discard;
-pub(super) use page::{offer, type_picker};
+pub(super) use page::{home_notice, offer, type_picker};
 
 use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Task, Window};
-use subspace_api_client::{Client, Error, documents::DocumentType};
+use subspace_api_client::{
+    Client, Error,
+    documents::{DocumentHomeKind, DocumentType},
+};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use self::{
@@ -48,6 +51,8 @@ pub(super) enum Draft {
 /// The editor of a draft in its document's tab.
 pub(super) struct Editing {
     pub(super) editor: Entity<DraftEditor>,
+    /// The destination the author saw when they opened or confirmed the draft.
+    home: Option<(DocumentHomeKind, String)>,
     /// Whether something is done with the whole draft, which holds every move.
     pub(super) locked: bool,
     /// The types the document can have, once the service has said.
@@ -91,6 +96,16 @@ impl Draft {
 }
 
 impl OpenDocument {
+    fn destination(&self) -> Option<(DocumentHomeKind, String)> {
+        let home = self.record()?.home.as_ref()?;
+        Some((home.kind.clone(), home.id.clone()))
+    }
+
+    pub(super) fn draft_moved(&self) -> bool {
+        self.editing()
+            .is_some_and(|editing| editing.home != self.destination())
+    }
+
     pub(super) fn editing(&self) -> Option<&Editing> {
         match &self.draft {
             Draft::Open(editing) => Some(editing),
@@ -109,6 +124,7 @@ impl Editing {
     fn follow(
         id: &str,
         editor: Entity<DraftEditor>,
+        home: Option<(DocumentHomeKind, String)>,
         window: &Window,
         cx: &mut Context<Projects>,
     ) -> Self {
@@ -147,6 +163,7 @@ impl Editing {
         ];
         Self {
             editor,
+            home,
             locked: false,
             types: Vec::new(),
             types_read: None,
@@ -333,7 +350,13 @@ impl Projects {
         };
         let editor = cx.new(|cx| DraftEditor::new(keeper, window, cx));
         tab.draft_search = None;
-        tab.draft = Draft::Open(Editing::follow(id, editor.clone(), window, cx));
+        tab.draft = Draft::Open(Editing::follow(
+            id,
+            editor.clone(),
+            tab.destination(),
+            window,
+            cx,
+        ));
         tab.show_from_top();
         editor.update(cx, |editor, cx| editor.begin(window, cx));
         self.follow_draft(id, cx);
@@ -404,7 +427,13 @@ impl Projects {
     }
 
     pub(crate) fn publish_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.update_draft(cx, |editor, cx| editor.publish(window, cx));
+        if let Some(tab) = self.documents.open.active()
+            && tab.review_ready()
+            && !tab.requires_review()
+            && let Some(version) = tab.record().map(|record| record.version)
+        {
+            self.update_draft(cx, |editor, cx| editor.publish(version, window, cx));
+        }
     }
 
     /// Asks before it deletes what the person wrote.

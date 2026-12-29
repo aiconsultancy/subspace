@@ -45,6 +45,7 @@
     "@workos-inc/authkit-js": "0.20.5",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "diff": "9.0.0",
     "docx-preview": "0.4.1",
     "dompurify": "3.5.1",
     "jszip": "3.10.2",

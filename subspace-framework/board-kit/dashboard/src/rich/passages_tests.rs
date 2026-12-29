@@ -25,6 +25,7 @@ const TEXT: &str = "The **lane** closes at noon.\n\nPlot around ![map](https://x
 struct Heard {
     text: Option<WeakEntity<TextViewState>>,
     pressed: Vec<usize>,
+    links: Vec<String>,
     /// The Markdown that each comment asked for was about.
     comments: Vec<Option<String>>,
 }
@@ -45,7 +46,7 @@ impl Focusable for Page {
 }
 
 impl Render for Page {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (native, pressed, asked) = (self.heard.clone(), self.heard.clone(), self.heard.clone());
         let source = self.source.clone();
         let passages = Passages::default()
@@ -62,7 +63,12 @@ impl Render for Page {
                     .into_any_element()
             })
             .reveal(&self.reveal);
+        let owner = cx.weak_entity();
         let text = rich_text_prevalidated("page-text", prepare_markdown_safe(&self.source))
+            .claim_links(move |url, _, cx| {
+                let _ = owner.update(cx, |page, _| page.heard.borrow_mut().links.push(url.into()));
+                true
+            })
             .native(move |view, context| {
                 native.borrow_mut().text = Some(context.state.clone());
                 view
@@ -204,6 +210,17 @@ fn find(query: &str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     cx.update(|window, cx| window.input(query, cx));
     draw(cx);
+}
+
+#[gpui_kit::test]
+fn prepared_links_reach_the_owner_alongside_passage_marks(cx: &mut TestAppContext) {
+    let text = "[Checklist](/notes#build) <script>hidden</script>at noon.";
+    let (fixture, cx) = open(text, &["at noon"], cx);
+    let link = fixture.before("Checklist", cx);
+    cx.simulate_click(link, Modifiers::default());
+    draw(cx);
+    assert_eq!(fixture.heard.borrow().links, ["/notes#build"]);
+    assert_eq!(words(&fixture.painted(cx)), ["at noon"]);
 }
 
 #[gpui_kit::test]

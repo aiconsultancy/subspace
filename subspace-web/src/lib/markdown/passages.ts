@@ -82,6 +82,20 @@ export function passageOf(
 
   if (range === null) return "unplaced";
 
+  return sourcePassage(source, range);
+}
+
+/** A selection of the Markdown source itself, as in a review. */
+export function sourcePassage(
+  source: string,
+  range: TextRange,
+): Passage | PassageProblem {
+  if (
+    splitsCharacter(source, range.start) ||
+    splitsCharacter(source, range.end)
+  )
+    return "unplaced";
+
   if (range.end - range.start > MAX_QUOTE) return "long";
 
   let contextStart = Math.max(0, range.start - MAX_CONTEXT);

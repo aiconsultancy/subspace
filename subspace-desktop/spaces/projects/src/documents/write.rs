@@ -55,6 +55,9 @@ impl Projects {
             return;
         };
         let revision = older.revision.clone();
+        if tab.requires_review() {
+            return self.propose_restore(revision.id, cx);
+        }
         self.write_document(
             document.into(),
             move |client, target| {

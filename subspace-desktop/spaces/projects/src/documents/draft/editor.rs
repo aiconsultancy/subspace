@@ -157,7 +157,17 @@ impl DraftEditor {
         })
     }
 
-    fn text(&self, cx: &Context<Self>) -> DraftText {
+    pub(in crate::documents) fn matches_snapshot(
+        &self,
+        title: &str,
+        content: &str,
+        cx: &gpui_kit::App,
+    ) -> bool {
+        self.title.read(cx).value().trim() == title
+            && self.content.read(cx).value(cx).as_ref() == content
+    }
+
+    pub(in crate::documents) fn text(&self, cx: &gpui_kit::App) -> DraftText {
         DraftText {
             title: self.title.read(cx).value().to_string(),
             content: self.content.read(cx).value(cx).to_string(),

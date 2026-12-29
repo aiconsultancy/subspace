@@ -263,10 +263,11 @@ impl Projects {
 
     /// Reads the list again for changes made elsewhere, without a word if the
     /// service does not answer.
-    fn refresh_pages(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn refresh_pages(&mut self, cx: &mut Context<Self>) {
         let docs = &self.documents;
         if let Some(tab) = docs.open.active() {
-            if tab.editing().is_none() && tab.older.is_none() && !docs.reading() {
+            if !docs.reading() && tab.older.is_none() {
+                // Read the destination before its policy, including while editing.
                 self.read_open_document(cx);
             }
             return;

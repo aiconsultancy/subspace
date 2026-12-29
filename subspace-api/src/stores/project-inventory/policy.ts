@@ -28,6 +28,7 @@ export type CycleListQuery = Page & {
 export type UserListQuery = Page & {
   project?: string;
   decisionAssignees?: "true";
+  reviewInitiative?: string;
   kind?: ReturnType<typeof memberKind>;
   q?: string;
 };
@@ -86,6 +87,7 @@ function pageUsers(rows: readonly UserRow[], org: string, query: UserListQuery, 
         kind: query.kind,
         q: query.q,
         decisionAssignees: query.decisionAssignees,
+        reviewInitiative: query.reviewInitiative?.toLowerCase(),
       },
       key,
       query.limit,
@@ -104,6 +106,45 @@ function pageUsers(rows: readonly UserRow[], org: string, query: UserListQuery, 
   });
 }
 
+function initiativeReviewers(
+  inventory: ProjectInventory,
+  member: Member,
+  query: UserListQuery,
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  id: string,
+) {
+  return Effect.gen(function* () {
+    if (query.project || query.decisionAssignees || query.kind === "agent")
+      return yield* Effect.fail(problem(400, "Choose an initiative and human reviewers only."));
+    const actor = yield* authorisation.currentActor(member);
+    const scope = yield* authorisation.load(actor);
+    const grant = scope.grants.get(id);
+    if (
+      !grant ||
+      actor.agentRank ||
+      (!isAdministrator(actor) && scope.rows.get(id)?.ownerId !== actor.id)
+    )
+      return yield* Effect.fail(problem(404, "Initiative not found."));
+    const org = actor.organisationId;
+    if (grant.archived) return yield* pageUsers([], org, query);
+    const people = (yield* inventory.users(org, query.q)).filter((person) => !person.agentRank);
+    if (scope.mode === "organisation") return yield* pageUsers(people, org, query);
+    const allowed = yield* authorisation.usersInScope(
+      org,
+      scope.rows,
+      people,
+      new Set([id]),
+      false,
+      true,
+    );
+    return yield* pageUsers(
+      people.filter(({ id }) => allowed.has(id)),
+      org,
+      query,
+    );
+  });
+}
+
 export function listUsersInScopeWith(
   inventory: ProjectInventory,
   member: Member,
@@ -111,6 +152,14 @@ export function listUsersInScopeWith(
   authorisation: ReturnType<typeof initiativeAuthorisation>,
 ) {
   return Effect.gen(function* () {
+    if (query.reviewInitiative)
+      return yield* initiativeReviewers(
+        inventory,
+        member,
+        query,
+        authorisation,
+        query.reviewInitiative.toLowerCase(),
+      );
     const org = member.organisationId;
     const mode = yield* authorisation.mode(member);
     if (query.decisionAssignees && !query.project)

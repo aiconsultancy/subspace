@@ -5,7 +5,6 @@
  */
 import { HttpResponse, http } from "msw";
 
-import { isRecord } from "@/lib/is-record.ts";
 import { personOf } from "@/mocks/fixtures/people.ts";
 import {
   inOrderMade,
@@ -25,9 +24,9 @@ import { emitLive } from "@/mocks/state.ts";
 import {
   chooseToFollow,
   comments,
-  contextLength,
   locate,
   mentionsIn,
+  readPassage,
   subscriptionTo,
   thread,
   view,
@@ -35,7 +34,7 @@ import {
 import { archivedProject } from "./document-pages-rules.ts";
 import { readableSavedDocument } from "./documents-store.ts";
 
-import type { Passage, Stored } from "./document-comments-store.ts";
+import type { Stored } from "./document-comments-store.ts";
 import type { FixtureHeldDocument } from "@/mocks/fixtures/document-seeds.ts";
 
 const path = "*/api/v1/documents/:reference/comments";
@@ -83,28 +82,6 @@ function validBody(value: unknown): value is string {
   return (
     typeof value === "string" && value.length <= 50_000 && /\S/u.test(value)
   );
-}
-
-function readPassage(value: unknown): Passage | null | undefined {
-  if (value === undefined || value === null) return null;
-
-  if (!isRecord(value)) return;
-
-  const { revisionNumber, quote, before = "", after = "" } = value;
-
-  if (
-    typeof revisionNumber !== "number" ||
-    typeof quote !== "string" ||
-    typeof before !== "string" ||
-    typeof after !== "string" ||
-    quote.length > 10_000 ||
-    !/\S/u.test(quote) ||
-    !quote.isWellFormed() ||
-    Math.max(before.length, after.length) > contextLength
-  )
-    return;
-
-  return { revisionNumber, quote, before, after };
 }
 
 /** Everyone a text mentions for the first time has to be a member. */

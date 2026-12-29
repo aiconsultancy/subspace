@@ -309,6 +309,12 @@ before pagination. Continue with the same project, kind and decision-assignee
 filters. Restart at the first page if a cursor from an earlier version is refused.
 The initiative access roster contains humans only.
 
+An initiative owner or organisation administrator can use
+`GET /api/v1/users?reviewInitiative=<uuid>` to find active people who can
+edit documents in that initiative, including through inherited access. Use
+the same initiative on subsequent pages. This search accepts `q` and
+`kind=human` and runs separately from project, assignee and roster filters.
+
 Issue activity pages include summaries for recorded actor, mention, issue,
 label, project and decision references, filtered to the reader's access.
 Issue creation and edits record the issue links and labels supplied by the
@@ -609,6 +615,11 @@ UUID, the kind `issue` or `project`, and the document UUID.
 | `PUT`  | Base path  | Save `baseRevision`, `title` and `content`. Include the current `token` when updating a draft. |
 | `POST` | `/publish` | Send `{token}` to publish a changed title or body and clear the draft in one transaction.      |
 | `POST` | `/discard` | Send `{token}` to clear the draft.                                                             |
+
+When publishing a project document, include its current `version` as
+`documentVersion` alongside the token. This optional check catches a move to
+another home even when the published revision is unchanged. A mismatch
+returns 409 and keeps the private draft. Review the new home before retrying.
 
 A save returns the new draft token. The first save uses the current published
 revision as its base. Later saves keep the draft's original base. Competing

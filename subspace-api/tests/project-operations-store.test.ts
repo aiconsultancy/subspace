@@ -264,6 +264,12 @@ const directoryInitiative = {
   name: "Field survey",
   ownerId: support.activeUser.id,
 };
+const directoryChild = {
+  ...directoryInitiative,
+  id: at(506),
+  name: "Survey results",
+  parentId: directoryInitiative.id,
+};
 const directoryAssignment = {
   organisationId: ids.org,
   initiativeId: directoryInitiative.id,
@@ -392,6 +398,35 @@ function verifyScopedDirectory(
       });
     }
 
+    const owner = (yield* inventory.users(ids.org)).find(({ id }) => id === support.activeUser.id)!;
+    const reviewers = (query: UserListQuery) =>
+      listUsersInScopeWith(inventory, owner, query, authorisation);
+    const review = { reviewInitiative: directoryChild.id, limit: 1 };
+    const first = yield* reviewers(review);
+    expect(first.items.map(({ id }) => id)).toEqual([owner.id]);
+    expect(first.nextCursor).toBeString();
+    const inherited = yield* reviewers({ ...review, cursor: first.nextCursor! });
+    expect(inherited.items.map(({ id }) => id)).toEqual([ids.ada]);
+    expect(inherited.nextCursor).toBeNull();
+    expect((yield* reviewers({ ...review, q: "ada" })).items.map(({ id }) => id)).toEqual([
+      ids.ada,
+    ]);
+    expect(yield* Effect.flip(list(review))).toMatchObject({ status: 404 });
+    expect(yield* Effect.flip(reviewers({ reviewInitiative: ids.SAN }))).toMatchObject({
+      status: 404,
+    });
+    for (const change of [
+      { project: "ALP" },
+      { kind: "agent" },
+      { decisionAssignees: "true" },
+      { reviewInitiative: directoryInitiative.id, cursor: first.nextCursor! },
+      { cursor: humans.nextCursor! },
+    ] as const) {
+      expect(yield* Effect.flip(reviewers({ ...review, ...change }))).toMatchObject({
+        status: 400,
+      });
+    }
+
     const decisionScope = { project: "ALP", decisionAssignees: "true", limit: 1 } as const;
     const assignees = yield* list(decisionScope);
     expect(assignees.items.map(({ id }) => id)).toEqual([support.activeUser.id]);
@@ -421,7 +456,7 @@ test("SQLite project support lists and directory filters preserve scope and curs
         .where(eq(sqlite.organisations.id, ids.org));
       yield* db.insert(sqlite.fleets).values(directoryFleet);
       yield* db.insert(sqlite.users).values(directoryAgent);
-      yield* db.insert(sqlite.initiatives).values(directoryInitiative);
+      yield* db.insert(sqlite.initiatives).values([directoryInitiative, directoryChild]);
       yield* db.insert(sqlite.initiativeFleets).values(directoryAssignment);
       yield* db.insert(sqlite.initiativeMemberships).values(directoryContributor);
       yield* db
@@ -505,7 +540,7 @@ describe.skipIf(!testDatabase)("PostgreSQL project support lists", () => {
             .where(eq(postgres.organisations.id, ids.org));
           yield* db.insert(postgres.fleets).values(directoryFleet);
           yield* db.insert(postgres.users).values(directoryAgent);
-          yield* db.insert(postgres.initiatives).values(directoryInitiative);
+          yield* db.insert(postgres.initiatives).values([directoryInitiative, directoryChild]);
           yield* db.insert(postgres.initiativeFleets).values(directoryAssignment);
           yield* db.insert(postgres.initiativeMemberships).values(directoryContributor);
           yield* db

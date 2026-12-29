@@ -96,6 +96,47 @@ pub(in crate::documents) fn offer(
     ))
 }
 
+/// A policy may change when a manager moves a page while its author is typing.
+pub(in crate::documents) fn home_notice(
+    this: &Projects,
+    tab: &OpenDocument,
+    tokens: &Tokens,
+    cx: &Context<Projects>,
+) -> Option<AnyElement> {
+    if !tab.draft_moved() {
+        return None;
+    }
+    let label = this.home_label(tab.record()?)?;
+    let destination = tab.destination();
+    let id = tab.row.id.clone();
+    let confirm = action_button(
+        "document-draft-accept-home",
+        Intent::Neutral,
+        None,
+        "Continue in new home",
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        if let Some(tab) = this.documents.open.active_mut()
+            && tab.row.id == id
+            && tab.destination() == destination
+            && let Draft::Open(editing) = &mut tab.draft
+        {
+            editing.home.clone_from(&destination);
+            cx.notify();
+        }
+    }));
+    Some(feedback::notice(
+        tokens,
+        "document-draft-moved",
+        NoticeKind::Info,
+        words(
+            format!("This document moved to {label}."),
+            "Your draft stays private. Confirm the new home before sharing or publishing.",
+        ),
+        [confirm],
+    ))
+}
+
 /// The document's type, to change while its draft is on show. The change
 /// goes to the published document at once, as a draft holds only text.
 pub(in crate::documents) fn type_picker(
