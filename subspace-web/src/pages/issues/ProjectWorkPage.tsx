@@ -3,7 +3,7 @@ import { ProjectIssuesSection } from "./components/ProjectIssuesSection.tsx";
 import { EvidenceFilterChip } from "./components/list/EvidenceFilterChip.tsx";
 import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 import { ProjectSelect } from "@/pages/projects/ProjectSelect.tsx";
-import { ReadOnlyNote } from "./components/list/ReadOnlyNote.tsx";
+import { IssueReturnSearchContext } from "./issue-return-search-context.ts";
 import { useIssueLayout } from "./use-issue-layout.ts";
 import { useListControls, useUrlIssueSearch } from "./use-list-controls.ts";
 import { useProjectIssues } from "./use-project-issues.ts";
@@ -14,6 +14,7 @@ interface ProjectWorkPageProps {
   readonly search: IssuesSearch;
   readonly onSearch: (patch: IssuesSearch, replace?: boolean) => void;
   readonly trackersOnly?: boolean;
+  readonly inProject?: boolean;
 }
 
 /** A project's work, as a state-grouped list or board. */
@@ -21,6 +22,7 @@ export function ProjectWorkPage({
   search: { project: projectKey, view, layout: requestedLayout, ...filters },
   onSearch,
   trackersOnly = false,
+  inProject = false,
 }: ProjectWorkPageProps) {
   const controls = useListControls();
 
@@ -38,6 +40,7 @@ export function ProjectWorkPage({
     { project: projectKey, view, layout, ...filters },
     controls,
     trackersOnly,
+    inProject,
   );
 
   const { project, selection } = page;
@@ -47,9 +50,8 @@ export function ProjectWorkPage({
     : "Every issue and tracker in the projects you can see.";
 
   return (
-    <>
+    <IssueReturnSearchContext value={page.returnSearch}>
       <ProjectPageHeader
-        project={trackersOnly ? undefined : project}
         current="Issues"
         title={trackersOnly ? "Trackers" : "Issues"}
         width="full"
@@ -59,25 +61,22 @@ export function ProjectWorkPage({
             canCreate={page.canCreate}
             open={controls.creating !== null}
             onOpenChange={controls.handleCreatingChange}
-            projects={page.editable}
+            projects={inProject && project ? [project] : page.editable}
             projectKey={project?.key ?? null}
             stateId={controls.creating?.stateId}
             tracker={trackersOnly}
           />
         }
       />
-      <div className="flex flex-col gap-4">
-        {page.readOnly && project ? (
-          <ReadOnlyNote names={[project.name]} />
-        ) : null}
-        <ProjectIssuesSection
-          page={page}
-          controls={controls}
-          search={search}
-          onChange={changeFilters}
-          before={
-            "projects" in selection ? (
-              <>
+      <ProjectIssuesSection
+        page={page}
+        controls={controls}
+        search={search}
+        onChange={changeFilters}
+        before={
+          "projects" in selection ? (
+            <>
+              {inProject ? null : (
                 <ProjectSelect
                   selection={selection}
                   allowAll
@@ -85,24 +84,24 @@ export function ProjectWorkPage({
                     onSearch({ project: next });
                   }}
                 />
-                {page.applied.hasEvidence === undefined ? null : (
-                  <EvidenceFilterChip
-                    hasEvidence={page.applied.hasEvidence}
-                    onRemove={() => {
-                      changeFilters({ hasEvidence: undefined });
-                    }}
-                  />
-                )}
-              </>
-            ) : null
-          }
-          layout={layout}
-          onLayoutChange={choose}
-          onViewChange={(next) => {
-            onSearch({ view: next });
-          }}
-        />
-      </div>
-    </>
+              )}
+              {page.applied.hasEvidence === undefined ? null : (
+                <EvidenceFilterChip
+                  hasEvidence={page.applied.hasEvidence}
+                  onRemove={() => {
+                    changeFilters({ hasEvidence: undefined });
+                  }}
+                />
+              )}
+            </>
+          ) : null
+        }
+        layout={layout}
+        onLayoutChange={choose}
+        onViewChange={(next) => {
+          onSearch({ view: next });
+        }}
+      />
+    </IssueReturnSearchContext>
   );
 }

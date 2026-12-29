@@ -1,0 +1,12 @@
+{
+  "title": "Filter the full document list (light theme)",
+  "description": "Choosing a project in Documents filters the list without opening the project tabs. The list uses the available width.",
+  "panels": [
+    {
+      "image": "documents-light-before.png"
+    },
+    {
+      "image": "documents-light-after.png"
+    }
+  ]
+}

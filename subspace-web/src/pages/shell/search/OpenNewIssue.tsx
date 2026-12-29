@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import { useOpenProjectIssueSearch } from "@/pages/issues/use-issue-return.ts";
 import { NewIssueDrawer } from "@/pages/issues/components/editor/NewIssueDrawer.tsx";
 
 import { useAddressProject } from "./use-address-project.ts";
@@ -34,6 +35,7 @@ export function OpenNewIssue({
   const navigate = useNavigate();
   const directory = useProjectDirectory();
   const addressProject = useAddressProject();
+  const search = useOpenProjectIssueSearch();
   const [open, setOpen] = useState(true);
   // The answer to a save can come after the drawer has closed, or gone.
   const closed = useRef(false);
@@ -66,7 +68,11 @@ export function OpenNewIssue({
 
         // An unsaved draft can keep the person on the page, away from it.
         onUnopened(issueKey);
-        void navigate({ to: "/issues/$issueKey", params: { issueKey } });
+        void navigate({
+          to: "/issues/$issueKey",
+          params: { issueKey },
+          search,
+        });
       }}
     />
   );

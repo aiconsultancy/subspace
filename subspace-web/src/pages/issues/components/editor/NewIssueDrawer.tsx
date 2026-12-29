@@ -4,6 +4,8 @@ import { useServices } from "@/app/services-context.ts";
 import { useCreateIssue } from "@/integrations/issues/mutations.ts";
 import { useIssueUploads } from "@/integrations/issues/uploads.ts";
 
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
+
 import { createBody } from "./editor-model.ts";
 import { IssueEditorDrawer } from "./IssueEditorDrawer.tsx";
 
@@ -45,6 +47,8 @@ export function NewIssueDrawer({
   const uploads = useIssueUploads();
   const navigate = useNavigate();
 
+  const search = useIssueReturnSearch();
+
   return (
     <IssueEditorDrawer
       open={open}
@@ -69,6 +73,7 @@ export function NewIssueDrawer({
           await navigate({
             to: "/issues/$issueKey",
             params: { issueKey: issue.identifier },
+            search,
           });
       }}
     />

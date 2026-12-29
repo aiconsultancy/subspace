@@ -7,6 +7,7 @@ export interface Crumb {
   readonly label: string;
   /** The path the crumb links to, such as "/projects/PLAT"; the last crumb never links. */
   readonly to?: string;
+  readonly params?: Readonly<Record<string, string>>;
   /** Query parameters for the link. */
   readonly search?: Readonly<Record<string, SearchValue>>;
 }
@@ -46,6 +47,7 @@ export function Breadcrumbs({ items }: BreadcrumbsProps) {
                 ) : (
                   <Link
                     to={item.to}
+                    params={item.params ?? {}}
                     search={item.search ?? {}}
                     activeOptions={{ exact: true }}
                     className="rounded-sm hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"

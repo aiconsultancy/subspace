@@ -1,9 +1,12 @@
+import { linkOptions } from "@tanstack/react-router";
+
 import { Breadcrumbs } from "@/components/patterns/Breadcrumbs.tsx";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ReadOnlyNotice } from "@/components/patterns/ReadOnlyNotice.tsx";
 
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
 import {
-  useIssueReturn,
+  useIssueOrigin,
   useProjectIssueReturn,
 } from "@/pages/issues/use-issue-return.ts";
 
@@ -25,12 +28,15 @@ export function IssueNotices({
   viewer,
   notice,
 }: IssueNoticesProps) {
-  const origin = useIssueReturn();
+  const search = useIssueReturnSearch();
+  const origin = useIssueOrigin(search);
   const saved = useProjectIssueReturn(issue.projectKey);
+  const globalView = saved?.to === "/issues" ? saved : undefined;
 
   const showProjectView =
     origin &&
     saved &&
+    origin.params?.["projectKey"] !== issue.projectKey &&
     (origin.to !== "/issues" ||
       origin.search?.["project"] !== issue.projectKey);
 
@@ -41,7 +47,7 @@ export function IssueNotices({
       <Breadcrumbs
         items={[
           origin ??
-            saved ?? {
+            globalView ?? {
               label: "Issues",
               to: "/issues",
               search: { project: issue.projectKey },
@@ -67,7 +73,11 @@ export function IssueNotices({
             ? [
                 {
                   label: issue.parent.identifier,
-                  to: `/issues/${issue.parent.identifier}`,
+                  ...linkOptions({
+                    to: "/issues/$issueKey",
+                    params: { issueKey: issue.parent.identifier },
+                    search: { ...search },
+                  }),
                 },
               ]
             : []),

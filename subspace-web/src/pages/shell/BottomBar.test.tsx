@@ -250,20 +250,20 @@ describe("the bottom bar", () => {
     });
   });
 
-  it("keeps the count of every project off one project's Decisions page", async () => {
-    serveCounts(() => 3);
-    await renderLive("/decisions?project=PLAT");
+  it.each(["/decisions?project=PLAT", "/projects/PLAT/decisions"])(
+    "keeps the count of every project off %s",
+    async (path) => {
+      serveCounts(() => 3);
+      await renderLive(path);
 
-    const bar = await findBar();
-
-    await bar.findByText("waiting for you");
-    await expect(
-      screen.findByRole("navigation", { name: / pages$/u }),
-    ).resolves.toBeVisible();
-    expect(
-      screen.queryByRole("button", { name: /waiting for you$/u }),
-    ).not.toBeInTheDocument();
-  });
+      const bar = await findBar();
+      await bar.findByText("waiting for you");
+      await screen.findByRole("region", { name: "Decision log" });
+      expect(
+        screen.queryByRole("button", { name: /waiting for you$/u }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it("asks again for its own count only", async () => {
     const asked = serveCounts(() => 3);

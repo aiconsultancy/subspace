@@ -2,6 +2,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { use } from "react";
 
 import { refPath } from "@/lib/refs/ref-route.ts";
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
 
 import { ContentTabIndexContext } from "./content-tab-index.ts";
 
@@ -37,6 +38,7 @@ export function RefLink({
   onClick,
 }: RefLinkProps) {
   const tabIndex = use(ContentTabIndexContext);
+  const issueSearch = useIssueReturnSearch();
 
   // Null outside a router.
   const router = useRouter({ warn: false }) as ReturnType<
@@ -67,6 +69,7 @@ export function RefLink({
           ref={linkRef}
           to="/issues/$issueKey"
           params={{ issueKey: refKey }}
+          search={issueSearch}
           className={className}
           aria-describedby={describedBy}
           tabIndex={tabIndex}
@@ -83,6 +86,13 @@ export function RefLink({
           ref={linkRef}
           to="/decisions/$decisionId"
           params={{ decisionId: refKey }}
+          search={(previous) =>
+            router.state.matches.some(
+              ({ routeId }) => routeId === "/_shell/decisions/$decisionId",
+            )
+              ? previous
+              : {}
+          }
           className={className}
           aria-describedby={describedBy}
           tabIndex={tabIndex}

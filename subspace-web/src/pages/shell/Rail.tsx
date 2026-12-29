@@ -64,7 +64,7 @@ export function Rail({
   const project = location.search["project"];
 
   const projectScope =
-    (active === "issues" || active === "trackers") &&
+    /^\/(?:issues|trackers)\/?$/u.test(location.pathname) &&
     typeof project === "string"
       ? { project }
       : undefined;

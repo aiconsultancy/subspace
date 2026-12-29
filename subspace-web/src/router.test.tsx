@@ -34,6 +34,22 @@ const pages = [
     "Project settings",
   ],
   ["/projects/SUB", "/_shell/projects/$projectKey/", "SUB"],
+  ["/projects/PLAT/issues", "/_shell/projects/$projectKey/issues", "Issues"],
+  [
+    "/projects/PLAT/decisions",
+    "/_shell/projects/$projectKey/decisions",
+    "Decisions",
+  ],
+  [
+    "/projects/PLAT/documents",
+    "/_shell/projects/$projectKey/documents/",
+    "Documents",
+  ],
+  [
+    "/projects/PLAT/evidence",
+    "/_shell/projects/$projectKey/evidence",
+    "Project evidence",
+  ],
   [
     "/projects/SUB/documents/doc-1",
     "/_shell/projects/$projectKey/documents/$documentId",
@@ -82,6 +98,7 @@ const layouts: readonly string[] = [
   "/_shell",
   "/_shell/admin",
   "/_shell/channels",
+  "/_shell/projects/$projectKey",
 ];
 
 describe("routes", () => {
