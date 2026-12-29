@@ -287,7 +287,9 @@ the receipt. Review the saved grants against the current member list.
   Native OpenCode pairing checks the grant, device and roster at issue,
   redemption and gateway use. The person who created a pairing can revoke it.
   Revoking that person's pairing opt-in deletes their outstanding links and
-  credentials for the fleet. A catalogue change invalidates existing pairings.
+  credentials for the fleet. A full replacement that changes the service
+  catalogue invalidates existing pairings. Adding the Stargate read origin
+  with `--stargate-for` preserves them.
 
 Grant and catalogue changes are audited and use the same transaction as the
 change. Gateway checks deny access when the database cannot confirm a session.
