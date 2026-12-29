@@ -54,6 +54,7 @@ export function DecisionsPanel({ projectKey, query }: DecisionsPanelProps) {
                 key={decision.id}
                 decision={decision}
                 showProject={false}
+                returnSearch={{ project: projectKey, projectLog: true }}
               />
             ))}
           </ul>

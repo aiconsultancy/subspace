@@ -28,7 +28,10 @@ export function DocumentCataloguePage() {
           selection.status === "selected" ? (
             <NewDocumentAction
               key={selection.project.key}
-              inProject={page.inProject}
+              search={{
+                ...page.returnSearch,
+                catalogueTab: page.tab === "issue" ? "issue" : undefined,
+              }}
               project={selection.project}
               projects={
                 page.inProject ? [selection.project] : selection.projects

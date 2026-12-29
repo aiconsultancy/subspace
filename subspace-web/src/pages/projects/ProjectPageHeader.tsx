@@ -79,6 +79,7 @@ export function ProjectPageHeader({
           !("needsEvidence" in page && !hasEvidence),
       )}
       current={current}
+      disabled={project === undefined}
     >
       <p className="mb-1 truncate text-[13px] font-medium min-[720px]:hidden">
         {identity}

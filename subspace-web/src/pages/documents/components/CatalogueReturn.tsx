@@ -27,7 +27,7 @@ export function CatalogueReturn({
           project: search.catalogueInProject
             ? undefined
             : search.catalogueProject,
-          tab: issue ? "issue" : undefined,
+          tab: search.catalogueTab ?? (issue ? "issue" : undefined),
           q: search.catalogueQ,
           cursor: search.catalogueCursor,
         }}

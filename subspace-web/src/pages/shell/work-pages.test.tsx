@@ -38,6 +38,20 @@ describe("the pages of the menu", () => {
     );
   });
 
+  it("keeps an issue's return project out of the global links", async () => {
+    await renderApp("/issues/MOB-1?project=PLAT&q=live");
+    const menu = within(await screen.findByRole("list", { name: "Work" }));
+
+    expect(menu.getByRole("link", { name: "Issues" })).toHaveAttribute(
+      "href",
+      "/issues",
+    );
+    expect(menu.getByRole("link", { name: "Trackers" })).toHaveAttribute(
+      "href",
+      "/trackers",
+    );
+  });
+
   it("keep the project between Issues and Trackers", async () => {
     await renderApp("/issues?project=MOB");
 

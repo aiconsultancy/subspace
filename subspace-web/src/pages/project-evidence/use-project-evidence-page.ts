@@ -62,6 +62,17 @@ export function useProjectEvidencePage() {
     inProject,
     directory,
     filters,
+    issueReturn:
+      inProject && projectKey
+        ? {
+            project: projectKey,
+            fromEvidence: true as const,
+            state: params.state,
+            groupBy: params.groupBy,
+            addedBy: params.addedBy,
+            q: params.q,
+          }
+        : {},
     search,
     list,
     handleFiltersChange,
