@@ -256,7 +256,8 @@ GOOD = {"accounts": [{"provider": "claude", "status": "ok", "observedAt": 1, "wi
 
 
 class FirstUsageCollection(unittest.TestCase):
-    """After the cutover, a fleet with the collector checks for one usable quota reading, and only ever warns."""
+    """After the cutover, a fleet with the collector checks that one run published the proxy's account list, and only
+    ever warns."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -304,19 +305,22 @@ class FirstUsageCollection(unittest.TestCase):
         self.assertEqual(outcome, (False, runtime.USAGE_CHECK_WARNING + "\n"))
         self.assertLessEqual(len(self.calls), runtime.USAGE_CHECK_SECONDS // runtime.USAGE_CHECK_RETRY + 1)
 
-    def test_a_usable_reading_is_silent(self):
+    def test_a_published_account_list_is_silent(self):
         self.assertEqual(self.check(self.write()), (True, ""))
         self.assertEqual(self.calls[0][0], ["systemctl", "start", "--", COLLECTOR])
 
-    def test_a_provider_without_an_account_is_still_a_usable_reading(self):
+    def test_a_provider_without_an_account_or_only_unavailable_entries_still_count(self):
         fresh = {"accounts": [{"provider": "codex", "status": "unavailable", "observedAt": 1, "windows": []}]}
         self.assertEqual(self.check(self.write(fresh)), (True, ""))
+        # Signed in, but every request to the providers failed: the proxy's list was read, as v0.57.0 also accepted.
+        failing = {"accounts": [{**entry, "status": "unavailable"} for entry in GOOD["accounts"]]}
+        self.assertEqual(self.check(self.write(failing)), (True, ""))
 
-    def test_one_miss_then_a_usable_reading_is_silent(self):
+    def test_one_miss_then_a_published_list_is_silent(self):
         self.assertEqual(self.check(self.write({"accounts": []}), self.write()), (True, ""))
         self.assertEqual(len(self.calls), 2)
 
-    def test_every_unusable_reading_warns_once_at_the_end(self):
+    def test_every_unpublished_reading_warns_once_at_the_end(self):
         old = self.snapshot
 
         def stale():
@@ -350,23 +354,26 @@ class FirstUsageCollection(unittest.TestCase):
         self.units.unlink()
         self.assertEqual(self.check(AssertionError("started")), (True, ""))
 
-    def test_the_warning_reaches_standard_error_and_a_closed_or_full_one_never_fails(self):
-        code = ("import sys, subprocess; sys.path.insert(0, sys.argv[1]); import runtime; from pathlib import Path\n"
-                "runtime.UNITS = Path(sys.argv[2]); runtime.USAGE_SNAPSHOT = Path(sys.argv[3])\n"
-                "runtime.USAGE_CHECK_SECONDS = 1\n"
-                "runtime.check_usage_collection(run=lambda argv, **_: subprocess.CompletedProcess(argv, 1))\n"
-                "print('checked')")
+    def test_install_sh_s_own_line_never_fails_with_standard_error_closed_or_full(self):
+        line = next(text.strip() for text in (TREE / "install.sh").read_text().splitlines()
+                    if "check-usage-collection" in text and not text.lstrip().startswith("#"))
+        self.assertEqual(line, 'python3 "$app/lib/runtime.py" check-usage-collection || true')
+        app = self.root / "app"
+        (app / "lib").mkdir(parents=True)
+        # A stand-in for the installed runtime.py: the real one, its paths in this fixture, systemctl failing.
+        (app / "lib/runtime.py").write_text(
+            f"import sys; sys.path[0] = {str(TREE / 'lib')!r}\nimport runtime, subprocess\nfrom pathlib import Path\n"
+            f"runtime.UNITS = Path({str(self.units)!r}); runtime.USAGE_SNAPSHOT = Path({str(self.snapshot)!r})\n"
+            "runtime.USAGE_CHECK_SECONDS = 1\n"
+            "runtime.subprocess.run = lambda argv, **_: subprocess.CompletedProcess(argv, 1)\n"
+            "runtime.main(sys.argv[1:])\n")
         for close in ("", "2>&-", "2>/dev/full"):
             with self.subTest(close or "a pipe"):
-                result = subprocess.run(["bash", "-c", f'"$@" {close}', "-", sys.executable, "-B", "-c", code,
-                                         str(TREE / "lib"), str(self.units), str(self.snapshot)],
-                                        capture_output=True, text=True, timeout=60)
-                self.assertEqual((result.returncode, result.stdout), (0, "checked\n"), result.stderr)
+                program = f"set -euo pipefail\napp={app}\n{'exec ' + close if close else ''}\n{line}\necho installed\n"
+                result = subprocess.run(["bash", "-c", program], capture_output=True, text=True, timeout=60,
+                                        env={"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin"})
+                self.assertEqual((result.returncode, result.stdout), (0, "installed\n"), result.stderr)
                 self.assertEqual(result.stderr, "" if close else runtime.USAGE_CHECK_WARNING + "\n")
-
-    def test_install_sh_ignores_the_check_s_status(self):
-        script = (TREE / "install.sh").read_text()
-        self.assertIn('\n        python3 "$app/lib/runtime.py" check-usage-collection || true\n', script)
 
     def test_the_install_paths_that_run_it(self):
         environment = {"TRACE_UNITS": " ".join((*install_trace.UNITS, *runtime.USAGE_COLLECTOR_UNITS)),

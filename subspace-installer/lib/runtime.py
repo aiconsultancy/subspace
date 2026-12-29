@@ -3981,10 +3981,12 @@ USAGE_CHECK_WARNING = (
     f"{USAGE_COLLECTOR_UNITS[0]}.")
 
 
-def usable_snapshot(path, since_ns):
-    """Whether path is a regular file, not a link, written at or after since_ns (wall clock), within the size limit,
-    whose accounts list is not empty: Stargate's QuotaReader leaves it empty only when the whole reading failed, and a
-    provider without an account still has its own entry. Anything else, unreadable or malformed included, is not."""
+def accounts_published(path, since_ns):
+    """Whether the collector read the proxy's account list and published it: path is a regular file, not a link,
+    written at or after since_ns (wall clock), within the size limit, whose accounts list is not empty. Stargate's
+    QuotaReader leaves it empty only when it could not read the proxy at all; a provider without an account still has
+    its own entry. It does not show that Claude or Codex answered, or that anyone has signed in: every entry may be
+    "unavailable". Anything unreadable or malformed is not published."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         with os.fdopen(descriptor, "rb") as file:
@@ -4000,9 +4002,10 @@ def usable_snapshot(path, since_ns):
 
 
 def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=time.time_ns, sleep=time.sleep):
-    """After an install's cutover, when the collector is installed: start it until one run publishes a usable
-    snapshot (usable_snapshot), within USAGE_CHECK_SECONDS, or warn once. The proxy may still be starting, so one
-    miss is retried. Never raises and prints nothing else: a quota reading must not undo a working install."""
+    """After an install's cutover, when the collector is installed: start it until one run reads the proxy's account
+    list and publishes it (accounts_published), within USAGE_CHECK_SECONDS, or warn once. The proxy may still be
+    starting, so one miss is retried. Never raises and prints nothing else: a quota reading must not undo a working
+    install, whose install.sh line ignores this command's status."""
     service = USAGE_COLLECTOR_UNITS[0]
     try:
         if service not in fleet_sections.decode_unit_list(UNITS.read_text())[0]:
@@ -4017,21 +4020,14 @@ def check_usage_collection(*, run=subprocess.run, clock=time.monotonic, wall=tim
                           stderr=subprocess.DEVNULL, timeout=max(1.0, deadline - clock())).returncode == 0
         except (OSError, subprocess.SubprocessError):
             started = False
-        if started and usable_snapshot(USAGE_SNAPSHOT, since):
+        if started and accounts_published(USAGE_SNAPSHOT, since):
             return True
         if clock() + USAGE_CHECK_RETRY >= deadline:
             break
         sleep(USAGE_CHECK_RETRY)
-    stream = sys.stderr  # None when standard error was closed before Python started.
     try:
-        descriptor = stream.fileno() if stream is not None else None
-    except (OSError, ValueError):
-        descriptor = None  # Not a file (a test's capture): write to the stream itself.
-    try:
-        if descriptor is not None:
-            os.write(descriptor, f"{USAGE_CHECK_WARNING}\n".encode())  # Unbuffered: nothing left to fail at exit.
-        elif stream is not None:
-            print(USAGE_CHECK_WARNING, file=stream, flush=True)
+        if sys.stderr is not None:  # None when standard error was closed before Python started.
+            print(USAGE_CHECK_WARNING, file=sys.stderr, flush=True)
     except (OSError, ValueError):
         pass
     return False
