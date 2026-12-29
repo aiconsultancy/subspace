@@ -138,6 +138,17 @@ elif name == "systemctl" and verb == "is-active":
     state = "activating" if args[-1] in os.environ.get("TRACE_DEAD", "").split() else "active"
     print(state)
     sys.exit(0 if state == "active" else 3)
+elif name == "systemctl" and args == ["start", "--", "subspace-fleet-usage-collect.service"]:
+    # The first quota reading after an install (TRACE_COLLECT: fail, or hang past install.sh's bound).
+    collect = os.environ.get("TRACE_COLLECT", "")
+    if collect == "hang":
+        import time
+        time.sleep(600)
+    if collect == "fail":
+        print("collector output, never shown", flush=True)
+        print("Job for subspace-fleet-usage-collect.service failed.", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0)
 elif name == "systemctl" and verb in ("start", "restart") and set(args) & set(os.environ.get("TRACE_DEAD",
                                                                                             "").split()):
     sys.exit(1)  # An engine whose working directory is gone: its start fails, and with it the batch.
