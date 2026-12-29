@@ -1387,9 +1387,9 @@ install_fleet() {
         if "$collector_retirement_failed"; then die 'Could not retire the usage collector; run the installer again.'; fi
         # Here the proxy and the collector timer have started with the gateway (start_services), and activation has
         # confirmed the gateway that reads the snapshot: the first quota reading (runtime.py check_usage_collection)
-        # only warns, and nothing it does changes the install's outcome. The time limit covers a warning blocked on a
-        # full standard error pipe too, and ends the check's systemctl with it (timeout signals its process group).
-        timeout --kill-after=5 60 python3 "$app/lib/runtime.py" check-usage-collection || true
+        # only warns, and nothing it does changes the install's outcome. It ends itself within a minute, a warning
+        # blocked on a full standard error pipe included, and stays in the foreground so Ctrl-C reaches it.
+        python3 "$app/lib/runtime.py" check-usage-collection || true
     fi
     if ! "$no_systemd" && [[ -e $scratch/engineer-enabled ]]; then
         # The Chief Engineer's source survey (engineer_model.SURVEY), best effort once the fleet has cut over: never

@@ -2488,15 +2488,18 @@ most a minute. To find the cause, run
 `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service -u subspace-fleet-proxy.service`.
 "Could not publish usage snapshot" means the collector could not write its
 file; "Usage snapshot published" without a reading means it ran but could not
-read the proxy, so look at the proxy's lines. With the collector, Stargate
+read the proxy, so look at the proxy's lines. It also looks like that when the
+proxy has more than 10 accounts to read, which Stargate does not read at all;
+the proxy's lines then say nothing. With the collector, Stargate
 needs `/var/lib/subspace-fleet/usage-guard/quota.json` to be a regular file
 with a single link, where v0.57.0 followed a symbolic link. It also refuses
 the file if any directory above it, from `/` down, is a symbolic link (such
 as `/var/lib` moved to another disk), is writable by its group or by everyone,
 or is owned by anyone but root or the gateway's user. The same check warns
-about the file and about each of these directories, naming the first one that
-breaks the rule; the gateway's journal then says "Usage guard could not update
-its quota policy".
+once, about the first of these paths that breaks the rule. The gateway then
+logs "Usage guard could not update its quota policy", which
+`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service`
+shows.
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns
@@ -2935,8 +2938,7 @@ Who may merge what depends on the installed Stargate:
   requests to another captain who is allowed to merge it into its target
   branch, or to a person.
 - **v0.57.0 and earlier**: a captain may merge only its own App's pull request,
-  and only after a human approved the exact head. It ignores
-  `captainMergeTargets`, so captains who have only that setting cannot merge.
+  and only after a human approved the exact head.
 
 Existing OpenCode sessions can also use the original `subspace-github gh pr merge`
 wrapper for `captainMergeRepositories`. It enforces the checkout, squash method

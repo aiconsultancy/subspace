@@ -47,6 +47,11 @@ from stargate_source import StagedStargate
 import workspaces
 
 
+def stargate_with(*names):
+    """A Stargate with only these features (runtime.STARGATE_FEATURES), for role_documents."""
+    return SimpleNamespace(has=lambda name: name in names)
+
+
 def fleet_job_status(person):
     """The rear admiral's read-only fleet-job grants (runtime.FLEET_JOB_STATUS); other officers get none."""
     return [{"action": "shell", "resource": command, "effect": "allow"}
@@ -1316,7 +1321,8 @@ class FleetPolicyTests(unittest.TestCase):
         cfg = validate(config, officer_secrets(), check_files=False)
         captain = cfg["members"][1]
         older = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
-        peers = roles.role_documents(cfg, captain, None, Path("/home"), peer_merges=True)["instructions"]
+        peers = roles.role_documents(cfg, captain, None, Path("/home"),
+                                     features=stargate_with("merge_target", "peer_merge"))["instructions"]
         for text in (older, peers):
             self.assertIn("Check repository approvals and CI first", text)
         # Without the marker (v0.57.0): only the captain's own pull request, after a human approval.
@@ -1352,8 +1358,13 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertNotIn("mergeTargets", rear)
         self.assertNotIn("mergeCheckouts", captain)
         self.assertEqual(captain["mergeTargets"], {"project": "integration"})
-        instructions = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        instructions = roles.role_documents(cfg, captain, None, Path("/home"),
+                                            features=stargate_with("merge_target"))["instructions"]
         self.assertIn("squash-merge pull requests from the root of your own checkout of `project`", instructions)
+        # A Stargate without merge_target (v0.57.0) ignores the named target: no merge text, no `merge` named.
+        older = roles.role_documents(cfg, captain, None, Path("/home"))["instructions"]
+        self.assertNotIn("Merging pull requests", older)
+        self.assertNotIn("`merge`", older)
         rules = runtime.harness_permissions(cfg, stargate_features(cfg), captain)
         self.assertEqual(fixture.opencode_decision(rules, "shell", [
             "subspace-github-officer merge --repo project --pr 4 --expected-head " + "a" * 40]), "allow")
@@ -1753,12 +1764,12 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertIn("github_officer.operate", backend["systemPrompt"])
         self.assertIn("`pr-create`", backend["systemPrompt"])
         self.assertNotIn("`pr-close`", backend["systemPrompt"])
-        compatible = roles.role_documents(cfg, captain, None, home, pr_close=True)
+        compatible = roles.role_documents(cfg, captain, None, home, features=stargate_with("pr_close"))
         self.assertIn("`pr-close`", compatible["claudePrompt"])
         self.assertNotIn("`publish`", backend["systemPrompt"])
         self.assertIn(str(home / "outbox"), backend["systemPrompt"])
         captain["githubApp"]["contents"] = "read"
-        read_only = roles.role_documents(cfg, captain, None, home, pr_close=True)
+        read_only = roles.role_documents(cfg, captain, None, home, features=stargate_with("pr_close"))
         self.assertIn("`pr-status`", read_only["instructions"])
         self.assertNotIn("`pr-create`", read_only["instructions"])
         self.assertNotIn("`pr-close`", read_only["instructions"])
@@ -4506,6 +4517,22 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
             with feature("peer_merge_authors", True):
                 text, _ = self.main("plan", lambda url: True)
         self.assertIn("Trusted remote captain Apps for example/project: remote-captain.", text)
+
+    def test_the_plan_tells_the_operator_the_selected_stargate_s_merge_rule(self):
+        path = self.work / "fleet.json"
+        config = json.loads(path.read_text())
+        config["usageGuard"] = {"enabled": False}
+        config["githubPolicy"] = {"captainMergeRepositories": ["example/project"]}
+        path.write_text(json.dumps(config))
+        enabled = ("Captain squash merges enabled for example/project. Each captain needs a GitHub App with Contents "
+                   "write.")
+        rule = (" A captain can merge only another captain's pull request, and Stargate no longer checks for a human "
+                "approval: require reviews in GitHub's branch rules if a person must approve.")
+        for supported in (False, True):
+            with self.subTest(peer_merge=supported), feature("peer_merge", supported):
+                text, _ = self.main("plan", lambda url: True)
+                lines = [line for line in text.splitlines() if line.startswith("Captain squash merges enabled")]
+                self.assertEqual(lines, [enabled + (rule if supported else "")])
 
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {
