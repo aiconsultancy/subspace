@@ -4361,9 +4361,10 @@ sudo subspace-fleetctl resume
 It restarts nothing that is already running, so if the restart itself was
 refused or interrupted, run `restart` or `reboot` again afterwards. Running the
 installer again also works, because the installer restarts and checks the fleet
-itself. The Chief Engineer, when enabled, sees the stopped gateways as a fault
-and may reapply the installer. To start the fleet without the checks, delete
-`restart.json` and start the gateway units listed in
+itself. By default, that also moves Stargate to its
+[latest release](#stargate-pin). The Chief Engineer, when enabled, sees the
+stopped gateways as a fault and may reapply the installer. To start the fleet
+without the checks, delete `restart.json` and start the gateway units listed in
 `/etc/subspace-fleet/units`.
 
 **After a reboot**, `subspace-fleet-resume.service` runs `resume` for you. The
