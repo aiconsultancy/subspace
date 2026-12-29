@@ -50,7 +50,7 @@ async function paymentsVersion() {
   return roster.version;
 }
 
-describe("the Initiatives and access page", () => {
+describe("the Access page", () => {
   it("shows the first initiative and who reaches it", async () => {
     const { container } = await renderApp("/admin/access");
 

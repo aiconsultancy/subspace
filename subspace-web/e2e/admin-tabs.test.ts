@@ -22,7 +22,7 @@ for (const width of [720, 1280])
     const place = await tabs.boundingBox();
 
     for (const [row, link, title] of [
-      [tabs, "Initiatives", "Initiatives and access"],
+      [tabs, "Access", "Access"],
       [tabs, "Fleets", "Fleet access"],
       [fleets, "Fleet activity", "Fleet activity"],
       [tabs, "Organisation", "Organisation"],

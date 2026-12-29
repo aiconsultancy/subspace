@@ -36,7 +36,9 @@ describe("an initiative's page", () => {
         }),
       ),
     );
-    await renderApp(`/admin/access?initiative=${initiativeIds.platform}`);
+    await renderApp(
+      `/initiatives/${initiativeIds.platform}#initiative-settings`,
+    );
 
     const list = await screen.findByRole("list", {
       name: "Initiative repositories",
@@ -59,7 +61,9 @@ describe("an initiative's page", () => {
   it("protects the repository during a failed check and shows the linked project on retry", async () => {
     const user = userEvent.setup();
     server.use(http.get("*/api/v1/projects/PLAT/repositories", failWith(503)));
-    await renderApp(`/admin/access?initiative=${initiativeIds.platform}`);
+    await renderApp(
+      `/initiatives/${initiativeIds.platform}#initiative-settings`,
+    );
 
     const retry = await screen.findByRole("button", {
       name: "Retry project links",
@@ -73,7 +77,9 @@ describe("an initiative's page", () => {
     server.resetHandlers();
     await user.click(retry);
     await expect(
-      screen.findByRole("link", { name: "Platform API" }),
+      within(
+        await screen.findByRole("list", { name: "Initiative repositories" }),
+      ).findByRole("link", { name: "Platform API" }),
     ).resolves.toBeVisible();
     expect(retry).not.toBeInTheDocument();
     expect(remove).toBeDisabled();
@@ -96,7 +102,7 @@ describe("an initiative's page", () => {
     );
 
     const { services } = await renderApp(
-      `/admin/access?initiative=${initiativeIds.platform}`,
+      `/initiatives/${initiativeIds.platform}#initiative-settings`,
     );
 
     const remove = await screen.findByRole("button", {
@@ -123,11 +129,15 @@ describe("an initiative's page", () => {
 
   it("allows removal from the catalogue once the project releases the repository", async () => {
     const user = userEvent.setup();
-    const access = `/admin/access?initiative=${initiativeIds.platform}`;
+    const access = `/initiatives/${initiativeIds.platform}#initiative-settings`;
     const { router } = await renderApp(access);
 
     // The link beside the repository leads to where the project releases it.
-    await user.click(await screen.findByRole("link", { name: "Platform API" }));
+    await user.click(
+      await within(
+        await screen.findByRole("list", { name: "Initiative repositories" }),
+      ).findByRole("link", { name: "Platform API" }),
+    );
 
     const option = await screen.findByRole("checkbox", {
       name: "marsh/tracker",
@@ -203,7 +213,7 @@ describe("an initiative's page", () => {
       within(section).getByRole("link", {
         name: "Payments · no projects yet",
       }),
-    ).toHaveAttribute("href", portal);
+    ).toHaveAttribute("href", `/initiatives/${initiativeIds.payments}`);
   });
 
   it("shows a sub-initiative's trail and empty project list", async () => {

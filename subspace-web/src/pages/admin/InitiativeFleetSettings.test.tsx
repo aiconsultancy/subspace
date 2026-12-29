@@ -37,7 +37,7 @@ async function assign(initial: readonly string[]) {
 }
 
 async function openFleets() {
-  await renderApp(`/admin/access?initiative=${initiativeIds.payments}`);
+  await renderApp(`/initiatives/${initiativeIds.payments}#initiative-settings`);
 
   return within(await screen.findByRole("group", { name: "Assigned fleets" }));
 }

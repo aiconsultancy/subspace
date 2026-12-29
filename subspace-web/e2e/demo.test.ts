@@ -88,7 +88,7 @@ const pages = [
   ["documents/PLAT-DOC-4", "PLAT-DOC-4"],
   ["project-evidence?project=PLAT", "Project evidence"],
   ["admin/people", "People"],
-  ["admin/access", "Initiatives and access"],
+  ["admin/access", "Access"],
   ["admin/fleet-activity", "Fleet activity"],
   ["admin/fleet-access", "Fleet access"],
   ["admin/document-types", "Organisation"],

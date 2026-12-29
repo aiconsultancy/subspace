@@ -75,13 +75,7 @@ describe("the pages search offers", () => {
   it.each([
     [
       "admin",
-      [
-        "People",
-        "Initiatives and access",
-        "Fleet access",
-        "Fleet activity",
-        "Organisation",
-      ],
+      ["People", "Access", "Fleet access", "Fleet activity", "Organisation"],
     ],
     ["fleets", ["Fleet access", "Fleet activity"]],
     ["document types", ["Organisation"]],

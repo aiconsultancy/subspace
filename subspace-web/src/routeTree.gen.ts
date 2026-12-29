@@ -34,6 +34,8 @@ import { Route as ShellDecisionsIndexRouteImport } from "./routes/_shell/decisio
 import { Route as ShellDecisionsDecisionIdRouteImport } from "./routes/_shell/decisions/$decisionId.tsx"
 import { Route as ShellDocumentsIndexRouteImport } from "./routes/_shell/documents/index.tsx"
 import { Route as ShellDocumentsReferenceRouteImport } from "./routes/_shell/documents/$reference.tsx"
+import { Route as ShellInitiativesIndexRouteImport } from "./routes/_shell/initiatives/index.tsx"
+import { Route as ShellInitiativesIdRouteImport } from "./routes/_shell/initiatives/$id.tsx"
 import { Route as ShellIssuesIndexRouteImport } from "./routes/_shell/issues/index.tsx"
 import { Route as ShellIssuesIssueKeyRouteImport } from "./routes/_shell/issues/$issueKey.tsx"
 import { Route as ShellIssuesMineRouteImport } from "./routes/_shell/issues/mine.tsx"
@@ -170,6 +172,16 @@ const ShellDocumentsReferenceRoute = ShellDocumentsReferenceRouteImport.update({
   path: "/documents/$reference",
   getParentRoute: () => ShellRoute,
 } as any)
+const ShellInitiativesIndexRoute = ShellInitiativesIndexRouteImport.update({
+  id: "/initiatives/",
+  path: "/initiatives/",
+  getParentRoute: () => ShellRoute,
+} as any)
+const ShellInitiativesIdRoute = ShellInitiativesIdRouteImport.update({
+  id: "/initiatives/$id",
+  path: "/initiatives/$id",
+  getParentRoute: () => ShellRoute,
+} as any)
 const ShellIssuesIndexRoute = ShellIssuesIndexRouteImport.update({
   id: "/issues/",
   path: "/issues/",
@@ -248,12 +260,14 @@ export interface FileRoutesByFullPath {
   "/channels/comms": typeof ShellChannelsCommsRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
+  "/initiatives/$id": typeof ShellInitiativesIdRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/issues/mine": typeof ShellIssuesMineRoute
   "/admin/": typeof ShellAdminIndexRoute
   "/channels/": typeof ShellChannelsIndexRoute
   "/decisions/": typeof ShellDecisionsIndexRoute
   "/documents/": typeof ShellDocumentsIndexRoute
+  "/initiatives/": typeof ShellInitiativesIndexRoute
   "/issues/": typeof ShellIssuesIndexRoute
   "/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/projects/": typeof ShellProjectsIndexRoute
@@ -282,12 +296,14 @@ export interface FileRoutesByTo {
   "/channels/comms": typeof ShellChannelsCommsRoute
   "/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/documents/$reference": typeof ShellDocumentsReferenceRoute
+  "/initiatives/$id": typeof ShellInitiativesIdRoute
   "/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/issues/mine": typeof ShellIssuesMineRoute
   "/admin": typeof ShellAdminIndexRoute
   "/channels": typeof ShellChannelsIndexRoute
   "/decisions": typeof ShellDecisionsIndexRoute
   "/documents": typeof ShellDocumentsIndexRoute
+  "/initiatives": typeof ShellInitiativesIndexRoute
   "/issues": typeof ShellIssuesIndexRoute
   "/project-evidence": typeof ShellProjectEvidenceIndexRoute
   "/projects": typeof ShellProjectsIndexRoute
@@ -320,12 +336,14 @@ export interface FileRoutesById {
   "/_shell/channels/comms": typeof ShellChannelsCommsRoute
   "/_shell/decisions/$decisionId": typeof ShellDecisionsDecisionIdRoute
   "/_shell/documents/$reference": typeof ShellDocumentsReferenceRoute
+  "/_shell/initiatives/$id": typeof ShellInitiativesIdRoute
   "/_shell/issues/$issueKey": typeof ShellIssuesIssueKeyRoute
   "/_shell/issues/mine": typeof ShellIssuesMineRoute
   "/_shell/admin/": typeof ShellAdminIndexRoute
   "/_shell/channels/": typeof ShellChannelsIndexRoute
   "/_shell/decisions/": typeof ShellDecisionsIndexRoute
   "/_shell/documents/": typeof ShellDocumentsIndexRoute
+  "/_shell/initiatives/": typeof ShellInitiativesIndexRoute
   "/_shell/issues/": typeof ShellIssuesIndexRoute
   "/_shell/project-evidence/": typeof ShellProjectEvidenceIndexRoute
   "/_shell/projects/": typeof ShellProjectsIndexRoute
@@ -358,12 +376,14 @@ export interface FileRouteTypes {
     | "/channels/comms"
     | "/decisions/$decisionId"
     | "/documents/$reference"
+    | "/initiatives/$id"
     | "/issues/$issueKey"
     | "/issues/mine"
     | "/admin/"
     | "/channels/"
     | "/decisions/"
     | "/documents/"
+    | "/initiatives/"
     | "/issues/"
     | "/project-evidence/"
     | "/projects/"
@@ -392,12 +412,14 @@ export interface FileRouteTypes {
     | "/channels/comms"
     | "/decisions/$decisionId"
     | "/documents/$reference"
+    | "/initiatives/$id"
     | "/issues/$issueKey"
     | "/issues/mine"
     | "/admin"
     | "/channels"
     | "/decisions"
     | "/documents"
+    | "/initiatives"
     | "/issues"
     | "/project-evidence"
     | "/projects"
@@ -429,12 +451,14 @@ export interface FileRouteTypes {
     | "/_shell/channels/comms"
     | "/_shell/decisions/$decisionId"
     | "/_shell/documents/$reference"
+    | "/_shell/initiatives/$id"
     | "/_shell/issues/$issueKey"
     | "/_shell/issues/mine"
     | "/_shell/admin/"
     | "/_shell/channels/"
     | "/_shell/decisions/"
     | "/_shell/documents/"
+    | "/_shell/initiatives/"
     | "/_shell/issues/"
     | "/_shell/project-evidence/"
     | "/_shell/projects/"
@@ -631,6 +655,20 @@ declare module "@tanstack/react-router" {
       preLoaderRoute: typeof ShellDocumentsReferenceRouteImport
       parentRoute: typeof ShellRoute
     }
+    "/_shell/initiatives/": {
+      id: "/_shell/initiatives/"
+      path: "/initiatives"
+      fullPath: "/initiatives/"
+      preLoaderRoute: typeof ShellInitiativesIndexRouteImport
+      parentRoute: typeof ShellRoute
+    }
+    "/_shell/initiatives/$id": {
+      id: "/_shell/initiatives/$id"
+      path: "/initiatives/$id"
+      fullPath: "/initiatives/$id"
+      preLoaderRoute: typeof ShellInitiativesIdRouteImport
+      parentRoute: typeof ShellRoute
+    }
     "/_shell/issues/": {
       id: "/_shell/issues/"
       path: "/issues"
@@ -752,10 +790,12 @@ interface ShellRouteChildren {
   ShellAdminFleetAccessRoute: typeof ShellAdminFleetAccessRoute
   ShellDecisionsDecisionIdRoute: typeof ShellDecisionsDecisionIdRoute
   ShellDocumentsReferenceRoute: typeof ShellDocumentsReferenceRoute
+  ShellInitiativesIdRoute: typeof ShellInitiativesIdRoute
   ShellIssuesIssueKeyRoute: typeof ShellIssuesIssueKeyRoute
   ShellIssuesMineRoute: typeof ShellIssuesMineRoute
   ShellDecisionsIndexRoute: typeof ShellDecisionsIndexRoute
   ShellDocumentsIndexRoute: typeof ShellDocumentsIndexRoute
+  ShellInitiativesIndexRoute: typeof ShellInitiativesIndexRoute
   ShellIssuesIndexRoute: typeof ShellIssuesIndexRoute
   ShellProjectEvidenceIndexRoute: typeof ShellProjectEvidenceIndexRoute
   ShellProjectsIndexRoute: typeof ShellProjectsIndexRoute
@@ -775,10 +815,12 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellAdminFleetAccessRoute: ShellAdminFleetAccessRoute,
   ShellDecisionsDecisionIdRoute: ShellDecisionsDecisionIdRoute,
   ShellDocumentsReferenceRoute: ShellDocumentsReferenceRoute,
+  ShellInitiativesIdRoute: ShellInitiativesIdRoute,
   ShellIssuesIssueKeyRoute: ShellIssuesIssueKeyRoute,
   ShellIssuesMineRoute: ShellIssuesMineRoute,
   ShellDecisionsIndexRoute: ShellDecisionsIndexRoute,
   ShellDocumentsIndexRoute: ShellDocumentsIndexRoute,
+  ShellInitiativesIndexRoute: ShellInitiativesIndexRoute,
   ShellIssuesIndexRoute: ShellIssuesIndexRoute,
   ShellProjectEvidenceIndexRoute: ShellProjectEvidenceIndexRoute,
   ShellProjectsIndexRoute: ShellProjectsIndexRoute,

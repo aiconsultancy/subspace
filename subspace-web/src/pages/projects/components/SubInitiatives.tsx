@@ -54,8 +54,8 @@ export function SubInitiatives({
           return (
             <li key={child.id} className="border-t border-line">
               <Link
-                to="/projects"
-                search={{ initiative: child.id }}
+                to="/initiatives/$id"
+                params={{ id: child.id }}
                 className="group flex items-center gap-2 rounded-sm py-2.5 text-[13px] focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
               >
                 <Icon

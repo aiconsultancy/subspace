@@ -70,6 +70,30 @@ export function RailSections({
         </>
       ) : null}
 
+      <ul className="mt-1 flex flex-col gap-0.5">
+        <RailItem
+          collapsed={collapsed}
+          onNavigate={onNavigate}
+          to="/initiatives"
+          label="Manage initiatives"
+          icon="initiative"
+          active={
+            pathname === "/initiatives" || pathname.startsWith("/initiatives/")
+          }
+        />
+        {identity.me.kind === "human" && identity.me.isAdmin ? (
+          <RailItem
+            collapsed={collapsed}
+            onNavigate={onNavigate}
+            to="/initiatives"
+            search={{ create: "true" }}
+            label="New initiative"
+            icon="plus"
+            active={false}
+          />
+        ) : null}
+      </ul>
+
       {adminPage ? (
         <ul className="mt-3 border-t border-line pt-3">
           <RailItem

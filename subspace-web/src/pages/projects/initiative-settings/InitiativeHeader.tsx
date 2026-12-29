@@ -3,20 +3,26 @@ import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
+import { InitiativeFleetSettings } from "@/pages/admin/InitiativeFleetSettings.tsx";
 
 import { ChannelsEditor } from "./ChannelsEditor.tsx";
 import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
 import { InitiativePeople } from "./InitiativePeople.tsx";
 
-import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
+import type {
+  Initiative,
+  InitiativeDetail,
+} from "@/integrations/initiatives/types.ts";
 
 export function InitiativeHeader({
   initiative,
+  fleetSettings,
   admin,
   canManage,
   scoped,
 }: {
+  readonly fleetSettings: Initiative | undefined;
   readonly initiative: InitiativeDetail;
   readonly admin: boolean;
   readonly canManage: boolean;
@@ -73,10 +79,16 @@ export function InitiativeHeader({
           {editable && admin ? (
             <ChannelsEditor initiative={initiative} />
           ) : null}
+          {admin && editable && fleetSettings?.fleetIds !== undefined ? (
+            <InitiativeFleetSettings
+              key={initiative.id}
+              initiative={fleetSettings}
+            />
+          ) : null}
           {admin && editable ? (
             <Button asChild size="sm" variant="outline">
               <Link to="/admin/access" search={{ initiative: initiative.id }}>
-                Fleets and repositories
+                Manage access
               </Link>
             </Button>
           ) : null}

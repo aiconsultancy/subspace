@@ -87,6 +87,22 @@ export async function refreshInitiativeSettings(
   );
 }
 
+export function useCreateInitiative() {
+  const { api, sessionResets, queryClient } = useServices();
+
+  return useSessionMutation(sessionResets, {
+    mutationFn: async (body: {
+      name: string;
+      ownerId: string;
+      parentId: string | null;
+    }) => api.unwrap(api.client.POST("/api/v1/initiatives", { body })),
+    onSuccess: async (saved) => {
+      queryClient.setQueryData(initiativeKeys.detail(saved.id), saved);
+      await refreshInitiativeSettings(queryClient, saved.id);
+    },
+  });
+}
+
 export function useInitiativeSettingsChange(id: string) {
   const { api, sessionResets, queryClient } = useServices();
 

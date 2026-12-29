@@ -44,6 +44,7 @@ export function InitiativeContent({
   return (
     <>
       <InitiativeHeader
+        fleetSettings={initiatives.find((item) => item.id === initiative.id)}
         initiative={initiative}
         admin={admin}
         canManage={canManage}
