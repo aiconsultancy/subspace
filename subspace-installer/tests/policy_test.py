@@ -562,6 +562,28 @@ class SiteTests(unittest.TestCase):
         fleet = validate(config, officer_secrets(), check_files=False)
         self.assertNotIn("stargate", fleetctl.service_metadata(fleet, officer["fleetId"]))
 
+    def test_prepare_persists_the_stargate_cutover_after_removing_the_authority_source(self):
+        config, private = example_config(), officer_secrets()
+        officer = OfficerCodeTests.options
+        stargate = {**self.site, "name": "stargate", "upstream": "stargate", "hosts": ["stargate.fleet.example.com"],
+                    "paths": ["/api/"], "methods": ["GET"],
+                    "readGateway": {"sources": self.site["allow"], "credential": "stargate-token"}}
+        config.update(stargate={"api": {}}, officerCode=officer, sites=[self.site, stargate],
+                      api={"url": officer["apiOrigin"], "enrolment": True}, screenshots=False)
+        fleet = validate(config, private, check_files=False)
+        with tempfile.TemporaryDirectory() as work:
+            stage = Path(work)
+            runtime.write_prepare_stage(stage, fleet, config, private, runtime.InstallInputs({}, {}, {}, {}))
+            installed = runtime.read_json(stage / "fleet.json", private=True)
+        del installed["officerCode"]
+        original, migrated = installed["sites"]
+        self.assertEqual(original, self.site)
+        self.assertNotIn("readGateway", migrated)
+        self.assertEqual(migrated["paths"], ["/api/v1/"])
+        self.assertEqual(migrated["methods"], ["GET", "HEAD", "OPTIONS"])
+        self.assertEqual(migrated["fleetRead"], fleet["sites"][1]["fleetRead"])
+        self.assertEqual(validate(installed, private, check_files=False)["sites"][1], fleet["sites"][1])
+
     def test_sites_are_checked_against_the_fleet(self):
         config = example_config()
         config["sites"] = [self.site]

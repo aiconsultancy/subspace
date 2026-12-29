@@ -441,10 +441,10 @@ explicit routing.
 #### Stargate web reads
 
 For a new hosted fleet, use a private Stargate HTTPS site with `fleetRead`
-as above. Give the API host its canonical HTTPS origin as
-`fleet.fleetApiUrl` when provisioning the fleet and use the same origin
-for the installer's `--fleet-api-url`. The fleet's certificate and key
-must cover that name.
+as above. When provisioning the fleet, set `fleet.fleetApiUrl` and
+`fleetAccess.services.stargate` to the site's canonical HTTPS origin. Use
+the same origin for the installer's `--fleet-api-url`. The fleet's
+certificate and key must cover that name.
 
 On upgrade the installer migrates Stargate `readGateway` sites to
 `fleetRead`, using the existing listener and credential. The fleet UUID
@@ -487,9 +487,11 @@ until the clients support the exchange.
    before the first grant. Provisioning reruns cannot restore revoked grants.
 2. Prepare a configuration that replaces each migrating `readGateway`
    with `fleetRead`. Remove any second operator site for each of those
-   upstreams. Confirm that there is no separate proxy or tunnel reachable by
-   the managed users that serves the same data with a shared key. Keep the
-   Headscale ACL, loopback isolation and the service tokens in place.
+   upstreams. Update clients that send a Stargate token directly to use a
+   signed fleet read session before the switch. Confirm that there is no
+   separate proxy or tunnel reachable by the managed users that serves the
+   same data with a shared key. Keep the Headscale ACL, loopback isolation
+   and the service tokens in place.
 3. Review the installer dry run. Leave the current sites serving traffic.
    Prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    on the API host. Use the planned `fleetRead.origin` values for `stargate`

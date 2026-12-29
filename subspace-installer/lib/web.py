@@ -305,7 +305,7 @@ def migrate_stargate_read(site, entry, sites, fleet_api, officer):
         options = entry["fleetRead"]
         require(options is not False, f"{label} needs fleetRead. Remove the site to disable remote reads.")
     else:
-        api_origin = fleet_api.get("origin")
+        api_origin = (fleet_api.get("origin") or "").removesuffix(":443")
         identities = [options for peer in sites if (options := peer.get("management") or peer.get("fleetRead"))]
         if officer:
             identities.append(officer)
@@ -314,17 +314,28 @@ def migrate_stargate_read(site, entry, sites, fleet_api, officer):
                 f"{label} cannot infer its fleet UUID and HTTPS API origin. Configure fleetRead on this site.")
         [fleet_id] = fleets
         [origin] = origins(site)
+        published = fleet_api.get("fleetApiUrl")
         if "overlayUser" in site:
-            origin = fleet_api.get("fleetApiUrl")
-            require(origin, f"{label} needs its published HTTPS origin in api.fleetApiUrl or fleetRead to migrate.")
+            require(published, f"{label} needs its published HTTPS origin in api.fleetApiUrl or fleetRead to migrate.")
+            origin = published
+        else:
+            require(not published or published == origin,
+                    f"{label} needs api.fleetApiUrl to match its HTTPS listener origin {origin}, "
+                    "or an explicit fleetRead configuration.")
         options = {"fleetId": fleet_id, "apiOrigin": api_origin, "origin": origin, "credential": legacy["credential"]}
     paths = site.get("paths", ["/api/v1/"])
-    require("GET" in site.get("methods", ["GET"]) and all(
-        any(route.startswith(path) for path in paths) for route in ("/api/v1/fleet", "/api/v1/ships/")),
-        f"{label} needs GET access to the fleet and ship routes under /api/v1/ to migrate to fleetRead.")
     site["paths"] = ["/api/v1/"] if any("/api/v1/".startswith(path) for path in paths) else [
         path for path in paths if path.startswith("/api/v1/")]
     site["fleetRead"] = fleet_read(options, site, label)
+
+
+def persist_stargate_read(entries, sites):
+    """Keep the migrated site's authority and routes on subsequent installs."""
+    legacy = {entry["name"]: entry for entry in entries if "readGateway" in entry}
+    for site in sites:
+        if site["upstream"] == "stargate" and "fleetRead" in site and (entry := legacy.get(site["name"])):
+            del entry["readGateway"]
+            entry.update({key: site[key] for key in ("fleetRead", "paths", "methods") if key in site})
 
 
 def listener(entry, label, reserved, overlays):
@@ -424,7 +435,10 @@ def fleet_read(value, site, label):
         paths = site.setdefault("paths", ["/api/v1/"])
         require(all(path.startswith("/api/v1/") for path in paths),
                 f"{label} fleetRead serves Stargate paths under /api/v1/ only.")
-        if (methods := site.get("methods")) and "GET" in methods and "OPTIONS" not in methods:
+        require("GET" in site.get("methods", ["GET"]) and all(
+            any(route.startswith(path) for path in paths) for route in ("/api/v1/fleet", "/api/v1/ships/")),
+            f"{label} fleetRead needs GET access to the fleet and ship routes under /api/v1/.")
+        if (methods := site.get("methods")) and "OPTIONS" not in methods:
             methods.append("OPTIONS")
     return {**session_options(value, f"{label} fleetRead"), "origin": origin,
             "credential": secret_name(value["credential"], f"{label} fleetRead credential")}
@@ -960,7 +974,7 @@ def site_block(site, context):
             matchers.append("""@fleetPreflight {
         method OPTIONS
         header Origin *
-        header Access-Control-Request-Method GET
+        header_regexp Access-Control-Request-Method ^(GET|HEAD)$
         not header Upgrade *
     }""")
             handlers.append(f"""reverse_proxy @fleetPreflight {target} {{{host}

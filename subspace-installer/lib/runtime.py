@@ -6432,6 +6432,7 @@ def write_prepare_stage(stage, cfg, config, private, inputs):
     keys, extra, bundles, site_files = inputs.keys, inputs.extra, inputs.bundles, inputs.site_files
     if cfg["irc"]["mode"] == "local":
         config["irc"].setdefault("fleetAudit", cfg["irc"]["auditChannel"] is not None)
+    web.persist_stargate_read(config.get("sites") or [], cfg["sites"])
     for name, value in (("fleet.json", config), ("secrets.json", private), ("extra-secrets.json", extra)):
         write_private(stage / name, json_text(value).encode())
     for member_id, key in keys.items():
