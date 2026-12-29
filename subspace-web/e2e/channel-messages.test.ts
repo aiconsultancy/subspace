@@ -170,3 +170,150 @@ for (const width of [1440, 820, 320])
     expect(await sideways(page)).toBe(0);
     await expectNoViolations(page);
   });
+
+const beaconMessages = `/channels/${fleet}/${beacon}?tab=messages&${mock}`;
+
+const answered = (page: Page) =>
+  messages(page)
+    .getByRole("article")
+    .filter({
+      has: page.getByRole("link", { name: /4 replies/u }),
+    });
+
+test("opens an existing thread from the message, leaving controls and selections alone", async ({
+  page,
+}) => {
+  await page.goto(beaconMessages);
+
+  const row = answered(page);
+  const reaction = row.getByRole("button", { name: "Thumbs up for ada" });
+
+  await row.hover();
+  await reaction.click();
+  await expect(reaction).toHaveAttribute("aria-pressed", "true");
+  await expect(details(page)).toBeHidden();
+
+  const text = row.getByRole("paragraph").last();
+  const bounds = await text.boundingBox();
+
+  if (!bounds) throw new Error("Missing message text");
+
+  await page.mouse.move(bounds.x + 10, bounds.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 90, bounds.y + 8, { steps: 4 });
+  await page.mouse.up();
+  expect(
+    await text.evaluate(
+      (element) => element.ownerDocument.getSelection()?.isCollapsed,
+    ),
+  ).toBe(false);
+  await expect(details(page)).toBeHidden();
+
+  await text.click();
+  await expect(details(page)).toBeFocused();
+  await expect(details(page)).toContainText("Example fleet · #example-beacon");
+  await expect(row).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(row).toBeFocused();
+  await row.press("Enter");
+  await expect(details(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+
+  const newest = messages(page).getByRole("article").last();
+  await newest.click();
+  await expect(details(page)).toBeHidden();
+  await newest.getByRole("link", { name: "Reply to ada" }).click();
+  await expect(details(page).getByRole("textbox")).toBeFocused();
+});
+
+test("resizes both panes independently, remembers the widths and resets them", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(beaconMessages);
+  await answered(page).click();
+
+  const list = page.getByRole("separator", { name: "Resize channel list" });
+  const thread = page.getByRole("separator", { name: "Resize thread" });
+  const start = await thread.boundingBox();
+
+  if (!start) throw new Error("Missing thread divider");
+
+  const half = Number(await thread.getAttribute("aria-valuenow"));
+
+  expect(await messages(page).evaluate((area) => area.clientWidth)).toBeCloseTo(
+    half,
+    -1,
+  );
+
+  await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(
+    start.x + start.width / 2 - 60,
+    start.y + start.height / 2,
+    { steps: 4 },
+  );
+  await page.mouse.up();
+  await expect(thread).toHaveAttribute("aria-valuenow", String(half + 60));
+  await thread.press("ArrowRight");
+  await list.press("ArrowRight");
+  await expect(list).toHaveAttribute("aria-valuenow", "248");
+  await expect(thread).toHaveAttribute("aria-valuenow", String(half + 44));
+  await page.reload();
+  await expect(thread).toHaveAttribute("aria-valuenow", String(half + 44));
+  await expect(list).toHaveAttribute("aria-valuenow", "248");
+
+  await list.press("Enter");
+  await thread.dblclick();
+  await expect(list).toHaveAttribute("aria-valuenow", "232");
+  await expect(thread).toHaveAttribute("aria-valuenow", String(half));
+  await expectNoViolations(page);
+});
+
+test("keeps the reply box at the foot of short threads and the drafts through expansion and reflow", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto(starbase);
+  const channel = page.getByRole("textbox", { name: /^Message #/u });
+  const reply = details(page).getByRole("textbox");
+  await channel.fill("Channel draft");
+  await messages(page)
+    .getByRole("link", { name: /1 reply/u })
+    .first()
+    .click();
+  await expect(reply).toBeInViewport();
+  expect(
+    await reply.evaluate((box) => box.getBoundingClientRect().top),
+  ).toBeGreaterThan(750);
+
+  await reply.fill("Thread draft");
+  await page.getByRole("button", { name: "Expand thread" }).click();
+  await expect(messages(page)).toBeHidden();
+  await expect(reply).toHaveValue("Thread draft");
+  await page.getByRole("button", { name: "Restore split view" }).click();
+  await expect(channel).toHaveValue("Channel draft");
+
+  await page.setViewportSize({ width: 390, height: 740 });
+  await expect(messages(page)).toBeHidden();
+  await expect(reply).toHaveValue("Thread draft");
+  await expect(reply).toBeInViewport();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(channel).toHaveValue("Channel draft");
+  await expect(reply).toHaveValue("Thread draft");
+});
+
+test.describe("touch", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 740 } });
+
+  test("opens replies by tapping the message body and returns to it", async ({
+    page,
+  }) => {
+    await page.goto(beaconMessages);
+    await answered(page).getByRole("paragraph").last().tap();
+    await expect(details(page)).toBeVisible();
+    await expect(messages(page)).toBeHidden();
+    await details(page).getByRole("link", { name: "Close details" }).tap();
+    await expect(answered(page)).toBeInViewport();
+  });
+});

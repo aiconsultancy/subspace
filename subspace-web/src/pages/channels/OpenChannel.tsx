@@ -1,6 +1,10 @@
 import { getRouteApi } from "@tanstack/react-router";
 import { cn } from "cn";
 
+import { useState } from "react";
+
+import { PaneDivider } from "@/components/patterns/PaneDivider.tsx";
+import { usePaneWidth } from "@/lib/hooks/use-pane-width.ts";
 import { useChannelView, useChat } from "@/integrations/chat/use-chats.ts";
 
 import { ChannelColumn } from "./ChannelColumn.tsx";
@@ -28,13 +32,30 @@ export function OpenChannel({ fleet, channel }: OpenChannelProps) {
   const opened = details === "thread" ? thread : undefined;
   const isPanelOpen = conversation !== null && details !== undefined;
 
+  const { ref, width, divider, fits } = usePaneWidth({
+    key: "subspace.channels.detailsWidth",
+    side: "right",
+    initial: opened === undefined ? 310 : (available) => available / 2,
+    min: opened === undefined ? 280 : 360,
+    reserve: 360,
+  });
+
+  const [expanded, setExpanded] = useState(false);
+  const split = fits && !expanded;
+
+  if (!isPanelOpen && expanded) setExpanded(false);
+
   return (
-    <div className="@container relative flex min-h-0 flex-1">
+    <div ref={ref} className="relative flex min-h-0 flex-1">
       <div
+        // Keep the channel at its split width behind an expanded thread.
+        style={{
+          marginRight: isPanelOpen && expanded && fits ? width : undefined,
+        }}
         className={cn(
           "flex min-w-0 flex-1 flex-col",
           // A panel that covers the channel hides it from the keyboard too.
-          isPanelOpen && "@max-2xl:invisible",
+          isPanelOpen && !split && "invisible",
         )}
       >
         <ChannelColumn
@@ -44,11 +65,25 @@ export function OpenChannel({ fleet, channel }: OpenChannelProps) {
           detailsShown={isPanelOpen}
         />
       </div>
+      {isPanelOpen && split ? (
+        <PaneDivider
+          divider={divider}
+          label={opened === undefined ? "Resize people" : "Resize thread"}
+        />
+      ) : null}
       {isPanelOpen ? (
         <DetailsPanel
           conversation={conversation}
           opened={opened}
           hasThread={thread !== undefined}
+          width={split ? width : undefined}
+          toggleExpanded={
+            fits
+              ? () => {
+                  setExpanded(!expanded);
+                }
+              : undefined
+          }
         />
       ) : null}
     </div>

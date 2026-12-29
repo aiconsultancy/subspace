@@ -3,6 +3,8 @@ import { use } from "react";
 
 import { ContentTabIndexContext } from "@/components/content/content-tab-index.ts";
 
+import { openThread } from "./details-search.ts";
+
 import type { ReactNode } from "react";
 
 export interface ThreadLinkProps {
@@ -23,16 +25,13 @@ export function ThreadLink({
   className,
   children,
 }: ThreadLinkProps) {
+  const { to, search, resetScroll } = openThread(thread);
+
   return (
     <Link
-      to="."
-      search={(previous) => ({
-        ...previous,
-        details: "thread",
-        thread,
-        message: undefined,
-      })}
-      resetScroll={false}
+      to={to}
+      search={search}
+      resetScroll={resetScroll}
       aria-label={label}
       tabIndex={use(ContentTabIndexContext)}
       onClick={onClick}
