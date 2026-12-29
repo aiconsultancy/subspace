@@ -131,8 +131,13 @@ class PreparedInstallTest(SourcePreflightCase):
         fleet.update(stargate={"repo": REPO}, usageGuard={"enabled": False}, repositories=[])
         runtime.write_private(config, json.dumps(fleet).encode())
         runtime.write_private(secrets, json.dumps(officer_secrets()).encode())
-        with patch.object(runtime, "STARGATE_REF", self.commit), \
-                patch.object(runtime, "proxy_accounts", return_value=set()), \
+        unavailable = self.root / "unavailable"
+        unavailable.mkdir(mode=0o700)
+        with self.assertRaisesRegex(runtime.Invalid, "requires stargate.ref"):
+            self.prepare_runtime([str(config), str(secrets), "--stage", str(unavailable), "false"])
+        source = stage_stargate(REPO, self.commit, self.root / "installed-source")
+        self.apply(self.publish(self.build(source)))
+        with patch.object(runtime, "proxy_accounts", return_value=set()), \
                 patch.object(runtime, "unserved_models", return_value=[]), \
                 patch.object(source_tools, "latest_release", side_effect=AssertionError("public lookup")):
             for name, flags in (("repair", ["--reapply"]), ("upgrade", [])):

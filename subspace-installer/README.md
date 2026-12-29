@@ -4595,7 +4595,9 @@ To install or switch to a private fork, pass
 for the installer on the VM and keep credentials out of the URL. Only the
 public repository supports `latest`. A private fetch failure stops setup.
 For a legacy direct install that named only a fork, the installer records
-the previous built-in commit as an explicit pin on upgrade or repair.
+the verified running commit as an explicit pin on upgrade or repair. If it
+cannot verify the running commit, set `stargate.ref` explicitly. A restore
+uses the verified commit in the restore record.
 Guided setup requires `--stargate-ref <full commit SHA>` to pin a fork. The
 installer verifies a changed repository even when the commit is already cached.
 It publishes each repository and commit in its own checkout. A same-commit

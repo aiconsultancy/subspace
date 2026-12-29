@@ -87,8 +87,7 @@ class RestoreInstalledStargate(SourcePreflightCase):
             return runtime.PreparedInstall.parse(self.stage).source
 
     def test_restore_preserves_a_legacy_repository_only_fork(self):
-        with patch.object(runtime, "STARGATE_REF", self.repo_revision):
-            selected = self.prepare(legacy=True)
+        selected = self.prepare(legacy=True)
         self.assertEqual(selected.path, self.older)
         self.assertEqual(json.loads((self.stage / "fleet.json").read_text())["stargate"], selected.pin())
 

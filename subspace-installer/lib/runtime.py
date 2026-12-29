@@ -7355,12 +7355,15 @@ def checked_install(options, *, preparing=False, restore=None):
     if "ref" not in gateway:
         repo = cfg["stargate"]["repo"]
         if not is_public_stargate(repo):
-            # Previous direct installs accepted a fork at the built-in commit. Persist that exact choice
-            # for the same installed repository or a verified restore, never discover a public release for it.
-            previous = stargate_config((saved or {}).get("stargate", {}), "Installed Stargate source")
-            require(restore is not None or previous["repo"] == repo and previous["ref"] in (None, STARGATE_REF),
-                    f"Stargate repository {repo} requires stargate.ref.")
-            gateway["ref"] = STARGATE_REF
+            # A repo-only fork used the built-in commit of its original installer, which can differ from ours.
+            if restore is not None:
+                ref = restore["commit"]  # The repository is checked below.
+            else:
+                running = installed_stargate()
+                require(running is not None and running.repo == repo,
+                        f"Stargate repository {repo} requires stargate.ref.")
+                ref = running.ref
+            gateway["ref"] = cfg["stargate"]["ref"] = ref
         elif not (options.stargate_checkout or restore or getattr(options, "reapply", False)):
             release, ref = stargate_source_tools.latest_release(repo, OUTBOUND_HELP)
             selection = stargate_source_tools.StargateSelection(repo, ref, release)
