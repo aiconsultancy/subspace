@@ -1,4 +1,44 @@
-# Using the seven workflows
+# Subspace workflows
+
+## Check a Subspace branch
+
+Start here before pushing a committed change. The project ability uses the
+repository's `prek` configuration. It runs the same routing rules as the
+push hook, including checks for deleted files. It does not push or merge.
+
+From the root, install the pinned CLI with Bun 1.5.0. Review the
+[ability](../.agents/abilities/check-subspace-branch) before trusting it.
+The hooks execute code from your checkout. Only run them on code you trust.
+
+```sh
+bun install --cwd abilities --frozen-lockfile
+git fetch origin main
+suco_local() {
+  mise exec github:j178/prek@0.6.0 -- bun --no-env-file abilities/node_modules/suco/src/main.ts "$@"
+}
+suco_local trust check-subspace-branch
+suco_local run check-subspace-branch --input '{}'
+```
+
+Check the file list and command. If the status is `preview`, copy the two
+full commit IDs into the approval:
+
+```sh
+suco_local run check-subspace-branch --input '{"approval":{"base":"BASE_SHA","head":"HEAD_SHA"}}'
+```
+
+Only `passed` means the local hooks succeeded. For `failed`, run the
+returned command in a terminal with `prek` on `PATH` to see the diagnostics.
+For `dirty` or `stale`, check the working tree and preview again. `empty`
+means there is no file difference from the merge base. No checks ran.
+
+## Review and delivery
+
+Use `prepare-review` for the issue and PR, then `check-review-clearance`
+with verified receipts. For `check-delivery-readiness`, supply the `head`
+from a passed run as `localChecksPassedAt` only after all additional project
+checks pass on that same commit. Follow the [merge rules](../AGENTS.md#merging)
+for hosted checks and maintainer review.
 
 [Install the optional collection](README.md#install) and start a fresh MCP
 session. Use the same JSON inputs with the CLI or the corresponding MCP tool.
