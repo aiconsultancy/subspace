@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use gpui_kit::{AppContext as _, Context, Entity, Task};
+use gpui_kit::{Context, Entity, Task};
 use subspace_api_client::{initiatives::Catalog, signed_in_generation};
 
 use super::{Access, FleetApi};
