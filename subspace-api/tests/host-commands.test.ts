@@ -222,6 +222,9 @@ describe("host command refusals that need no database", () => {
       );
       expect(fleet.exitCode).toBe(1);
       expect(fleet.stderr).toBe(root);
+      const stargate = await run("provision-fleet.ts", ["--stargate-for"], {});
+      expect(stargate.exitCode).toBe(1);
+      expect(stargate.stderr).toBe(root);
     },
     60_000,
   );
@@ -387,6 +390,44 @@ for (const kind of ["sqlite", "postgres"] as const) {
       expect(result.fleetId).toMatch(uuid);
       expect(result.ownerCreated).toBe(false);
       expect(result.grant.token.length).toBeGreaterThan(0);
+    }, 60_000);
+
+    test("Stargate registration preserves the rest of the catalogue and refuses replacement", async () => {
+      const [fleet] = await target.query("SELECT id FROM fleets WHERE slug = 'aurora'");
+      const fleetId = String(fleet?.["id"]);
+      expect(fleetId).toMatch(uuid);
+      const apply = (mode: string, value: unknown) =>
+        run("provision-fleet.ts", [mode, fleetId], target.env, {
+          root: true,
+          stdin: JSON.stringify(value),
+        });
+      const services = { agentsview: "https://agentsview.example.com", providers: true };
+      expect((await apply("--services-for", services)).exitCode).toBe(0);
+      const state = () =>
+        target.query(`
+          SELECT stargate_origin, agentsview_origin, providers, version
+          FROM fleet_service_catalogue JOIN fleet_access USING (fleet_id)
+          WHERE fleet_id = '${fleetId}'
+        `);
+      const [before] = await state();
+      const stargate = "https://stargate.example.com";
+      expect((await apply("--stargate-for", { stargate: "https://localhost" })).exitCode).toBe(1);
+      expect(await apply("--stargate-for", { stargate })).toEqual({
+        exitCode: 0,
+        stdout: JSON.stringify({ fleetId, registered: true }),
+        stderr: "",
+      });
+      expect(await apply("--stargate-for", { stargate })).toEqual({
+        exitCode: 0,
+        stdout: JSON.stringify({ fleetId, registered: false }),
+        stderr: "",
+      });
+      const conflict = await apply("--stargate-for", { stargate: "https://other.example.com" });
+      expect(conflict.exitCode).toBe(1);
+      expect(conflict.stderr).toBe("This fleet already has a different Stargate read origin.");
+      expect(await state()).toEqual([
+        { ...before, stargate_origin: stargate, version: Number(before?.["version"]) + 1 },
+      ]);
     }, 60_000);
 
     test("development sign-in mints a token, and existing-only refuses a stranger", async () => {

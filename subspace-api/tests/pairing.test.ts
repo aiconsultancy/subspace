@@ -12,6 +12,7 @@ import { reconcileHeadscale } from "../src/headscale";
 import { problemTypes } from "../src/problems";
 import { mintPairingInvite, pairingInvitePrefix, readPairingInvite } from "../src/pairing-invites";
 import { bootstrapOwner, BootstrapRefused, deviceChoice } from "../src/pairing-owner";
+import { registerStargateRead } from "../src/stores/fleet-access";
 import fixture from "../docs/changes/workstation-pairing/device-token-fixture.json";
 import { agentKey, agentToken, deviceToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -1331,6 +1332,19 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       api.call(`${route}/check/${id}`, undefined, "GET", undefined, {
         Authorization: `Basic ${Buffer.from(`opencode:${value}`).toString("base64")}`,
       });
+    for (const { id, password } of paired.servers)
+      expect((await check(id, password)).status).toBe(204);
+    await database.client.query(
+      "UPDATE fleet_service_catalogue SET stargate_origin = NULL WHERE fleet_id = $1",
+      [managedFleet],
+    );
+    expect(
+      await Effect.runPromise(
+        registerStargateRead(managedFleet, "https://stargate.example.com").pipe(
+          Effect.provide(databaseLayer(database.url)),
+        ),
+      ),
+    ).toMatchObject({ registered: true });
     for (const { id, password } of paired.servers)
       expect((await check(id, password)).status).toBe(204);
     const [first, second] = paired.servers;

@@ -3135,6 +3135,8 @@ of the fleet until it is spent or expires after ten minutes, so keep it out of
 logs and pass it to Stargate over a trusted channel. The specification, output
 and rerun rules are in the
 [workstation pairing change record](docs/changes/workstation-pairing/README.md#provision-a-fleet-for-setup).
+For managed Stargate access, see the default origin, legacy gateway opt-out
+and existing fleet command in the [fleet service registration guide](docs/fleet-access.md#upgrade-and-register-services).
 
 ### Capability probe
 

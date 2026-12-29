@@ -1,3 +1,4 @@
+import { BlockList } from "node:net";
 import { Schema } from "effect";
 import { openCodeOfficer, validateOpenCodeRoster } from "./opencode-pairing-roster";
 import { Uuid } from "./validation";
@@ -10,15 +11,39 @@ export const FleetSubject = Schema.Union([Schema.Literal("all"), Uuid]);
 export const FleetReadService = Schema.Literals(["stargate", "agentsview"]);
 export type FleetReadService = typeof FleetReadService.Type;
 
+function parseHttpsOrigin(value: string) {
+  const url = URL.parse(value);
+  return url?.protocol === "https:" && url.origin === value ? url : undefined;
+}
+
 const httpsOrigin = Schema.String.check(
+  Schema.makeFilter((value) => parseHttpsOrigin(value) !== undefined, {
+    description: "A canonical HTTPS origin",
+  }),
+);
+
+const loopback = new BlockList();
+loopback.addSubnet("127.0.0.0", 8, "ipv4");
+loopback.addAddress("0.0.0.0", "ipv4");
+loopback.addAddress("::1", "ipv6");
+loopback.addAddress("::", "ipv6");
+
+export const StargateReadOrigin = Schema.String.check(
   Schema.makeFilter(
     (value) => {
-      const url = URL.parse(value);
-      return url?.protocol === "https:" && url.origin === value;
+      const url = parseHttpsOrigin(value);
+      if (!url) return false;
+      const host = url.hostname.replace(/\.$/u, "");
+      if (host === "localhost" || host.endsWith(".localhost")) return false;
+      return host.startsWith("[")
+        ? !loopback.check(host.slice(1, -1), "ipv6")
+        : !loopback.check(host, "ipv4");
     },
-    { description: "A canonical HTTPS origin" },
+    { description: "A canonical HTTPS origin outside loopback" },
   ),
 );
+
+export const StargateServiceSpec = Schema.Struct({ stargate: StargateReadOrigin });
 
 export const FleetServicesSpec = Schema.Struct({
   stargate: Schema.optional(httpsOrigin),

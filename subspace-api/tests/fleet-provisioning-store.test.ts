@@ -506,6 +506,52 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       }),
   ],
   [
+    "defaults Stargate only from an explicit canonical HTTPS origin and keeps the first registration",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const provision = (fleetApiUrl: string) =>
+          a.provision({ ...spec, fleet: { ...spec.fleet, fleetApiUrl } });
+        const result = yield* a.provision(spec);
+        for (const address of [
+          "http://127.0.0.1:8484",
+          "https://127.1.2.3",
+          "https://[::ffff:7f00:1]",
+          "https://local.localhost.",
+          "https://stargate.example.com/",
+          "https://stargate.example.com/api/v1",
+        ]) {
+          yield* provision(address);
+          expect((yield* a.access(result)).services.stargate).toBeNull();
+        }
+        const origin = "https://stargate.example.com:8443";
+        yield* provision(origin);
+        const registered = yield* a.access(result);
+        expect(registered.services.stargate).toBe(origin);
+        yield* provision("https://other.example.com");
+        expect(yield* a.access(result)).toEqual(registered);
+      }),
+  ],
+  [
+    "honours an explicit service catalogue and never promotes the stored desktop URL",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        const services = { agentsview: "https://agentsview.example.com" };
+        const result = yield* a.provision({
+          ...spec,
+          fleet: { ...spec.fleet, fleetApiUrl: "https://legacy.example.com" },
+          fleetAccess: { services },
+        });
+        const access = yield* a.access(result);
+        expect(access.services).toMatchObject({ ...services, stargate: null });
+        yield* a.provision(spec);
+        expect(yield* a.access(result)).toEqual(access);
+      }),
+  ],
+  [
     "allows one explicit host import for an existing single-owner fleet, even if services are registered",
     (a) =>
       Effect.gen(function* () {
