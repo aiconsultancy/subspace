@@ -37,6 +37,8 @@ MOVED = (
     ("engineer_rule=/etc/sudoers.d/ss-fleet-engineer", 'engineer_rule="$TRACE_ROOT/sudoers.d/ss-fleet-engineer"'),
     ("/usr/local/bin/subspace-fleetctl", '"$TRACE_ROOT/bin/subspace-fleetctl"'),
     ("/etc/systemd/system", "$TRACE_ROOT/systemd"),
+    ("/etc/needrestart", "$TRACE_ROOT/needrestart"),
+    ("/etc/apt", "$TRACE_ROOT/apt"),
     ("/proc/1/comm", '"$TRACE_ROOT/comm"'),
     ("(( EUID == 0 ))", "true"),
 )
