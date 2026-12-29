@@ -181,6 +181,14 @@ A row with unread messages has a bold title and a small trailing number. When
 they mention you, an **@** mark comes before the number, which uses the accent
 colour. Joins, parts and other membership lines never count as unread.
 
+### Crew diffs
+
+On a ship with readable checkouts, choose **Crew diffs** in the channel
+toolbar. Each entry names a crew member, project and branch. Choose one to
+review the changes in PRs, including work that has not been pushed. With one
+checkout, **View diff** opens it directly. In a narrow window the same
+commands are in the toolbar overflow. Use Back to return to the conversation.
+
 ### Channel status
 
 On a channel that publishes status, open **Status** for a short briefing,
