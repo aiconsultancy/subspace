@@ -6,6 +6,7 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { Button, buttonVariants } from "@/components/ui/button.tsx";
 
+import { detailsCloseId } from "@/pages/channels/channel-focus.ts";
 import { withoutDetails } from "./details-search.ts";
 
 import type { Ref, RefCallback } from "react";
@@ -80,6 +81,7 @@ export function DetailsHeader({
         </Button>
       ) : null}
       <Link
+        id={detailsCloseId}
         to="."
         ref={closeRef}
         search={withoutDetails}

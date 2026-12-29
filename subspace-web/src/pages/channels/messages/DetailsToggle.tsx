@@ -3,8 +3,8 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { detailsToggleId } from "@/pages/channels/channel-focus.ts";
 import { withoutDetails } from "./details-search.ts";
-import { detailsToggleId } from "./use-panel-focus.ts";
 
 /** Opens and closes the panel beside the channel. */
 export function DetailsToggle({ open }: { readonly open: boolean }) {

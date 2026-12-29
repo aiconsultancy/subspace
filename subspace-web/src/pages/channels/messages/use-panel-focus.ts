@@ -1,9 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
-import type { RefObject } from "react";
+import { detailsToggleId } from "@/pages/channels/channel-focus.ts";
 
-/** The button beside the channel's name that opens and closes the panel. */
-export const detailsToggleId = "channel-details-toggle";
+import type { RefObject } from "react";
 
 /**
  * Moves the focus into the panel each time something outside it opens
