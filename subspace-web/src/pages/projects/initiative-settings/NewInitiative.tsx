@@ -6,21 +6,24 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 import { useCreateInitiative } from "@/integrations/initiatives/settings.ts";
-import { useActivePeople } from "@/integrations/people/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
+
+import { useInitiativeOwners } from "./use-initiative-owners.ts";
 
 import type { Initiative } from "@/integrations/initiatives/types.ts";
 
 export function NewInitiative({
   initiatives,
   ownerId,
+  directoryReady,
 }: {
   readonly initiatives: readonly Initiative[];
   readonly ownerId: string;
+  readonly directoryReady: boolean;
 }) {
   const id = useId();
   const navigate = useNavigate();
-  const people = useActivePeople("human");
+  const people = useInitiativeOwners();
   const write = useCreateInitiative();
   const [name, setName] = useState("");
   const [owner, setOwner] = useState(ownerId);
@@ -35,6 +38,7 @@ export function NewInitiative({
   );
 
   const ready =
+    directoryReady &&
     !write.isPending &&
     !people.isError &&
     name.trim() !== "" &&
@@ -114,6 +118,7 @@ export function NewInitiative({
             <NativeSelect
               id={`${id}-parent`}
               value={parent}
+              disabled={!directoryReady}
               onChange={(event) => {
                 setParent(event.target.value);
               }}

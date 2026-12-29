@@ -60,6 +60,7 @@ export function useAccessPage() {
     initiatives,
     tree,
     selected,
+    canCreateInitiative: identity.me.kind === "human" && identity.me.isAdmin,
     parent: rosters.chain[1] ?? null,
     rosters,
     nameOf,

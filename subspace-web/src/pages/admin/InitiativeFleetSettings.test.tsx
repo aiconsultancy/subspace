@@ -1,43 +1,53 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { addLocalFleet, localFleet } from "@/test/local-fleet.ts";
-import { get, json } from "@/test/mock-requests.ts";
+import { mockInitiativeDetail } from "@/mocks/handlers/admin.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 const local = { name: "Local fleet" };
 const training = { name: "Training fleet" };
+const path = `/initiatives/${initiativeIds.payments}`;
 
-/** Gives every initiative these fleets, until others are saved. */
-async function assign(initial: readonly string[]) {
-  const list = await json<{ items: object[] }>(await get("/initiatives"));
-  let fleetIds = initial;
+/** Gives Payments these fleets, until others are saved. */
+function assign(initial: readonly string[]) {
+  const saved = mockInitiativeDetail(initiativeIds.payments);
+  assert.isDefined(saved);
+
+  let detail = { ...saved, fleetIds: initial };
+
+  function change(fleetIds: readonly string[]) {
+    detail = { ...detail, fleetIds, version: detail.version + 1 };
+  }
 
   server.use(
-    http.get("*/api/v1/initiatives", () =>
-      HttpResponse.json({
-        ...list,
-        items: list.items.map((item) => ({ ...item, fleetIds })),
-      }),
-    ),
-    http.put<never, { fleetIds: string[] }>(
-      "*/api/v1/initiatives/:id/fleets",
+    http.get(`*/api/v1${path}`, () => HttpResponse.json(detail)),
+    http.put<never, { fleetIds: string[]; version: number }>(
+      `*/api/v1${path}/fleets`,
       async ({ request }) => {
-        ({ fleetIds } = await request.json());
+        const { fleetIds, version } = await request.json();
 
-        return HttpResponse.json({});
+        if (version !== detail.version)
+          return HttpResponse.json(
+            { currentVersion: detail.version },
+            { status: 409 },
+          );
+
+        change(fleetIds);
+
+        return HttpResponse.json(detail);
       },
     ),
   );
 }
 
 async function openFleets() {
-  await renderApp(`/initiatives/${initiativeIds.payments}#initiative-settings`);
+  await renderApp(`${path}#initiative-settings`);
 
   return within(await screen.findByRole("group", { name: "Assigned fleets" }));
 }
@@ -53,7 +63,7 @@ describe("the fleets assigned to an initiative", () => {
 
   it("says so when there is none to offer", async () => {
     await addLocalFleet({ alone: true });
-    await assign([]);
+    assign([]);
     const fleets = await openFleets();
     await fleets.findByText("No fleets are available.");
     expect(fleets.queryByRole("checkbox")).toBeNull();
@@ -61,7 +71,7 @@ describe("the fleets assigned to an initiative", () => {
 
   it("keeps one that is assigned until its removal is saved", async () => {
     await addLocalFleet();
-    await assign([exampleFleet.id, localFleet.id]);
+    assign([exampleFleet.id, localFleet.id]);
     const user = userEvent.setup();
     const fleets = await openFleets();
     const save = fleets.getByRole("button", { name: "Save fleets" });

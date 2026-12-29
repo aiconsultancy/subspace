@@ -1,5 +1,6 @@
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
@@ -16,33 +17,40 @@ export function InitiativeDirectory({
   const directory = useInitiatives({ fresh: true });
   const tree = initiativeTree(directory.data ?? []);
 
-  if (directory.error)
-    return (
-      <ProblemState
-        error={toApiError(directory.error)}
-        what="initiative list"
-        onRetry={() => {
-          void directory.refetch();
-        }}
-      />
-    );
-
-  if (directory.data === undefined)
-    return <Skeleton variant="rows" count={4} label="Loading initiatives" />;
-
   return (
     <>
       {newOwner === undefined ? null : (
-        <NewInitiative initiatives={treeOrder(tree)} ownerId={newOwner} />
+        <NewInitiative
+          initiatives={treeOrder(tree)}
+          ownerId={newOwner}
+          directoryReady={directory.data !== undefined}
+        />
       )}
-      {tree.length === 0 ? (
-        <EmptyState framed heading="No initiatives yet" />
+      <RefreshNotice failed={directory.isRefetchError} />
+      {directory.data === undefined ? (
+        directory.error ? (
+          <ProblemState
+            error={toApiError(directory.error)}
+            what="initiative list"
+            onRetry={() => {
+              void directory.refetch();
+            }}
+          />
+        ) : (
+          <Skeleton variant="rows" count={4} label="Loading initiatives" />
+        )
       ) : (
-        <div className="rounded-lg border border-line">
-          <InitiativeBranch nodes={tree} />
-        </div>
+        <>
+          {tree.length === 0 ? (
+            <EmptyState framed heading="No initiatives yet" />
+          ) : (
+            <div className="rounded-lg border border-line">
+              <InitiativeBranch nodes={tree} />
+            </div>
+          )}
+          <ArchivedInitiatives />
+        </>
       )}
-      <ArchivedInitiatives />
     </>
   );
 }

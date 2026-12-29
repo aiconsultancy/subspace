@@ -26,6 +26,48 @@ function rowOf(remove: HTMLElement) {
 }
 
 describe("an initiative's page", () => {
+  it("opens repository settings when the project directory fails", async () => {
+    server.use(http.get("*/api/v1/projects", failWith(503)));
+    await renderApp(
+      `/initiatives/${initiativeIds.platform}#initiative-settings`,
+    );
+
+    await expect(
+      screen.findByRole("heading", { level: 1, name: "Platform launch" }),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByRole("heading", { name: "This project list did not load" }),
+    ).resolves.toBeVisible();
+    await expect(
+      screen.findByRole("button", { name: "Remove marsh/tracker" }),
+    ).resolves.toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Retry project links" }),
+    ).toBeVisible();
+  });
+
+  it("sets the overview tab title on a cold load and after a rename", async () => {
+    const user = userEvent.setup();
+    await renderApp(
+      `/initiatives/${initiativeIds.platform}#initiative-settings`,
+    );
+
+    await waitFor(() =>
+      expect(document.title).toBe("Platform launch · Subspace"),
+    );
+
+    const name = await screen.findByRole("textbox", {
+      name: "Initiative name",
+    });
+
+    await user.clear(name);
+    await user.type(name, "Platform improvements");
+    await user.click(screen.getByRole("button", { name: "Save details" }));
+    await waitFor(() =>
+      expect(document.title).toBe("Platform improvements · Subspace"),
+    );
+  });
+
   it("shows links to archived projects and protects their repositories", async () => {
     server.use(
       http.get("*/api/v1/projects/LEG/repositories", () =>
@@ -162,28 +204,26 @@ describe("an initiative's page", () => {
     await waitFor(() => expect(remove).not.toBeInTheDocument());
   });
 
-  it("retries a failed hierarchy read before offering settings", async () => {
+  it("keeps settings open while the parent choices wait for a hierarchy retry", async () => {
     const user = userEvent.setup();
-    server.use(
-      ...Array.from({ length: 3 }, () =>
-        http.get("*/api/v1/initiatives", failWith(503), {
-          once: true,
-        }),
-      ),
-    );
+    server.use(http.get("*/api/v1/initiatives", failWith(503)));
     await renderApp(platform);
-    const retry = await screen.findByRole("button", { name: "Try again" });
-    expect(
-      screen.queryByRole("button", { name: "Initiative settings" }),
-    ).not.toBeInTheDocument();
 
-    await user.click(retry);
     await user.click(
       await screen.findByRole("button", { name: "Initiative settings" }),
     );
-    await expect(
-      screen.findByRole("combobox", { name: "Parent initiative" }),
-    ).resolves.toBeEnabled();
+
+    const parent = await screen.findByRole("combobox", {
+      name: "Parent initiative",
+    });
+
+    expect(parent).toBeDisabled();
+
+    const retry = await screen.findByRole("button", { name: "Try again" });
+
+    server.resetHandlers();
+    await user.click(retry);
+    await waitFor(() => expect(parent).toBeEnabled());
   });
 
   it("lists the initiative's projects and sets the tab title", async () => {

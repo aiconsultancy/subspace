@@ -469,7 +469,10 @@ export const handlers = [
   http.post(
     "*/api/v1/initiatives",
     mockRoute(async ({ request }) => {
-      if (!signedInPerson().isAdmin) return problem(403, adminOnly);
+      const actor = signedInPerson();
+
+      if (!actor.isAdmin || actor.kind !== "human")
+        return problem(403, adminOnly);
 
       const body: unknown = await request.json();
 
@@ -477,12 +480,18 @@ export const handlers = [
 
       const { name, ownerId, parentId } = body;
 
+      const owner =
+        typeof ownerId === "string" ? personById(ownerId) : undefined;
+
+      const scoped = mockState().api === "accessContract";
+
       if (
         typeof name !== "string" ||
         !name.trim() ||
         name.length > 120 ||
         typeof ownerId !== "string" ||
-        !personById(ownerId) ||
+        !owner ||
+        (scoped && owner.kind !== "human") ||
         !(parentId === null || typeof parentId === "string")
       )
         return problem(400, "Provide a name and owner.");
@@ -515,6 +524,9 @@ export const handlers = [
         version: 1,
       });
       rosters.set(id, { ownerId, version: 1, members: new Map() });
+
+      if (scoped && ownerId === actor.id)
+        emitLive({ event: "accessChanged", data: {} });
 
       return HttpResponse.json(mockInitiativeDetail(id), { status: 201 });
     }),

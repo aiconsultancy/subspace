@@ -14,14 +14,14 @@ import { refreshInitiativeSettings } from "@/integrations/initiatives/settings.t
 import { toApiError } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-import type { Initiative } from "@/integrations/initiatives/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
 type Change =
   | { fleetIds: string[]; version: number }
   | { repository: string; enable: boolean }
   | { repository: string; remove: true; version: number };
 
-export function useInitiativeFleetSettings(initiative: Initiative) {
+export function useInitiativeFleetSettings(initiative: InitiativeDetail) {
   const { api } = useServices();
   const client = useQueryClient();
   const catalogue = useQuery(initiativeRepositoriesQuery(api, initiative.id));

@@ -10,23 +10,16 @@ import { DetailsEditor } from "./DetailsEditor.tsx";
 import { InitiativeArchive } from "./InitiativeArchive.tsx";
 import { InitiativePeople } from "./InitiativePeople.tsx";
 
-import type {
-  Initiative,
-  InitiativeDetail,
-} from "@/integrations/initiatives/types.ts";
+import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
 export function InitiativeHeader({
   initiative,
-  fleetSettings,
   admin,
   canManage,
-  scoped,
 }: {
-  readonly fleetSettings: Initiative | undefined;
   readonly initiative: InitiativeDetail;
   readonly admin: boolean;
   readonly canManage: boolean;
-  readonly scoped: boolean;
 }) {
   const linked = useLocation({
     select: ({ hash }) => hash === "initiative-settings",
@@ -72,17 +65,15 @@ export function InitiativeHeader({
           hidden={!settings}
           className="mb-4 space-y-3"
         >
-          {editable ? (
-            <InitiativePeople initiative={initiative} scoped={scoped} />
-          ) : null}
+          {editable ? <InitiativePeople initiative={initiative} /> : null}
           {editable ? <DetailsEditor initiative={initiative} /> : null}
           {editable && admin ? (
             <ChannelsEditor initiative={initiative} />
           ) : null}
-          {admin && editable && fleetSettings?.fleetIds !== undefined ? (
+          {admin && editable && initiative.fleetIds !== undefined ? (
             <InitiativeFleetSettings
               key={initiative.id}
-              initiative={fleetSettings}
+              initiative={initiative}
             />
           ) : null}
           {admin && editable ? (

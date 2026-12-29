@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 
-import { initiativeDailyUpdatesKey } from "@/integrations/initiatives/page-keys.ts";
+import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
   useInitiative,
   useInitiatives,
@@ -11,13 +11,19 @@ import { isApiError } from "@/lib/api/errors.ts";
 import { useProjectRows } from "./use-project-rows.ts";
 import { useTabTitle } from "./use-tab-title.ts";
 
+export type InitiativeRoute = "/_shell/projects/" | "/_shell/initiatives/$id";
+
 /**
  * Everything the initiative page reads: the readable initiatives (for this
  * one, its ancestors' and children's names), the project directory, this
- * initiative's direct projects and their progress. A reconnection also
- * refreshes the daily updates in place.
+ * initiative's direct projects and their progress. A reconnection refreshes
+ * initiative settings, repositories and daily updates in place.
  */
-export function useInitiativePage(initiativeId: string, tabTitle: string) {
+export function useInitiativePage(
+  initiativeId: string,
+  routeId: InitiativeRoute,
+  tabTitle: string,
+) {
   const queryClient = useQueryClient();
   const directory = useProjectDirectory();
   const detail = useInitiative(initiativeId);
@@ -47,37 +53,25 @@ export function useInitiativePage(initiativeId: string, tabTitle: string) {
 
   const rowProgress = useProjectRows(projects, () => {
     void queryClient.invalidateQueries({
-      queryKey: initiativeDailyUpdatesKey(initiativeId),
+      queryKey: initiativeKeys.all,
     });
   });
 
-  useTabTitle("/_shell/projects/", tabTitle, initiative?.name ?? "Projects");
-
-  // The hierarchy determines which ancestors and parent choices are readable.
-  const loaded =
-    initiative !== undefined &&
-    directory.data !== undefined &&
-    initiatives.data !== undefined;
+  useTabTitle(routeId, tabTitle, initiative?.name ?? "Projects");
 
   return {
     initiative,
     initiatives: list,
-    allProjects: directory.data ?? [],
+    directory,
+    hierarchy: initiatives,
     projects,
     rowProgress,
-    loaded,
-    error: loaded
-      ? null
-      : (detail.error ?? directory.error ?? initiatives.error),
+    detailError: initiative === undefined ? detail.error : null,
     refreshFailed:
       detail.isRefetchError ||
       directory.isRefetchError ||
       initiatives.isRefetchError,
-    handleRetry: () => {
-      void directory.refetch();
-      void initiatives.refetch();
-      void detail.refetch();
-    },
+    retryDetail: detail.refetch,
     nameOf: (id: string) => list.find((item) => item.id === id)?.name,
   };
 }

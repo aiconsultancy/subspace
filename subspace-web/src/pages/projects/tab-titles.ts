@@ -30,9 +30,7 @@ export function projectsTitle(
     initiativeKeys.detail(initiativeId),
   );
 
-  return detail?.status === "error"
-    ? "Projects"
-    : (detail?.data?.name ?? "Projects");
+  return unlessGone(detail?.data, detail?.error)?.name ?? "Projects";
 }
 
 /** The project's name, or its key in capitals. */
