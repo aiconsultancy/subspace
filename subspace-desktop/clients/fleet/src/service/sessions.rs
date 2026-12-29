@@ -13,6 +13,7 @@ use crate::directory::{self, FleetRecord, FleetState, SharedFleet, address_of};
 use crate::{FleetAddress, FleetClient};
 
 mod guard;
+mod read;
 pub(super) use guard::track_account;
 
 const MAX_LIFETIME: Duration = Duration::from_secs(300);
@@ -240,43 +241,18 @@ impl FleetApi {
     fn apply_session(
         &mut self,
         id: &str,
-        mut access: Access,
+        access: Access,
         origin: Option<FleetAddress>,
         cx: &mut Context<Self>,
     ) {
         let Some(read) = self.reads.sessions.get_mut(id) else {
             return;
         };
-        let changed_origin = origin.is_some() && origin != read.origin;
-        if !changed_origin
-            && access == Access::Transient
-            && matches!(&read.access, Access::Managed(Some(session)) if session.client().is_ok())
-        {
+        let Some(scope_changed) = read.replace(access, origin) else {
             return;
-        }
-        if changed_origin {
-            read.origin = origin;
-        }
-        if (read.origin.is_some() || matches!(read.access, Access::Managed(_)))
-            && !matches!(access, Access::Managed(_))
-        {
-            access = Access::Managed(None);
-        }
-        if !changed_origin && read.access == access {
-            return;
-        }
-        let scope_changed = changed_origin || !read.access.same_scope(&access);
-        if scope_changed {
-            read.renewal.clear();
-            read.renewal = SessionRenewal::default();
-        }
+        };
         let revision = self.directory_revision.wrapping_add(1);
-        if let Access::Managed(Some(session)) = &access
-            && let Ok(client) = session.client()
-        {
-            read.renewal.publish(revision, client);
-        }
-        read.access = access;
+        read.publish_lease(scope_changed, revision);
         if scope_changed {
             self.connection_revisions.insert(id.to_owned(), revision);
         }

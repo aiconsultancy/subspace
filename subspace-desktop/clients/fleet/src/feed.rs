@@ -93,15 +93,9 @@ impl Feed {
 
     /// Reconnect within the same account and origin, keeping the latest data.
     pub(crate) fn renew(&self, client: FleetClient) -> Self {
-        let mut state = self.snapshot();
-        let refused = matches!(state.link, Link::TokenRefused | Link::Forbidden);
-        if refused {
-            state = FleetSnapshot::default();
-        }
-        let mut agents = std::mem::take(&mut *lock(&self.0.agents));
-        if refused {
-            agents = Agents::default();
-        }
+        let state = self.snapshot();
+        let agents = std::mem::take(&mut *lock(&self.0.agents));
+        let (state, mut agents) = retained_on_renewal(state, agents);
         agents.disconnected();
         Self::start_shared(
             client,
@@ -181,6 +175,14 @@ impl Feed {
     /// events, while the feed watches `agent`.
     pub(crate) fn activity_news(&self, agent: &str, after: u64) -> Option<ActivityNews> {
         lock(&self.0.agents).news(agent, after)
+    }
+}
+
+fn retained_on_renewal(state: FleetSnapshot, agents: Agents) -> (FleetSnapshot, Agents) {
+    if matches!(state.link, Link::TokenRefused | Link::Forbidden) {
+        (FleetSnapshot::default(), Agents::default())
+    } else {
+        (state, agents)
     }
 }
 

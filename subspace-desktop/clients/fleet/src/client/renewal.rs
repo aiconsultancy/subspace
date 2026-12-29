@@ -11,15 +11,21 @@ pub(crate) struct SessionRenewal(Arc<Mutex<Option<(u64, FleetClient)>>>);
 
 impl SessionRenewal {
     pub(crate) fn publish(&self, generation: u64, client: FleetClient) {
-        *self.0.lock().unwrap() = Some((generation, client));
+        if let Ok(mut lease) = self.0.lock() {
+            *lease = Some((generation, client));
+        }
     }
 
     pub(crate) fn clear(&self) {
-        self.0.lock().unwrap().take();
+        if let Ok(mut lease) = self.0.lock() {
+            lease.take();
+        }
     }
 
     pub(crate) fn client(&self, mut client: FleetClient) -> FleetClient {
-        if let Some((generation, _)) = self.0.lock().unwrap().as_ref() {
+        if let Ok(lease) = self.0.lock()
+            && let Some((generation, _)) = lease.as_ref()
+        {
             client.renewal = Some((self.clone(), *generation));
         }
         client
@@ -46,7 +52,7 @@ impl FleetClient {
 
     fn renewed(&self) -> Option<Self> {
         let (renewal, used) = self.renewal.as_ref()?;
-        let latest = renewal.0.lock().unwrap();
+        let latest = renewal.0.lock().ok()?;
         let (generation, client) = latest.as_ref()?;
         (*generation != *used && self.same_session_scope(client) && client.authorization().is_ok())
             .then(|| client.clone())
