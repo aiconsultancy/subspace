@@ -54,7 +54,7 @@ import fleet_records
 import fleet_checkout
 import fleet_job
 import irc_accounts
-from github_policy import github_repository, github_repository_key, officer_github_repositories
+from github_policy import github_repository, github_repository_key, officer_github_repositories, trusted_merge_authors
 import memory
 import mockups
 import nett_install
@@ -2550,7 +2550,6 @@ def configure_github_officer_tools(cfg, source, homes):
     registry = {}
     repositories = officer_github_repositories(cfg)
     workflow_repos = {repository.lower() for repository in cfg.get("workflowRepositories", [])}
-    peer_authors = cfg.get("peerMergeAuthors", {})
     for person in cfg["members"]:
         app = person.get("githubApp")
         if not app or not repositories:
@@ -2568,8 +2567,8 @@ def configure_github_officer_tools(cfg, source, homes):
                 row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
             elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
                 row["mergeCheckout"] = str(home / "workspace" / key)
-            if ("mergeTarget" in row or "mergeCheckout" in row) and repository in peer_authors:
-                row["trustedRemoteAuthors"] = peer_authors[repository]
+            if ("mergeTarget" in row or "mergeCheckout" in row) and (authors := trusted_merge_authors(cfg, [key])):
+                row["trustedRemoteAuthors"] = authors[key]
             repos[key] = row
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],

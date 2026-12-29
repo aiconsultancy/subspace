@@ -9,7 +9,7 @@ import sys
 from agent_files import MAX_BYTES, agent_directory, write_private
 import agentsview
 import crew_mapping
-from github_policy import officer_github_repositories
+from github_policy import officer_github_repositories, trusted_merge_authors
 from installer_io import APP
 import screenshots
 import suco
@@ -585,12 +585,10 @@ def role_documents(cfg, person, references, home, *, flint=False, features=None)
                        "Never merge your own pull request: hand it to another captain who is allowed to merge it into "
                        "its target branch, or to a person if there is none, with its URL and full head SHA.")
                       if peer_merges else ("pull requests", "Handle the merge yourself."))
-        # With peer_merge, the Apps githubPolicy.peerMergeAuthors names for a repository (remote captains, the Chief
-        # Engineer's App) are trusted authors there too (the registry's trustedRemoteAuthors).
-        names = officer_github_repositories(cfg)
-        trusted = {key: [author["app"] for author in cfg.get("peerMergeAuthors", {}).get(names.get(key), [])]
-                   for key in merge_repos} if peer_merges else {}
-        trusted = {key: apps for key, apps in trusted.items() if apps}
+        # With peer_merge, the Apps githubPolicy.peerMergeAuthors names (remote captains, the Chief Engineer's App) are
+        # trusted authors too, as the registry's trustedRemoteAuthors says.
+        trusted = {key: [author["app"] for author in rows]
+                   for key, rows in trusted_merge_authors(cfg, merge_repos).items()} if peer_merges else {}
         if len(trusted) == 1:
             (key, apps), = trusted.items()
             own += (f" In `{key}` you may also merge pull requests from these trusted GitHub Apps: "

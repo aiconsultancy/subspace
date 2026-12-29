@@ -77,6 +77,13 @@ def officer_github_repositories(cfg):
     return {key: name for key, source in cfg.get("repositories", {}).items() if (name := github_repository(source["url"]))}
 
 
+def trusted_merge_authors(cfg, keys):
+    """{repository key: author rows} for each of keys (repositories a member merges in) whose GitHub repository
+    githubPolicy.peerMergeAuthors lists: the remote captains' and other Apps' pull requests it may also merge."""
+    names, authors = officer_github_repositories(cfg), cfg.get("peerMergeAuthors", {})
+    return {key: authors[names[key]] for key in keys if names.get(key) in authors}
+
+
 def workflow_permission(path, policy):
     """Whether a push token for this owner/repository path may also change workflow files."""
     repository_name(path)

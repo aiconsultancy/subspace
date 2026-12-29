@@ -4624,20 +4624,31 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
                 (root / "prepared" / name).write_text("{}\n")
 
         fleet = ["--config", "<root>/input/fleet.json"]
-        ways = {  # name: (arguments, the runtime steps that can print the rule)
-            "install": (["install", *fleet], [["prepare"]]),
-            "upgrade": (["upgrade"], [["prepare"]]),
-            "upgrade --reapply": (["upgrade", "--reapply"], [["prepare", "--reapply"]]),
-            "install.sh --dry-run and guided setup's dry run": (["upgrade", "--dry-run"], [["plan"]]),
+
+        def finished(run):
+            return run["code"] == 0 and run["stdout"].endswith("Fleet installation complete.\n")
+
+        def published(run):
+            # The fixture's prepared stage is not a full one: the run is followed until it publishes Stargate.
+            return any(call[0] == "python3" and call[1].endswith("/runtime.py") and call[2:3] == ["publish-stargate"]
+                       for call in run["calls"] if len(call) > 2)
+
+        ways = {  # name: (arguments, the runtime steps that can print the rule, how far the run must get)
+            "install": (["install", *fleet], [["prepare"]], finished),
+            "upgrade": (["upgrade"], [["prepare"]], finished),
+            "upgrade --reapply": (["upgrade", "--reapply"], [["prepare", "--reapply"]], finished),
+            "install.sh --dry-run and guided setup's dry run": (
+                ["upgrade", "--dry-run"], [["plan"]],
+                lambda run: run["code"] == 0 and "Would install packages" in run["stdout"]),
             "guided setup's real run (prepare-stargate)": (
                 ["prepare-stargate", "<root>/checkout", "<root>/out", *fleet, "--secrets",
                  "<root>/input/fleet.secrets.json", "--installed-baseline", "<root>/input/baseline.json"],
-                [["prepare", "--read-only"]]),
-            "a prepared apply": (["apply-prepared", "<root>/prepared"], []),
+                [["prepare", "--read-only"]], lambda run: run["code"] == 0),
+            "a prepared apply": (["apply-prepared", "<root>/prepared"], [], published),
             "a restore": (["upgrade", "--restore", "<root>/restore/restore.json"],
-                          [["prepare", "--reapply", "--restore"]]),
+                          [["prepare", "--reapply", "--restore"]], finished),
         }
-        for name, (arguments, steps) in ways.items():
+        for name, (arguments, steps, got_there) in ways.items():
             with self.subTest(name):
                 run = install_trace.install_run(Path(__file__).resolve().parents[1], arguments=arguments,
                                                 installed=True, before=before)
@@ -4645,6 +4656,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
                          for call in run["calls"] if call[0] == "python3" and len(call) > 2
                          and call[1].endswith("/runtime.py") and call[2] in ("prepare", "plan")]
                 self.assertEqual(found, steps)
+                self.assertTrue(got_there(run), "the run stopped before it got past its rule step")
 
     def test_github_app_officer_wrapper_selects_shared_cli_and_keeps_checkout_policy(self):
         cfg = {
