@@ -60,7 +60,13 @@ fn collect(node: &Node, source: &str, quote: &Range<usize>, words: &mut String) 
         let to = quote.end.saturating_sub(start).min(text.len());
         text.get(from..to)
     });
-    words.push_str(shown.unwrap_or(text));
+    let selected = place.start.max(quote.start)..place.end.min(quote.end);
+    let fallback = if selected == place {
+        text
+    } else {
+        &source[selected]
+    };
+    words.push_str(shown.unwrap_or(fallback));
     if let Node::Code(_) = node {
         words.push(' ');
     }

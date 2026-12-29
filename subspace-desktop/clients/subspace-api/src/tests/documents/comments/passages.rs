@@ -61,5 +61,21 @@ fn a_quote_reads_without_its_markup() {
         "Plan See the map Go"
     );
     assert_eq!(words("", "a \\* b", ""), "a * b");
+    assert_eq!(words("Fish &amp; chips for ", "lunch", " today"), "lunch");
     assert_eq!(words("", "***", ""), "***", "it has no words");
+}
+
+#[test]
+fn the_only_surviving_copy_can_belong_to_another_checklist() {
+    let source = "Staging: Run tests before release. Production: Run tests before launch.";
+    let selection = select(source, "Run tests").unwrap();
+    assert_eq!(
+        selection.locate_in_revision(2, "Production: Run tests before launch."),
+        None
+    );
+    assert!(
+        selection
+            .locate_in_revision(2, "Staging: Run tests before publishing.")
+            .is_some()
+    );
 }

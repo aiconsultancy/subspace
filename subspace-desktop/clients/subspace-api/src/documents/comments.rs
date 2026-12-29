@@ -14,7 +14,7 @@ use super::{
 use crate::{
     Client, Error, PageRequest,
     backend::Feature,
-    issue_writes::choices::all_pages,
+    collect_pages,
     model::{CommentFields, IssueSubscription, Page},
     transport::PAGE_SIZE,
     writing::{CommentIntent, comment_payload},
@@ -55,6 +55,23 @@ impl DocumentThread {
     }
 }
 
+fn comments_request<'a>(
+    document: &'a str,
+    root: Option<&'a str>,
+    page: &PageRequest,
+) -> Result<Request<'a>, Error> {
+    let mut path = vec!["documents", document, "comments"];
+    if let Some(root) = root {
+        path.extend([root, "replies"]);
+    }
+    Ok(Request {
+        path,
+        query: page.parameters(PAGE_SIZE)?,
+        feature: FEATURE,
+        ..Default::default()
+    })
+}
+
 const FEATURE: Option<Feature> = Some(Feature::DocumentComments);
 
 // qual:allow(coupling, oi) reason: "Document comments use the issue comment input rules and the authenticated document transport."
@@ -70,16 +87,7 @@ impl Client {
         root: Option<&str>,
         page: &PageRequest,
     ) -> Result<Page<DocumentComment>, Error> {
-        let mut path = vec!["documents", document, "comments"];
-        if let Some(root) = root {
-            path.extend([root, "replies"]);
-        }
-        self.read_documents(Request {
-            path,
-            query: page.parameters(PAGE_SIZE)?,
-            feature: FEATURE,
-            ..Default::default()
-        })
+        self.read_documents(comments_request(document, root, page)?)
     }
 
     /// One comment on the document, a root or a reply.
@@ -94,12 +102,12 @@ impl Client {
     /// Every thread on the document, oldest first.
     pub fn document_threads(&self, document: &str) -> Result<Vec<DocumentThread>, Error> {
         let read = |root: Option<&str>| {
-            all_pages(|page: &PageRequest| {
-                let page = PageRequest {
-                    limit: PAGE_SIZE,
-                    cursor: page.cursor.clone(),
-                };
-                self.document_comments(document, root, &page)
+            collect_pages(|page| {
+                // The first page of roots checks support for the whole read.
+                if root.is_none() && page.cursor.is_none() {
+                    return self.document_comments(document, root, page);
+                }
+                self.read_supported_page(comments_request(document, root, page)?)
             })
         };
         read(None)?

@@ -177,6 +177,16 @@ impl Client {
         request: Request<'_>,
     ) -> Result<T, Error> {
         let request = self.document_request(request)?;
+        self.read_supported_page(request)
+    }
+
+    /// The caller has checked the feature for this operation. Each page
+    /// still belongs to the current account.
+    pub(super) fn read_supported_page<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> Result<T, Error> {
+        self.current()?;
         // A refresh after a write must not join a read started before it.
         let result = match self.service() {
             Backend::Nett => self.nett_get_afresh(&request.path, &request.query)?,
