@@ -247,7 +247,9 @@ impl Projects {
                     let seen = this.active && window.is_window_active();
                     if seen && refresh::enabled(Self::ID, cx) {
                         this.read_favourites(cx);
-                        if !this.editing_held() {
+                        if this.documents.form.is_some() && !this.documents.busy() {
+                            this.read_start(cx);
+                        } else if !this.editing_held() {
                             this.refresh_pages(cx);
                         }
                     }

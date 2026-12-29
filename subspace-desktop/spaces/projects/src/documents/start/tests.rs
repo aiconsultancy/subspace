@@ -253,3 +253,16 @@ fn a_lost_reply_keeps_the_form_and_a_second_press_cannot_create_a_duplicate(
         assert!(board.read_with(view, |board, _| board.documents.form.is_none()));
     }
 }
+
+#[gpui_kit::test]
+fn a_refresh_hides_withdrawn_templates_and_keeps_the_title(cx: &mut TestAppContext) {
+    let service = templates(Kind::Subspace);
+    let (board, view) = form(cx);
+    name(&board, "Notes", view);
+    service.record().features = vec!["documentNesting"];
+    board.update(view, |board, cx| board.read_start(cx));
+    settle(view);
+    assert!(!shows("project-document-start", view));
+    click("project-document-save", view);
+    assert_eq!(service.record().created[0]["title"], "Notes");
+}

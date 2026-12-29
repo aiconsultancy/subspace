@@ -32,6 +32,9 @@ impl Projects {
             .as_ref()
             .filter(|h| h.kind == DocumentHomeKind::Initiative)
         {
+            if let Some(access) = &home.initiative_access {
+                return access.can_manage_documents();
+            }
             return self
                 .initiatives
                 .read(cx)

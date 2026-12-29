@@ -51,6 +51,28 @@ impl Client {
         })
     }
 
+    /// Also read the initiative's rights for the reader. A failed permissions
+    /// read must not stop someone from reading a document they can open.
+    pub fn read_document_with_access(&self, document: &str) -> Result<CoreDocument, Error> {
+        #[derive(Deserialize)]
+        struct Initiative {
+            access: crate::model::InitiativeAccess,
+        }
+
+        let mut record = self.read_core_document(document)?;
+        if self.backend == Backend::Subspace
+            && let Some(home) = &mut record.home
+            && home.kind == DocumentHomeKind::Initiative
+        {
+            home.initiative_access = self
+                .get::<Initiative>(&["initiatives", &home.id], &[])
+                .ok()
+                .map(|initiative| initiative.access);
+            self.current()?;
+        }
+        Ok(record)
+    }
+
     pub fn document_revisions(
         &self,
         document: &str,
