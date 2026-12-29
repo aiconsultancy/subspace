@@ -6,6 +6,7 @@ import type { KeyboardEvent, PointerEvent, Ref } from "react";
 
 export interface PaneDividerProps {
   readonly label: string;
+  readonly controls?: string;
   readonly divider: ReturnType<typeof usePaneWidth>["divider"];
   readonly className?: string;
   readonly ref?: Ref<HTMLDivElement>;
@@ -19,6 +20,7 @@ const step = 16;
  */
 export function PaneDivider({
   label,
+  controls,
   divider: { paneKey, side, min, max, width, resize, setPreview },
   className,
   ref,
@@ -100,6 +102,7 @@ export function PaneDivider({
         role="separator"
         aria-orientation="vertical"
         aria-label={label}
+        aria-controls={controls}
         title={`${label} · Drag or use arrow keys. Double-click or press Enter to reset.`}
         aria-valuemin={min}
         aria-valuemax={max}

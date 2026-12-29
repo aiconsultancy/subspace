@@ -19,11 +19,14 @@ import { DraftQuestions } from "./DraftQuestions.tsx";
 import type { useDraftWrite } from "@/integrations/documents/mutations.ts";
 import type { DraftState, SaveDraft } from "@/integrations/documents/types.ts";
 
+import type { ReactNode } from "react";
+
 type Text = Pick<SaveDraft, "title" | "content">;
 
 interface DraftEditorProps {
   /** Keeps the text without showing any of it. */
   readonly hidden: boolean;
+  readonly sidebarAction?: ReactNode;
   readonly state: DraftState;
   /** Why the document can't be edited any more. The text stays, to be copied. */
   readonly ended: string | undefined;
@@ -63,6 +66,7 @@ function writeStatus(
  * this tab permission to overwrite another tab's newer draft. */
 export function DraftEditor({
   hidden,
+  sidebarAction,
   state,
   ended,
   write,
@@ -191,19 +195,22 @@ export function DraftEditor({
           title="Private draft"
           description={latest.title}
           actions={
-            <Button
-              size="sm"
-              disabled={blocked || dirty || !draft}
-              onClick={() => {
-                if (draft)
-                  write.mutate(
-                    { action: "publish", body: { token: draft.token } },
-                    { onSuccess: onPublished },
-                  );
-              }}
-            >
-              Publish revision
-            </Button>
+            <>
+              {sidebarAction}
+              <Button
+                size="sm"
+                disabled={blocked || dirty || !draft}
+                onClick={() => {
+                  if (draft)
+                    write.mutate(
+                      { action: "publish", body: { token: draft.token } },
+                      { onSuccess: onPublished },
+                    );
+                }}
+              >
+                Publish revision
+              </Button>
+            </>
           }
         />
       )}

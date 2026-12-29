@@ -213,6 +213,30 @@ describe("reading the comments on a document", () => {
     expect(details()).toHaveAttribute("aria-pressed", "false");
   });
 
+  it("keeps the sidebar choice and focus when the current route reloads", async () => {
+    const { id } = commentSaying(said.receipts);
+    const { router } = await openComments(`${briefPath}#comment-${id}`);
+
+    await waitFor(() => {
+      expect(screen.getByText(said.receipts).closest("article")).toHaveFocus();
+    });
+
+    await userEvent.click(box());
+    await act(async () => router.invalidate());
+    expect(box()).toHaveFocus();
+
+    const details = screen.getByRole("button", { name: "Details" });
+
+    await userEvent.click(details);
+    await act(async () => router.invalidate());
+    expect(details).toHaveAttribute("aria-pressed", "true");
+    expect(details).toHaveFocus();
+
+    await userEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+    await act(async () => router.invalidate());
+    expect(screen.getByRole("button", { name: "Show sidebar" })).toHaveFocus();
+  });
+
   it("keeps the details that were chosen there while another revision opens", async () => {
     const { id } = commentSaying(said.receipts);
 

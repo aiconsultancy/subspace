@@ -48,7 +48,7 @@ export function ThreadCard({ thread, comments }: ThreadCardProps) {
           ) : null}
         </PassageQuote>
       )}
-      <ol className="flex min-w-0 flex-col gap-2 text-sm [&_article]:rounded-none [&_article]:outline-offset-4 [&>li:last-child_article]:border-b-0 [&>li:last-child_article]:pb-0">
+      <ol className="flex min-w-0 flex-col gap-2 [&_article]:rounded-none [&_article]:outline-offset-4 [&>li:last-child_article]:border-b-0 [&>li:last-child_article]:pb-0">
         {[root, ...replies].map((comment) => (
           <li key={comment.id} className="min-w-0">
             <ThreadComment

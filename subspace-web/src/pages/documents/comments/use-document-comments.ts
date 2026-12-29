@@ -1,17 +1,19 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { useCallback, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 
 import { focusInView, staysInPlace } from "@/lib/focus-in-view.ts";
-import {
-  useCommentChoice,
-  useTargetComment,
-} from "@/lib/hooks/use-comment-anchor.ts";
-import { useSideTab } from "@/pages/documents/use-side-tab.ts";
+import { useCommentChoice } from "@/lib/hooks/use-comment-anchor.ts";
+import { useDocumentSidebar } from "@/pages/documents/use-document-sidebar.ts";
 
 import { useCommenting } from "./use-commenting.ts";
 import { usePlacedThreads } from "./use-placed-threads.ts";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
+
+// Both the editor and the reader can mount during the same visit.
+// An arrival belongs to the navigation, never to a particular sidebar.
+const arrivals = new WeakSet<object>();
 
 const find = (selector: string) =>
   document.querySelector<HTMLElement>(selector);
@@ -30,37 +32,54 @@ function focusFound(selector: string, block: ScrollLogicalPosition) {
  * text has marks, and offers a comment on a passage, while it is `latest`:
  * the published revision that is the newest.
  */
-export function useDocumentComments(record: ProjectDocument, latest: boolean) {
+export function useDocumentComments(
+  record: ProjectDocument,
+  latest: boolean,
+  visible = true,
+) {
   const { id: documentId, revisionNumber: revision } = record;
   const placed = usePlacedThreads(record, latest);
   const commenting = useCommenting(record);
-  const [tab, setTab] = useSideTab(documentId);
-  const target = useTargetComment();
+  const { tab, setTab, hidden, visit, target } = useDocumentSidebar(documentId);
   const [active, setActive] = useCommentChoice<string>(target);
+
+  // The router restores history scroll when the destination finishes rendering.
+  const arrived = useRouterState({
+    select: ({ resolvedLocation }) => {
+      const { __TSR_key: entry } = resolvedLocation?.state ?? {};
+
+      return resolvedLocation !== undefined && entry === visit.entry;
+    },
+  });
 
   const linked = placed.threads.find(({ root, replies }) =>
     [root, ...replies].some(({ id }) => id === target),
   );
 
-  const arrived = useRef<string>(undefined);
-
-  // The comment that a link names takes the focus. Where it stands beside
-  // the text, the page still has the scroll of the page before it, and shows
-  // the passage, or else the top.
   useLayoutEffect(() => {
-    if (!linked || arrived.current === target) return;
+    if (!arrived || !target || !visible || !linked || arrivals.has(visit))
+      return;
 
-    arrived.current = target;
+    if (hidden || tab !== "comments") {
+      arrivals.add(visit);
 
-    const thread = find(threadSelector(linked.root.id));
+      return;
+    }
 
-    if (!thread || !staysInPlace(thread)) return;
+    const comment = find(`#comment-${target}`);
 
-    const mark = find(markSelector(linked.root.id));
+    if (!comment) return;
+    arrivals.add(visit);
 
-    if (mark) mark.scrollIntoView({ block: "center" });
-    else globalThis.scrollTo(0, 0);
-  }, [linked, target]);
+    if (staysInPlace(comment)) {
+      const mark = find(markSelector(linked.root.id));
+
+      if (mark) mark.scrollIntoView({ block: "center" });
+      else globalThis.scrollTo(0, 0);
+    }
+
+    focusInView(comment);
+  }, [arrived, linked, target, visit, tab, hidden, visible]);
 
   /** Shows a thread and moves there. */
   const showThread = useCallback(
@@ -81,6 +100,7 @@ export function useDocumentComments(record: ProjectDocument, latest: boolean) {
     revision,
     tab,
     setTab,
+    hidden,
     /** The thread that the person is at. */
     active: active ?? linked?.root.id ?? null,
     reach: setActive,

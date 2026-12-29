@@ -36,6 +36,7 @@ export function ThreadComment({
     <div className="flex min-w-0 flex-col gap-2">
       <CommentRow
         comment={comment}
+        autoFocusLink={false}
         author={chipPerson(actualAuthor)}
         onEdit={
           writable && own

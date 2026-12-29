@@ -20,7 +20,7 @@ interface BesideDraftProps {
  * comments are about the published text, so the draft has no marks.
  */
 export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
-  const comments = useDocumentComments(document, false);
+  const comments = useDocumentComments(document, false, !hidden);
   const editor = useRef<HTMLDivElement>(null);
 
   // On a phone the comments are under the editor, and a link may name one.
@@ -31,9 +31,10 @@ export function BesideDraft({ document, hidden, children }: BesideDraftProps) {
 
   return (
     <BesideText
+      sidebar
       side={<SideColumn document={document} comments={comments} />}
       // The editor hides itself, and gives the focus back when it shows.
-      sideHidden={hidden}
+      sideHidden={hidden || comments.hidden}
     >
       <div ref={editor}>{children}</div>
     </BesideText>

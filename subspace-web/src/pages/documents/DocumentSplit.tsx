@@ -59,7 +59,10 @@ export function DocumentSplit({
         history={page.history}
         projectKey={issue?.projectKey ?? null}
       />
-      <article aria-label={shown.title} className={panelClass}>
+      <article
+        aria-label={shown.title}
+        className={`document-prose ${panelClass}`}
+      >
         {content === "" ? (
           <p className="text-muted-foreground">
             Revision {shown.number} is empty.

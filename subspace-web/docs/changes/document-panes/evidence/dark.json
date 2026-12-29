@@ -1,0 +1,14 @@
+{
+  "title": "Read beside a wider comment sidebar (dark theme)",
+  "description": "The comment sidebar opens at 35% of the workspace. Its divider is adjustable, and the document’s table fills the reading pane.",
+  "issue": "SUB-238",
+  "panels": [
+    {
+      "image": "dark-before.png"
+    },
+    {
+      "image": "dark-after.png"
+    }
+  ],
+  "crop": [214, 0, 1810, 900]
+}
