@@ -1216,7 +1216,7 @@ function verifyCondensed(
     expect((yield* reconcileChannelStatus(signed(other), fleet, {})).changed).toBe(false);
     const renewed = (yield* channelStatuses(owner, fleet)).items;
     const ship = renewed.find((item) => item.shipId === other.agentShipId);
-    expect(Date.parse(ship!.checkedAt!)).toBeGreaterThan(shipTime);
+    expect(Date.parse(ship!.checkedAt!)).toBeGreaterThan(baseTime);
     expect(yield* read()).toEqual(refreshed);
 
     // Withdrawing the issue invalidates the tracker facts and the first ship.

@@ -53,9 +53,9 @@ describe("Status", () => {
       main().findByText("Keep the new comment limit?"),
     ).resolves.toBeVisible();
     expect(main().getByRole("link", { name: "Revision 24" })).toBeVisible();
-    expect(
-      main().getByText("The comment limit is holding under load"),
-    ).toBeVisible();
+    expect(main().getByRole("article")).toHaveTextContent(
+      /The comment limit is holding under load.*The trial limit has run for a day.*Next: write the guide in .*PLAT-24/u,
+    );
     expect(
       within(main().getByText(/^Updated/u)).getByRole("time"),
     ).toHaveAttribute("datetime", "2026-12-02T09:22:00Z");
