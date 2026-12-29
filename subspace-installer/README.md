@@ -4928,8 +4928,8 @@ for untracked work in their original conversation too.
 
 Lead with the situation. Summarise progress and blockers, then state
 the next step. For dependencies on others, name the responsible role
-and task. Answer a ping briefly in its thread. Still verify
-the briefing before yielding.
+and task. Omit issue keys outside your assigned work. Answer a ping
+briefly in its thread. Still verify and reconfirm the briefing before yielding.
 
 Include each human request as a structured action with a short instruction.
 Keep personal requests out of shared prose. Link questions and approvals
@@ -4937,7 +4937,12 @@ to the exact issue in the officer's work or use `channel` for untracked
 work. With a matching API the issue can also be assigned to the recipient
 in a fleet project both can read. Include its key in `issueReferences`
 for that personal action only. Keep it out of shared prose and pull
-request bindings. Link merge and review requests to the pull request.
+request bindings. If neither condition applies, verify ownership and
+escalate to the responsible officer to register the request. Do not
+substitute a parent or submit an invalid key. Until registered, send
+only valid actions with `confirmed` false and all three text fields
+empty. Preserve outstanding requests. Link merge and review requests
+to the pull request.
 
 To correct a mislinked question or approval, verify the target and submit
 the corrected action for the same recipient with a fresh UUID while

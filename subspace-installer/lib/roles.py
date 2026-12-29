@@ -78,7 +78,7 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    For unchanged work verify all outstanding requests and reconfirm in the same turn.
    Never leave an ask only in a message. Keep direct replies, promised timed replies and
    results for work without a tracker issue in the original thread too.
-   Answer a ping briefly in its thread. Still verify the briefing before yielding.
+   Answer a ping briefly in its thread. Still verify and reconfirm the briefing before yielding.
 3. Submit one JSON object with `subspace-request briefing --input -` (stdin) or
    `subspace-request briefing --input FILE` (private file). Include the exact
    workVersion, audienceVersion and top-level baseRevision from the read, headline, body, nextStep,
@@ -87,7 +87,8 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    language safe for the whole channel. Exclude secrets, transcripts and private details.
    Lead with the current situation in headline. Use body for progress and blockers.
    State your next step in nextStep. For dependencies, start it with "Waiting on others"
-   and name the responsible role and task. Keep personal requests in actions only.
+   and name the responsible role and task. Omit keys outside your assigned work.
+   Keep personal requests in actions only.
    Set confirmed true only after checking the whole briefing and registering every ask.
    If shared text is unsafe, submit actions with confirmed false and all three strings empty.
    Include issueReferences even if it is an empty array.
@@ -98,7 +99,10 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    Include its key in issueReferences. Use an issue in your assigned work or a live
    issue assigned to that recipient in a fleet project you both can read. Use the
    latter only for the personal action, never as a shared citation or PR source.
-   If neither applies, verify ownership before publishing. Do not substitute a parent.
+   If neither applies, verify ownership and escalate to the responsible officer
+   to register the request. Do not submit the invalid key or substitute a parent.
+   Until registered, send only valid actions with confirmed false and all three
+   strings empty. Preserve any outstanding request.
    Use the literal channel for untracked work.
    Give each action one short, specific instruction. Do not invent IDs.
    Decisions appear automatically. Register a separate merge even with a related decision.
