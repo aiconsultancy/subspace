@@ -84,7 +84,10 @@ function matchesIssue(record: FixtureDecision, issue: string) {
 /** The decisions the persona can read that match the query, without status. */
 function filtered(url: URL) {
   const query = url.searchParams;
-  const project = projectOf(query.get("project")?.trim() ?? "");
+  const reference = query.get("project")?.trim() ?? "";
+  const project = projectOf(reference);
+
+  if (reference !== "" && !project) return [];
 
   const projectIds = new Set(
     query.getAll("projectIds").map((id) => id.toLowerCase()),
@@ -126,7 +129,7 @@ function queryProblem(url: URL) {
       errors: { madeByType: ["Use human or agent."] },
     });
 
-  if (project !== "" && !projectOf(project))
+  if (project !== "" && !isUuid(project) && !projectOf(project))
     return problem(404, "Project not found.");
 
   return null;

@@ -88,6 +88,14 @@ describe("the decisions mock", () => {
         expect(counts.total).toBeGreaterThan(0);
       }
 
+      const unknown = `${query}&project=00000000-0000-4000-8000-000000000000`;
+      await expect(
+        json(await get(`/decisions?${unknown}`)),
+      ).resolves.toMatchObject({ items: [] });
+      await expect(
+        json(await get(`/decisions/counts?${unknown}`)),
+      ).resolves.toMatchObject({ total: 0 });
+
       for (const route of ["/decisions", "/decisions/counts"]) {
         const response = await get(`${route}?${query}&projectIds=invalid`);
         expect(response.status).toBe(400);
