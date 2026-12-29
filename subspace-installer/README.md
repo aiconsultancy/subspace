@@ -2481,8 +2481,8 @@ reports or a paired CLIProxyAPI management panel use a snapshot.
 On a fleet with the collector, an install, upgrade or restore with systemd
 then runs it and waits up to 45 seconds for a usable reading: a fresh
 snapshot with at least one account, not only a run that exited cleanly. If
-none comes, it warns that the guard keeps its last state, so a pause stays
-until a reading works; the install still succeeds, and
+none comes, it warns that the guard keeps its last state until a reading
+works, so it can neither start nor lift a pause; the install still succeeds, and
 `sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service`
 shows why.
 The installer pins and installs the Stargate code as root. The collector

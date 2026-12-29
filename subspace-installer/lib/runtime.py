@@ -3973,7 +3973,8 @@ USAGE_CHECK_RETRY = 3
 USAGE_SNAPSHOT_LIMIT = 128 * 1024
 USAGE_CHECK_WARNING = (
     "subspace-fleet: warning: the first quota reading after this install failed. The usage guard keeps its last "
-    "state, so a pause stays until a reading works. See sudo journalctl --namespace=subspace-fleet -u "
+    "state until a reading works, so it can neither start nor lift a pause. See sudo journalctl "
+    "--namespace=subspace-fleet -u "
     f"{USAGE_COLLECTOR_UNITS[0]}.")
 
 
