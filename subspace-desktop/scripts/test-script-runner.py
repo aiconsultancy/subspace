@@ -3,6 +3,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -14,6 +15,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 RUNNER = Path(__file__).resolve().with_name("test-scripts.sh")
+DESKTOP_SESSION_FIXTURE = RUNNER.with_name("test-desktop-session.sh")
+DESKTOP_SESSION_HELPER = RUNNER.with_name("desktop-session.sh")
 FIXTURE = re.compile(r"\$root/scripts/(test-[A-Za-z0-9_.-]+)")
 
 PYTHON_STUB = """\
@@ -168,6 +171,13 @@ def read_int(path):
     try:
         return int(path.read_text().strip())
     except (OSError, ValueError):
+        return None
+
+
+def read_first_int(path):
+    try:
+        return int(path.read_text().splitlines()[0].strip())
+    except (OSError, ValueError, IndexError):
         return None
 
 
@@ -464,6 +474,105 @@ class ScriptRunnerSignalTests(unittest.TestCase):
             if caller_pid is not None:
                 self.assertFalse(group_alive(caller_pid))
 
+
+    def test_interrupted_desktop_session_mock_stops(self):
+        base = Path(tempfile.mkdtemp(prefix="subspace-desktop-session-runner.", dir=os.environ.get("TMPDIR") or None))
+        project = base / "project" / "subspace-desktop" / "scripts"
+        project.mkdir(parents=True)
+        for script in (DESKTOP_SESSION_FIXTURE, DESKTOP_SESSION_HELPER):
+            shutil.copy2(script, project / script.name)
+        wrappers = base / "bin"
+        wrappers.mkdir()
+        tmp = base / "tmp"
+        tmp.mkdir()
+        marker = base / "waiting"
+        real_grep = shutil.which("grep")
+        real_sleep = shutil.which("sleep")
+        uname = wrappers / "uname"
+        uname.write_text("#!/bin/sh\necho Darwin\n")
+        uname.chmod(0o755)
+        grep = wrappers / "grep"
+        grep.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "-q" ] && [ "$2" = "started" ]; then\n'
+            f'\t{shlex.quote(real_grep)} "$@" || exit 1\n'
+            f"\t: >{shlex.quote(str(marker))}\n"
+            f"\texec {shlex.quote(real_sleep)} 30\n"
+            "fi\n"
+            f'exec {shlex.quote(real_grep)} "$@"\n'
+        )
+        grep.chmod(0o755)
+        env = os.environ.copy()
+        env["PATH"] = f"{wrappers}{os.pathsep}{env['PATH']}"
+        env["TMPDIR"] = str(tmp)
+        child = None
+        unrelated = None
+        job_pids = set()
+
+        def cleanup():
+            if child is not None and child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            for path in tmp.glob("subspace-desktop-session-test.*/job-*"):
+                if path.name != "job-unrelated":
+                    pid = read_first_int(path)
+                    if pid is not None:
+                        kill_tree({pid})
+            kill_tree(job_pids)
+            if unrelated is not None:
+                kill_tree({unrelated.pid})
+                try:
+                    unrelated.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+
+        previous = block_signals()
+        try:
+            unrelated = subprocess.Popen(
+                ["sleep", "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=CHILD_PREEXEC,
+            )
+            child = subprocess.Popen(
+                ["bash", str(project / DESKTOP_SESSION_FIXTURE.name)], cwd=base, env=env,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True, preexec_fn=CHILD_PREEXEC,
+            )
+            register_cleanup(cleanup)
+        finally:
+            restore_signals(previous)
+        try:
+            self.assertTrue(wait_until(marker.exists, 15), "desktop-session fixture did not reach its mock")
+            fixture_dirs = list(tmp.glob("subspace-desktop-session-test.*"))
+            self.assertEqual(len(fixture_dirs), 1)
+            fixture_dir = fixture_dirs[0]
+            active = []
+            for path in fixture_dir.glob("job-*"):
+                pid = read_first_int(path)
+                if pid is not None and group_alive(pid):
+                    active.append(pid)
+            self.assertEqual(len(active), 1, active)
+            job_pid = active[0]
+            job_pids.add(job_pid)
+            (fixture_dir / "job-unrelated").write_text(
+                f"{unrelated.pid}\n/nonexistent/unrelated-run.sh\n")
+            os.killpg(child.pid, signal.SIGTERM)
+            self.assertEqual(child.wait(timeout=10), 143)
+            self.assertTrue(wait_until(lambda: not process_alive(job_pid) and not group_alive(job_pid), 8),
+                            "desktop-session mock survived fixture interruption")
+            self.assertTrue(process_alive(unrelated.pid), "fixture signalled an unrelated process")
+            self.assertTrue(group_alive(unrelated.pid))
+            self.assertFalse(fixture_dir.exists(), "fixture folder was not removed")
+        finally:
+            unregister_cleanup(cleanup)
+            cleanup()
+            if child is not None:
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+            shutil.rmtree(base, ignore_errors=True)
 
 def main():
     install_signal_handlers()
