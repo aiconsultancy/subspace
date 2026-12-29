@@ -6,16 +6,21 @@ import { databaseSelection } from "../src/db/settings";
 import {
   FleetServicesSpec,
   InitialFleetGrants,
+  StargateServiceSpec,
   validateFleetServices,
 } from "../src/fleet-access-schema";
-import { bootstrapFleetAccess, replaceFleetServices } from "../src/stores/fleet-access";
+import {
+  bootstrapFleetAccess,
+  registerStargateRead,
+  replaceFleetServices,
+} from "../src/stores/fleet-access";
 import { isUuid } from "../src/validation";
 import { BootstrapRefused } from "../src/pairing-owner";
 import { isProblem } from "../src/problems";
 import { FleetProvisionSpec, provisionFleet, provisioningConfiguration } from "../src/provisioning";
 
 const usage =
-  "Usage: bun run --silent auth:provision-fleet [--services-for FLEET_UUID | --bootstrap-access-for FLEET_UUID] [--file PATH]";
+  "Usage: bun run --silent auth:provision-fleet [--services-for FLEET_UUID | --stargate-for FLEET_UUID | --bootstrap-access-for FLEET_UUID] [--file PATH]";
 const maxInput = 64 * 1024;
 
 function fail(message: string): never {
@@ -54,7 +59,7 @@ if (process.getuid?.() !== 0) fail("Run this command as root on the API host.");
 const args = process.argv.slice(2);
 const mode = args[0];
 let fleetId: string | undefined;
-if (mode === "--services-for" || mode === "--bootstrap-access-for") {
+if (mode === "--services-for" || mode === "--stargate-for" || mode === "--bootstrap-access-for") {
   [, fleetId] = args.splice(0, 2);
   if (!fleetId || !isUuid(fleetId)) fail(usage);
 }
@@ -102,12 +107,29 @@ function fleetGrants() {
   }
 }
 
+function fleetStargate() {
+  try {
+    return Schema.decodeUnknownSync(StargateServiceSpec, { onExcessProperty: "error" })(input);
+  } catch {
+    return fail("Supply a Stargate service with a canonical non-loopback HTTPS origin.");
+  }
+}
+
+function fleetOperation(fleetId: string) {
+  switch (mode) {
+    case "--services-for":
+      return replaceFleetServices(fleetId, configure(fleetServices));
+    case "--stargate-for":
+      return registerStargateRead(fleetId, fleetStargate().stargate);
+    default:
+      return bootstrapFleetAccess(fleetId, fleetGrants());
+  }
+}
+
 try {
   const result = fleetId
     ? await runCommand(
-        mode === "--services-for"
-          ? replaceFleetServices(fleetId, configure(fleetServices))
-          : bootstrapFleetAccess(fleetId, fleetGrants()),
+        fleetOperation(fleetId),
         configure(() => databaseSelection(process.env)),
       )
     : await provisionInitialFleet();

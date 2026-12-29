@@ -118,6 +118,34 @@ must be canonical HTTPS origins. The OpenCode roster requires OfficerCode and
 uses distinct service IDs and HTTPS origins. Crew names describe the service
 roster and have no effect on access.
 
+To add only the Stargate read service to an existing fleet, run the following
+command as root on the API host. The registered origin must serve the
+[managed Stargate read route](../../docs/headscale.md#fleet-service-access)
+and be reachable from the API host.
+
+```sh
+bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
+{"stargate":"https://stargate.example.com"}
+JSON
+```
+
+For the installer-managed Compose API, run this from a root shell on the
+API host with the same fleet UUID and origin.
+
+```sh
+docker compose --project-name subspace-api --project-directory /opt/subspace/api \
+  --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
+  -f /root/fleet/api.override.yaml exec -u 0 -T api \
+  bun run --silent auth:provision-fleet --stargate-for "$fleet_id" <<'JSON'
+{"stargate":"https://stargate.example.com"}
+JSON
+```
+
+The command takes a canonical, non-loopback HTTPS origin. It reports
+`registered: true` when it adds the origin and `registered: false` when the
+same origin is already registered. A different registered origin is refused.
+It preserves the other services, human grants and OpenCode pairings.
+
 The existing first-time `auth:provision-fleet` JSON specification also accepts
 an optional `fleetAccess` object. Its `services` field has the catalogue
 shape above. Its optional `bootstrapOwner`, `allMembersObserver`, and
@@ -126,6 +154,14 @@ first created. The owner and personal grants use `role`, `pairing`,
 `officerCode` and `providers`. Personal grants also require a `subject` with the internal user
 UUID. Omitted opt-ins default to false. A provisioning rerun can update an
 explicit catalogue and preserves the current human grants.
+
+When `fleetAccess.services` is omitted, the root provisioning command uses an
+explicit `fleet.fleetApiUrl` that is a canonical, non-loopback HTTPS origin as
+the default Stargate read origin only if there is no service catalogue yet.
+An existing catalogue always wins, even when it omits Stargate. To continue using a desktop-only or legacy gateway,
+include `fleetAccess.services` with the services you intend to publish and
+omit `stargate`. An HTTP address, a URL with a path, or an address already
+stored on a fleet record does not become a managed read origin by default.
 
 For an existing fleet that has never had human grants, root can initialise
 access by internal fleet ID. This is separate from service registration. The
@@ -251,7 +287,9 @@ the receipt. Review the saved grants against the current member list.
   Native OpenCode pairing checks the grant, device and roster at issue,
   redemption and gateway use. The person who created a pairing can revoke it.
   Revoking that person's pairing opt-in deletes their outstanding links and
-  credentials for the fleet. A catalogue change invalidates existing pairings.
+  credentials for the fleet. A full replacement that changes the service
+  catalogue invalidates existing pairings. Adding the Stargate read origin
+  with `--stargate-for` preserves them.
 
 Grant and catalogue changes are audited and use the same transaction as the
 change. Gateway checks deny access when the database cannot confirm a session.

@@ -465,7 +465,10 @@ until the clients support the exchange.
    the managed users that serves the same data with a shared key. Keep the
    Headscale ACL, loopback isolation and the service tokens in place.
 3. Review the installer dry run. Leave the current sites serving traffic.
-   Prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   When adding only Stargate, follow the
+   [Stargate registration instructions](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   for `--stargate-for` and skip the replacement below. This preserves current
+   sessions and OpenCode pairings. For a full replacement, prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    on the API host. Use the planned `fleetRead.origin` values for `stargate`
    and `agentsview`. Preserve the other services, including the OpenCode
    roster. For example, a fleet with only the two read services uses this file.
@@ -486,7 +489,7 @@ until the clients support the exchange.
    On an independently hosted API, run
    `bun run --silent auth:provision-fleet --services-for "$fleet_uuid" < services.json`
    as root with the API's database settings. The command replaces the fleet's
-   service registration and preserves its grants. A changed catalogue
+   service registration and preserves its grants. A full replacement that changes the catalogue
    invalidates existing OpenCode pairings. Plan for users to pair again.
 4. As an observer, request a session for each planned origin and verify
    the [gateway check](../subspace-api/docs/fleet-access.md#api-behaviour)
@@ -494,12 +497,17 @@ until the clients support the exchange.
    If either check fails, leave the current sites in place.
 5. Apply the reviewed installer configuration. Export the installed catalogue
    with `sudo subspace-fleetctl service-metadata "$fleet_uuid"` and compare
-   it with the file registered in step 3. Use the export to reconcile future
-   configuration changes. To withdraw a route, remove it from the fleet
-   configuration, reapply, then publish the updated object.
+   its `stargate` field with the HTTPS origin submitted to `--stargate-for`.
+   For a full replacement, compare only the services on this VM with their
+   entries in the file from step 3. The export covers only this VM. Keep
+   the complete current API catalogue, including services managed elsewhere.
+   To withdraw a route, remove it from the fleet configuration, reapply,
+   then remove only that route from the saved complete API catalogue and
+   publish the result.
+   A changed replacement invalidates OpenCode pairings.
 6. Remove the migrated origins from `headscale_service_auth` in Desktop
    profiles. That setting selects legacy network-only access. Open the fleet
-   with a client that supports fleet grants. Check both services with an
+   with a client that supports fleet grants. Check each migrated service with an
    observer, with an enrolled member who has no grant, and again after
    revoking the observer's grant.
 

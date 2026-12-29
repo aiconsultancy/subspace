@@ -513,6 +513,75 @@ export const replaceFleetServices = (id: string, services: FleetServicesSpec) =>
       ),
   });
 
+function addStargateOrigin(
+  store: WriteStore,
+  actor: AuditActor,
+  fleetId: string,
+  origin: string,
+  mode: "default" | "register",
+) {
+  return Effect.gen(function* () {
+    const { rows } = store;
+    const written = yield* rows(sql`
+      INSERT INTO fleet_service_catalogue (fleet_id, stargate_origin) VALUES (${fleetId}, ${origin})
+      ON CONFLICT (fleet_id) DO UPDATE SET stargate_origin = excluded.stargate_origin
+      WHERE fleet_service_catalogue.stargate_origin IS NULL AND ${mode === "register"}
+      RETURNING fleet_id
+    `);
+    if (!written.length) return false;
+    // No existing service or entitlement changed. Other service sessions remain valid.
+    yield* ensureAccess(rows, fleetId);
+    yield* store.audit(
+      actor,
+      {
+        action: "fleetServicesChanged",
+        entityType: "Fleet",
+        entityId: fleetId,
+        summary: "Registered the Stargate read service on the API host.",
+        changes: { stargate: true },
+      },
+      "cli",
+    );
+    yield* store.changed(actor.organisationId);
+    return true;
+  });
+}
+
+function registerStargate(store: WriteStore, fleetId: string, origin: string) {
+  return Effect.gen(function* () {
+    const fleet = yield* lockFleet(store, fleetId);
+    if (!fleet) return yield* Effect.fail(notFound());
+    const registered = yield* addStargateOrigin(
+      store,
+      { organisationId: fleet.organisation_id },
+      fleetId,
+      origin,
+      "register",
+    );
+    if (!registered) {
+      const [service] = yield* store.rows<{ stargate_origin: string }>(sql`
+        SELECT stargate_origin FROM fleet_service_catalogue WHERE fleet_id = ${fleetId}
+      `);
+      if (service?.stargate_origin !== origin)
+        return yield* Effect.fail(
+          problem(409, "This fleet already has a different Stargate read origin."),
+        );
+    }
+    return { fleetId, registered };
+  });
+}
+
+/** Host-only additive registration keeps other services, grants and OpenCode pairings. */
+export const registerStargateRead = (id: string, origin: string) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction((tx) => registerStargate(postgresWriter(tx), id.toLowerCase(), origin)),
+    sqlite: ({ db, publishAccessChanged }) =>
+      db.transaction((tx) =>
+        registerStargate(sqliteWriter(tx, publishAccessChanged), id.toLowerCase(), origin),
+      ),
+  });
+
 function initialiseGrants(
   store: WriteStore,
   actor: AuditActor,
@@ -598,9 +667,12 @@ function provisionAccess(
   fleetId: string,
   created: boolean,
   spec: FleetAccessSpec,
+  stargateOrigin?: string,
 ) {
   return Effect.gen(function* () {
     if (spec.services) yield* reconcileServices(store, owner, fleetId, spec.services);
+    else if (stargateOrigin)
+      yield* addStargateOrigin(store, owner, fleetId, stargateOrigin, "default");
     if (!created || !(spec.bootstrapOwner || spec.allMembersObserver || spec.grants?.length))
       return;
     yield* initialiseGrants(store, owner, fleetId, {
@@ -619,7 +691,8 @@ export const provisionFleetAccessPostgres = (
   fleetId: string,
   created: boolean,
   spec: FleetAccessSpec,
-) => provisionAccess(postgresWriter(db), owner, fleetId, created, spec);
+  stargateOrigin?: string,
+) => provisionAccess(postgresWriter(db), owner, fleetId, created, spec, stargateOrigin);
 export const provisionFleetAccessSqlite = (
   db: Sqlite,
   changed: (organisationId: string) => Effect.Effect<void>,
@@ -627,4 +700,5 @@ export const provisionFleetAccessSqlite = (
   fleetId: string,
   created: boolean,
   spec: FleetAccessSpec,
-) => provisionAccess(sqliteWriter(db, changed), owner, fleetId, created, spec);
+  stargateOrigin?: string,
+) => provisionAccess(sqliteWriter(db, changed), owner, fleetId, created, spec, stargateOrigin);

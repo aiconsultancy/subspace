@@ -72,6 +72,7 @@ export interface FleetProvisioningEdits {
     fleetId: string,
     created: boolean,
     spec: NonNullable<FleetProvisionInput["fleetAccess"]>,
+    stargateOrigin?: string,
   ) => Operation<void>;
   /** A fleet's ships, or null when the fleet is missing in the organisation. */
   readonly ships: (organisationId: string, fleetId: string) => Operation<readonly ShipRow[] | null>;
