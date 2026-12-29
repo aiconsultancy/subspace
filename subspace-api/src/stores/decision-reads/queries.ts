@@ -41,7 +41,7 @@ export function decisionQueries(
     ),
     actorJoin: and(eq(users.organisationId, organisationId), eq(users.id, decisions.recordedById)),
     filter: (
-      { project, issue, madeByType, assigneeId }: DecisionFilterPlan,
+      { project, projectIds, issue, madeByType, assigneeId }: DecisionFilterPlan,
       visibleProject: SQL | undefined,
       visibleIssue: SQL | undefined,
     ) =>
@@ -49,6 +49,7 @@ export function decisionQueries(
         eq(decisions.organisationId, organisationId),
         confined,
         visibleProject,
+        projectIds ? inArray(decisions.projectId, [...projectIds]) : undefined,
         project
           ? "id" in project
             ? eq(decisions.projectId, project.id.toLowerCase())

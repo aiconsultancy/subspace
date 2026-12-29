@@ -182,6 +182,7 @@ export const Query = Schema.Struct({
   assigneeId: Schema.optional(Uuid),
   assignedToMe: Schema.optional(Schema.Literal("true")),
   project: filterText,
+  projectIds: Schema.optional(Schema.Array(Uuid)),
   status: Schema.optional(Schema.Array(queryStatus)),
   madeByType: Schema.optional(queryMaker),
   tag: filterText,

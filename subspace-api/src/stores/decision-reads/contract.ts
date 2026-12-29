@@ -78,6 +78,7 @@ export type DecisionSummaryRow = {
 export type DecisionFilters = {
   readonly issue?: string;
   readonly project?: string;
+  readonly projectIds?: readonly string[];
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
   readonly tag?: string;
@@ -97,6 +98,7 @@ export type SearchPlan =
 
 export type DecisionFilterPlan = {
   readonly project?: { readonly id: string } | { readonly key: string };
+  readonly projectIds?: readonly string[];
   readonly issue?: { readonly id: string } | { readonly identifier: string };
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
@@ -455,6 +457,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
   const search = q?.trim();
   const plan: DecisionFilterPlan = {
+    projectIds: filters.projectIds?.map((id) => id.toLowerCase()),
     project:
       project === undefined
         ? undefined
