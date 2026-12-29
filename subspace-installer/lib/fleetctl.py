@@ -5,11 +5,13 @@ import argparse
 import json
 import os
 import stat
+import subprocess
 import sys
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import fleet_records
+import fleet_restart
 import memory
 import officer_code
 from fleet_sections import UNITS, decode_unit_list
@@ -167,6 +169,17 @@ def main():
     sub.add_parser("api-token", help="print the Stargate Fleet API token for an operator's client")
     sub.add_parser("memory", help="show each engine's live memory limits and use, the VM's swap, and fleet processes "
                    "killed for memory since boot")
+    planned = {
+        "restart": sub.add_parser("restart", help="restart fleet services while no agent is working"),
+        "reboot": sub.add_parser("reboot", help="reboot the VM while no agent is working"),
+        "resume": sub.add_parser("resume", help="check the fleet and let work in after an unfinished "
+                                 "restart or reboot"),
+    }
+    planned["restart"].add_argument("units", nargs="*", metavar="UNIT",
+                                    help="services to restart with the gateways (default: every running one)")
+    for command in planned.values():
+        command.add_argument("--wait", type=int, default=0, metavar="MINUTES",
+                             help="keep trying for this long while the fleet is busy")
     args = parser.parse_args()
     require(os.geteuid() == 0, "Run fleetctl as root.")
     os.umask(0o077)
@@ -174,6 +187,9 @@ def main():
         attach(args.member)
     if args.command == "api-token":
         api_token()
+    if args.command in planned:
+        print(fleet_restart.run(args.command, getattr(args, "units", ()), args.wait))
+        return
     private = ETC / "secrets.json"
     require(stat.S_IMODE(private.stat().st_mode) == 0o600, "Installed secrets must have mode 0600.")
     cfg = validate(read_json(ETC / "fleet.json"), read_json(private, private=True))
@@ -197,7 +213,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except fleet_restart.Busy as error:
+        print(f"subspace-fleet: {error}", file=sys.stderr)
+        sys.exit(os.EX_TEMPFAIL)
     except Invalid as error:
         sys.exit(f"subspace-fleet: {error}")
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         sys.exit("subspace-fleet: fleetctl could not read the installed configuration or execute the request.")
