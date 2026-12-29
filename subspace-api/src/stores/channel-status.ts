@@ -537,6 +537,10 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       if (shipId !== null && coverage === "pending") pending = true;
       return {
         shipId,
+        // A renewal checks the channel, but need not publish a new revision.
+        ...(display && current && current.authorId === officer
+          ? { checkedAt: new Date(Number(current.checkedAt)).toISOString() }
+          : {}),
         confirmed: !!(
           visible &&
           coverage === "current" &&

@@ -733,6 +733,16 @@
                           "confirmed": {
                             "type": "boolean"
                           },
+                          "checkedAt": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "audienceVersion": {
                             "anyOf": [
                               {
@@ -970,6 +980,16 @@
                     },
                     "confirmed": {
                       "type": "boolean"
+                    },
+                    "checkedAt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "audienceVersion": {
                       "anyOf": [

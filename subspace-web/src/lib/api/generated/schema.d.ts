@@ -6900,6 +6900,7 @@ export interface operations {
                             shipId: string | null;
                             enabled: boolean;
                             confirmed: boolean;
+                            checkedAt?: string | null;
                             audienceVersion?: string | null;
                             workVersion?: string | null;
                             baseRevision: number | null;
@@ -7010,6 +7011,7 @@ export interface operations {
                         shipId: string | null;
                         enabled: boolean;
                         confirmed: boolean;
+                        checkedAt?: string | null;
                         audienceVersion?: string | null;
                         workVersion?: string | null;
                         baseRevision: number | null;

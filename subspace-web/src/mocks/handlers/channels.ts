@@ -41,6 +41,12 @@ function toStatus(
   return {
     shipId: channel.shipId,
     enabled: channel.enabled,
+    checkedAt:
+      channel.briefings[0] === undefined
+        ? null
+        : new Date(
+            Date.parse(channel.briefings[0].updatedAt) + 60_000,
+          ).toISOString(),
     confirmed: covered.every(({ confirmed }) => confirmed),
     baseRevision: null,
     issueReferences: [],

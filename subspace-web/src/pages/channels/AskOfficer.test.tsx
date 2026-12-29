@@ -41,7 +41,7 @@ describe("from Status to Messages", () => {
     const user = userEvent.setup();
     await forgetStatus();
     await openChannels(channelPath(ships.harbour));
-    await findHeadline("No status yet");
+    await findHeadline("Waiting for the first briefing");
     await user.click(main().getByRole("link", { name: "Open messages" }));
 
     await expect(findBox()).resolves.toBeVisible();
