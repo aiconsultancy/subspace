@@ -54,13 +54,15 @@ describe("fleet and repository settings on access recheck", () => {
         finishRecheck.resolve();
       });
 
-      const { live, services } = await renderLive(path);
+      const { live } = await renderLive(path);
       await user.click(
         await screen.findByRole("button", { name: "Initiative settings" }),
       );
 
       await edit(user);
-      await waitFor(() => expect(services.live.getStatus()).toBe("live"));
+      // Wait for the project stream. The initial access-only stream can
+      // still report live after it has been aborted for the handover.
+      await waitFor(() => expect(live.watched()).toContain("PLAT"));
       server.use(
         http.put(`*/api/v1${path}/${endpoint}`, async ({ request }) => {
           bodies.push(await request.json());
