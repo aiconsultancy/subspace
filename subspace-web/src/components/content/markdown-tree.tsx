@@ -10,10 +10,10 @@ import {
 } from "@/lib/markdown/index.ts";
 import { REF_KIND_ATTRIBUTE } from "@/lib/refs/ref-dom.ts";
 
+import { CodeBlock } from "./CodeBlock.tsx";
 import { MermaidDiagram } from "./MermaidDiagram.tsx";
 import { MarkdownFileImage } from "./MarkdownFileImage.tsx";
 import { RefMark } from "./RefMark.tsx";
-import { SCROLLS_ATTRIBUTE } from "./viewer-keys.ts";
 
 import type { ComponentType, ReactNode } from "react";
 import type { TextRange } from "@/lib/markdown/source-positions.ts";
@@ -226,6 +226,24 @@ function refElement(
   return drawRun(element, tile, context, key);
 }
 
+/** A highlighted token still occupies the same place in the document. */
+function codeRenderer(code: Element, context: TreeContext) {
+  const { runs } = context;
+  const range = runs && textRange(code, context);
+
+  if (!runs || !range) return;
+
+  return function renderText(text: string, offset: number) {
+    const start = range.start + offset;
+
+    return (
+      <runs.Run start={start} end={start + text.length} linked={false}>
+        {text}
+      </runs.Run>
+    );
+  };
+}
+
 function convertElement(
   element: Element,
   context: TreeContext,
@@ -271,20 +289,21 @@ function convertElement(
     );
   }
 
-  if (tag === "pre") {
+  if (tag === "pre" && element.firstElementChild?.localName === "code") {
     const code = element.firstElementChild;
 
-    if (
-      code?.localName === "code" &&
-      /^language-(?:mermaid|mmd)$/iu.test(code.className)
-    ) {
+    if (/^language-(?:mermaid|mmd)$/iu.test(code.className)) {
       return <MermaidDiagram key={key} source={code.textContent} />;
     }
 
-    props["tabIndex"] = "0";
-    props[SCROLLS_ATTRIBUTE] = "";
-    props["aria-label"] = "Code block";
-    props["role"] = "group";
+    return (
+      <CodeBlock
+        key={key}
+        source={code.textContent}
+        language={code.className.replace(/^language-/u, "")}
+        renderText={codeRenderer(code, context)}
+      />
+    );
   }
 
   if (tag === "a" && fileIndex !== null) {

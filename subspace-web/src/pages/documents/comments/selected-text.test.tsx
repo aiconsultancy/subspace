@@ -43,6 +43,20 @@ async function show(markdown = source, marked = ["own fox takes a lo"]) {
 const words = (text: string) => text.split(/\s+/u).join("");
 
 describe("selectedText", () => {
+  it("reads passages across highlighted code tokens and diff lines without controls or line numbers", async () => {
+    const { root, read } = await show(
+      '~~~~diff\n@@ -1 +1 @@\n-old\n+new\n~~~~\n\n~~~ts\nconst name = "test";\n~~~\n\nEnd of text.',
+      ["old\n+new", 'name = "test"'],
+    );
+
+    selectWords(root, "old", "new");
+    expect(read()).toBe("old\n+new");
+    selectWords(root, "const", "test");
+    expect(read()).toBe('const name = "test');
+    selectWords(root, "End", "text.");
+    expect(read()).toBe("End of text.");
+  });
+
   it.each([
     ["part of a paragraph", "second", "paragraph"],
     ["bold text and what follows it", "quick", "takes"],

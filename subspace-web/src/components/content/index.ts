@@ -1,3 +1,5 @@
+export { CodeBlock, type CodeBlockProps } from "./CodeBlock.tsx";
+
 export { DocumentTiles, type DocumentTilesProps } from "./DocumentTiles.tsx";
 
 export { FileTiles, type FileTilesProps } from "./FileTiles.tsx";
