@@ -1,5 +1,8 @@
 //! Marks, the offer for a selection and Find in page on the same text.
 
+#[path = "selection_tests.rs"]
+mod selection;
+
 use std::{cell::RefCell, rc::Rc};
 
 use gpui_kit::base::{CaretAffinity, TextSelectionLayer, TextViewState};
@@ -288,36 +291,6 @@ fn a_press_on_a_mark_is_heard_and_one_beside_it_is_not(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn selected_text_offers_a_comment_on_its_exact_markdown(cx: &mut TestAppContext) {
-    let (fixture, cx) = open(TEXT, &[], cx);
-    let offered =
-        |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("comment").is_some());
-    assert!(!offered(cx));
-    fixture.select("The", " it,", cx);
-    assert!(offered(cx));
-    cx.update(|window, cx| window.click("comment", cx));
-    draw(cx);
-    let through = TEXT.find(" or cross").unwrap();
-    assert_eq!(
-        fixture.heard.borrow().comments,
-        [Some(TEXT[..through].to_owned())]
-    );
-    assert!(offered(cx), "its owner clears the selection");
-    let elsewhere = fixture.before("cross", cx);
-    cx.simulate_click(elsewhere, Modifiers::default());
-    draw(cx);
-    assert!(!offered(cx));
-}
-
-#[gpui_kit::test]
-fn a_selection_without_a_place_in_the_markdown_has_no_passage(cx: &mut TestAppContext) {
-    let (fixture, cx) = open(TEXT, &[], cx);
-    fixture.select("Plot", "\\[map", cx);
-    cx.update(|window, cx| window.click("comment", cx));
-    assert_eq!(fixture.heard.borrow().comments, [None]);
-}
-
-#[gpui_kit::test]
 fn a_passage_scrolls_into_view_once(cx: &mut TestAppContext) {
     let source = format!("{}The end.", "A line of text.\n\n".repeat(40));
     let (fixture, cx) = open(&source, &[], cx);
@@ -333,20 +306,4 @@ fn a_passage_scrolls_into_view_once(cx: &mut TestAppContext) {
     fixture.page.update(cx, |_, cx| cx.notify());
     draw(cx);
     assert_eq!(scroll.offset().y, px(0.), "it does not go back there");
-}
-
-#[gpui_kit::test]
-fn the_comment_offer_leaves_with_the_selection(cx: &mut TestAppContext) {
-    let source = format!("{TEXT}\n\n{}", "A line of text.\n\n".repeat(40));
-    let (fixture, cx) = open(&source, &[], cx);
-    fixture.select("The", " it,", cx);
-    let offered =
-        |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("comment").is_some());
-    assert!(offered(cx));
-    fixture.page.update(cx, |page, cx| {
-        page.scroll.scroll_to_bottom();
-        cx.notify();
-    });
-    draw(cx);
-    assert!(!offered(cx));
 }
