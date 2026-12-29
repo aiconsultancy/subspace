@@ -25,6 +25,12 @@ const pages = [
 
 export type WorkPage = (typeof pages)[number];
 
+/** The directory linked below the Work section and offered in search. */
+export const initiativeDirectoryPage = {
+  to: "/initiatives",
+  title: "Manage initiatives",
+} as const;
+
 /**
  * The pages of this list that the menu and search offer this person. Inbox and
  * Channels also wait for their own reads, in their menu items and in

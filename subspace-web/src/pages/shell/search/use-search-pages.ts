@@ -9,7 +9,10 @@ import {
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { adminPages } from "@/pages/admin/admin-pages.ts";
 import { opensNeedsYou } from "@/pages/shell/use-landing-projects.ts";
-import { workPages } from "@/pages/shell/work-pages.ts";
+import {
+  initiativeDirectoryPage,
+  workPages,
+} from "@/pages/shell/work-pages.ts";
 
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { AdminPage } from "@/pages/admin/admin-pages.ts";
@@ -25,7 +28,10 @@ export interface Offer {
 }
 
 export interface PageOffer extends Offer {
-  readonly to: WorkPage["to"] | AdminPage["to"];
+  readonly to:
+    | WorkPage["to"]
+    | typeof initiativeDirectoryPage.to
+    | AdminPage["to"];
   /** What Fleet activity opens on, as from its tab. */
   readonly outcome?: "failed";
 }
@@ -56,6 +62,7 @@ export function useSearchPages(identity: Identity): readonly PageOffer[] {
   ]
     .map(({ to, title }): PageOffer => ({ to, title, context: "" }))
     .concat(
+      { ...initiativeDirectoryPage, context: "" },
       adminPages(me).map((page) => ({
         ...page,
         context: "Admin",
