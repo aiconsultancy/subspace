@@ -75,6 +75,7 @@ export interface DecisionFilters {
   readonly status: DecisionStatus | null;
   /** A project key, upper case, or null for every project. */
   readonly project: string | null;
+  readonly projectIds?: string[];
   readonly maker: Decision["madeByType"] | null;
   readonly assignedToMe: boolean;
   readonly assigneeId: string | null;

@@ -22,6 +22,8 @@ import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import { documentVisibility } from "./access";
 import { favouriteEdits } from "./favourites";
+import { reviewQueries } from "./review-queries";
+import { transferQueries } from "./transfer-queries";
 import { templateQueries } from "./template-queries";
 import type {
   DocumentDiscussionReads,
@@ -123,6 +125,7 @@ function projectDocumentReadsSqlite(
   const templateQuery = templateQueries(sqlite, member, policy);
   const authorisation = sqliteInitiativeAuthorisation(tx);
   return {
+    ...transferQueries(member, (statement) => tx.all(statement)),
     actor: member,
     policy,
     project: (reference) => readProjectSqlite(tx, member, reference),
@@ -246,6 +249,8 @@ function editsSqlite(
     ...projectDocumentReadsSqlite(tx, member, policy),
     ...treeEdits(organisationId, (statement) => tx.all(statement)),
     issueDocument: documentReadStoreSqlite(tx, member).document,
+    ...transferQueries(member, (statement) => tx.all(statement)),
+    ...reviewQueries(member, sqliteInitiativeAuthorisation(tx), (statement) => tx.all(statement)),
     ...favouriteEdits(member, (statement) => tx.all(statement)),
     ownsInitiative: (id) =>
       tx

@@ -1,5 +1,10 @@
 {
   "compilerOptions": {
+    "rootDir": "..",
+    "paths": {
+      "effect": ["./node_modules/effect/dist/index.d.ts"],
+      "suco": ["./node_modules/suco/src/ability/index.ts"]
+    },
     "target": "esnext",
     "module": "preserve",
     "moduleResolution": "bundler",
@@ -9,5 +14,5 @@
     "types": ["bun"],
     "noEmit": true
   },
-  "include": ["*/*.ts", "*.ts"]
+  "include": ["*/*.ts", "*.ts", "../.agents/abilities/*/*.ts"]
 }

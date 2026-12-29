@@ -25,6 +25,7 @@ impl ProjectSection {
         Self::Evidence,
     ];
 
+    // qual:allow(dry, repeated_matches) reason: "A section label is independent of its stable link key. Neither match describes the PrState variants grouped here."
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
@@ -114,6 +115,7 @@ impl Projects {
             Destination::Page(_) => (ProjectSection::Overview, None),
             Destination::EvidenceReturn(place) => (ProjectSection::Evidence, Some(place)),
         };
+        self.cancel_document_link();
         self.documents.open.leave();
         self.milestone_pages.detail = None;
         cx.notify();
@@ -140,6 +142,9 @@ impl Projects {
 
     /// Back's name, while something is open over the section.
     pub(crate) fn back_label(&self) -> Option<String> {
+        if self.documents.stays_open() {
+            return None;
+        }
         let under = match self.shown() {
             Shown::Section(_) => return None,
             Shown::Milestone(_) if self.documents.open.active().is_some() => "document",
@@ -151,6 +156,10 @@ impl Projects {
     /// Back: from a milestone to what it was opened over, or from a document,
     /// which keeps its tab, to the section.
     pub(crate) fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.documents.stays_open() {
+            return;
+        }
+        self.cancel_document_link();
         if self.milestone_pages.detail.take().is_some() {
             self.read_open_document(cx);
         } else {

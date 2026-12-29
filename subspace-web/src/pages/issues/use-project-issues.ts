@@ -1,6 +1,8 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { editableProjects } from "@/integrations/issues/access.ts";
 import { useWorkflow } from "@/integrations/issues/queries.ts";
+
+import { projectIssueReturnSearch } from "./issue-search.ts";
 import {
   allFilterFields,
   isFiltered,
@@ -27,9 +29,13 @@ export function useProjectIssues(
   }: IssuesSearch,
   controls: ListControls,
   trackersOnly: boolean,
+  inProject: boolean,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useIssueProjectScope(projectKey, false);
+
+  const { selection, refetch, projectIds, linkedInitiativeId } =
+    useIssueProjectScope(projectKey, false, inProject);
+
   const view = readView(requestedView);
   const { empty, isInitiallyFolded } = issueViews[view];
 
@@ -45,20 +51,19 @@ export function useProjectIssues(
   const workflow = useWorkflow(project?.key ?? null);
 
   const query =
-    project || all ? projectIssuesQuery(project?.key, view, applied) : null;
+    project || all
+      ? projectIssuesQuery(project?.key, view, applied, projectIds)
+      : null;
+
+  const returnSearch = {
+    project: all ? "all" : project?.key,
+    view: requestedView,
+    layout,
+    ...applied,
+  };
 
   useRecordIssueReturn(
-    query
-      ? issueReturnCrumb(
-          {
-            project: all ? "all" : project?.key,
-            view: requestedView,
-            layout,
-            ...applied,
-          },
-          trackersOnly,
-        )
-      : undefined,
+    query ? issueReturnCrumb(returnSearch, trackersOnly, inProject) : undefined,
     trackersOnly ? undefined : project?.key,
   );
 
@@ -108,7 +113,12 @@ export function useProjectIssues(
     emptyText: trackersOnly ? "No trackers in this view." : issueEmptyText,
     all,
     project,
+    returnSearch:
+      inProject && project
+        ? projectIssueReturnSearch(project.key, returnSearch)
+        : {},
     selection,
+    linkedInitiativeId,
     list,
     /** The project's workflow states, for the board's columns. */
     states: workflow.data,

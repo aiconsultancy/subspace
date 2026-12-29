@@ -8,7 +8,9 @@ use gpui_kit::{
 };
 use subspace_framework::dashboard::{Dashboard as _, icon_button::IconButtonSize};
 
-use super::{Page, narrow, settle, wide, writable_record};
+use super::{Page, click_and_draw, click_at_and_draw, fast_click, settle, writable_record};
+use crate::view::tests::narrow_no_frame;
+use crate::view::tests::wide_no_frame;
 use crate::{
     ProjectSection, Projects,
     documents::tests::{content, row},
@@ -47,7 +49,7 @@ fn list(board: &Entity<Projects>, view: &mut VisualTestContext) {
 
 /// Opens a document from the list, and stands in for the service's reply.
 fn open(id: &'static str, board: &Entity<Projects>, view: &mut VisualTestContext) {
-    view.update(|window, cx| window.click(format!("project-document:{id}"), cx));
+    view.update(|window, cx| click_and_draw(window, format!("project-document:{id}"), cx));
     settle(view);
     reply(id, board, view);
 }
@@ -78,19 +80,22 @@ fn open_all(board: &Entity<Projects>, view: &mut VisualTestContext) {
 }
 
 fn click(id: &'static str, view: &mut VisualTestContext) {
-    view.update(|window, cx| window.click(id, cx));
-    settle(view);
+    fast_click(view, id);
 }
 
 fn click_tab(index: usize, view: &mut VisualTestContext) {
-    view.update(|window, cx| window.within(TABS).click(index, cx));
+    view.update(|window, cx| {
+        let bounds = window.within(TABS).find(index).bounds();
+        super::pointer_click_at(window, bounds.center(), cx);
+    });
     settle(view);
 }
 
 fn close_tab(index: usize, view: &mut VisualTestContext) {
     view.update(|window, cx| {
         window.within(TABS).hover(index, cx);
-        window.within(TABS).within(index).click("close-tab", cx);
+        let bounds = window.within(TABS).within(index).find("close-tab").bounds();
+        click_at_and_draw(window, bounds.center(), cx);
     });
     settle(view);
 }
@@ -107,7 +112,7 @@ fn opened(board: &Entity<Projects>, view: &mut VisualTestContext) -> (Vec<String
 
 #[gpui_kit::test]
 fn closing_a_document_returns_to_the_list_where_it_was(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     let offset = point(px(0.), px(-40.));
     board.update(view, |board, cx| {
@@ -138,7 +143,7 @@ fn closing_a_document_returns_to_the_list_where_it_was(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn several_documents_stay_open_and_opening_one_again_goes_to_its_tab(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     open("notes", &board, view);
     click("project-document-back", view);
@@ -181,7 +186,7 @@ fn each_way_to_a_tab_reads_its_document_and_keeps_its_text_meanwhile(cx: &mut Te
             board.activate(window, cx);
         }),
     ];
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     open("notes", &board, view);
     for (name, way) in ways {
@@ -202,7 +207,7 @@ fn each_way_to_a_tab_reads_its_document_and_keeps_its_text_meanwhile(cx: &mut Te
 
 #[gpui_kit::test]
 fn an_open_document_shows_its_place_and_its_properties(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     let mut document = row("notes", "Fixture notes");
     document.document_type = Some(
@@ -237,7 +242,7 @@ fn an_open_document_shows_its_place_and_its_properties(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn a_document_the_service_now_refuses_says_so_in_its_tab(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     open("notes", &board, view);
     click("project-document-back", view);
@@ -253,7 +258,7 @@ fn a_document_the_service_now_refuses_says_so_in_its_tab(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn back_from_another_space_opens_the_document_while_it_has_its_tab(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     open("notes", &board, view);
     let place = view.update(|_, cx| board.read(cx).return_location(cx).unwrap());
@@ -283,7 +288,7 @@ fn back_from_another_space_opens_the_document_while_it_has_its_tab(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_change_of_access_closes_the_documents_menu(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_all(&board, view);
     click("projects-more-documents-button", view);
     view.update(|window, _| assert!(window.try_find("menu").is_some()));

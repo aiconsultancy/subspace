@@ -185,7 +185,11 @@ function initiativeDto(
     (project) => project.initiativeId === item.id && !project.archived,
   );
 
-  const path = chainOf(item.id).toReversed().slice(0, -1);
+  const chain = chainOf(item.id);
+  const path = chain.toReversed().slice(0, -1);
+
+  const effective = chain.find((row) => row.fleetIds?.length)?.fleetIds ?? [];
+
   const ancestorArchived = path.some((above) => above.archived);
 
   const health = (value: (typeof own)[number]["health"]) =>
@@ -208,7 +212,8 @@ function initiativeDto(
         : access,
     fleetId: null,
     fleet: null,
-    fleetIds: [],
+    fleetIds: [...(item.fleetIds ?? [])],
+    effectiveFleetIds: [...effective],
     parentId: item.parentId,
     level: path.length + 1,
     path: path.map((above) => ({
@@ -466,6 +471,71 @@ export function accessView(url: URL) {
 }
 
 export const handlers = [
+  http.post(
+    "*/api/v1/initiatives",
+    mockRoute(async ({ request }) => {
+      const actor = signedInPerson();
+
+      if (!actor.isAdmin || actor.kind !== "human")
+        return problem(403, adminOnly);
+
+      const body: unknown = await request.json();
+
+      if (!isRecord(body)) return problem(400, "Provide a name and owner.");
+
+      const { name, ownerId, parentId } = body;
+
+      const owner =
+        typeof ownerId === "string" ? personById(ownerId) : undefined;
+
+      const scoped = mockState().api === "accessContract";
+
+      if (
+        typeof name !== "string" ||
+        !name.trim() ||
+        name.length > 120 ||
+        typeof ownerId !== "string" ||
+        !owner ||
+        (scoped && owner.kind !== "human") ||
+        !(parentId === null || typeof parentId === "string")
+      )
+        return problem(400, "Provide a name and owner.");
+
+      const parent = readableInitiatives().find((item) => item.id === parentId);
+
+      if (
+        parentId !== null &&
+        (!parent ||
+          parent.archived ||
+          parent.ancestorArchived ||
+          parent.level >= 5 ||
+          !(parent.status === "planned" || parent.status === "active"))
+      )
+        return problem(400, "Choose an available parent initiative.");
+
+      const id = crypto.randomUUID();
+
+      initiativeTree.push({
+        id,
+        name: name.trim(),
+        ownerId,
+        parentId,
+        description: null,
+        channels: "",
+        archived: false,
+        status: "planned",
+        stakeholders: [],
+        targetDate: null,
+        version: 1,
+      });
+      rosters.set(id, { ownerId, version: 1, members: new Map() });
+
+      if (scoped && ownerId === actor.id)
+        emitLive({ event: "accessChanged", data: {} });
+
+      return HttpResponse.json(mockInitiativeDetail(id), { status: 201 });
+    }),
+  ),
   http.get(
     "*/api/v1/initiatives",
     mockRoute(({ request }) => {

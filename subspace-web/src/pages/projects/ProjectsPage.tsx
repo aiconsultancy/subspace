@@ -23,6 +23,7 @@ export function ProjectsPage() {
     <InitiativeView
       key={initiative}
       initiativeId={initiative}
+      routeId={route.id}
       tabTitle={title}
     />
   );

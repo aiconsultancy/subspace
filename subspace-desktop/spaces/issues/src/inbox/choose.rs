@@ -5,7 +5,10 @@ use std::collections::HashSet;
 
 use gpui_kit::{ClickEvent, Context, Window};
 use subspace_api_client::model::NotificationFrom;
-use subspace_framework::contracts::decisions::{OpenDecision, comment_link, link};
+use subspace_framework::contracts::{
+    decisions::{self, OpenDecision},
+    documents::{self, OpenDocument},
+};
 use subspace_framework::dashboard::contracts::{self, MessageKey};
 use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, Toast};
 use subspace_issues_core::inbox::{Chip, Day, InboxFilter, Shown};
@@ -13,7 +16,7 @@ use subspace_issues_core::inbox::{Chip, Day, InboxFilter, Shown};
 use super::{PageRead, Record, Target, now};
 use crate::Issues;
 
-// qual:allow(coupling, oi) reason: "The Inbox's choices change its selection and filters and open records through the board's issue page and the Decisions contract."
+// qual:allow(coupling, oi) reason: "The Inbox's choices change its selection and filters and open records through the board's issue page and the Decisions and Documents contracts."
 impl Issues {
     /// A click: alone it selects the row and reads it; Shift selects a run,
     /// Command adds the row or takes it away, and a double click opens it.
@@ -132,7 +135,7 @@ impl Issues {
     }
 
     /// Opens what the notification is about, and reads it: an issue as a
-    /// tab beside Inbox, a decision in Decisions.
+    /// tab beside Inbox, a decision in Decisions, a document in Projects.
     pub(crate) fn open_inbox_item(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(notification) = self.inbox.notification(id) else {
             return;
@@ -142,18 +145,32 @@ impl Issues {
         };
         let record = self.inbox.records.get(&target);
         let identifier = record.and_then(Record::identifier);
+        let comment = notification.comment_id.as_deref();
+        let era = self.inbox.era();
         let opened = match (&target, identifier) {
             (Target::Issue(issue), identifier) => {
                 let reference = identifier.unwrap_or(issue).to_owned();
-                let comment = notification.comment_id.clone();
+                let comment = comment.map(str::to_owned);
                 self.open_detail(reference, cx);
                 self.issue_view.jump_to_comment(comment);
                 true
             }
-            (Target::Decision(_), Some(identifier)) => open_decision(
-                identifier,
-                notification.comment_id.as_deref(),
-                self.inbox.era(),
+            (Target::Decision(_), Some(identifier)) => open_elsewhere(
+                (
+                    MessageKey::request::<OpenDecision>(),
+                    "Decisions is unavailable.",
+                ),
+                decision_link(identifier, comment),
+                era,
+                cx,
+            ),
+            (Target::Document(document), _) => open_elsewhere(
+                (
+                    MessageKey::request::<OpenDocument>(),
+                    "Projects is unavailable.",
+                ),
+                document_link(document, comment),
+                era,
                 cx,
             ),
             (Target::Decision(_), None) if record.is_some() => {
@@ -250,22 +267,27 @@ impl Issues {
     }
 }
 
-/// Asks Decisions to show the decision; says so when Decisions is not there.
-fn open_decision(
-    identifier: &str,
-    comment: Option<&str>,
+fn decision_link(identifier: &str, comment: Option<&str>) -> Option<String> {
+    comment
+        .and_then(|id| decisions::comment_link(identifier, id))
+        .or_else(|| decisions::link(identifier))
+}
+
+fn document_link(document: &str, comment: Option<&str>) -> Option<String> {
+    documents::link(document, comment).or_else(|| documents::link(document, None))
+}
+
+/// Shows `url` in the Space that answers `responder`; says `unavailable` when
+/// none does.
+fn open_elsewhere(
+    (responder, unavailable): (MessageKey, &'static str),
+    url: Option<String>,
     era: u64,
     cx: &mut Context<Issues>,
 ) -> bool {
-    let responder = MessageKey::request::<OpenDecision>();
-    let url = comment
-        .and_then(|id| comment_link(identifier, id))
-        .or_else(|| link(identifier))
-        .filter(|_| contracts::navigation_target(crate::ID, responder, cx).is_some());
+    let url = url.filter(|_| contracts::navigation_target(crate::ID, responder, cx).is_some());
     let Some(url) = url else {
-        cx.emit(DashboardEvent::Toast(Toast::info(
-            "Decisions is unavailable.",
-        )));
+        cx.emit(DashboardEvent::Toast(Toast::info(unavailable)));
         return false;
     };
     cx.emit(DashboardEvent::Navigate(BoardNavigation {

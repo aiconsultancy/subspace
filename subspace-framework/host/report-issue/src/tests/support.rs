@@ -1,9 +1,10 @@
 use crate::{Destination, Diagnostics, IssueRepository, ReportIssue};
+use gpui_kit::component::input::InputEvent;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowBounds, WindowOptions,
-    div, px, size,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, WindowBounds,
+    WindowOptions, div, px, size,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use subspace_client_github::Client;
@@ -134,10 +135,57 @@ pub(super) fn input(
     report: &Entity<ReportIssue>,
     label: &str,
     text: &str,
-    cx: &mut gpui_kit::App,
+    cx: &mut App,
 ) {
     window.click(field(report, label, cx), cx);
-    window.input(text, cx);
+    if text.chars().count() > 64 {
+        set_text(window, report, label, text, cx);
+    } else {
+        window.input(text, cx);
+    }
+}
+
+fn set_text(
+    window: &mut Window,
+    report: &Entity<ReportIssue>,
+    label: &str,
+    text: &str,
+    cx: &mut App,
+) {
+    let form = &report.read(cx).form;
+    match label {
+        "Description (required)" => {
+            let input = form.description.clone();
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        }
+        "Steps to reproduce (optional)" => {
+            let input = form.steps.clone();
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        }
+        "Title (optional)" => {
+            let input = form.title.clone();
+            input.update(cx, |state, cx| {
+                state.set_value(text, window, cx);
+                cx.emit(InputEvent::Change);
+            });
+        }
+        "Exact title" => {
+            let input = form.preview_title.clone();
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        "Exact issue body" => {
+            let input = form.preview_body.clone();
+            input.update(cx, |state, cx| state.set_value(text, window, cx));
+        }
+        _ => panic!("unknown fixture field"),
+    }
+    window.render_frame(cx);
 }
 
 pub(super) fn field(report: &Entity<ReportIssue>, label: &str, cx: &gpui_kit::App) -> ElementId {

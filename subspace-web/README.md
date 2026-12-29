@@ -224,13 +224,15 @@ and [approval warning](docs/changes/design-context/README.md) examples.
 
 ## Initiative settings
 
-Open an initiative from the main menu and choose **Initiative settings**.
+Use [**Manage initiatives**](docs/changes/initiatives/README.md) to browse the
+hierarchy. Administrators can use **New initiative** to choose a name, owner
+and optional parent. Open an initiative and choose **Initiative settings**.
 Administrators can edit its details, parent and channels, and can open its
 fleet and repository settings. In organisation access mode, the initiative
 owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
-In **Initiatives and access**, [repository usage](docs/changes/repository-usage/README.md)
+In **Initiative settings**, [repository usage](docs/changes/repository-usage/README.md)
 checks each visible project, including archived projects, for links.
 The server also blocks removal if a project outside your view uses the repository.
 Unlink it from those projects before confirming removal from the catalogue.

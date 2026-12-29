@@ -65,10 +65,15 @@ export async function countIssues(api: ApiClient, query: IssueQuery) {
 }
 
 /** A project's trackers, or every readable tracker when `projectKey` is null. */
-export async function fetchTrackers(api: ApiClient, projectKey: string | null) {
+export async function fetchTrackers(
+  api: ApiClient,
+  projectKey: string | null,
+  projectIds?: string[],
+) {
   const query: IssueQuery = { type: "tracker" };
 
   if (projectKey !== null) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   return fetchIssues(api, query);
 }

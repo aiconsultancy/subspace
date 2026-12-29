@@ -122,8 +122,12 @@ impl Client {
 
     /// As [`Self::nett_get`], but never a read already in flight, which could
     /// predate a change this client has just been told of.
-    pub(crate) fn nett_get_afresh<T: DeserializeOwned>(&self, path: &[&str]) -> Result<T, Error> {
-        let url = self.endpoint(path, &[])?;
+    pub(crate) fn nett_get_afresh<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(String, String)],
+    ) -> Result<T, Error> {
+        let url = self.endpoint(path, query)?;
         let mut value = self.patient_read(&url)?;
         self.current()?;
         wire::normalise(&mut value);

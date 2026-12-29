@@ -9,7 +9,7 @@ import type { PageWidth } from "./page-chrome.ts";
 export interface PageHeaderProps {
   /** The page's `h1`, shown in the top bar. */
   readonly title: string;
-  /** One line under the title (hidden on narrow screens). */
+  /** One line beside the title (hidden on narrow screens). */
   readonly description?: string | undefined;
   /**
    * Buttons at the top right of the page. Pass several in a fragment, not in
@@ -18,7 +18,7 @@ export interface PageHeaderProps {
   readonly actions?: ReactNode;
   /** Links to the pages beside this one, in a row under the top bar. */
   readonly tabs?: ReactNode;
-  /** The main column's width (default "wide"). */
+  /** The main column's width (default "full"). */
   readonly width?: PageWidth;
 }
 
@@ -37,7 +37,7 @@ export function PageHeader({
   description,
   actions,
   tabs,
-  width = "wide",
+  width = "full",
 }: PageHeaderProps) {
   const chrome = use(PageChromeContext);
   const publish = chrome?.publish;

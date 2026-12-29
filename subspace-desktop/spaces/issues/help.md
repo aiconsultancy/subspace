@@ -104,6 +104,11 @@ assignments and anything a person sent. A red **@** shows while a mention
 or an assignment waits. Comments from agents alone never raise it. The
 Issues tab at the top of the window shows the same number.
 
+When the service supports document comments, Inbox also shows mentions,
+comments on documents you follow and new published revisions. Open a
+notice to read the document in Projects. A comment notice takes you to
+the thread. You can also reply from Inbox.
+
 Each row shows the title, when it arrived and a dot while it is unread,
 then the kind of notification, the issue or decision and what happened.
 People show their initials and agents a square mark. Rows fall under

@@ -50,7 +50,27 @@ async function paymentsVersion() {
   return roster.version;
 }
 
-describe("the Initiatives and access page", () => {
+describe("the Access page", () => {
+  it("links empty access to the initiative creation form", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/initiatives", () =>
+        HttpResponse.json({ items: [], nextCursor: null }),
+      ),
+    );
+    await renderApp("/admin/access");
+
+    await screen.findByRole("heading", { name: "No initiatives" });
+    await user.click(
+      within(screen.getByRole("main")).getByRole("link", {
+        name: "New initiative",
+      }),
+    );
+    await expect(
+      screen.findByRole("textbox", { name: "Initiative name" }),
+    ).resolves.toBeVisible();
+  });
+
   it("shows the first initiative and who reaches it", async () => {
     const { container } = await renderApp("/admin/access");
 
@@ -65,7 +85,10 @@ describe("the Initiatives and access page", () => {
     ).toHaveDisplayValue("Viewer");
     expect(screen.getByText(/Owner: Jonas Weber\./u)).toBeVisible();
     expect(
-      screen.getByRole("button", { name: /^Mobile client/u, pressed: true }),
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Mobile client/u,
+        pressed: true,
+      }),
     ).toBeVisible();
     await expect(axe(container)).resolves.toHaveNoViolations();
   });
@@ -75,7 +98,11 @@ describe("the Initiatives and access page", () => {
     const { router } = await renderApp("/admin/access");
 
     await members("Mobile client");
-    await user.click(screen.getByRole("button", { name: /^Payments/u }));
+    await user.click(
+      within(screen.getByRole("main")).getByRole("button", {
+        name: /^Payments/u,
+      }),
+    );
 
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
@@ -402,12 +429,15 @@ describe("the Initiatives and access page", () => {
   });
 
   it("says when the initiatives cannot be read", async () => {
-    server.use(failing("*/api/v1/initiatives", 503, 3));
+    // Both the sidebar filter and Access read the directory, with retries.
+    server.use(http.get("*/api/v1/initiatives", () => problem(503)));
 
     await renderApp("/admin/access");
 
     await expect(
-      screen.findByRole("button", { name: "Try again" }),
+      within(await screen.findByRole("main")).findByRole("button", {
+        name: "Try again",
+      }),
     ).resolves.toBeVisible();
   });
 

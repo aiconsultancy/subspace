@@ -34,4 +34,4 @@ pub(crate) use commands::commands;
 pub use commands::{Shortcuts, shortcuts};
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;

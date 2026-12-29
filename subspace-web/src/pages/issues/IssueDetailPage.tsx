@@ -2,7 +2,9 @@ import { getRouteApi } from "@tanstack/react-router";
 
 import { IssueScreen } from "./components/detail/IssueScreen.tsx";
 
-import { useIssueReturn, useRecordIssueReturn } from "./use-issue-return.ts";
+import { readIssueReturn } from "./issue-search.ts";
+import { IssueReturnSearchContext } from "./issue-return-search-context.ts";
+import { useIssueOrigin, useRecordIssueReturn } from "./use-issue-return.ts";
 
 const route = getRouteApi("/_shell/issues/$issueKey");
 
@@ -11,8 +13,17 @@ export function IssueDetailPage() {
   const { issueKey } = route.useParams();
   const key = issueKey.trim().toUpperCase();
 
-  const origin = useIssueReturn();
+  const search = route.useSearch({
+    select: readIssueReturn,
+    structuralSharing: true,
+  });
+
+  const origin = useIssueOrigin(search);
   useRecordIssueReturn(origin);
 
-  return <IssueScreen key={key} issueKey={key} />;
+  return (
+    <IssueReturnSearchContext value={search}>
+      <IssueScreen key={key} issueKey={key} />
+    </IssueReturnSearchContext>
+  );
 }

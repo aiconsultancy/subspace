@@ -62,16 +62,29 @@ fn a_body_beyond_the_nine_context_cap_stops_after_one_retry() {
     assert_eq!(reply, Err(Error::CrewDetailTooLarge));
 }
 
+// qual:test_helper — one read at the cap for each roster completeness.
+fn read_at_cap(partial: bool, contexts: usize, bytes: u64) -> Result<crate::CrewDetail, Error> {
+    let (client, stop, server) = serve(move |stream| padding(stream, bytes));
+    let reply = client.crew("lark", "wren", contexts, partial);
+    drop(stop);
+    assert_eq!(server.join().unwrap(), 1, "partial roster: {partial}");
+    reply
+}
+
 #[test]
-fn a_read_already_at_the_nine_context_cap_never_retries() {
-    let bytes = (128 << 20) + 1;
-    for partial in [true, false] {
-        let (client, stop, server) = serve(move |stream| padding(stream, bytes));
-        let reply = client.crew("lark", "wren", 9, partial);
-        drop(stop);
-        assert_eq!(server.join().unwrap(), 1, "partial roster: {partial}");
-        assert_eq!(reply, Err(Error::CrewDetailTooLarge));
-    }
+fn a_partial_read_already_at_the_nine_context_cap_never_retries() {
+    assert_eq!(
+        read_at_cap(true, 9, (128 << 20) + 1),
+        Err(Error::CrewDetailTooLarge)
+    );
+}
+
+#[test]
+fn a_complete_read_already_at_the_nine_context_cap_never_retries() {
+    assert_eq!(
+        read_at_cap(false, 9, (128 << 20) + 1),
+        Err(Error::CrewDetailTooLarge)
+    );
 }
 
 #[test]

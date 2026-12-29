@@ -1,0 +1,12 @@
+{
+  "title": "Choose an initiative without leaving Projects (light theme)",
+  "description": "Selecting Platform launch narrows the current list to that initiative and its descendants. All initiatives restores the full list.",
+  "panels": [
+    {
+      "image": "projects-light-before.png"
+    },
+    {
+      "image": "projects-light-after.png"
+    }
+  ]
+}

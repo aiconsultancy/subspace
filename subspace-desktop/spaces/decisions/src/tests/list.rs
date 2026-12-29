@@ -8,7 +8,8 @@ use subspace_framework::dashboard::{Dashboard as _, ListDashboard as _, prefs};
 
 use crate::model::View;
 use crate::tests::{
-    click, click_row, has, label, labelled, mount, mount_saved, mount_with, render, rows, selected,
+    click, click_row, has, label, labelled, mount, mount_no_frame, mount_saved, mount_with, render,
+    rows, selected,
 };
 use crate::{Decisions, fixtures, search};
 
@@ -158,7 +159,7 @@ fn the_search_reads_after_it_is_committed_and_opens_every_group(cx: &mut TestApp
             search::commit(board, cx);
         });
     });
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(
         rows(&board, cx),
         ["decision:d2", "decision:d6"],
@@ -168,7 +169,7 @@ fn the_search_reads_after_it_is_committed_and_opens_every_group(cx: &mut TestApp
 
 #[gpui_kit::test]
 fn search_keeps_visible_rows_while_loading_and_labels_them_after_failure(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     let previous = rows(&board, cx);
     board.update(cx, |board, _| {
         board.reader = fixtures::failing(Error::Network)
@@ -212,7 +213,7 @@ fn a_decision_hidden_by_status_can_be_revealed_without_clearing_the_search(
     assert!(rows(&board, cx).is_empty());
     assert!(labelled(cx, "Show all decisions"));
     board.update(cx, |board, cx| board.reveal_search(cx));
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(rows(&board, cx), ["decision:d6"]);
     cx.update(|_, cx| {
         let board = board.read(cx);

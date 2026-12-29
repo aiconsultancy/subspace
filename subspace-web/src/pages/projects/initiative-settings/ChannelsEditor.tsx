@@ -16,7 +16,7 @@ export function ChannelsEditor({
 }) {
   const id = useId();
 
-  const draft = useInitiativeDraft<{ channels: string }>(initiative);
+  const draft = useInitiativeDraft(initiative, "channels");
 
   const channels = draft.values?.channels ?? initiative.channels;
 

@@ -38,7 +38,7 @@ fn look_when_due(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     });
     for _ in 0..20 {
         cx.run_until_parked();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

@@ -1,19 +1,16 @@
 use gpui_kit::{AnyElement, App, Context, IntoElement as _};
 use subspace_client_fleet::model::CrewContext;
-use subspace_client_fleet::{FleetApi, navigation::OpenCrewDiff};
 use subspace_framework::dashboard::DashboardEvent;
 use subspace_framework::dashboard::action::{Intent, action_button};
-use subspace_framework::dashboard::contracts::{self, MessageKey};
 use subspace_framework::dashboard::panel::IconName;
 
 use crate::Irc;
+use crate::view::inspector::diffs;
 
 use super::{ProjectLinks, Selection};
 
 pub(super) fn available(selection: &Selection, cx: &App) -> bool {
-    FleetApi::current(cx).is_some_and(|api| api.read(cx).supports_crew_diffs(&selection.fleet))
-        && contracts::navigation_target(crate::ID, MessageKey::request::<OpenCrewDiff>(), cx)
-            .is_some()
+    diffs::available(&selection.fleet, cx)
 }
 
 pub(super) fn button(
@@ -27,13 +24,13 @@ pub(super) fn button(
     if context.git.as_ref()?.error.is_some() {
         return None;
     }
-    let mut navigation = OpenCrewDiff::navigation_for(
+    let navigation = diffs::navigation(
+        links.buffer,
         &crew.fleet,
         &crew.ship,
         &crew.member,
         context.project.as_deref(),
     );
-    navigation.origin = crate::back::place(links.buffer);
     Some(
         action_button(
             format!("irc-crew-diff:{key}"),

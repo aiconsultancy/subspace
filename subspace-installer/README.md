@@ -3969,8 +3969,8 @@ taken out of `sites` stops being served.
 | `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
 | `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
 | `methods` | Optional methods. Others get 403. `GET` allows `HEAD` too. |
-| `readGateway` | Legacy network-only access. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The router supplies a source address shared by its clients, so a person's fleet grant does not control this route. Available for proxied upstreams without `management` or `fleetRead`. |
-| `fleetRead` | To require a person's fleet grant for `stargate` or `agentsview`, set `fleetId`, `apiOrigin`, `origin` and `credential`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. Register these origins on the API using the [fleet service migration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). The private network and an API-approved bearer session are both required. |
+| `readGateway` | Network-only access for proxied upstreams without `management`. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The installer migrates Stargate sites with this setting to [fleet read sessions](../docs/headscale.md#stargate-web-reads). |
+| `fleetRead` | Set `fleetId`, `apiOrigin`, `origin` and `credential` to validate fleet read sessions for `stargate` or `agentsview`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. See the [fleet service registration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). |
 | `management` | `cliproxy` only. Set `fleetId` and `apiOrigin` to turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). Set `pairedOnly` to `true` to serve only the paired panel and its management requests on this site. |
 
 Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
@@ -4922,17 +4922,25 @@ rooms too. Each fleet retains its own dispatch, repository permissions and revie
 
 ### Channel status
 
-For a fleet with every officer on the shared OpenCode gateway, set
-`api.enrolment` to `true` and
-add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
-configuration. Omit the field to leave publication off. The installer
-checks the pinned gateway for support and supplies the existing officer
-sockets. If the fleet's registered slug differs from its local slug, set
-`api.channelStatus.fleet` to the registered slug or UUID. Channel status
-uses the dispatch fleet when its own fleet is omitted. Dispatch uses the
-channel-status fleet when its own fleet is omitted. With neither set, both
-use the local slug. Channel status also works with dispatch disabled.
-Setup retains an existing opt-in when it regenerates fleet configuration.
+Guided setup enables channel status for new and existing hosted fleets
+when signed officer access is on, every officer shares the OpenCode
+gateway, and the pinned Stargate and hosted API support channel briefings.
+Setup rechecks automatic publication on each run and keeps an existing interval
+and fleet selection. Pass
+`--no-channel-status` to opt out or `--channel-status` to enable it again.
+For fleet configuration written by hand, set `api.enrolment` to `true` and
+set `api.channelStatus` to `{"intervalMinutes": 240}` to enable publication,
+or to `false` to keep it disabled on later setup runs. Use `enabled: false`
+in the settings object to keep an interval and fleet override while disabled.
+The installer checks the pin and supplies the existing officer sockets. Set
+`api.channelStatus.fleet` to a registered slug or UUID to select the fleet
+explicitly. With no override, channel status uses the configured dispatch
+fleet. If neither is set, automatic publication uses the fleet verified by
+the officer's signing socket. Setup preserves that choice as `fleet: null`
+when you opt out or re-enable publication. A hand-written enabled block with
+no fleet field uses the local slug in that case. Dispatch keeps using a
+briefing's explicit fleet override when it has no override of its own,
+including while publication is disabled.
 
 The captain maintains the ship briefing. The rear admiral maintains
 Starbase. Both read `subspace-request briefing` on ordinary work turns

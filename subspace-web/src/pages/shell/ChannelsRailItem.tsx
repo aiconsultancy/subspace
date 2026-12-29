@@ -1,12 +1,14 @@
 import { channelKeys } from "@/integrations/channels/keys.ts";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useActivityRefresh } from "@/integrations/live/activity.ts";
+import { useObservedFleets } from "@/pages/channels/crew/use-observed-fleets.ts";
 import { commsCountText } from "@/pages/channels/comms-count.ts";
 import { useAllComms } from "@/pages/channels/use-all-comms.ts";
 
 import { RailBadge } from "./RailBadge.tsx";
 import { RailItem } from "./RailItem.tsx";
 
-/** Channels, for those who command or administer a fleet, with what waits for them. */
+/** Channels for fleet operators and the crew diffs available to observers. */
 export function ChannelsRailItem({
   active,
   collapsed,
@@ -21,10 +23,24 @@ export function ChannelsRailItem({
   readonly title: string;
 }) {
   const count = useAllComms();
+  const { me } = useIdentity();
+  const { hasEntry } = useObservedFleets(me.userId);
 
   useActivityRefresh(channelKeys.allStatuses);
 
-  if (count === null) return null;
+  if (!hasEntry) return null;
+
+  if (count === null)
+    return (
+      <RailItem
+        collapsed={collapsed}
+        onNavigate={onNavigate}
+        to={to}
+        label={title}
+        icon="channels"
+        active={active}
+      />
+    );
 
   const { requests, messages, total } = count;
   const words = commsCountText(count);

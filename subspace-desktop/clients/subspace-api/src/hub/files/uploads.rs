@@ -8,6 +8,9 @@ mod capture;
 mod sending;
 mod store;
 
+#[cfg(feature = "test-support")]
+pub(in crate::hub) use sending::drain_for_test;
+
 pub(in crate::hub) use store::{Cancel, UploadIssue, UploadStore};
 
 use crate::{

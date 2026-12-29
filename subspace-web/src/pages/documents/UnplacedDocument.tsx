@@ -7,6 +7,7 @@ import { projectDocumentDescription } from "@/pages/projects/project-documents.t
 
 import { ChildPages } from "./ChildPages.tsx";
 import { DocumentActions } from "./DocumentActions.tsx";
+import { DocumentSidebarButton } from "./DocumentSidebarButton.tsx";
 import { DocumentPath } from "./DocumentPath.tsx";
 
 import type { ChildPagesProps } from "./ChildPages.tsx";
@@ -40,7 +41,12 @@ export function UnplacedDocument({
           document.home?.name ?? "No project",
           document,
         )}
-        actions={<DocumentActions document={document} />}
+        actions={
+          <>
+            <DocumentActions document={document} />
+            <DocumentSidebarButton documentId={document.id} />
+          </>
+        }
       />
       <DocumentPath document={document} search={search} />
       {document.archivedAt === null ? null : (

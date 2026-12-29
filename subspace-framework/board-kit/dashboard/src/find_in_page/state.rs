@@ -1,7 +1,7 @@
 //! One retained local-find session per Space.
 use super::{
     model::{self, FindCursor},
-    participant::{Entry, Snapshot},
+    participant::{Colors, Entry, Snapshot},
     provider::Provider,
 };
 use gpui_kit::base::TextViewState;
@@ -15,7 +15,7 @@ const MATCH_OPACITY: f32 = 0.25;
 pub(crate) struct Session {
     pub(super) open: bool,
     query: String,
-    pub(super) cursor: FindCursor,
+    pub(crate) cursor: FindCursor,
     entries: HashMap<RegistrationKey, Entry>,
     snapshot: Vec<(Arc<str>, gpui_kit::EntityId, Snapshot)>,
     pool: HashMap<ElementId, refresh::Pooled>,
@@ -55,18 +55,43 @@ impl Session {
         id: &ElementId,
         identity: Option<&SharedString>,
         cx: &gpui_kit::App,
-    ) -> Vec<(Range<usize>, gpui_kit::Hsla)> {
+    ) -> Colors {
         if identity.is_some_and(|scope| scope != &self.scope) {
-            return Vec::new();
+            return Colors::new();
         }
-        let identity = identity
-            .cloned()
-            .or_else(|| self.virtual_content.then(|| self.scope.clone()));
         self.entries
-            .get(&registration_key(id, identity.as_ref()))
-            .map_or_else(Vec::new, |entry| self.colors(&entry.id, cx))
+            .get(&self.registered(id, identity))
+            .map_or_else(Colors::new, |entry| self.colors(&entry.id, cx))
     }
-    fn colors(&self, id: &Arc<str>, cx: &gpui_kit::App) -> Vec<(Range<usize>, gpui_kit::Hsla)> {
+    fn registered(&self, id: &ElementId, identity: Option<&SharedString>) -> RegistrationKey {
+        let scope = self.virtual_content.then_some(&self.scope);
+        registration_key(id, identity.or(scope))
+    }
+    /// Paints the passages that the owner of a rich text marks in it, each a
+    /// range of its source, and none of those from before.
+    pub(crate) fn mark(
+        &mut self,
+        id: &ElementId,
+        identity: Option<&SharedString>,
+        marks: Colors,
+        cx: &mut Context<Self>,
+    ) -> Colors {
+        let matches = self.highlights(id, identity, cx);
+        let registered = self.registered(id, identity);
+        if let Some(entry) = self.entries.get_mut(&registered)
+            && (!marks.is_empty() || !entry.marks.is_empty())
+        {
+            entry.marks = marks;
+            entry.highlight(matches.clone(), cx);
+        }
+        matches
+    }
+    /// What was painted behind the text `id`.
+    #[cfg(test)]
+    pub(crate) fn painted(&self, id: &ElementId) -> Colors {
+        self.entries[&registration_key(id, None)].painted()
+    }
+    fn colors(&self, id: &Arc<str>, cx: &gpui_kit::App) -> Colors {
         let accent = crate::Tokens::current(cx).accent;
         self.ranges
             .get(id)

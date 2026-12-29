@@ -17,6 +17,8 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { documentVisibility } from "./access";
 import { favouriteEdits } from "./favourites";
+import { reviewQueries } from "./review-queries";
+import { transferQueries } from "./transfer-queries";
 import { templateQueries } from "./template-queries";
 import { readDocumentSnippets } from "./snippets";
 import { currentRevisionPostgres } from "./current-revision";
@@ -118,6 +120,7 @@ function projectDocumentReadsPostgres(
   const templateQuery = templateQueries(postgres, member, policy);
   const authorisation = postgresInitiativeAuthorisation(db);
   return {
+    ...transferQueries(member, (statement) => db.execute(statement, "objects")),
     actor: member,
     policy,
     project: (reference) => readProject(db, member, reference),
@@ -238,6 +241,10 @@ function editsPostgres(
     ...projectDocumentReadsPostgres(tx, member, policy),
     ...treeEdits(organisationId, (statement) => tx.execute(statement, "objects")),
     issueDocument: documentReadStorePostgres(tx, member).document,
+    ...transferQueries(member, (statement) => tx.execute(statement, "objects")),
+    ...reviewQueries(member, postgresInitiativeAuthorisation(tx), (statement) =>
+      tx.execute(statement, "objects"),
+    ),
     ...favouriteEdits(member, (statement) => tx.execute(statement, "objects")),
     ownsInitiative: (id) =>
       tx

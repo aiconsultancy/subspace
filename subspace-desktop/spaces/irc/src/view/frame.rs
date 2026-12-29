@@ -147,7 +147,7 @@ fn navigator(
 fn pane(
     board: &mut Irc,
     configured: bool,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<Irc>,
 ) -> workspace::Pane {
     let pane = workspace::Pane::new("irc-pane");

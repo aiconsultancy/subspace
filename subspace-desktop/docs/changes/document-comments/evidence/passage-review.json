@@ -1,0 +1,10 @@
+{
+  "title": "Comment on selected text",
+  "description": "Select a passage in the published text to start a conversation about it.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "passage.png"
+    }
+  ]
+}

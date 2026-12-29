@@ -89,9 +89,8 @@ describe("Channels", () => {
     await openChannels("/channels/comms");
     await main().findByRole("link", { name: /Rotate agent API tokens/u });
 
-    await user.selectOptions(
-      main().getByRole("combobox", { name: "Initiative" }),
-      "Mobile client",
+    await user.click(
+      await screen.findByRole("button", { name: "Mobile client" }),
     );
 
     await waitFor(() => {
@@ -105,6 +104,33 @@ describe("Channels", () => {
     expect(
       main().queryByRole("link", { name: /Rotate agent API tokens/u }),
     ).toBeNull();
+  });
+
+  it("includes inherited fleets once and never guesses a shared channel’s initiative", async () => {
+    const user = userEvent.setup();
+    await openChannels(channelPath(ships.beacon));
+    await findHeadline("Rotate agent API tokens every 30 days");
+    await user.click(await screen.findByRole("button", { name: "Payments" }));
+    expect(
+      main().getAllByRole("region", { name: "Example fleet" }),
+    ).toHaveLength(1);
+    expect(main().queryByRole("region", { name: "Training fleet" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Mobile client" }));
+    await findHeadline("Rotate agent API tokens every 30 days");
+    expect(main().queryByRole("button", { name: /Switch to/u })).toBeNull();
+    expect(
+      main().getByRole("region", { name: "Training fleet" }),
+    ).toBeVisible();
+  });
+
+  it("keeps Channels reachable without a fleet for the selected initiative", async () => {
+    const user = userEvent.setup();
+    await openChannels("/channels/comms");
+    await user.click(await screen.findByRole("button", { name: "Research" }));
+    await main().findByRole("heading", { name: "No channels yet" });
+    expect(screen.getByRole("link", { name: "Channels" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "All initiatives" }));
+    await main().findByRole("region", { name: "Training fleet" });
   });
 
   it("reads every fleet's requests again after they all failed", async () => {

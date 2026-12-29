@@ -112,6 +112,17 @@ test("the signed status contract supports a fleet and its ships on the main list
       history: [],
       nextBefore: null,
     });
+    const first = humanView as { checkedAt: string; current: { updatedAt: string } };
+    expect(first.checkedAt).toBe(first.current.updatedAt);
+    expect(await (await captain.check({})).json()).toMatchObject({ revision: 2, changed: false });
+    const after = (await (await api.call(`${path}?shipId=${ship}`, human)).json()) as typeof first;
+    expect(after.current).toEqual(first.current);
+    expect(Date.parse(after.checkedAt)).toBeGreaterThan(Date.parse(first.checkedAt));
+    expect(await (await api.call(`${path}es`, human)).json()).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({ shipId: ship, checkedAt: after.checkedAt }),
+      ]),
+    });
     const officerView = (await (await captain.read(ship!)).json()) as {
       audienceVersion: string;
       workVersion: string;

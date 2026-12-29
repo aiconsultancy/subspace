@@ -91,7 +91,7 @@ fn opened<'a>(
 
 /// Clicks the end slot and waits for its menu.
 fn open_end_menu(board: &Entity<Issues>, cx: &mut VisualTestContext) {
-    cx.update(|w, cx| w.click("issue-end-state", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-end-state", cx));
     settle_board(board, cx, |b| b.menu.is_some());
 }
 
@@ -146,7 +146,7 @@ fn the_end_slot_menu_moves_an_issue_to_cancelled(cx: &mut TestAppContext) {
     open_end_menu(&board, cx);
     render(cx);
     assert_eq!(options(cx), 3, "Done, Cancelled and Duplicate");
-    cx.update(|w, cx| w.click(("menu-option", 1_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, ("menu-option", 1_usize), cx));
     // The slot stays busy until a reload carrying the written version has
     // returned, so when it is free the page already shows the new state. (A
     // later refresh may already be under way; a reload keeps the content.)
@@ -215,7 +215,7 @@ fn a_refused_change_reports_the_issue_and_shows_its_latest_state(cx: &mut TestAp
     let (toasts, _subscription) = toasts(&board, cx);
     open_end_menu(&board, cx);
     render(cx);
-    cx.update(|w, cx| w.click(("menu-option", 1_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, ("menu-option", 1_usize), cx));
     settle_board(&board, cx, |b| {
         !b.changing_state("2") && !toasts.borrow().is_empty() && b.can_edit_issue()
     });
@@ -250,7 +250,7 @@ fn leaving_the_issue_mid_write_leaves_the_next_issue_alone(cx: &mut TestAppConte
     // Pick Cancelled, then open SUB-1 before the write has run: the pick
     // starts the write when its update ends, and the write only runs once
     // the test lets tasks run.
-    cx.update(|w, cx| w.click(("menu-option", 1_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id(w, ("menu-option", 1_usize), cx));
     cx.update(|_, cx| {
         assert!(
             board.read(cx).changing_state("2"),
@@ -301,7 +301,7 @@ fn reopening_the_issue_mid_write_shows_the_written_state(cx: &mut TestAppContext
     // written state, and SUB-2 is read again after the write. (This harness
     // always serves the reopened read after the write, so it cannot stage the
     // read arriving first.)
-    cx.update(|w, cx| w.click(("menu-option", 1_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id(w, ("menu-option", 1_usize), cx));
     board.update(cx, |b, cx| {
         b.open_detail("SUB-1".into(), cx);
         b.open_detail("SUB-2".into(), cx);

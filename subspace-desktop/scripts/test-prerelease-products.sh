@@ -2,6 +2,15 @@
 # Exercise channel packaging offline, before the real Rust metadata is built.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# A host session can export linkage overrides (Linux desktops set
+# XDG_CACHE_HOME); packaging refuses them. Each case below sets the override
+# it tests, so start without inherited ones.
+unset XDG_CACHE_HOME CARGO_NET_OFFLINE \
+    ORT_LIB_PATH ORT_LIB_LOCATION ORT_LIB_PROFILE ORT_VCPKG_TARGET \
+    ORT_IOS_XCFWK_PATH ORT_IOS_XCFWK_LOCATION ORT_EXT_IOS_XCFWK_PATH \
+    ORT_EXT_IOS_XCFWK_LOCATION ORT_PREFER_DYNAMIC_LINK ORT_SKIP_DOWNLOAD \
+    ORT_OFFLINE ORT_CXX_STDLIB CXXSTDLIB ORT_CUDA_VERSION CUDA_HOME \
+    NV_CUDA_CUDART_VERSION ORT_CACHE_DIR DOCS_RS
 input="$(mktemp -d "${TMPDIR:-/tmp}/subspace-channel-metadata.XXXXXX")"
 trap 'rm -rf "${input:?}"' EXIT
 write_channel_metadata() {
@@ -200,21 +209,62 @@ with open(sys.argv[1], "rb") as lock:
 PY
 }
 
-check_daemon_lock() (
-    local version="$1" target=aarch64-apple-darwin pid_file="$fixture/daemon.pid" cache pid
-    trap 'if [[ -s "$pid_file" ]]; then kill "$(cat "$pid_file")" 2>/dev/null || true; fi' EXIT
-    FIXTURE_DAEMON_PID="$pid_file" bash "$fixture/scripts/package-release.sh" "$target" "$version"
-    pid="$(cat "$pid_file")"
-    kill -0 "$pid"
-    cache="$(tail -n 1 "$fixture/release-cache.log")"
-    python3 - "$cache/.package.lock" <<'PY'
+check_daemon_lock() {
+    local version="$1" target=aarch64-apple-darwin
+    python3 - "$fixture" "$version" "$target" <<'PY'
 import fcntl
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
+import time
+from pathlib import Path
 
-with open(sys.argv[1], "rb") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+fixture, version, target = sys.argv[1:]
+control = Path(tempfile.mkdtemp(prefix="daemon-", dir=fixture))
+fifo = control / "pipe"
+started = control / "started"
+stopped = control / "stopped"
+os.mkfifo(fifo)
+pipe_fd = os.open(fifo, os.O_RDWR)
+
+
+def wait_for(path, timeout):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return True
+        time.sleep(0.05)
+    return path.exists()
+
+
+try:
+    env = {
+        **os.environ,
+        "FIXTURE_DAEMON_PIPE": str(fifo),
+        "FIXTURE_DAEMON_STARTED": str(started),
+        "FIXTURE_DAEMON_STOPPED": str(stopped),
+    }
+    subprocess.run(
+        ["bash", f"{fixture}/scripts/package-release.sh", target, version],
+        env=env, check=True,
+    )
+    if not wait_for(started, 5):
+        sys.exit("the fixture daemon did not start")
+    cache = Path(f"{fixture}/release-cache.log").read_text().splitlines()[-1]
+    with open(f"{cache}/.package.lock", "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("package-release left its lock held")
+finally:
+    os.close(pipe_fd)
+    if started.exists() and not wait_for(stopped, 5):
+        sys.exit("the fixture daemon did not stop after its pipe closed")
+    shutil.rmtree(control, ignore_errors=True)
 PY
-)
+}
 
 check_concurrent_archives() {
     local version="$1" binary="$2" gate="$fixture/concurrent" target=aarch64-apple-darwin

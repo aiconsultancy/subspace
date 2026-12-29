@@ -73,7 +73,7 @@ function linkPaths(container: HTMLElement) {
     .map((link) => new URL((link as HTMLAnchorElement).href).pathname);
 }
 
-/** Every address the menu, its logo and the Admin tabs link to, but not the initiatives. */
+/** The static destinations linked from the menu, its logo and the Admin tabs. */
 export async function linkedPages(user: UserEvent) {
   const rail = document.querySelector<HTMLElement>("#app-rail");
 
@@ -87,7 +87,11 @@ export async function linkedPages(user: UserEvent) {
   ];
 
   // The menu's lower part loads after the rest. Admin comes with it, if at all.
-  await within(rail).findByRole("list", { name: "Your initiatives" });
+  const directory = await within(rail).findByRole("link", {
+    name: "Manage initiatives",
+  });
+
+  paths.push(new URL((directory as HTMLAnchorElement).href).pathname);
 
   const admin = within(rail).queryByRole("link", { name: /^Admin/u });
 

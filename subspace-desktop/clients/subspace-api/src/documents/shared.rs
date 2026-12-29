@@ -51,6 +51,36 @@ impl Client {
         })
     }
 
+    /// Also read the initiative's rights for the reader. A failed permissions
+    /// read must not stop someone from reading a document they can open.
+    pub fn read_document_with_access(&self, document: &str) -> Result<CoreDocument, Error> {
+        #[derive(Deserialize)]
+        struct Initiative {
+            access: crate::model::InitiativeAccess,
+            #[serde(default)]
+            archived: bool,
+            #[serde(default, rename = "ancestorArchived")]
+            ancestor_archived: bool,
+        }
+
+        let mut record = self.read_core_document(document)?;
+        if self.backend == Backend::Subspace
+            && let Some(home) = &mut record.home
+            && home.kind == DocumentHomeKind::Initiative
+        {
+            home.initiative_access = self
+                .get::<Initiative>(&["initiatives", &home.id], &[])
+                .ok()
+                .map(|mut initiative| {
+                    initiative.access.archived =
+                        initiative.archived || initiative.ancestor_archived;
+                    initiative.access
+                });
+            self.current()?;
+        }
+        Ok(record)
+    }
+
     pub fn document_revisions(
         &self,
         document: &str,
@@ -135,8 +165,8 @@ impl Client {
         self.resolve_document_conflict(document, version, result, ArchivedPolicy::Refuse)
     }
 
-    /// The archive endpoints take no version. Check the version before
-    /// sending the action, but the server cannot reject a concurrent save.
+    /// Check the version before sending the action, even on a service
+    /// that cannot enforce it in the write transaction.
     pub fn archive_document(
         &self,
         document: &str,
@@ -167,7 +197,7 @@ impl Client {
                 current: Box::new(current),
             });
         }
-        let query = if let Some(children) = children {
+        let mut query = if let Some(children) = children {
             if !self.supports_document_nesting()? {
                 return Err(Error::Unsupported.into());
             }
@@ -179,6 +209,11 @@ impl Client {
         } else {
             vec![]
         };
+        // The shared preflight also serves older backends. Subspace checks
+        // the version again inside the archive transaction.
+        if self.service() == Backend::Subspace {
+            query.push(("version".into(), version.to_string()));
+        }
         let result = self.write_documents(
             Request {
                 path: vec!["documents", document, action.path()],
@@ -230,7 +265,7 @@ impl Client {
     fn read_after_conflict(&self, document: &str) -> Result<CoreDocument, Error> {
         match self.service() {
             Backend::Subspace => self.read_core_document(document),
-            Backend::Nett => self.nett_get_afresh(&["documents", document]),
+            Backend::Nett => self.nett_get_afresh(&["documents", document], &[]),
         }
     }
 }

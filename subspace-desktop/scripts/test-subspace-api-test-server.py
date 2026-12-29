@@ -37,7 +37,7 @@ class FixtureCase(unittest.TestCase):
 
     def setUp(self):
         self.server = FIXTURE.FixtureServer(0, 'fixture-access', fleet=getattr(self,'fleet',False))
-        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         self.addCleanup(self.close_server)
 
@@ -562,7 +562,7 @@ class FixtureTests(FixtureCase):
         self.assertNotIn('FLT', [row['key'] for row in self.get('/projects')['items']])
         self.assertEqual(self.request('/issues/FLT-212')[0], 404)
         fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True)
-        worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+        worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(fleet.origin + '/api/v1/issues/FLT-212',
@@ -592,7 +592,7 @@ class FixtureTests(FixtureCase):
             ('http://127.0.0.1:41234', 41235, 'http://127.0.0.1:41234', ('127.0.0.1', 41235, False)),
         ):
             fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True, fleet_api_url=url, fleet_irc_port=port)
-            worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+            worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
             worker.start()
             try:
                 request = Request(fleet.origin + '/api/v1/me/initiatives',
@@ -614,7 +614,7 @@ class FixtureTests(FixtureCase):
         self.assertEqual(status, 200, value)
         self.assertTrue(value['items'])
         lonely = FIXTURE.FixtureServer(0, 'fixture-access', memberships=False)
-        worker = threading.Thread(target=lonely.serve_forever, daemon=True)
+        worker = threading.Thread(target=lonely.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(lonely.origin + '/api/v1/me/initiatives',
@@ -628,7 +628,7 @@ class FixtureTests(FixtureCase):
 
     def test_the_memberships_read_can_be_held_as_a_waking_api_would(self):
         slow = FIXTURE.FixtureServer(0, 'fixture-access', initiatives_delay=0.3)
-        worker = threading.Thread(target=slow.serve_forever, daemon=True)
+        worker = threading.Thread(target=slow.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             request = Request(slow.origin + '/api/v1/me/initiatives',
@@ -647,7 +647,7 @@ class FixtureTests(FixtureCase):
         status, value, _ = self.request('/me/irc-credential', body=fleet, method='POST')
         self.assertEqual(status, 404, value)
         issuing = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True, irc_credential=True)
-        worker = threading.Thread(target=issuing.serve_forever, daemon=True)
+        worker = threading.Thread(target=issuing.serve_forever, args=(0.01,), daemon=True)
         worker.start()
 
         def post(body, jwt='fixture-access'):
@@ -837,7 +837,7 @@ class FixtureTests(FixtureCase):
 
     def test_channels_tracker_writes_ready_for_agents_fleet_assignees_and_decisions(self):
         fleet = FIXTURE.FixtureServer(0, 'fixture-access', fleet=True)
-        worker = threading.Thread(target=fleet.serve_forever, daemon=True)
+        worker = threading.Thread(target=fleet.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         self.addCleanup(worker.join)
         self.addCleanup(fleet.server_close)

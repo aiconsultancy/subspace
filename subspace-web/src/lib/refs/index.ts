@@ -14,8 +14,9 @@ export {
   type RefSkip,
 } from "./ref-dom.ts";
 
+export { PROJECT_KEY_PATTERN } from "./project-key.ts";
+
 export {
-  PROJECT_KEY_PATTERN,
   codeSpanRanges,
   compileRefPattern,
   findRefs,

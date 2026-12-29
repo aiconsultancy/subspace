@@ -14,6 +14,7 @@ use subspace_api_client::Error;
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{CACHE_ITEMS, DecodeLimits, Key, decode_thumbnail, start_evidence_thumbnail};
+use crate::view::tests::narrow_no_frame;
 use crate::{
     ProjectSection, Projects,
     evidence::{
@@ -21,12 +22,12 @@ use crate::{
         tests::{group, page, row},
     },
     requests::ProjectScope,
-    view::tests::{Page, narrow},
+    view::tests::Page,
 };
 
 #[gpui_kit::test]
 fn a_blocked_fetch_keeps_its_slot_across_a_filter_change(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (report, keys) = thumbnails(2);
     let (new_report, new_keys) = thumbnails(3);
     let fetches = Arc::new(BlockedFetches::default());
@@ -72,7 +73,7 @@ fn a_blocked_fetch_keeps_its_slot_across_a_filter_change(cx: &mut TestAppContext
 
 #[gpui_kit::test]
 fn a_filter_change_skips_queued_fetches(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (report, keys) = thumbnails(2);
     let fetches = Arc::new(BlockedFetches::default());
     board.update(view, |board, cx| {
@@ -103,7 +104,7 @@ fn start_fetch(
 
 #[gpui_kit::test]
 fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     view.simulate_resize(size(px(1800.), px(4000.)));
     let report = page(
         group("all", Value::Null),
@@ -159,7 +160,7 @@ fn a_fixed_viewport_over_capacity_stops_requesting_thumbnails(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn a_loaded_thumbnail_keeps_its_image(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let (report, keys) = thumbnails(2);
     let limits = DecodeLimits {
         encoded_bytes: PIXEL.len(),

@@ -155,7 +155,7 @@ fn markdown_opens_beside_the_page_without_remote_images_and_escape_closes_it_fir
 ) {
     let (fixture, board, cx) = opened(Arc::default(), cx);
     assert!(!has(cx, "attachment-open:pdf"));
-    cx.update(|window, cx| window.click("attachment-open:md", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:md", cx));
     shows(&board, cx, |content| {
         matches!(content, Content::Markdown(_))
     });
@@ -198,7 +198,7 @@ fn markdown_opens_beside_the_page_without_remote_images_and_escape_closes_it_fir
 #[gpui_kit::test]
 fn markdown_viewer_resizes_with_the_divider_and_resets_to_its_default(cx: &mut TestAppContext) {
     let (_fixture, board, cx) = opened(Arc::default(), cx);
-    cx.update(|window, cx| window.click("attachment-open:md", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:md", cx));
     shows(&board, cx, |content| {
         matches!(content, Content::Markdown(_))
     });
@@ -214,7 +214,7 @@ fn markdown_viewer_resizes_with_the_divider_and_resets_to_its_default(cx: &mut T
     });
     assert!(width(cx) > initial);
 
-    cx.update(|window, cx| window.click("attachment-viewer-resize", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-viewer-resize", cx));
     let after_drag = width(cx);
     press(cx, "right");
     assert_eq!(width(cx), after_drag - px(16.));
@@ -229,16 +229,16 @@ fn a_failed_read_offers_retry_and_plain_text_shows_after_it(cx: &mut TestAppCont
     let (fixture, board, cx) = opened(reads.clone(), cx);
     // The description's reference opens the same panel as its Attachments row.
     assert!(has(cx, "attachment-open:txt"));
-    cx.update(|window, cx| window.click("attachment-inline-open:txt", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-inline-open:txt", cx));
     shows(&board, cx, |content| matches!(content, Content::Failed));
     assert!(has(cx, "attachment-viewer-retry"));
     assert!(!has(cx, "attachment-viewer-text"));
     reads.fail.store(false, Ordering::SeqCst);
-    cx.update(|window, cx| window.click("attachment-viewer-retry", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-viewer-retry", cx));
     shows(&board, cx, |content| matches!(content, Content::Plain(_)));
     assert!(has(cx, "attachment-viewer-text"));
     assert_eq!(requested(&fixture, "/api/v1/issues/attachments/txt"), 2);
-    cx.update(|window, cx| window.click("attachment-viewer-close", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-viewer-close", cx));
     render(cx);
     assert!(!has(cx, "attachment-viewer"));
 }
@@ -246,7 +246,7 @@ fn a_failed_read_offers_retry_and_plain_text_shows_after_it(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn oversized_text_is_refused_before_any_read(cx: &mut TestAppContext) {
     let (fixture, board, cx) = opened(Arc::default(), cx);
-    cx.update(|window, cx| window.click("attachment-open:huge", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-open:huge", cx));
     shows(&board, cx, |content| matches!(content, Content::TooLarge));
     assert!(has(cx, "attachment-viewer"));
     assert_eq!(requested(&fixture, "/api/v1/issues/attachments/huge"), 0);

@@ -14,20 +14,21 @@ mod timeline;
 mod toolbar;
 
 pub(crate) use navigator::project_label;
+pub(crate) use overview::section;
 
 use chrono::NaiveDate;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Render, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div,
-    px,
+    AnyElement, Context, Div, FontWeight, InteractiveElement as _, IntoElement, KeyContext,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window, div, px,
 };
 use subspace_api_client::initiatives::{NO_MEMBERSHIPS, not_a_member};
 use subspace_framework::dashboard::{
-    Dashboard as _, Tokens,
+    DASHBOARD_CONTEXT, Dashboard as _, Tokens,
     action::{Intent, action_button},
-    feedback, rich,
+    feedback, find_in_page, rich,
     row_menu::MenuChat,
     workspace,
 };
@@ -44,6 +45,7 @@ impl Render for Projects {
         self.follow_account(cx);
         self.close_expired_menu(window, cx);
         self.restore_milestone_scroll();
+        self.follow_comments(cx);
         let tokens = Tokens::current(cx);
         let docks = self.shown_docks(cx);
         let actions = actions::render(self, cx);
@@ -59,7 +61,11 @@ impl Render for Projects {
                 workspace.inspector(inspector::render(self, &tokens, cx))
             })
             .pane(pane);
+        let mut context = KeyContext::new_with_defaults(cx.platform_info().os);
+        context.add(DASHBOARD_CONTEXT);
+        context.add(Self::ID);
         v_flex()
+            .key_context(context)
             .track_focus(&self.focus)
             .size_full()
             .relative()
@@ -122,7 +128,8 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
         .min_h_0()
         .overflow_y_scroll()
         .track_scroll(scroll)
-        .child(
+        .child(find_in_page::scroll(
+            scroll.clone(),
             h_flex().w_full().justify_center().child(
                 v_flex()
                     .id("projects-record-column")
@@ -135,7 +142,7 @@ fn content(this: &Projects, tokens: &Tokens, cx: &mut Context<Projects>) -> AnyE
                     .gap_4()
                     .child(body),
             ),
-        )
+        ))
         .into_any_element()
 }
 

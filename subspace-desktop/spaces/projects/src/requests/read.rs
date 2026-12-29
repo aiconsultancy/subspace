@@ -65,6 +65,7 @@ impl Projects {
             if self.section == ProjectSection::Evidence {
                 self.refresh_evidence(cx);
             }
+            self.read_favourites(cx);
             self.refresh_directory(cx);
         }
     }
@@ -136,6 +137,7 @@ impl Projects {
         }
         let result = result.map(|rows| self.sorted_directory(rows));
         self.apply_live_directory(result);
+        self.miss_linked_document(cx);
         let before = self.selected.clone();
         self.reconcile_selection(cx);
         if self.selected == before

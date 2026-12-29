@@ -4,6 +4,8 @@ import { FormField } from "@/components/patterns/FormField.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { Input, NativeSelect } from "@/components/ui/input.tsx";
 
+import { useInitiativeSetting } from "./initiative-draft-context.ts";
+
 import type {
   NewStakeholder,
   Stakeholder,
@@ -36,7 +38,8 @@ export function StakeholderForm({
 }) {
   const id = useId();
   const [missingContact, setMissingContact] = useState(false);
-  const [linkedId, setLinkedId] = useState(original?.userId ?? "");
+  const [inputs, setInputs] = useInitiativeSetting("stakeholderInputs");
+  const linkedId = inputs?.userId ?? original?.userId ?? "";
   const first = useRef<HTMLInputElement>(null);
 
   useEffect(() => first.current?.focus(), []);
@@ -85,7 +88,10 @@ export function StakeholderForm({
               ref={name === "name" ? first : undefined}
               id={`${id}-${name}`}
               name={name}
-              defaultValue={original?.[name] ?? ""}
+              value={inputs?.[name] ?? original?.[name] ?? ""}
+              onChange={(event) => {
+                setInputs({ ...inputs, [name]: event.target.value });
+              }}
               maxLength={maxLength}
               required={name === "name" || name === "role"}
               pattern={
@@ -118,7 +124,7 @@ export function StakeholderForm({
             value={linkedId}
             disabled={!directoryReady}
             onChange={(event) => {
-              setLinkedId(event.target.value);
+              setInputs({ ...inputs, userId: event.target.value });
             }}
           >
             <option value="">No linked person</option>

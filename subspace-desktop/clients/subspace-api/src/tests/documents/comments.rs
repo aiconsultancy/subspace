@@ -1,9 +1,13 @@
+mod passages;
+mod threads;
+
 use serde_json::{Value, json};
 
 use super::{DOCUMENT, Exchange, SHARED, Service, capability, core, run};
 use crate::{
     Error, PageRequest,
-    documents::{DocumentCommentTarget, DocumentPassage, DocumentWriteError},
+    documents::{DocumentPassage, DocumentWriteError},
+    writing::CommentIntent,
 };
 
 const FEATURE: &str = "documentComments";
@@ -24,6 +28,10 @@ fn thread(id: &str, parent: Option<&str>) -> Value {
 
 fn comments_path() -> String {
     format!("/documents/{DOCUMENT}/comments")
+}
+
+fn text(parent: Option<&str>) -> CommentIntent {
+    CommentIntent::new("Text", parent).unwrap()
 }
 
 fn post(body: Value, response: (u16, Value)) -> Exchange {
@@ -98,22 +106,12 @@ fn comments_can_be_unanchored_anchored_or_a_reply() {
             ),
         ]);
         run(service, exchanges, |client| {
-            for target in [
-                DocumentCommentTarget::Document,
-                DocumentCommentTarget::Passage(&passage),
-                DocumentCommentTarget::ReplyTo(ROOT),
-            ] {
+            for (parent, passage) in [(None, None), (None, Some(&passage)), (Some(ROOT), None)] {
                 let comment = client
-                    .post_document_comment(DOCUMENT, "Text", target)
+                    .post_document_comment(DOCUMENT, &text(parent), passage)
                     .unwrap();
-                assert_eq!(
-                    comment.passage.is_some(),
-                    matches!(target, DocumentCommentTarget::Passage(_))
-                );
-                assert_eq!(
-                    comment.parent_comment_id.is_some(),
-                    matches!(target, DocumentCommentTarget::ReplyTo(_))
-                );
+                assert_eq!(comment.passage.is_some(), passage.is_some());
+                assert_eq!(comment.parent_comment_id.as_deref(), parent);
             }
         });
     }
@@ -156,9 +154,10 @@ fn edits_deletion_and_resolution_use_the_comment_version() {
         }
         exchanges.push(delete(&path));
         run(service, exchanges, |client| {
+            let edited = CommentIntent::new("Edited\r\nText", None).unwrap();
             assert_eq!(
                 client
-                    .edit_document_comment(DOCUMENT, ROOT, 1, "Edited\r\nText")
+                    .edit_document_comment(DOCUMENT, ROOT, 1, &edited)
                     .unwrap()
                     .body,
                 "Edited\nText"
@@ -243,7 +242,7 @@ fn a_stale_comment_a_refusal_and_an_unconfirmed_post_are_distinct() {
         ]);
         run(service, exchanges, |client| {
             let stale = client
-                .edit_document_comment(DOCUMENT, ROOT, 1, "Text")
+                .edit_document_comment(DOCUMENT, ROOT, 1, &text(None))
                 .unwrap_err();
             assert!(stale.is_conflict());
             assert!(matches!(
@@ -251,11 +250,11 @@ fn a_stale_comment_a_refusal_and_an_unconfirmed_post_are_distinct() {
                 DocumentWriteError::Refused(refusal) if refusal.detail.as_deref() == Some("Stale")
             ));
             assert!(
-                matches!(client.post_document_comment(DOCUMENT, "Text", DocumentCommentTarget::Document),
+                matches!(client.post_document_comment(DOCUMENT, &text(None), None),
                 Err(DocumentWriteError::Refused(refusal)) if refusal.status.as_u16() == 403)
             );
             assert!(matches!(
-                client.post_document_comment(DOCUMENT, "Text", DocumentCommentTarget::Document),
+                client.post_document_comment(DOCUMENT, &text(None), None),
                 Err(DocumentWriteError::Unconfirmed)
             ));
         });
@@ -277,18 +276,4 @@ fn missing_comment_feature_hides_conversation_and_following() {
             ));
         });
     }
-}
-
-#[test]
-fn passage_prefers_context_then_a_unique_quote_and_returns_source_byte_offsets() {
-    let passage = DocumentPassage::new(1, "λ\n🪁", "A ", " word");
-    let content = "λ\r\n🪁 first\rA λ\r\n🪁 word";
-    let located = passage.locate(content).unwrap();
-    assert_eq!(located.start, content.rfind('λ').unwrap());
-    assert_eq!(&content[located], "λ\r\n🪁");
-    let edited = "B λ\r🪁 word";
-    assert_eq!(&edited[passage.locate(edited).unwrap()], "λ\r🪁");
-    assert_eq!(passage.locate("λ\n🪁 first\nλ\n🪁 later"), None);
-    assert_eq!(passage.locate("The passage was removed."), None);
-    assert_eq!(DocumentPassage::new(1, "aa", "", "").locate("aaa"), None);
 }

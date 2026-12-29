@@ -22,15 +22,21 @@ export function DocumentCataloguePage() {
   return (
     <>
       <ProjectPageHeader
-        project={project}
         current="Documents"
         title="Documents"
+        linkedInitiativeId={page.directory.linkedInitiativeId}
         actions={
           selection.status === "selected" ? (
             <NewDocumentAction
               key={selection.project.key}
+              search={{
+                ...page.returnSearch,
+                catalogueTab: page.tab === "issue" ? "issue" : undefined,
+              }}
               project={selection.project}
-              projects={selection.projects}
+              projects={
+                page.inProject ? [selection.project] : selection.projects
+              }
             />
           ) : undefined
         }
@@ -38,11 +44,13 @@ export function DocumentCataloguePage() {
       <div className="flex flex-col gap-4">
         {selection.status === "selected" || selection.status === "missing" ? (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <ProjectSelect
-              selection={selection}
-              onSelect={page.handleProjectChange}
-              className="max-w-full"
-            />
+            {page.inProject ? null : (
+              <ProjectSelect
+                selection={selection}
+                onSelect={page.handleProjectChange}
+                className="max-w-full"
+              />
+            )}
             <ToggleTabs
               label="Document source"
               items={tabs}

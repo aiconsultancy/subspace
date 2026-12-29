@@ -1,6 +1,7 @@
 import { useRouter } from "@tanstack/react-router";
 
 import { isDocumentId } from "@/lib/document-search.ts";
+import { useOpenProjectIssueSearch } from "@/pages/issues/use-issue-return.ts";
 
 import { useAfterClose } from "./use-after-close.ts";
 
@@ -17,6 +18,7 @@ interface OpenRowOptions {
 /** Where each row that search offers leads. */
 export function useOpenRow({ onNewIssue, restoreFocus }: OpenRowOptions) {
   const router = useRouter();
+  const issueSearch = useOpenProjectIssueSearch();
   const { runAfterClose, handleCloseAutoFocus } = useAfterClose(restoreFocus);
 
   /** Opens Give access on People, over what People is showing if it is open. */
@@ -54,6 +56,7 @@ export function useOpenRow({ onNewIssue, restoreFocus }: OpenRowOptions) {
         return router.navigate({
           to: "/issues/$issueKey",
           params: { issueKey: key },
+          search: issueSearch,
         });
 
       if (kind === "decision")

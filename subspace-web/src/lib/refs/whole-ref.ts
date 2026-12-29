@@ -1,8 +1,5 @@
-import {
-  PROJECT_KEY_PATTERN,
-  compileRefPattern,
-  findRefs,
-} from "./ref-pattern.ts";
+import { PROJECT_KEY_PATTERN } from "./project-key.ts";
+import { compileRefPattern, findRefs } from "./ref-pattern.ts";
 
 /**
  * The record whose key is the whole text, in any project and any case. A key

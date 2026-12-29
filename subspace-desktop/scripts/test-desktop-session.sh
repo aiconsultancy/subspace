@@ -4,8 +4,64 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/subspace-desktop-session-test.XXXXXX")" && pwd -P)"
-trap 'rm -rf "${fixture:?}"' EXIT
 mkdir -p "$fixture/bin" "$fixture/plists" "$fixture/work" "$fixture/tmp"
+# Stay well inside test-scripts.sh's two-second outer termination grace.
+wait_jobs_gone() {
+	local pid waited=0 alive
+	while (( waited < 5 )); do
+		alive=0
+		for pid in "$@"; do
+			if kill -0 "$pid" 2>/dev/null || kill -0 -- "-$pid" 2>/dev/null; then
+				alive=1
+				break
+			fi
+		done
+		(( alive == 0 )) && return 0
+		sleep 0.1
+		waited=$((waited + 1))
+	done
+	return 1
+}
+stop_jobs() {
+	local job pid pgid owner program pids=""
+	for job in "$fixture"/job-*; do
+		[[ -f "$job" ]] || continue
+		{
+			IFS= read -r pid || true
+			IFS= read -r program || true
+		} <"$job"
+		case "$pid" in '' | *[!0-9]*) continue ;; esac
+		[[ -n "${program:-}" ]] || continue
+		owner="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
+		[[ "$owner" == *"$program"* ]] || continue
+		pgid="$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d ' ' || true)"
+		if [[ "$pgid" = "$pid" ]]; then
+			kill -TERM -- "-$pid" 2>/dev/null || true
+		else
+			kill -TERM "$pid" 2>/dev/null || true
+		fi
+		pids="$pids $pid"
+	done
+	# shellcheck disable=SC2086 # PIDs are decimal words.
+	if wait_jobs_gone $pids; then
+		return 0
+	fi
+	for pid in $pids; do
+		kill -KILL "$pid" 2>/dev/null || true
+		kill -KILL -- "-$pid" 2>/dev/null || true
+	done
+	# shellcheck disable=SC2086
+	wait_jobs_gone $pids || true
+}
+# shellcheck disable=SC2329 # Called by the EXIT trap.
+cleanup() {
+	stop_jobs
+	rm -rf "${fixture:?}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 cat >"$fixture/bin/launchctl" <<'PY'
 #!/usr/bin/env python3
 import os, plistlib, shutil, signal, subprocess, sys
@@ -22,16 +78,28 @@ elif command == "bootstrap":
         job = plistlib.load(file)
     assert job["RunAtLoad"] is True
     output = open(job["StandardOutPath"], "ab")
-    process = subprocess.Popen(job["ProgramArguments"], env=job["EnvironmentVariables"], cwd="/",
-                               stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                               start_new_session=True)
-    with open(f"{fixture}/job-{job['Label']}", "w") as file:
-        file.write(str(process.pid))
+    launcher = (
+        "import os, sys\n"
+        "job, program = sys.argv[1], sys.argv[2]\n"
+        "with open(job, 'w') as file:\n"
+        "    file.write(f'{os.getpid()}\\n{program}\\n')\n"
+        "os.setsid()\n"
+        "os.execv(sys.argv[3], sys.argv[3:])\n"
+    )
+    subprocess.Popen(
+        [sys.executable, "-c", launcher, f"{fixture}/job-{job['Label']}",
+         job["ProgramArguments"][1], *job["ProgramArguments"]],
+        env=job["EnvironmentVariables"], cwd="/", stdin=subprocess.DEVNULL,
+        stdout=output, stderr=output)
 elif command == "bootout":
     label = sys.argv[2].rsplit("/", 1)[1]
     try:
         with open(f"{fixture}/job-{label}") as file:
-            os.killpg(int(file.read()), signal.SIGTERM)
+            pid = int(file.readline())
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            os.kill(pid, signal.SIGTERM)
     except (FileNotFoundError, ProcessLookupError):
         pass
 else:

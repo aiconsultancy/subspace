@@ -6,6 +6,7 @@ import { get, json, send } from "@/test/mock-requests.ts";
 import { designRuleVersion, linkedIssues } from "@/mocks/fixtures/decisions.ts";
 import { people } from "@/mocks/fixtures/people.ts";
 import { setPersona } from "@/mocks/state.ts";
+import { projectOf } from "./decisions-store.ts";
 
 interface Page {
   readonly items: {
@@ -48,6 +49,57 @@ describe("the decisions mock", () => {
         withdrawn: 0,
         total: 4,
       });
+    });
+
+    it("intersects repeated project IDs with access before paging and counting", async () => {
+      const mobile = projectOf("MOB")?.id;
+      const query = `projectIds=00000000-0000-4000-8000-000000000000&projectIds=${mobile}`;
+
+      const page = await json<Page>(
+        await get(`/decisions?${query}&limit=1&status=proposed`),
+      );
+
+      expect(page.items.map((row) => row.identifier)).toStrictEqual([
+        "D-00012-MOB",
+      ]);
+      await expect(
+        json(await get(`/decisions/counts?${query}`)),
+      ).resolves.toMatchObject({ total: 4 });
+      setPersona("viewer");
+      await expect(
+        json(await get(`/decisions/counts?${query}`)),
+      ).resolves.toMatchObject({ total: 0 });
+    });
+
+    it("uses the first and last UUIDs, and validates all repeated values", async () => {
+      const mobile = projectOf("MOB")?.id;
+      const web = projectOf("WEB")?.id;
+      const query = `projectIds=${mobile}&projectIds=${web}`;
+
+      for (const project of [mobile, web]) {
+        const filter = `${query}&project=${project}`;
+        const page = await json<Page>(await get(`/decisions?${filter}`));
+
+        const counts = await json<{ total: number }>(
+          await get(`/decisions/counts?${filter}`),
+        );
+
+        expect(page.items.length).toBeGreaterThan(0);
+        expect(counts.total).toBeGreaterThan(0);
+      }
+
+      const unknown = `${query}&project=00000000-0000-4000-8000-000000000000`;
+      await expect(
+        json(await get(`/decisions?${unknown}`)),
+      ).resolves.toMatchObject({ items: [] });
+      await expect(
+        json(await get(`/decisions/counts?${unknown}`)),
+      ).resolves.toMatchObject({ total: 0 });
+
+      for (const route of ["/decisions", "/decisions/counts"]) {
+        const response = await get(`${route}?${query}&projectIds=invalid`);
+        expect(response.status).toBe(400);
+      }
     });
 
     it("keeps a viewer to the projects it can read", async () => {

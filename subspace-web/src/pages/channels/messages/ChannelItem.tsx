@@ -12,10 +12,18 @@ export interface ChannelItemProps {
   readonly row: ChannelRow;
   /** Whether Tab stops at this message. */
   readonly isStop: boolean;
+  readonly selected: boolean;
+  readonly openReplies: (() => void) | undefined;
 }
 
 /** One row of a channel's messages. */
-export function ChannelItem({ conversation, row, isStop }: ChannelItemProps) {
+export function ChannelItem({
+  conversation,
+  row,
+  isStop,
+  selected,
+  openReplies,
+}: ChannelItemProps) {
   switch (row.type) {
     case "day": {
       return <DayLine time={row.time} />;
@@ -38,6 +46,8 @@ export function ChannelItem({ conversation, row, isStop }: ChannelItemProps) {
           line={row.line}
           continues={row.continues}
           tabIndex={isStop ? 0 : -1}
+          selected={selected}
+          openReplies={openReplies}
         />
       );
     }

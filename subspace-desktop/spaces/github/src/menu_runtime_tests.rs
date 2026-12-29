@@ -77,10 +77,8 @@ fn setup(cx: &mut TestAppContext, width: f32) -> (Entity<Github>, &mut VisualTes
 }
 
 fn settle(cx: &mut VisualTestContext) {
-    for _ in 0..4 {
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.run_until_parked();
-    }
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
 }
 
 fn assert_menu_edge(window: &mut Window, trigger: Bounds<Pixels>) {

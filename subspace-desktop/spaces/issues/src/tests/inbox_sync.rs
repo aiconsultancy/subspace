@@ -206,7 +206,7 @@ fn marked_all<'a>(
 ) -> (Entity<Issues>, &'a mut VisualTestContext, Toast) {
     let (board, cx) = opened(offline, cx);
     let (seen, _subscription) = toasts(&board, cx);
-    cx.update(|window, cx| window.click("issues-inbox-mark", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-mark", cx));
     settle_board(&board, cx, |board| board.inbox.rows.is_empty());
     let toast = seen.borrow().last().cloned().unwrap();
     (board, cx, toast)
@@ -230,7 +230,7 @@ fn undo_after_the_filters_change_writes_and_reads_the_list_again(cx: &mut TestAp
     let offline = marking();
     let (board, cx, toast) = marked_all(&offline, cx);
     let undo = toast.action.unwrap();
-    cx.update(|window, cx| window.click("issues-inbox-chip:Comments", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-chip:Comments", cx));
     settle_board(&board, cx, |board| !board.inbox.loading);
     cx.update(|window, cx| (undo.run)(window, cx));
     cx.update(|_, cx| assert!(board.read(cx).inbox.rows.is_empty(), "not put back here"));
@@ -254,7 +254,7 @@ fn mark_n_read_says_when_more_matched_than_it_found(cx: &mut TestAppContext) {
     let (board, cx) = opened(&offline, cx);
     let (seen, _subscription) = toasts(&board, cx);
     let before = listed(&offline);
-    cx.update(|window, cx| window.click("issues-inbox-mark", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-mark", cx));
     settle_board(&board, cx, |_| listed(&offline) > before + 1);
     let text = seen.borrow().last().map(|toast| toast.text.to_string());
     assert_eq!(

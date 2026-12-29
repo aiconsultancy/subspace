@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { channelBackId } from "./channel-focus.ts";
 import { readableText } from "./messages/readable-text.ts";
 
 import type { ReactNode } from "react";
@@ -22,6 +23,7 @@ export function ChannelHeading({ name, topic, children }: ChannelHeadingProps) {
   return (
     <div className="flex min-h-12 shrink-0 items-center gap-2 px-2 split:px-5">
       <Link
+        id={channelBackId}
         to="/channels"
         aria-label="Back to channels"
         className={buttonVariants({

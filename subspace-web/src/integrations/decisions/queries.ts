@@ -1,6 +1,5 @@
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   queryOptions,
   useInfiniteQuery,
   useQuery,
@@ -23,6 +22,7 @@ import type { DecisionFilters } from "./types.ts";
 export function decisionListQuery(api: ApiClient, filters: DecisionFilters) {
   return infiniteQueryOptions({
     queryKey: decisionKeys.list(filters),
+    enabled: filters.projectIds?.length !== 0,
     queryFn: async ({ pageParam }) =>
       fetchDecisionPage(api, filters, pageParam),
     initialPageParam: undefined as string | undefined,
@@ -70,9 +70,13 @@ export function decisionCountsQuery(api: ApiClient, filters: DecisionFilters) {
 
   return queryOptions({
     queryKey: decisionKeys.counts(rest),
+    enabled: filters.projectIds?.length !== 0,
     queryFn: async () => fetchDecisionCounts(api, filters),
     // The last counts stay on the tabs while new ones load.
-    placeholderData: keepPreviousData,
+    placeholderData: (previous, query) =>
+      query?.queryKey[2].projectIds?.join(",") === rest.projectIds?.join(",")
+        ? previous
+        : undefined,
   });
 }
 

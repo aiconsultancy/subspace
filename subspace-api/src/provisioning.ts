@@ -71,8 +71,8 @@ function fleetProvisioningEditsPostgres(tx: Db): FleetProvisioningEdits {
     owner: (organisationId, request) => ensureOwner(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: runFleetWritesPostgres(tx),
-    access: (owner, fleetId, created, spec) =>
-      provisionFleetAccessPostgres(tx, owner, fleetId, created, spec),
+    access: (owner, fleetId, created, spec, stargateOrigin) =>
+      provisionFleetAccessPostgres(tx, owner, fleetId, created, spec, stargateOrigin),
     ships: (organisationId, fleetId) => readFleetShips(postgresRows(tx), organisationId, fleetId),
     agents: agentEditsPostgres(tx),
     initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),

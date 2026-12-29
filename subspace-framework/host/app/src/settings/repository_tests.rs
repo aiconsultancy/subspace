@@ -6,11 +6,28 @@ use std::sync::Arc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext, WindowHandle, px, size};
-use subspace_core::credentials::GitHubAccounts;
+use std::time::Duration;
+use subspace_core::credentials::{Credentials, Environment, GitHubAccounts, Runner};
 use subspace_core::settings::SettingsFile;
 use subspace_dashboard::repositories::RepositorySearch;
 
 use super::{Settings, SettingsPage};
+
+struct OfflineEnvironment;
+
+impl Environment for OfflineEnvironment {
+    fn var(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+struct OfflineRunner;
+
+impl Runner for OfflineRunner {
+    fn run(&self, _: &str, _: &[&str], _: &[&str], _: Duration) -> Result<String, String> {
+        Err("No processes in the offline fixture".into())
+    }
+}
 
 fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
     let path = root.join("config.json");
@@ -29,9 +46,7 @@ fn open(root: &Path, cx: &mut TestAppContext) -> WindowHandle<Settings> {
         cx.set_global(crate::registry::IncludedBoards(vec![board]));
         let config = subspace_core::config::load(&path).0;
         cx.set_global(subspace_dashboard::Services {
-            credentials: Arc::new(subspace_core::credentials::Credentials::from_system(
-                &config,
-            )),
+            credentials: Arc::new(Credentials::new(&config, OfflineEnvironment, OfflineRunner)),
             config: Arc::new(config),
             tools: Default::default(),
             search: None,

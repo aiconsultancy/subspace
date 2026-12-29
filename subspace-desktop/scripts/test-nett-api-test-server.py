@@ -103,7 +103,7 @@ class FixtureCase(unittest.TestCase):
 
     def setUp(self):
         self.server = NETT.FixtureServer(port=0, **self.options)
-        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
+        self.worker = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)
         self.worker.start()
         self.addCleanup(self.stop)
 
@@ -220,7 +220,7 @@ class ListenQueueTests(unittest.TestCase):
             self.addCleanup(connection.close)
             connection.sendall(request)
             connections.append(connection)
-        worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+        worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         self.addCleanup(worker.join)
         self.addCleanup(server.shutdown)

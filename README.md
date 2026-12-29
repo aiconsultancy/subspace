@@ -627,6 +627,9 @@ answer changes, comments and project updates.
 
 ## Repository layout
 
+For local branch checks, PR review and delivery readiness, start with
+[Suco repository automation](abilities/workflows.md#check-a-subspace-branch).
+
 | Folder | What it is |
 | --- | --- |
 | [`subspace-framework/`](subspace-framework/README.md) | The Rust crates desktop dashboard apps are built from, behind one crate, `subspace-framework` |

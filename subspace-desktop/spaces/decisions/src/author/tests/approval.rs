@@ -15,14 +15,14 @@ use super::super::answer::answer_choices;
 use super::answer::{choose, keys};
 use super::{Job, Mode, Problem};
 use crate::load::Leased;
-use crate::tests::{click, has, mount, render};
+use crate::tests::{click, has, mount_no_frame, redraw, render};
 use crate::{Decisions, fixtures};
 
 #[gpui_kit::test]
 fn document_approval_buttons_use_the_displayed_rule(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
+    cx.run_until_parked();
     board.update(cx, |board, _| {
         let mut detail = fixtures::detail("d1").unwrap();
         detail.item.has_choices = true;
@@ -50,7 +50,7 @@ fn document_approval_buttons_use_the_displayed_rule(cx: &mut TestAppContext) {
         board.page.as_mut().unwrap().state = crate::page::PageState::Loaded(Box::new(detail));
     });
     for action in ["decision-approve-design", "decision-request-changes"] {
-        render(cx);
+        redraw(cx);
         click(cx, action);
         board.update(cx, |board, _| {
             let Some(Mode::Review { target, .. }) =
@@ -166,7 +166,7 @@ fn phase_is(
 
 #[gpui_kit::test]
 fn request_changes_needs_what_must_change_and_sends_no_rule(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     change_answer_on(&board, answered(DecisionStatus::Accepted, false), cx);
     let sent = record(&board, || Ok(answered(DecisionStatus::Rejected, false)), cx);
     choose(&board, "request-changes", "The margins moved.", cx);
@@ -205,7 +205,7 @@ fn request_changes_needs_what_must_change_and_sends_no_rule(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_refused_approval_on_an_unchanged_decision_keeps_the_answer(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     change_answer_on(&board, answered(DecisionStatus::Rejected, false), cx);
     let sent = record(
         &board,
@@ -219,7 +219,6 @@ fn a_refused_approval_on_an_unchanged_decision_keeps_the_answer(cx: &mut TestApp
         cx,
     );
     click(cx, "decision-author-submit");
-    render(cx);
     assert_eq!(sent.lock().unwrap().len(), 1);
     assert!(phase_is(&board, cx, |phase| matches!(
         phase,
@@ -230,6 +229,5 @@ fn a_refused_approval_on_an_unchanged_decision_keeps_the_answer(cx: &mut TestApp
         "the version was not the problem"
     );
     click(cx, "decision-author-submit");
-    render(cx);
     assert_eq!(sent.lock().unwrap().len(), 2, "the person may try again");
 }

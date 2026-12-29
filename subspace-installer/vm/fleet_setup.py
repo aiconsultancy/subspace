@@ -411,6 +411,8 @@ def parse_args(argv):
                         help="skip the Subspace API and PostgreSQL on this VM")
     parser.add_argument("--agent-listener", action=argparse.BooleanOptionalAction,
                         help="use the legacy loopback agent listener; --no-agent-listener selects signed access")
+    parser.add_argument("--channel-status", action=argparse.BooleanOptionalAction,
+                        help="publish channel briefings on capable hosted OpenCode fleets (on by default)")
     parser.add_argument("--shared-api-target", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--local-demo", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--database-url-file", help="run the API on this VM against an existing PostgreSQL, with no "
@@ -872,6 +874,8 @@ def gather(args, saved):
             answers[key] = flag
         elif isinstance(installed_dispatch, dict) and key in installed_dispatch:
             answers[key] = installed_dispatch[key]
+    if args.channel_status is not None:
+        answers["channelStatus"] = args.channel_status
     installed_view = inputs_fleet.get("agentsview", {})
     if args.agentsview is not None:
         answers["agentsview"] = args.agentsview
@@ -1368,7 +1372,8 @@ def save_answers(answers):
     # Officer repositories and GitHub policy live in fleet.json. The listener setting lives in api.env.
     serial = {key: value for key, value in answers.items()
                                         if key not in {"repositories", "captainMergeRepositories", "workflowRepositories",
-                                                       "agentListener", "decisionOutcomeDms", "stargateRequest"}}
+                                                       "agentListener", "decisionOutcomeDms", "stargateRequest",
+                                                       "channelStatus", "channelStatusSupported"}}
     write_json(INPUTS / "answers.json", serial)
 
 
@@ -1699,10 +1704,26 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
     elif answers.get("apiUrl"):
         # A hosted API: the officers enrol through Stargate, and this VM keeps no administrator token.
         config["api"] = {"url": answers["apiUrl"], "enrolment": True}
+        if stargate_api and answers.get("fleetApiUrl"):
+            config["api"]["fleetApiUrl"] = answers["fleetApiUrl"]
     previous_api = previous.get("api") or {}
-    if ((config.get("api") or {}).get("enrolment") and previous_api.get("enrolment")
-            and "channelStatus" in previous_api):
-        config["api"].setdefault("channelStatus", previous_api["channelStatus"])
+    if runtime.enrolled(config):
+        requested_status = answers.get("channelStatus")
+        previous_status = previous_api.get("channelStatus") if previous_api.get("enrolment") else None
+        if requested_status is not None and isinstance(previous_status, dict) and previous_status.get("automatic"):
+            previous_status = {"fleet": None, **previous_status}
+        if requested_status is False:
+            if isinstance(previous_status, dict):
+                config["api"]["channelStatus"] = {**previous_status, "enabled": False, "automatic": False}
+            else:
+                config["api"]["channelStatus"] = False
+        elif requested_status is True:
+            # New and previously disabled fleets follow the signed assignment. Keep hand-set bindings.
+            saved = previous_status if isinstance(previous_status, dict) else {"fleet": None}
+            config["api"]["channelStatus"] = {key: value for key, value in saved.items()
+                                              if key not in ("enabled", "automatic")}
+        elif previous_api.get("enrolment") and "channelStatus" in previous_api:
+            config["api"]["channelStatus"] = previous_status
     # Keep hand-set timings and omit unsupported feature keys when their effective value is off.
     if dispatch := planned_dispatch(answers, previous, config.get("api")):
         config["agentDispatch"] = dispatch
@@ -2583,6 +2604,51 @@ def rear_harness_type(rear, previous=None):
     return (officer.get("harness") or {}).get("type", role_type) if officer.get("id") == rear else role_type
 
 
+def configure_hosted_channel_status(answers, config, features):
+    """Default to briefings only when the chosen gateway and hosted API can publish them."""
+    api = config.get("api") or {}
+    requested = answers.get("channelStatus")
+    saved = api.get("channelStatus")
+    if saved is False or requested is False:
+        return
+    if not answers.get("apiUrl") or not api.get("enrolment"):
+        require(requested is None, "--channel-status needs a hosted Subspace API with signed officer access.")
+        return
+    status = dict(saved or {})
+    automatic = requested is None and (saved is None or status.get("automatic") is True)
+    if not automatic and status.get("enabled") is False:
+        return
+    status.pop("enabled", None)
+    if automatic:
+        status["automatic"] = True
+        status.setdefault("fleet", None)
+
+    dispatch = config.get("agentDispatch") or {}
+    checked_api = fleet_sections.api_config({**api, "channelStatus": status})
+    checked_status = runtime.bind_channel_status(checked_api, dispatch, config["slug"])
+    requirements = runtime.channel_status_requirements(checked_status, dispatch)
+    inherited = (config.get("harness") or {}).get("type", "opencode")
+    officers = [config["rearAdmiral"], *config["captains"]]
+    shared = all(isinstance(harness := person.get("harness", {}), dict)
+                 and harness.get("type", inherited) == "opencode" for person in officers)
+    reason = None
+    if not shared:
+        reason = "every officer must use the shared OpenCode gateway"
+    elif any(required and not features.has(feature) for required, feature, _, _ in requirements):
+        reason = "channel status needs a compatible Stargate pin"
+    elif not answers.get("channelStatusSupported"):
+        reason = "the hosted API must advertise signed channel status reconciliation"
+    if reason:
+        require(automatic, f"Cannot enable channel status: {reason}. Pass --no-channel-status to keep it off.")
+        if saved is not None:
+            api["channelStatus"] = {**status, "enabled": False}
+        say(f"Leaving channel status off: {reason}.")
+        return
+    api["channelStatus"] = status
+    if saved is None or saved.get("enabled") is False:
+        say("Channel status is on for this hosted fleet.")
+
+
 def monitoring_credentials(answers, watches):
     if not watches:
         return {}
@@ -2706,6 +2772,7 @@ def select(answers, members, *, real, scratch, renaming=False):
                                          irc_derived=irc_derived,
                                          stargate_api=fleet_api_choice(answers["stargateApi"], stargate, features),
                                          hook=hook, mode=mode)
+    configure_hosted_channel_status(answers, config, features)
     before, audit = ("the rename changes anything", "installed") if renaming else ("the API changes", None)
     paths = {file.key: file.block[file.key] for file in runtime.prepared_file_paths(config)}
     with installer_inputs(config, private, before) as (config_path, secrets_path, secrets_dir):
@@ -2851,6 +2918,28 @@ class NoRedirect(HTTPRedirectHandler):
                          "does not follow it with the enrolment token: pass the API's own origin with --api-url.")
 
 
+def hosted_api_paths(opener, origin):
+    try:
+        with opener.open(Request(f"{origin}/openapi.json", headers={"Accept": "application/json"}), timeout=15) as reply:
+            paths = json.load(reply).get("paths")
+            return paths if isinstance(paths, dict) else {}
+    except (HTTPError, URLError, OSError, ValueError, AttributeError, SetupError):
+        return {}
+
+
+def hosted_channel_status(paths):
+    try:
+        post = paths["/api/v1/fleets/{fleetId}/channel-status/reconcile"]["post"]
+        properties = post["requestBody"]["content"]["application/json"]["schema"]["properties"]
+    except (KeyError, TypeError):
+        return False
+    # Older hosted APIs advertise the route but reject the signed renewal and briefing payloads.
+    return isinstance(properties, dict) and {
+        "expectedOfficerId", "expectedFleetId", "expectedShipId", "intervalMinutes",
+        "beginTurn", "operationId", "baseRevision", "workVersion", "audienceVersion", "briefing",
+    } <= properties.keys()
+
+
 def hosted_checks(answers, token):
     """Checks of a hosted API on every run: that it answers (GET /health), and that a token given on this run is
     valid, which means its fleet exists. An enrolment request with an empty body is refused for its body (400)
@@ -2865,13 +2954,13 @@ def hosted_checks(answers, token):
     require(healthy, f"The hosted Subspace API at {origin} does not answer GET /health. Check the URL and that this "
             "VM reaches it (outbound HTTPS, and any private network or access proxy).")
     say(f"hosted API: {origin} answers")
-    if any(watch.get("mode", "file-only") != "observe" for watch in answers.get("incidentMonitoring", [])):
-        try:
-            with opener.open(Request(f"{origin}/openapi.json", headers={"Accept": "application/json"}), timeout=15) as reply:
-                supported = "post" in json.load(reply).get("paths", {}).get("/api/v1/issues/idempotent", {})
-        except (HTTPError, URLError, OSError, ValueError, AttributeError, TypeError):
-            supported = False
-        require(supported, "The hosted Subspace API must advertise idempotent issue creation before it can file monitoring issues.")
+    filing = any(watch.get("mode", "file-only") != "observe" for watch in answers.get("incidentMonitoring", []))
+    if filing or answers.get("channelStatus") is not False:
+        paths = hosted_api_paths(opener, origin)
+        filing_path = paths.get("/api/v1/issues/idempotent")
+        require(not filing or isinstance(filing_path, dict) and "post" in filing_path,
+                "The hosted Subspace API must advertise idempotent issue creation before it can file monitoring issues.")
+        answers["channelStatusSupported"] = hosted_channel_status(paths)
     if not token:
         say("hosted API: no enrolment token given on this run, so none is checked. Officers already enrolled keep "
             "working without one; a new officer, or one whose key is replaced, needs a fresh token "
@@ -5402,6 +5491,8 @@ def check_switch(answers, scratch, *, dry_run, certificates=None):
             members = roster(switch, rear, captains)
             update_toolchains(args, switch)
             try:
+                if switch.get("apiUrl"):
+                    hosted_checks(switch, None)
                 checked = select(switch, members, real=not dry_run, scratch=scratch, renaming=True)
                 if not dry_run:
                     check_teams_metadata_user(switch, checked.plan.teams_user)

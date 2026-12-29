@@ -326,7 +326,34 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
       expect(await stack.call(200, path(doc.id))).not.toHaveProperty("parentId");
       await stack.post(`${path(doc.id)}/archive?children=archive`, undefined, stack.admin, 400);
+      await stack.post(`${path(doc.id)}/archive?version=2`, undefined, stack.admin, 409);
       await stack.post(`${path(doc.id)}/archive`);
+      await stack.post(`${path(doc.reference)}/unarchive?version=1`, undefined, stack.admin, 409);
+      await stack.post(`${path(doc.id)}/unarchive?version=2`);
+    });
+
+    test("a stale archive or unarchive leaves the moved branch alone", async () => {
+      const area = await home("VRS");
+      const parent = await stack.create(area, "Folder");
+      const branch = await stack.create(area, "Notes");
+      const leaf = await child(branch, "Detail");
+      await reparent(branch, parent);
+      const current = await get(branch.id);
+      expect(current.version).toBeGreaterThan(branch.version);
+      const url = path(branch.id);
+      await stack.post(
+        url + "/archive?children=archive&version=" + branch.version,
+        undefined,
+        stack.admin,
+        409,
+      );
+      expect(await get(branch.id)).toEqual(current);
+      expect((await get(leaf.id)).archivedAt).toBeNull();
+      const archived = await archive(current, "?children=archive&version=" + current.version);
+      await stack.post(url + "/unarchive?version=" + current.version, undefined, stack.admin, 409);
+      expect(await get(branch.id)).toEqual(archived);
+      const restored = await stack.post<Doc>(url + "/unarchive?version=" + archived.version);
+      expect(restored.archivedAt).toBeNull();
     });
 
     test("requires an archive choice, restores one page, and lifts children in order", async () => {

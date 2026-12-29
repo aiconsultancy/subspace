@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
 use super::{
-    DocumentWriteError,
+    DocumentHome, DocumentWriteError,
     requests::{Request, WriteMethod},
 };
 use crate::{Backend, Client, Error, model::Page};
@@ -20,6 +20,12 @@ pub struct ProjectDocument {
     pub last_edited_at: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, alias = "alreadyAttached")]
     pub already_referenced: bool,
+    /// Its version, from a service with the shared document rows.
+    #[serde(default)]
+    pub version: Option<u32>,
+    /// Where it lives, from a service with the shared document rows.
+    #[serde(default)]
+    pub home: Option<DocumentHome>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

@@ -3,15 +3,12 @@ import { useId } from "react";
 import { FormField } from "@/components/patterns/FormField.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input.tsx";
-import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { humanise } from "@/lib/format/statuses.ts";
-import {
-  initiativeStatuses,
-  possibleParents,
-} from "@/lib/initiative-hierarchy.ts";
+import { initiativeStatuses } from "@/lib/initiative-hierarchy.ts";
 
 import { DraftActions } from "./DraftActions.tsx";
-import { useInitiativeDraft } from "./use-initiative-draft.ts";
+import { InitiativeParentField } from "./InitiativeParentField.tsx";
+import { useInitiativeDetailsDraft } from "./use-initiative-draft.ts";
 
 import type { InitiativeDetail } from "@/integrations/initiatives/types.ts";
 
@@ -45,24 +42,12 @@ export function DetailsEditor({
   readonly initiative: InitiativeDetail;
 }) {
   const id = useId();
-  const directory = useInitiatives({ fresh: true, includeArchived: true });
 
-  const draft = useInitiativeDraft<Edits>(initiative);
+  const { draft, current, parentChoices } =
+    useInitiativeDetailsDraft(initiative);
 
-  const current = { ...initiative, ...draft.values };
-  const parents = possibleParents(initiative, directory.data ?? []);
-
-  const existingParent = directory.data?.find(
-    ({ id: candidate }) => candidate === initiative.parentId,
-  );
-
-  const parentChanged = current.parentId !== initiative.parentId;
-
-  const parentUnavailable =
-    current.parentId !== null &&
-    !parents.some(({ id: candidate }) => candidate === current.parentId);
-
-  const invalidParent = parentChanged && parentUnavailable;
+  const invalidParent =
+    current.parentId !== initiative.parentId && parentChoices.unavailable;
 
   const changes = changesTo(initiative, draft.values ?? {});
   const noChanges = Object.keys(changes).length === 0;
@@ -71,7 +56,7 @@ export function DetailsEditor({
     if (field === "parentId")
       return initiative.parentId === null
         ? "Top level"
-        : (existingParent?.name ??
+        : (parentChoices.existingParent?.name ??
             initiative.path.at(-1)?.name ??
             "Unavailable parent");
 
@@ -109,30 +94,14 @@ export function DetailsEditor({
               }}
             />
           </FormField>
-          <FormField id={`${id}-parent`} label="Parent initiative">
-            <NativeSelect
-              id={`${id}-parent`}
-              value={current.parentId ?? ""}
-              disabled={directory.data === undefined || directory.isError}
-              onChange={(event) => {
-                draft.edit({ parentId: event.target.value || null });
-              }}
-            >
-              <option value="">Top level</option>
-              {parentUnavailable ? (
-                <option value={current.parentId ?? ""} disabled>
-                  {existingParent?.name ?? "Unavailable parent"}
-                </option>
-              ) : null}
-              {parents.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {[...item.path.map(({ name }) => name), item.name].join(
-                    " / ",
-                  )}
-                </option>
-              ))}
-            </NativeSelect>
-          </FormField>
+          <InitiativeParentField
+            id={`${id}-parent`}
+            value={current.parentId}
+            choices={parentChoices}
+            onChange={(parentId) => {
+              draft.edit({ parentId });
+            }}
+          />
           <FormField
             id={`${id}-description`}
             label="Description"

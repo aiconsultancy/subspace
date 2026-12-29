@@ -38,6 +38,7 @@ const fields = {
   shipId: Schema.NullOr(Uuid),
   enabled: Schema.Boolean,
   confirmed: Schema.Boolean,
+  checkedAt: Schema.optional(Timestamp),
   audienceVersion: Schema.optional(Schema.String),
   workVersion: Schema.optional(Schema.String),
   baseRevision: Schema.NullOr(revision),

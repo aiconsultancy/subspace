@@ -1,9 +1,29 @@
 use super::fallback::image;
-use super::support::{client, field, input, reviewed, send, setup};
+use super::support::{client, field, input, review, reviewed, send, setup};
 use crate::report::Phase;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, ClipboardEntry, TestAppContext};
 use subspace_client_test_support::Mock;
+
+#[gpui_kit::test]
+fn typed_unicode_is_preserved_in_the_report_review(cx: &mut TestAppContext) {
+    let (handle, report) = setup(cx, client("http://127.0.0.1:1", false));
+    let text = "界 café 🐙";
+    cx.update_window(handle, |_, window, cx| {
+        let description = field(&report, "Description (required)", cx);
+        window.click(description.clone(), cx);
+        window.input(text, cx);
+        assert_eq!(window.find(description).value(), Some(text));
+    })
+    .unwrap();
+    review(cx, handle);
+    cx.update_window(handle, |_, window, cx| {
+        let reviewed_body = window.find(field(&report, "Exact issue body", cx));
+        let body = reviewed_body.value();
+        assert!(body.is_some_and(|body| body.contains(text)), "{body:?}");
+    })
+    .unwrap();
+}
 
 #[gpui_kit::test]
 fn browser_result_recovers_exact_title_and_body_after_image_copy_and_reopen(

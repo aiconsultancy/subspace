@@ -35,6 +35,8 @@ export function DocumentColumns({
 
   return (
     <BesideText
+      sidebar
+      sideHidden={comments.hidden}
       side={
         <SideColumn
           document={document}

@@ -12,9 +12,9 @@ export function ProjectEvidencePage() {
   return (
     <>
       <ProjectPageHeader
-        project={selection.status === "selected" ? selection.project : null}
         current="Evidence"
         title="Project evidence"
+        linkedInitiativeId={page.directory.linkedInitiativeId}
         description="Screenshots and notes that show each issue was solved, project by project."
         width="full"
       />
@@ -24,7 +24,7 @@ export function ProjectEvidencePage() {
             selection={selection}
             filters={page.filters}
             search={page.search}
-            onProject={page.handleProjectChange}
+            onProject={page.inProject ? undefined : page.handleProjectChange}
             onChange={page.handleFiltersChange}
             onClear={page.handleClearFilters}
           />

@@ -87,6 +87,7 @@ export function useIssueListView(
     options.trackerProject,
     (options.showSubIssues && items !== undefined && missesParent(items)) ||
       needsContext,
+    query?.projectIds,
   );
 
   const childrenPending =

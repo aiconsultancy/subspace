@@ -160,6 +160,9 @@ pub(super) fn glyph(kind: Option<NotificationType>) -> SvgIcon {
         Some(NotificationType::DecisionAnswerChanged | NotificationType::DecisionCommentAdded) => {
             IconName::Scale
         }
+        Some(NotificationType::DocumentCommentAdded | NotificationType::DocumentRevisionAdded) => {
+            IconName::FileText
+        }
         None => IconName::Bell,
     }
 }

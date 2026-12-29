@@ -381,4 +381,11 @@ impl Hub {
         state.snapshot.updated_at = at;
         state.changed();
     }
+
+    /// Waits for upload jobs queued before this call to finish.
+    #[cfg(feature = "test-support")]
+    // qual:test_helper
+    pub fn drain_attachment_uploads_for_test() -> Result<(), std::sync::mpsc::RecvTimeoutError> {
+        files::drain_for_test()
+    }
 }

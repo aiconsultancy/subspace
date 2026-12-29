@@ -9,7 +9,10 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::ReturnLocation;
 
-use super::{Documents, details::Details, draft::Draft, history::Older, published::Published};
+use super::{
+    Documents, comments::OpenComments, details::Details, draft::Draft, history::Older,
+    published::Published,
+};
 use crate::{
     Projects,
     requests::{ProjectScope, transient_read},
@@ -33,9 +36,13 @@ pub(crate) struct OpenDocument {
     pub(super) draft: Draft,
     /// The search for a draft that the person left.
     pub(super) draft_search: Option<Task<()>>,
+    pub(super) comments: Option<OpenComments>,
+    pub(super) linked_comment: Option<String>,
+    /// The choice to follow it, or not to, on its way.
+    pub(super) following: Option<Task<()>>,
     pub(crate) error: Option<String>,
     pub(crate) scroll: ScrollHandle,
-    task: Option<Task<()>>,
+    pub(super) task: Option<Task<()>>,
 }
 
 impl OpenDocument {
@@ -47,6 +54,9 @@ impl OpenDocument {
             older: None,
             draft: Draft::None,
             draft_search: None,
+            comments: None,
+            linked_comment: None,
+            following: None,
             error: None,
             scroll: ScrollHandle::new(),
             task: None,
@@ -68,6 +78,12 @@ impl OpenDocument {
     /// What the service keeps of it, where it serves the shared documents.
     pub(super) fn record(&self) -> Option<&CoreDocument> {
         self.content.as_ref()?.record()
+    }
+
+    /// Whether the pane shows the latest revision, and not an older one or a
+    /// draft.
+    pub(super) fn shows_latest(&self) -> bool {
+        self.content.is_some() && self.older.is_none() && self.editing().is_none()
     }
 
     /// Takes the row it is opened from again. A read that began before `row`
@@ -93,6 +109,21 @@ impl OpenDocument {
                 self.error = Some(error.to_string());
             }
         }
+    }
+
+    /// Write replies omit the permission read. A move to another home must
+    /// never carry the previous home's permissions with it.
+    pub(super) fn show_write(&mut self, mut record: Box<CoreDocument>) {
+        if let Some(home) = &mut record.home
+            && let Some(previous) = self.record().and_then(|doc| doc.home.as_ref())
+            && previous.kind == home.kind
+            && previous.id == home.id
+            && home.initiative_access.is_none()
+        {
+            home.initiative_access
+                .clone_from(&previous.initiative_access);
+        }
+        self.publish(Published::from_record(record));
     }
 
     /// Shows what the service has now. A read still running is older.
@@ -171,6 +202,7 @@ impl OpenDocuments {
             tab.task = None;
             tab.details.stop();
             tab.draft_search = None;
+            tab.following = None;
             tab.draft.stop_opening();
             tab.older.take_if(|older| older.reading());
         }
@@ -247,6 +279,7 @@ impl Projects {
     /// Reads it each time, so a tab does not keep text the service has replaced
     /// or now refuses. What is on show stays until the reply.
     fn show_open_document(&mut self, cx: &mut Context<Self>) {
+        self.cancel_document_link();
         self.milestone_pages.detail = None;
         self.milestone_pages.preview = None;
         self.read_open_document(cx);
@@ -303,6 +336,7 @@ impl Projects {
     pub(super) fn follow_text(&mut self, id: &str, cx: &mut Context<Self>) {
         self.compare_older(id, cx);
         self.read_details(id, cx);
+        self.read_comments(id, cx);
         self.follow_draft(id, cx);
         cx.notify();
     }
@@ -348,6 +382,39 @@ mod tests {
 
     use super::{Error, OpenDocument, OpenDocuments, ProjectDocument, Published};
     use crate::documents::tests::{content, row};
+
+    #[test]
+    fn only_a_write_in_the_same_home_keeps_the_readers_access() {
+        let mut tab = OpenDocument::new(row("notes", "Fixture notes"));
+        let mut record: super::CoreDocument = serde_json::from_value(serde_json::json!({
+            "id": "notes", "orgId": "org", "title": "Fixture notes", "content": "",
+            "version": 1, "revisionNumber": 1, "lastSavedAt": "2026-01-03T10:00:00Z",
+            "home": {"kind":"initiative", "id":"a", "name":"Example"}
+        }))
+        .unwrap();
+        let mut initial = record.clone();
+        initial.home.as_mut().unwrap().initiative_access = Some(
+            serde_json::from_value(
+                serde_json::json!({"canEditWork":true, "canManageSettings":true}),
+            )
+            .unwrap(),
+        );
+        tab.finish(Ok(Published::from_record(Box::new(initial))));
+        tab.show_write(Box::new(record.clone()));
+        let knows = |tab: &OpenDocument| {
+            tab.record()
+                .unwrap()
+                .home
+                .as_ref()
+                .unwrap()
+                .initiative_access
+                .is_some()
+        };
+        assert!(knows(&tab));
+        record.home.as_mut().unwrap().id = "b".into();
+        tab.show_write(Box::new(record));
+        assert!(!knows(&tab));
+    }
 
     #[test]
     fn a_passing_fault_keeps_the_text_and_a_refusal_removes_it() {

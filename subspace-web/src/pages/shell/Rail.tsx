@@ -64,7 +64,7 @@ export function Rail({
   const project = location.search["project"];
 
   const projectScope =
-    (active === "issues" || active === "trackers") &&
+    /^\/(?:issues|trackers)\/?$/u.test(location.pathname) &&
     typeof project === "string"
       ? { project }
       : undefined;
@@ -133,11 +133,7 @@ export function Rail({
       </ul>
 
       <Suspense fallback={null}>
-        <RailSections
-          collapsed={collapsed}
-          active={active}
-          onNavigate={onNavigate}
-        />
+        <RailSections collapsed={collapsed} onNavigate={onNavigate} />
       </Suspense>
     </nav>
   );

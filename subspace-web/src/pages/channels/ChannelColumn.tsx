@@ -5,7 +5,7 @@ import { ScrollRegion } from "@/components/patterns/ScrollRegion.tsx";
 import { readTabs, tabLabels } from "./channel-tabs.ts";
 import { ChannelHeading } from "./ChannelHeading.tsx";
 import { ChannelTabs } from "./ChannelTabs.tsx";
-import { DetailsToggle } from "./messages/DetailsToggle.tsx";
+import { ChannelActions } from "./ChannelActions.tsx";
 import { MessagesTab } from "./messages/MessagesTab.tsx";
 import { StatusTab } from "./StatusTab.tsx";
 
@@ -32,7 +32,12 @@ export function ChannelColumn({
   return (
     <>
       <ChannelHeading name={channel.name} topic={conversation?.view.topic}>
-        {conversation === null ? null : <DetailsToggle open={detailsShown} />}
+        <ChannelActions
+          fleetId={fleet.id}
+          channel={channel}
+          detailsShown={detailsShown}
+          connected={conversation !== null}
+        />
       </ChannelHeading>
       <ChannelTabs tabs={tabs} current={tab} />
       {tab === "messages" ? (

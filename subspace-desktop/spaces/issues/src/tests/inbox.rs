@@ -2,6 +2,8 @@
 //! selection, keys and opening a decision.
 //! The fixture serves `inbox_sync` as well.
 mod comments;
+mod documents;
+mod fixture;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,6 +20,7 @@ use subspace_issues_core::inbox::Chip;
 use super::offline::{Offline, board_with_hub, offline_with, settle_board};
 use super::{has, press, render};
 use crate::Issues;
+use fixture::notifications;
 
 const DECISIONS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDecision>()]);
 pub(super) const DECISION: &str = "D-00001-SUB";
@@ -42,16 +45,6 @@ pub(super) fn notification(
         item.extend(target.clone());
     }
     item
-}
-
-fn notifications() -> Value {
-    let grace = ("user-grace", "human");
-    let orbit = ("user-orbit", "agent");
-    json!({"items": [
-        notification("n-1", "mentioned", grace, 5, json!({"issueId": "issue-1"})),
-        notification("n-2", "issueCommentAdded", orbit, 10, json!({"issueId": "issue-1"})),
-        notification("n-3", "decisionCommentAdded", grace, 15, json!({"decisionId": "decision-1"})),
-    ], "nextCursor": null})
 }
 
 fn counts() -> Value {
@@ -125,7 +118,7 @@ pub(super) fn opened<'a>(
                 .rows
                 .items()
                 .iter()
-                .all(|item| !inbox.records.reference(item).is_empty())
+                .all(|item| inbox.records.of(item).is_some())
             && !inbox.actors.is_empty()
     });
     render(cx);
@@ -184,7 +177,7 @@ fn the_inbox_lists_rows_under_days_and_its_badge_counts_important_unread(cx: &mu
 fn a_click_selects_reads_and_keeps_the_row_until_the_filters_change(cx: &mut TestAppContext) {
     let offline = fixture();
     let (board, cx) = opened(&offline, cx);
-    cx.update(|window, cx| window.click(MENTION, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, MENTION, cx));
     settle_board(&board, cx, |_| posted(&offline, "n-1/read") == 1);
     render(cx);
     cx.update(|_, cx| {
@@ -201,14 +194,14 @@ fn a_click_selects_reads_and_keeps_the_row_until_the_filters_change(cx: &mut Tes
     });
     render(cx);
     assert!(has(cx, "issues-inbox-mark-unread") && has(cx, "issues-inbox-clear-selection"));
-    cx.update(|window, cx| window.click("issues-inbox-mark-unread", cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, "issues-inbox-mark-unread", cx));
     settle_board(&board, cx, |_| posted(&offline, "n-1/unread") == 1);
     assert_eq!(
         posted(&offline, "n-2/unread"),
         0,
         "an unread row is left as it is"
     );
-    cx.update(|window, cx| window.click("issues-inbox-chip:Comments", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issues-inbox-chip:Comments", cx));
     settle_board(&board, cx, |board| {
         board.inbox.filter.chips.len() == 1 && !board.inbox.loading
     });
@@ -241,12 +234,12 @@ fn a_narrow_pane_folds_the_chips_into_a_types_menu_that_stays_open(cx: &mut Test
     cx.simulate_resize(size(px(900.), px(900.)));
     render(cx);
     assert!(!has(cx, "issues-inbox-chip:Comments"), "the chips fold");
-    cx.update(|w, cx| w.click("issues-inbox-types-button", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issues-inbox-types-button", cx));
     render(cx);
     // Options: All types, then Mentions & assignments, State changes, Comments.
-    cx.update(|w, cx| w.click(("menu-option", 3_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, ("menu-option", 3_usize), cx));
     render(cx);
-    cx.update(|w, cx| w.click(("menu-option", 4_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, ("menu-option", 4_usize), cx));
     render(cx);
     cx.update(|_, cx| {
         let board = board.read(cx);
@@ -254,34 +247,44 @@ fn a_narrow_pane_folds_the_chips_into_a_types_menu_that_stays_open(cx: &mut Test
         assert_eq!(chosen, [Chip::Comments, Chip::Decisions]);
         assert!(board.menu.is_some(), "the menu stays open for another pick");
     });
-    cx.update(|w, cx| w.click(("menu-option", 0_usize), cx));
+    cx.update(|w, cx| crate::tests::click_id(w, ("menu-option", 0_usize), cx));
     render(cx);
     cx.update(|_, cx| assert!(board.read(cx).inbox.filter.chips.is_empty()));
 }
 
 #[gpui_kit::test]
 fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
-    assert_eq!(decision_navigation(&fixture(), cx), link(DECISION));
+    let answering = ("fixture-decisions", DECISIONS);
+    assert_eq!(
+        opens(&fixture(), DECISION_COMMENT, answering, cx),
+        link(DECISION)
+    );
 }
 
 #[gpui_kit::test]
 fn a_decision_notification_opens_its_comment_and_returns_to_the_inbox(cx: &mut TestAppContext) {
     assert_eq!(
-        decision_navigation(&comments::comments(), cx),
+        opens(
+            &comments::comments(),
+            DECISION_COMMENT,
+            ("fixture-decisions", DECISIONS),
+            cx
+        ),
         comment_link(DECISION, "q")
     );
 }
 
-fn decision_navigation(offline: &Offline, cx: &mut TestAppContext) -> Option<String> {
+/// Where a double click on `row` leads, while a Space answers as `answering`
+/// does. Its way back leads to this account's Inbox only.
+fn opens(
+    offline: &Offline,
+    row: &'static str,
+    answering: (&'static str, BoardContracts),
+    cx: &mut TestAppContext,
+) -> Option<String> {
     let (board, cx) = opened(offline, cx);
     cx.update(|_, cx| {
-        contracts::install(
-            vec![
-                (crate::ID, Issues::contracts()),
-                ("fixture-decisions", DECISIONS),
-            ],
-            cx,
-        );
+        contracts::install(vec![(crate::ID, Issues::contracts()), answering], cx);
     });
     let navigations: Rc<RefCell<Vec<BoardNavigation>>> = Rc::default();
     let sink = navigations.clone();
@@ -292,7 +295,7 @@ fn decision_navigation(offline: &Offline, cx: &mut TestAppContext) -> Option<Str
             }
         })
     });
-    cx.update(|window, cx| window.double_click(DECISION_COMMENT, cx));
+    cx.update(|window, cx| window.double_click(row, cx));
     render(cx);
     let opened = navigations
         .borrow()

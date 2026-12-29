@@ -5,6 +5,7 @@ mod docks;
 mod documents;
 mod editor;
 mod evidence;
+mod favourites;
 mod initiative;
 mod members;
 mod menus;
@@ -20,7 +21,10 @@ mod state;
 mod test_workspace;
 mod view;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task,
@@ -47,6 +51,7 @@ use subspace_framework::lucide::IconName;
 use navigation::ProjectSection;
 
 const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
+const PAGES_WATCH: Duration = Duration::from_secs(60);
 
 enum Write {
     Project(ProjectFields),
@@ -89,9 +94,13 @@ pub struct Projects {
     retained: Option<Restored<Record>>,
     milestones_stale: bool,
     search_destination: Option<search::Destination>,
+    document_link: Option<Task<()>>,
     section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    favourites: favourites::Favourites,
+    /// The pages that show the ones below them, in every project.
+    open_pages: HashSet<String>,
     unkept_drafts: documents::draft::UnkeptDrafts,
     evidence: evidence::Evidence,
     editor: Option<editor::Editor>,
@@ -106,6 +115,7 @@ pub struct Projects {
     pending_directory_cache: ProjectCacheUpdate,
     pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
+    _pages_task: Task<()>,
     _initiative_changes: Subscription,
     /// The app and the window can close with typed text on its way to disk.
     _closing: [Subscription; 2],
@@ -131,7 +141,11 @@ impl Dashboard for Projects {
     fn quit_warnings(&self, cx: &App) -> Vec<SharedString> {
         let unkept = self.has_unkept_text(cx);
         let warning = "Document text that could not be saved on this computer will be discarded.";
-        unkept.then(|| warning.into()).into_iter().collect()
+        let unkept = unkept.then(|| warning.into());
+        unkept
+            .into_iter()
+            .chain(documents::comments::quit_warning(cx))
+            .collect()
     }
 
     fn agent_tools(
@@ -171,7 +185,7 @@ impl Dashboard for Projects {
         Some(settings::factory)
     }
 
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initiatives = Catalog::shared(cx);
         let (initiative_id, initiative_hidden) = initiative::scope(initiatives.read(cx));
         let changes = cx.observe(&initiatives, |this, _, cx| this.follow_initiative(cx));
@@ -200,9 +214,12 @@ impl Dashboard for Projects {
             retained: None,
             milestones_stale: false,
             search_destination: None,
+            document_link: None,
             section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            favourites: Default::default(),
+            open_pages: HashSet::new(),
             unkept_drafts: documents::draft::UnkeptDrafts::default(),
             evidence: evidence::Evidence::default(),
             editor: None,
@@ -216,14 +233,8 @@ impl Dashboard for Projects {
             cache_task: None,
             pending_directory_cache: ProjectCacheUpdate::default(),
             pending_record_cache: ProjectCacheUpdate::default(),
-            _account_task: cx.spawn(async |this, cx| {
-                loop {
-                    cx.background_executor().timer(ACCOUNT_WATCH).await;
-                    if this.update(cx, |this, cx| this.follow_account(cx)).is_err() {
-                        break;
-                    }
-                }
-            }),
+            _account_task: watch_account(cx),
+            _pages_task: Self::watch_pages(window, cx),
             _initiative_changes: changes,
             _closing: documents::draft::keep_on_closing(cx),
         }
@@ -240,6 +251,7 @@ impl Dashboard for Projects {
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.cancel_document_link();
         self.milestone_pages.preview = None;
         self.close_menus(window, cx);
         members::close(self, window, cx);
@@ -265,6 +277,23 @@ impl Dashboard for Projects {
         milestone_page::CONTRACTS
     }
 
+    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
+        let Some((id, comment)) = subspace_framework::contracts::documents::from_link(url) else {
+            return false;
+        };
+        self.follow_account(cx);
+        if self.editing_held() {
+            cx.emit(subspace_framework::dashboard::DashboardEvent::Toast(
+                subspace_framework::dashboard::Toast::info(
+                    "Finish the change in Projects before opening this document.",
+                ),
+            ));
+            return false;
+        }
+        self.read_document_link(id.to_owned(), comment.map(str::to_owned), cx);
+        true
+    }
+
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
         self.place(None)
     }
@@ -279,7 +308,8 @@ impl Dashboard for Projects {
     }
 
     fn busy(&self, _: &App) -> bool {
-        self.directory_task.is_some()
+        self.document_link.is_some()
+            || self.directory_task.is_some()
             || self.record_task.is_some()
             || self.write_task.is_some()
             || self.documents.reading()
@@ -356,4 +386,15 @@ impl Dashboard for Projects {
         self.dismiss_editor(window, cx);
         members::close(self, window, cx);
     }
+}
+
+fn watch_account(cx: &Context<Projects>) -> Task<()> {
+    cx.spawn(async |this, cx| {
+        loop {
+            cx.background_executor().timer(ACCOUNT_WATCH).await;
+            if this.update(cx, |this, cx| this.follow_account(cx)).is_err() {
+                break;
+            }
+        }
+    })
 }

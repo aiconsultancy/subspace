@@ -4,7 +4,7 @@ import type { Me } from "@/integrations/identity/types.ts";
 
 const pages = [
   { to: "/admin/people", title: "People", tab: "People" },
-  { to: "/admin/access", title: "Initiatives and access", tab: "Initiatives" },
+  { to: "/admin/access", title: "Access", tab: "Access" },
   { to: "/admin/fleet-access", title: "Fleet access", tab: "Fleets" },
   {
     to: "/admin/fleet-activity",

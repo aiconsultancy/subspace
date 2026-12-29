@@ -13,6 +13,7 @@
 //! registration, live in board-kit (`subspace_dashboard::contracts`).
 
 pub mod decisions;
+pub mod documents;
 pub mod github;
 pub mod issues;
 

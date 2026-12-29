@@ -166,3 +166,26 @@ fn a_refused_save_never_takes_the_answer_of_a_read_already_on_its_way() {
         });
     }
 }
+
+#[test]
+fn the_reader_checks_the_home_even_for_an_owner_outside_the_channel() {
+    for active in [true, false] {
+        let mut exchange = get_document(7);
+        exchange.reply.1["home"]["kind"] = json!("initiative");
+        let initiative = Exchange::get(
+            format!("/initiatives/{PROJECT}"),
+            &[],
+            json!({"ancestorArchived": !active, "access": {"canEditWork": active, "canManageSettings": active, "source":"organisation"}}),
+        );
+        run(Service::Subspace, vec![exchange, initiative], |client| {
+            let home = client
+                .read_document_with_access(DOCUMENT)
+                .unwrap()
+                .home
+                .unwrap();
+            let access = home.initiative_access.unwrap();
+            assert_eq!(access.can_manage_documents(), active);
+            assert_eq!(access.archived, !active);
+        });
+    }
+}

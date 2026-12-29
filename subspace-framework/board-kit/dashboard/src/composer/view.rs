@@ -85,6 +85,7 @@ impl Composer {
     /// The label and the Write/Preview tabs above the text.
     fn header(&self, tokens: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .flex_wrap()
             .gap_1()
             .child(
                 div()

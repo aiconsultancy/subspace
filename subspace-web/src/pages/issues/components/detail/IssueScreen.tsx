@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useIssuePage } from "@/pages/issues/use-issue-page.ts";
@@ -56,6 +57,7 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       ) : (
         <PageHeader title={issueKey} width="full" />
       )}
+      <OutsideInitiative initiativeId={page.project?.initiativeId} />
       <RefreshNotice failed={page.refreshFailed} />
       {issue ? (
         <IssueDetailView

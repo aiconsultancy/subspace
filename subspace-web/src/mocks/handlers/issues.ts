@@ -73,6 +73,17 @@ function matching(url: URL): IssueRecord[] | Response {
   const params = url.searchParams;
   const me = signedInPerson().id;
   const asked = params.get("project");
+  const ids = params.getAll("projectIds").map((id) => id.toLowerCase());
+
+  if (!ids.every((id) => isUuid(id)))
+    return problem(400, "Invalid project ID.");
+
+  const keys = new Set(
+    readableProjects()
+      .filter(({ id }) => ids.includes(id))
+      .map(({ key }) => key),
+  );
+
   const project = asked === null ? null : readableProject(asked);
 
   if (project === undefined) return problem(404, "Project not found.");
@@ -114,6 +125,7 @@ function matching(url: URL): IssueRecord[] | Response {
     (issue) =>
       canRead(issue) &&
       (project === null || issue.projectKey === project.key) &&
+      (ids.length === 0 || keys.has(issue.projectKey)) &&
       (archived || issue.archivedAt === null) &&
       hasAny(stateTypes, stateOf(issue).type) &&
       hasAny(states, stateOf(issue).id) &&

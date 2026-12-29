@@ -9,11 +9,15 @@ import { IssueEvidenceByline } from "@/pages/issues/components/detail/IssueEvide
 
 import type { ProjectEvidenceRow } from "@/integrations/project-evidence/types.ts";
 
+import type { IssueReturnSearch } from "@/pages/issues/issue-search.ts";
+
 /** One issue and its latest evidence, with a viewer scoped to its screenshots. */
 export function ProjectEvidenceIssue({
   row,
+  search,
 }: {
   readonly row: ProjectEvidenceRow;
+  readonly search: IssueReturnSearch;
 }) {
   const { identifier, title, state, evidence, evidenceCount } = row;
   const issueLink = useRef<HTMLAnchorElement>(null);
@@ -44,6 +48,7 @@ export function ProjectEvidenceIssue({
             to="/issues/$issueKey"
             params={{ issueKey: identifier }}
             hash="issue-evidence"
+            search={search}
             aria-label={`${identifier} ${title}`}
             className="text-inherit no-underline after:absolute after:inset-0 hover:underline focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring"
           >

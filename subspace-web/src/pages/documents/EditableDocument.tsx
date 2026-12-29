@@ -2,9 +2,11 @@ import { Suspense, lazy, useState } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
+import { DocumentSidebarButton } from "./DocumentSidebarButton.tsx";
 import { useDocumentDraft } from "./use-document-draft.ts";
 
 import type { ReactElement, ReactNode } from "react";
@@ -45,11 +47,18 @@ interface EditableDocumentProps {
   readonly startEditing?: boolean;
   /** What the header offers besides editing. */
   readonly action?: ReactNode;
+  readonly sidebar?: boolean;
   /** Puts something beside the open editor, such as comments. */
   readonly renderEditor?: (editor: ReactElement) => ReactElement;
   readonly onRefresh: () => void;
   readonly onPublished: () => void;
   readonly children: ReactNode;
+}
+
+function draftActionLabel(state: DraftState, restoring: boolean) {
+  if (restoring) return "Restore as draft";
+
+  return state.draft ? "Resume draft" : "Edit document";
 }
 
 /** The draft endpoint also checks access to every source of a shared document. */
@@ -69,6 +78,7 @@ export function EditableDocument({
   ready,
   startEditing = false,
   action,
+  sidebar = false,
   renderEditor,
   onRefresh,
   onPublished,
@@ -87,6 +97,11 @@ export function EditableDocument({
   const state = enabled && !denied ? query.data : undefined;
   const restoring = older !== undefined;
 
+  const sidebarAction =
+    sidebar && available && ready ? (
+      <DocumentSidebarButton documentId={documentId} />
+    ) : null;
+
   // An open editor outlives its draft, so that nobody loses what they wrote.
   if (editing && state && state !== opened) setOpened(state);
 
@@ -102,6 +117,7 @@ export function EditableDocument({
       <Suspense fallback={<p>Loading draft…</p>}>
         <DraftEditor
           hidden={hidden}
+          sidebarAction={sidebarAction}
           state={shown}
           ended={editable ? undefined : ended}
           latest={latest}
@@ -137,9 +153,6 @@ export function EditableDocument({
 
   if (hidden) return null;
 
-  const editLabel = state?.draft ? "Resume draft" : "Edit document";
-  const label = restoring ? "Restore as draft" : editLabel;
-
   return (
     <>
       <PageHeader
@@ -148,6 +161,7 @@ export function EditableDocument({
         actions={
           <>
             {action}
+            {sidebarAction}
             {state && ready ? (
               <Button
                 size="sm"
@@ -157,12 +171,13 @@ export function EditableDocument({
                   else setEditing(true);
                 }}
               >
-                {label}
+                {draftActionLabel(state, restoring)}
               </Button>
             ) : null}
           </>
         }
       />
+      <OutsideInitiative initiativeId={project?.initiativeId} />
       {enabled && denied ? (
         <Callout tone="info" className="mb-4">
           Editing is unavailable. Check access and whether the source is

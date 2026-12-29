@@ -1,8 +1,12 @@
 //! A service with one document that keeps what is written to it, as each kind
 //! of server answers.
 
+mod comments;
 mod drafts;
+mod favourites;
+mod pages;
 mod replies;
+mod templates;
 
 use std::{
     path::PathBuf,
@@ -16,10 +20,14 @@ use serde_json::{Value, json};
 use subspace_api_client::Client;
 use subspace_framework::client_test_support::Mock;
 
-pub(crate) use self::replies::{used_by_issue, used_by_project};
+pub(crate) use self::{
+    comments::ServiceComments,
+    pages::ServicePage,
+    replies::{used_by_issue, used_by_project},
+};
 use self::{
     drafts::ServiceDraft,
-    replies::{issue, kind, page, person, sent, types},
+    replies::{issue, page, person, sent, types},
 };
 use crate::{documents::draft::DIRECTORY, requests::STAND_IN};
 
@@ -53,7 +61,17 @@ pub(crate) struct Stored {
     pub(crate) version: u32,
     pub(crate) archived: bool,
     pub(crate) below: u32,
+    /// The other documents, in the order of their places.
+    pub(crate) pages: Vec<ServicePage>,
+    /// What was sent to make a document, each time.
+    pub(crate) created: Vec<Value>,
+    /// What the service says it has.
+    pub(crate) favourites: Vec<String>,
+    pub(crate) templates: Vec<Value>,
+    pub(crate) templates_fail: bool,
+    pub(crate) features: Vec<&'static str>,
     pub(crate) uses: Vec<Value>,
+    pub(crate) without_home: bool,
     /// Whether the person may no longer see it.
     pub(crate) gone: bool,
     /// The ID of the document's type.
@@ -66,8 +84,12 @@ pub(crate) struct Stored {
     pub(crate) refusal: Option<(u16, Value)>,
     /// Drops every connection.
     pub(crate) offline: bool,
-    /// Drops the connection of the next publication once it is done.
+    /// Drops the connection of the next publication or comment once it is done.
     pub(crate) loses_reply: bool,
+    /// `None` for a service without comments on documents.
+    pub(crate) comments: Option<ServiceComments>,
+    /// How many writes changed a comment.
+    commented: usize,
 }
 
 type Reply = (u16, Value);
@@ -88,7 +110,14 @@ impl Stored {
             version: 2,
             archived: false,
             below: 0,
+            pages: Vec::new(),
+            created: Vec::new(),
+            favourites: Vec::new(),
+            templates: Vec::new(),
+            templates_fail: false,
+            features: vec!["documentNesting"],
             uses: Vec::new(),
+            without_home: false,
             gone: false,
             kind_id: None,
             draft: None,
@@ -97,6 +126,8 @@ impl Stored {
             refusal: None,
             offline: false,
             loses_reply: false,
+            comments: None,
+            commented: 0,
         }
     }
 }
@@ -111,9 +142,10 @@ impl Service {
                 return (0, Vec::new(), String::new());
             }
             let body = serde_json::from_str(&request.body).unwrap_or_default();
-            let before = record.revisions.len();
+            let before = record.revisions.len() + record.commented;
             let reply = record.answer(&request.method, &request.path, &body);
-            if record.revisions.len() > before && std::mem::take(&mut record.loses_reply) {
+            let written = record.revisions.len() + record.commented > before;
+            if written && std::mem::take(&mut record.loses_reply) {
                 return (0, Vec::new(), String::new());
             }
             sent(reply)
@@ -123,7 +155,7 @@ impl Service {
             Kind::Nett => Client::nett_loopback(&api, Some(ORG), None),
             Kind::Subspace | Kind::Older => Client::loopback(&api, None),
         };
-        STAND_IN.set(Some(client.unwrap()));
+        STAND_IN.set(Some(client.unwrap().without_live()));
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "document-draft-tests-{}-{}",
@@ -188,11 +220,10 @@ impl Stored {
     fn answer(&mut self, method: &str, path: &str, body: &Value) -> Reply {
         let (path, query) = path.split_once('?').unwrap_or((path, ""));
         let route = route(path);
-        let document = format!("/documents/{DOCUMENT}");
         match (method, route) {
             ("GET", "/me" | "/auth/context") => return (200, self.identity()),
             ("GET", "/desktop/capabilities") => {
-                return (200, json!({"features": ["documentNesting"]}));
+                return (200, json!({"features": self.features()}));
             }
             ("GET", _) if route.starts_with("/issues/") => return issue(route),
             ("GET", "/document-types") if self.kind != Kind::Older => return (200, types()),
@@ -201,9 +232,23 @@ impl Stored {
         if self.kind == Kind::Older {
             return self.older(route);
         }
+        if let Some(id) = route.strip_prefix("/me/document-favourites") {
+            return self.answer_favourites(method, id, query, body);
+        }
+        if route == "/document-templates" {
+            return self.answer_templates(query);
+        }
         if route.starts_with("/document-references/project/") {
             return (200, self.list());
         }
+        if let Some(reply) = self.answer_pages((method, route), query, body) {
+            return reply;
+        }
+        self.answer_document(method, route, query, body)
+    }
+
+    fn answer_document(&mut self, method: &str, route: &str, query: &str, body: &Value) -> Reply {
+        let document = format!("/documents/{DOCUMENT}");
         let action = route.strip_prefix(&document);
         let Some(action) = action.filter(|_| !self.gone) else {
             let draft = format!("/projects/project-sub/document-drafts/project/{DOCUMENT}");
@@ -212,6 +257,9 @@ impl Stored {
                 None => (404, json!({"detail": "Not found."})),
             };
         };
+        if let Some(reply) = self.answer_comments(method, action, query, body) {
+            return reply;
+        }
         if method == "GET" {
             return self.read(action, query);
         }
@@ -221,10 +269,15 @@ impl Stored {
         self.write(action, body)
     }
 
+    fn features(&self) -> Vec<&str> {
+        let comments = self.comments.as_ref().map(|_| "documentComments");
+        self.features.iter().copied().chain(comments).collect()
+    }
+
     fn identity(&self) -> Value {
         let mut me = json!({"userId": "ada", "kind": "human", "displayName": "Ada Kim"});
         if self.kind == Kind::Subspace {
-            me["features"] = json!(["documents", "documentNesting"]);
+            me["features"] = json!([&["documents"], &self.features()[..]].concat());
         }
         me
     }
@@ -244,104 +297,10 @@ impl Stored {
         (200, document)
     }
 
-    /// The project's documents: this one.
+    /// The project's documents: this one, and the pages.
     fn list(&self) -> Value {
-        let (title, ..) = self.revisions.last().unwrap();
-        let row = json!({
-            "id": DOCUMENT, "title": title, "revisionNumber": self.revisions.len(),
-            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": null
-        });
-        json!({"version": 1, "canChangeReferences": true, "items": [row], "nextCursor": null})
-    }
-
-    fn read(&self, action: &str, query: &str) -> Reply {
-        match action {
-            "" => (200, self.document()),
-            "/revisions" => {
-                let numbers = (1..=self.revisions.len()).rev();
-                let items: Vec<_> = numbers.map(|number| self.summary(number)).collect();
-                page(&items, query)
-            }
-            "/references" => page(&self.uses, query),
-            _ => {
-                let number = action.strip_prefix("/revisions/revision-").unwrap();
-                (200, self.revision(number.parse().unwrap()))
-            }
-        }
-    }
-
-    fn write(&mut self, action: &str, body: &Value) -> Reply {
-        if body["version"]
-            .as_u64()
-            .is_some_and(|version| version != u64::from(self.version))
-        {
-            return (409, json!({"detail": "Someone else saved this document."}));
-        }
-        self.version += 1;
-        match action {
-            "/archive" => self.archived = true,
-            "/unarchive" => self.archived = false,
-            "" => {
-                if let Some(kind) = body.get("documentTypeId") {
-                    self.kind_id = kind.as_str().map(str::to_owned);
-                }
-                let text = |key: &str| body[key].as_str().unwrap().to_owned();
-                let (title, content) = (text("title"), text("content"));
-                let latest = self.revisions.last().unwrap();
-                if (&latest.0, &latest.1) != (&title, &content) {
-                    self.revisions.push((title, content, "Ada Kim"));
-                }
-                return self.saved();
-            }
-            _ => {
-                let restored = action.strip_prefix("/revisions/revision-").unwrap();
-                let number: usize = restored.trim_end_matches("/restore").parse().unwrap();
-                let (title, content, _) = self.revisions[number - 1].clone();
-                self.revisions.push((title, content, "Ada Kim"));
-                return self.saved();
-            }
-        }
-        (200, self.document())
-    }
-
-    fn saved(&self) -> Reply {
-        let saved = json!({"document": self.document(), "outcome": "updated"});
-        (200, saved)
-    }
-
-    fn document(&self) -> Value {
-        let (title, content, by) = self.revisions.last().unwrap();
-        json!({
-            "id": DOCUMENT, "orgId": ORG, "title": title, "content": content,
-            "version": self.version, "revisionNumber": self.revisions.len(),
-            "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
-            "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
-            "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below,
-            "home": {"kind": "project", "id": "project-sub", "name": "Subspace fixture"}
-        })
-    }
-
-    fn summary(&self, number: usize) -> Value {
-        let (_, _, by) = &self.revisions[number - 1];
-        json!({
-            "id": format!("revision-{number}"), "number": number,
-            "savedAt": "2025-12-09T10:00:00Z", "savedBy": person(by),
-            "isCurrent": number == self.revisions.len(),
-            "restoredFromRevisionId": null, "restoredFromRevisionNumber": null
-        })
-    }
-
-    fn revision(&self, number: usize) -> Value {
-        let (title, content, _) = &self.revisions[number - 1];
-        let mut revision = self.summary(number);
-        let text = json!({
-            "title": title, "content": content, "documentId": DOCUMENT,
-            "documentVersion": self.version, "currentRevisionNumber": self.revisions.len(),
-            "isArchived": self.archived, "olderRevisionId": null, "newerRevisionId": null
-        });
-        let text = text.as_object().unwrap().clone();
-        revision.as_object_mut().unwrap().extend(text);
-        revision
+        let mut rows = vec![self.row()];
+        rows.extend(self.pages.iter().map(|page| page.row(self)));
+        json!({"version": 1, "canChangeReferences": true, "items": rows, "nextCursor": null})
     }
 }

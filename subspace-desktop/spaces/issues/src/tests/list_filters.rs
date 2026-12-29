@@ -12,12 +12,12 @@ use super::{docks, has, labelled, listed, press, render};
 use crate::Issues;
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, id, cx));
     render(cx);
 }
 
 fn pick(cx: &mut VisualTestContext, text: &str) {
-    cx.update(|window, cx| window.input(text, cx));
+    cx.update(|window, cx| crate::tests::commit_text(window, text, cx));
     render(cx);
     press(cx, "enter");
 }

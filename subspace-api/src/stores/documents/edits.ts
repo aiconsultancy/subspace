@@ -136,12 +136,14 @@ export function archiveDocumentWith(
   id: string,
   archive: boolean,
   children?: typeof ArchiveDocumentQuery.Type.children,
+  version?: number,
 ) {
   return store.transaction(member, (tx) =>
     Effect.gen(function* () {
       const row = yield* requireDocument(tx, id);
       const { document } = row;
       yield* requireHomeManager(tx, [documentHome(document)]);
+      if (version !== undefined) yield* requireVersion(document, version);
       if (archive !== (document.archivedAt !== null))
         yield* archive ? archivePage(tx, row, children) : unarchivePage(tx, document);
       return yield* documentDetail(tx, document.id);
@@ -229,6 +231,7 @@ export function moveDocumentWith(
           ...(page.id === document.id && { parentId: null, rank }),
         });
       const ids = pages.map((page) => page.id);
+      yield* tx.supersedeMovedDrafts(ids);
       if (home.kind === "project") yield* linkToProject(tx, home.id, ids);
       return yield* saved(tx, document.id, "updated");
     }),

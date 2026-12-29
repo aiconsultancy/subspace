@@ -18,15 +18,15 @@ export function focusComment(id: string) {
 }
 
 /** Focus the linked comment as soon as its asynchronously loaded row mounts. */
-export function useCommentAnchor(id: string) {
+export function useCommentAnchor(id: string, autoFocus = true) {
   const target = useTargetComment();
   const anchored = id === target;
 
   const ref = useCallback(
     (element: HTMLElement | null) => {
-      if (anchored && element) focusInView(element);
+      if (autoFocus && anchored && element) focusInView(element);
     },
-    [anchored],
+    [anchored, autoFocus],
   );
 
   return { id: `comment-${id}`, tabIndex: anchored ? -1 : undefined, ref };

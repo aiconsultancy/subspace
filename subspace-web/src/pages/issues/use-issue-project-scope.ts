@@ -1,15 +1,13 @@
 import { useSyncExternalStore } from "react";
 
-import {
-  projectByKey,
-  useProjectDirectory,
-} from "@/integrations/projects/directory.ts";
+import { projectByKey } from "@/integrations/projects/directory.ts";
 import {
   allProjects,
   readLastProject,
   resolveProjectSelection,
   subscribeToLastProject,
 } from "@/integrations/projects/selection.ts";
+import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import type { ProjectSelection } from "@/integrations/projects/selection.ts";
@@ -23,25 +21,49 @@ export type IssueProjectSelection =
 export function useIssueProjectScope(
   fromUrl: string | undefined,
   defaultAll: boolean,
+  inProject = false,
 ) {
-  const directory = useProjectDirectory();
+  const explicit = fromUrl?.trim();
+
+  const directory = useWorkDirectory(
+    inProject,
+    explicit === allProjects ? undefined : explicit,
+  );
+
   const saved = useSyncExternalStore(subscribeToLastProject, readLastProject);
   const projects = directory.data?.filter(({ archived }) => !archived);
-  const explicit = fromUrl?.trim();
+
   const error = directory.error === null ? null : toApiError(directory.error);
 
-  const all =
-    explicit === allProjects ||
-    (!explicit &&
-      (saved === allProjects ||
-        (defaultAll &&
-          (saved === null ||
-            error !== null ||
-            (projects !== undefined && !projectByKey(projects, saved))))));
+  const all = directory.scoped
+    ? (!explicit || explicit === allProjects) && Boolean(projects?.length)
+    : explicit === allProjects ||
+      (!explicit &&
+        (saved === allProjects ||
+          (defaultAll &&
+            (saved === null ||
+              error !== null ||
+              (projects !== undefined && !projectByKey(projects, saved))))));
 
   const selection: IssueProjectSelection = all
     ? { status: "all", projects: projects ?? [] }
-    : resolveProjectSelection(explicit, directory.data, error, saved);
+    : resolveProjectSelection(
+        explicit === allProjects ? undefined : explicit,
+        directory.data,
+        error,
+        saved,
+      );
 
-  return { selection, refetch: directory.refetch };
+  return {
+    selection,
+    linkedInitiativeId:
+      selection.status === "selected"
+        ? directory.outsideProject?.initiativeId
+        : undefined,
+    refetch: directory.refetch,
+    projectIds:
+      directory.scoped && all
+        ? projects?.map(({ id }) => id).toSorted()
+        : undefined,
+  };
 }

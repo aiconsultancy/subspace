@@ -1,0 +1,7 @@
+{
+  "title": "Read code and patches in the document",
+  "description": "Lines wrap to fit. File names, line numbers and colours show what changed. Copy keeps the original text.",
+  "layout": "side-by-side",
+  "crop": [231, 60, 818, 814],
+  "panels": [{ "image": "light-before.png" }, { "image": "light-after.png" }]
+}

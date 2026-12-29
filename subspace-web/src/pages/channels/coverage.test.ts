@@ -47,7 +47,7 @@ describe("attentionLabel", () => {
   it.each([
     ["stale", "Status overdue"],
     ["unverified", "Status unverified"],
-    ["empty", "No status yet"],
+    ["empty", "Waiting for the first briefing"],
   ] as const)("a %s status reads %s", (coverage, label) => {
     expect(attentionLabel(coverage, 2)).toBe(label);
   });

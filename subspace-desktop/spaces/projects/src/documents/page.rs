@@ -17,7 +17,9 @@ use subspace_framework::dashboard::{
 
 /// The inspector's sections after the properties.
 pub(crate) use super::details::view::sections;
-use super::{OpenDocument, archive, draft, history, row::type_label};
+use super::{
+    OpenDocument, archive, comments, details::children, draft, follow, history, row::type_label,
+};
 use crate::{
     Projects,
     view::{failure, heading, page_facts},
@@ -39,7 +41,13 @@ fn properties(this: &Projects, document: &OpenDocument) -> Vec<(&'static str, St
     let facts = match document.record() {
         Some(record) => record_facts(this, record),
         None => vec![
-            ("Revision", Some(document.revision().to_string())),
+            // A page above another is known by its title until it is read.
+            (
+                "Revision",
+                Some(document.revision())
+                    .filter(|at| *at > 0)
+                    .map(|at| at.to_string()),
+            ),
             ("Updated", this.documents.edited(document).map(day)),
         ],
     };
@@ -112,6 +120,9 @@ pub(crate) fn render(
     tokens: &Tokens,
     cx: &mut Context<Projects>,
 ) -> AnyElement {
+    if let Some(form) = super::view::form(this, tokens, cx) {
+        return form;
+    }
     let page = v_flex()
         .id("project-document")
         .test_support()
@@ -129,7 +140,11 @@ pub(crate) fn render(
         let title = older
             .is_none()
             .then(|| heading(document.title().to_owned(), tokens));
+        let path = older
+            .is_none()
+            .then(|| children::path(document, tokens, cx));
         let page = page
+            .children(path.flatten())
             .children(title)
             .children(alone.then(|| {
                 let kind = kind(document).map(|kind| (TYPE, kind));
@@ -141,23 +156,38 @@ pub(crate) fn render(
             Some(older) => page.child(history::render(this, document, older, tokens, cx)),
             None => page
                 .children(draft::offer(document, tokens, cx))
-                .children(text(document, tokens)),
+                .children(text(document, tokens, cx))
+                .children(children::below(this, document, tokens, cx)),
         }
     };
     if !alone {
         return page.into_any_element();
     }
-    page.children(sections(this, document, tokens, cx))
+    page.children(comments::in_page(document, cx))
+        .children(sections(this, document, tokens, cx))
+        .children(follow::control(document, tokens, cx))
         .children(footer(this, document, cx).map(|button| h_flex().child(button)))
         .into_any_element()
 }
 
 /// Nothing if it could not be read, which the error above it says.
-fn text(document: &OpenDocument, tokens: &Tokens) -> Option<AnyElement> {
+fn text(document: &OpenDocument, tokens: &Tokens, cx: &Context<Projects>) -> Option<AnyElement> {
     match &document.content {
         Some(content) => {
             let id = format!("project-document-content:{}", document.row.id);
-            Some(content.draw(id).into_any_element())
+            let text = content.draw(id);
+            let text = match comments::passages(document, cx) {
+                Some(passages) => text.passages(passages),
+                None => text,
+            };
+            Some(
+                gpui_kit::div()
+                    .id("published-document-text")
+                    .test_support()
+                    .w_full()
+                    .child(text)
+                    .into_any_element(),
+            )
         }
         None if document.error.is_some() => None,
         None => Some(

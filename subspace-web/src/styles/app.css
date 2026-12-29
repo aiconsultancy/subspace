@@ -161,7 +161,6 @@
 
 /* The page widths. */
 :root {
-  --page-wide: 1180px;
   --page-narrow: 960px;
   --bottom-bar: 0px;
 }

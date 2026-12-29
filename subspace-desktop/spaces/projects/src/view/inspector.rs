@@ -7,7 +7,11 @@ use subspace_api_client::projects::{CompletionSource, Milestone};
 use subspace_framework::dashboard::{Dashboard as _, Tokens, feedback, workspace};
 
 use super::{date_label, milestones, overview};
-use crate::{Projects, documents::page, navigation::Shown};
+use crate::{
+    Projects,
+    documents::{comments, follow, page},
+    navigation::Shown,
+};
 
 pub(super) fn render(
     this: &Projects,
@@ -28,8 +32,16 @@ pub(super) fn render(
         }),
     );
     if let Shown::Document(document) = shown {
+        let inspector = comments::inspector_tabs(this, document, inspector, cx);
+        if let Some((comments, scroll)) = comments::in_inspector(this, document, cx) {
+            return inspector.track_scroll(scroll).child(comments.clone());
+        }
         let inspector = inspector
-            .child(workspace::section("Properties", cx).children(page::facts(this, document, cx)))
+            .child(
+                workspace::section("Properties", cx)
+                    .children(page::facts(this, document, cx))
+                    .children(follow::control(document, tokens, cx)),
+            )
             .children(page::sections(this, document, tokens, cx));
         return match page::footer(this, document, cx) {
             Some(action) => inspector.footer(action),

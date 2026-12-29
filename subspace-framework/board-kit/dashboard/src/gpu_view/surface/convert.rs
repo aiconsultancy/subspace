@@ -145,5 +145,6 @@ fn pass(
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bind_group, &[]);
-    pass.draw(0..3, 0..1);
+    const TRIANGLE_VERTICES: u32 = 3;
+    pass.draw(0..TRIANGLE_VERTICES, 0..1);
 }

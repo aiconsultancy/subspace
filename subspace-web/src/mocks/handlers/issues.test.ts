@@ -57,6 +57,23 @@ function stateId(name: string, project = "PLAT") {
 }
 
 describe("the issue mock", () => {
+  it("applies project IDs before paging and grouping", async () => {
+    const mobile = "00000000-0000-4000-8000-000000000202";
+    const page = await call<Page>(`/issues?projectIds=${mobile}&limit=1`);
+    expect(keys(page.body)).toHaveLength(1);
+    expect(keys(page.body)[0]).toMatch(/^MOB-/u);
+    expect(page.body.nextCursor).not.toBeNull();
+
+    const counts = await call<{ groups: Group[] }>(
+      `/issues/groups?projectIds=${mobile}&groupBy=stateType&limitPerGroup=0`,
+    );
+
+    expect(
+      counts.body.groups.reduce((sum, group) => sum + group.count, 0),
+    ).toBe(10);
+    expect((await call("/issues?projectIds=invalid")).status).toBe(400);
+  });
+
   it("keeps issues to the persona's projects", async () => {
     setPersona("viewer");
 

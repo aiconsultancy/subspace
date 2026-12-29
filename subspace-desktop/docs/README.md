@@ -99,7 +99,7 @@ then fill in its [board checklist](../../subspace-framework/docs/board-checklist
 | Copilot Agents | [Copilot agent tasks](../spaces/github-copilot-agents/help.md) | [Copilot Agents dashboard](github-copilot-agents.md) |
 | Channels | [IRC networks, channels and private messages](../spaces/irc/help.md) | [Channels](irc.md): configuration, protocol support, initiatives and fleets, agent tools |
 | Issues | [Subspace API issues and comments](../spaces/issues/help.md) | [Issues and Subspace API](issues.md): connection, shared hub and offline fixtures |
-| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Catalogue](changes/document-catalogue/README.md), [Project evidence](changes/project-evidence/README.md), [Sections and document tabs](changes/project-document-tabs/README.md), [Reading and editing documents](changes/document-editing/README.md) |
+| Projects | [Projects, milestones, documents and evidence](../spaces/projects/help.md) | [Desktop documents](changes/desktop-documents/README.md), [Catalogue](changes/document-catalogue/README.md), [Project evidence](changes/project-evidence/README.md), [Sections and document tabs](changes/project-document-tabs/README.md), [Reading and editing documents](changes/document-editing/README.md), [Pages, templates and favourites](changes/document-pages/README.md), [Document conversations](changes/document-comments/README.md) |
 | Decisions | [Subspace API decisions](../spaces/decisions/help.md) | [Decisions](decisions.md): reads, stored choices and opening linked issues |
 | Space Lab | [Native dashboards and managed environments](../spaces/space-lab/help.md) | [Space Lab](space-lab.md): enablement and safety; [design evidence](agents/space-lab/README.md): retired harness history |
 | Actions | [GitHub Actions](../spaces/actions/help.md) | [Actions board](actions.md) |
@@ -374,6 +374,8 @@ record. [Change records](changes/README.md) explains the convention.
 - [Fleet Console Engineer status](changes/fleet-console-engineer/README.md):
   the Chief Engineer's health, work, rollout and revisions for a fleet,
   read-only, from the fleet document's optional `engineer` field.
+- [Crew changes in Channels](changes/crew-diff-toolbar/README.md)
+  opens a checkout from the ship toolbar.
 - [Fleet Console crew diffs](changes/fleet-console-crew-diff/README.md):
   View diff on each crew project opens the worktree's changes in full, with
   paged patches and a hex view of binary files.
@@ -392,3 +394,6 @@ record. [Change records](changes/README.md) explains the convention.
 - [Twilight Two for new installs](changes/default-twilight-two/README.md): a
   new install opens in Twilight Two, recorded at its first start, while an
   existing install keeps the theme it shows.
+- [Parallel desktop script fixtures](changes/desktop-script-test-runner/README.md):
+  four parallel fixture groups that keep coverage, platform skips and failure
+  reporting.

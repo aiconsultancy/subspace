@@ -13,8 +13,12 @@ import type {
   Decision,
   DecisionFilters,
 } from "@/integrations/decisions/types.ts";
+import type { DecisionRowProps } from "./DecisionRow.tsx";
 
-export interface DecisionListProps {
+export interface DecisionListProps extends Pick<
+  DecisionRowProps,
+  "returnSearch"
+> {
   readonly filters: DecisionFilters;
   readonly projectName: string | undefined;
   /** The person can open no project with the key in the address. */
@@ -43,6 +47,7 @@ function moreMessage(error: unknown) {
 /** The log's rows, or its skeleton, empty or problem state, and the pager. */
 export function DecisionList({
   filters,
+  returnSearch,
   projectName,
   projectMissing,
   decisions,
@@ -99,6 +104,7 @@ export function DecisionList({
           <DecisionRow
             key={decision.id}
             decision={decision}
+            returnSearch={returnSearch}
             showProject={showProject}
           />
         ))}

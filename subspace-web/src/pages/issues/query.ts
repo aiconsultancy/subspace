@@ -153,6 +153,7 @@ export function myIssuesQuery(
   tab: MyIssuesTab,
   applied: IssueFilters,
   projectKey?: string,
+  projectIds?: string[],
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
@@ -160,6 +161,7 @@ export function myIssuesQuery(
   };
 
   if (projectKey) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   if (tab === "assigned") query.assignee = ["me"];
   else if (tab === "owned") query.owner = ["me"];
@@ -176,6 +178,7 @@ export function projectIssuesQuery(
   projectKey: string | undefined,
   view: IssueView,
   applied: IssueFilters,
+  projectIds?: string[],
 ): IssueQuery {
   const query: IssueQuery = {
     ...filterQuery(applied),
@@ -183,6 +186,7 @@ export function projectIssuesQuery(
   };
 
   if (projectKey) query.project = projectKey;
+  else if (projectIds) query.projectIds = projectIds;
 
   const { stateTypes } = issueViews[view];
 

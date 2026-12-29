@@ -1,4 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 
@@ -12,6 +12,10 @@ export const initiativeRepositoriesQuery = (api: ApiClient, id: string) =>
         }),
       ),
   });
+
+export function useInitiativeRepositories(api: ApiClient, id: string) {
+  return useQuery(initiativeRepositoriesQuery(api, id));
+}
 
 export async function setInitiativeRepository(
   api: ApiClient,
