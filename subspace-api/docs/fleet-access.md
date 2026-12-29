@@ -145,8 +145,8 @@ explicit catalogue and preserves the current human grants.
 
 When `fleetAccess.services` is omitted, the root provisioning command uses an
 explicit `fleet.fleetApiUrl` that is a canonical, non-loopback HTTPS origin as
-the default Stargate read origin. It fills an empty Stargate entry and keeps
-any existing origin. To continue using a desktop-only or legacy gateway,
+the default Stargate read origin only if there is no service catalogue yet.
+An existing catalogue always wins, even when it omits Stargate. To continue using a desktop-only or legacy gateway,
 include `fleetAccess.services` with the services you intend to publish and
 omit `stargate`. An HTTP address, a URL with a path, or an address already
 stored on a fleet record does not become a managed read origin by default.

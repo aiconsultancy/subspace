@@ -548,6 +548,10 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
         const access = yield* a.access(result);
         expect(access.services).toMatchObject({ ...services, stargate: null });
         yield* a.provision(spec);
+        yield* a.provision({
+          ...spec,
+          fleet: { ...spec.fleet, fleetApiUrl: "https://gateway.example.com" },
+        });
         expect(yield* a.access(result)).toEqual(access);
       }),
   ],

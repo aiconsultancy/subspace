@@ -1334,6 +1334,10 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       });
     for (const { id, password } of paired.servers)
       expect((await check(id, password)).status).toBe(204);
+    const management = `/api/v1/fleets/${managedFleet}/management-session`;
+    const grantIssued = await api.call(management, await signed(), "POST");
+    expect(grantIssued.status).toBe(200);
+    const { session } = (await grantIssued.json()) as { session: string };
     await database.client.query(
       "UPDATE fleet_service_catalogue SET stargate_origin = NULL WHERE fleet_id = $1",
       [managedFleet],
@@ -1345,6 +1349,7 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
         ),
       ),
     ).toMatchObject({ registered: true });
+    expect((await api.call(`${management}/check`, session)).status).toBe(204);
     for (const { id, password } of paired.servers)
       expect((await check(id, password)).status).toBe(204);
     const [first, second] = paired.servers;

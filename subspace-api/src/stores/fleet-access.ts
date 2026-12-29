@@ -513,18 +513,24 @@ export const replaceFleetServices = (id: string, services: FleetServicesSpec) =>
       ),
   });
 
-function addStargateOrigin(store: WriteStore, actor: AuditActor, fleetId: string, origin: string) {
+function addStargateOrigin(
+  store: WriteStore,
+  actor: AuditActor,
+  fleetId: string,
+  origin: string,
+  mode: "default" | "register",
+) {
   return Effect.gen(function* () {
     const { rows } = store;
     const written = yield* rows(sql`
       INSERT INTO fleet_service_catalogue (fleet_id, stargate_origin) VALUES (${fleetId}, ${origin})
       ON CONFLICT (fleet_id) DO UPDATE SET stargate_origin = excluded.stargate_origin
-      WHERE fleet_service_catalogue.stargate_origin IS NULL
+      WHERE fleet_service_catalogue.stargate_origin IS NULL AND ${mode === "register"}
       RETURNING fleet_id
     `);
     if (!written.length) return false;
+    // No existing service or entitlement changed. Other service sessions remain valid.
     yield* ensureAccess(rows, fleetId);
-    yield* bumpVersion(rows, fleetId);
     yield* store.audit(
       actor,
       {
@@ -550,6 +556,7 @@ function registerStargate(store: WriteStore, fleetId: string, origin: string) {
       { organisationId: fleet.organisation_id },
       fleetId,
       origin,
+      "register",
     );
     if (!registered) {
       const [service] = yield* store.rows<{ stargate_origin: string }>(sql`
@@ -664,7 +671,8 @@ function provisionAccess(
 ) {
   return Effect.gen(function* () {
     if (spec.services) yield* reconcileServices(store, owner, fleetId, spec.services);
-    else if (stargateOrigin) yield* addStargateOrigin(store, owner, fleetId, stargateOrigin);
+    else if (stargateOrigin)
+      yield* addStargateOrigin(store, owner, fleetId, stargateOrigin, "default");
     if (!created || !(spec.bootstrapOwner || spec.allMembersObserver || spec.grants?.length))
       return;
     yield* initialiseGrants(store, owner, fleetId, {

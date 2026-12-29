@@ -465,7 +465,10 @@ until the clients support the exchange.
    the managed users that serves the same data with a shared key. Keep the
    Headscale ACL, loopback isolation and the service tokens in place.
 3. Review the installer dry run. Leave the current sites serving traffic.
-   Prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   When adding only Stargate, follow the
+   [Stargate registration instructions](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
+   for `--stargate-for` and skip the replacement below. This preserves current
+   sessions and OpenCode pairings. For a full replacement, prepare the [complete service catalogue](../subspace-api/docs/fleet-access.md#upgrade-and-register-services)
    on the API host. Use the planned `fleetRead.origin` values for `stargate`
    and `agentsview`. Preserve the other services, including the OpenCode
    roster. For example, a fleet with only the two read services uses this file.
@@ -486,7 +489,7 @@ until the clients support the exchange.
    On an independently hosted API, run
    `bun run --silent auth:provision-fleet --services-for "$fleet_uuid" < services.json`
    as root with the API's database settings. The command replaces the fleet's
-   service registration and preserves its grants. A changed catalogue
+   service registration and preserves its grants. A full replacement that changes the catalogue
    invalidates existing OpenCode pairings. Plan for users to pair again.
 4. As an observer, request a session for each planned origin and verify
    the [gateway check](../subspace-api/docs/fleet-access.md#api-behaviour)

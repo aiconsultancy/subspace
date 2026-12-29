@@ -425,9 +425,7 @@ for (const kind of ["sqlite", "postgres"] as const) {
       const conflict = await apply("--stargate-for", { stargate: "https://other.example.com" });
       expect(conflict.exitCode).toBe(1);
       expect(conflict.stderr).toBe("This fleet already has a different Stargate read origin.");
-      expect(await state()).toEqual([
-        { ...before, stargate_origin: stargate, version: Number(before?.["version"]) + 1 },
-      ]);
+      expect(await state()).toEqual([{ ...before, stargate_origin: stargate }]);
     }, 60_000);
 
     test("development sign-in mints a token, and existing-only refuses a stranger", async () => {
