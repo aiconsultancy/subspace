@@ -263,7 +263,7 @@ def stargate_source(value, label):
 
 def stargate_config(value, label):
     """fleet.json's stargate section: its source (stargate_source) and its private Fleet API, or None for none."""
-    stargate = fields(value, "stargate", "repo ref api")
+    stargate = fields(value, "stargate", "repo ref resolvedRef api")
     api = None
     if "api" in stargate:
         # Stargate's private Fleet API, on loopback for operators and their tunnels or proxies.
@@ -273,7 +273,11 @@ def stargate_config(value, label):
         for origin in origins:
             checked_name(origin, CORS_ORIGIN, "Fleet API CORS origin")
         api = {"port": port(options.get("port", STARGATE_API_PORT), "stargate.api.port"), "corsOrigins": origins}
-    return {**stargate_source(stargate, label), "api": api}
+    source = stargate_source(stargate, label)
+    if "resolvedRef" in stargate and source["ref"] is None:
+        require(is_public_stargate(source["repo"]), "A Stargate fork requires stargate.ref.")
+        source["ref"] = checked_name(stargate["resolvedRef"], COMMIT_SHA, "stargate.resolvedRef")
+    return {**source, "api": api}
 
 
 def irc_config(value, context, check_files):

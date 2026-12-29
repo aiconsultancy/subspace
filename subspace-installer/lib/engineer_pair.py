@@ -95,6 +95,8 @@ def pair_inputs(inputs, selection):
     if repo[:8].lower() == "https://":
         repo = stargate_repo(repo, "Stargate source")
     gateway = {**inputs.config.get("stargate", {}), "repo": repo, "ref": selection.ref}
+    # This projection may be read by a pre-tracking installer, which accepts only repo, ref and api.
+    gateway.pop("resolvedRef", None)
     return replace(inputs, config={**inputs.config, "stargate": gateway})
 
 

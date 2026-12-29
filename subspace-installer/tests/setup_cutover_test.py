@@ -119,7 +119,7 @@ class SetupCutoverTest(SourcePreflightCase):
         self.apply(cached)  # The unchanged repository and commit: its cache is reused offline.
         self.remotes[REPO] = self.root / "unreachable"
         with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"):
-            source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+            source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit),
                                           directory=self.root / "warm")
         self.assertTrue((source.path / "fixture").is_file())
         self.assertEqual(self.fetches, [REPO, cached.as_uri()])
@@ -164,7 +164,7 @@ class SetupCutoverTest(SourcePreflightCase):
 
     def test_switching_back_to_a_repository_that_still_serves_the_commit_asks_it(self):
         first, _ = self.switched_back()
-        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit),
                                       directory=self.root / "back")
         self.assertEqual((source.repo, source.ref), (REPO, self.commit))
         self.assertEqual(self.fetches, [REPO])
@@ -210,7 +210,7 @@ class SetupCutoverTest(SourcePreflightCase):
         self.remotes[FORK] = self.root / "unreachable"
         del self.fetches[:]
         with self.assertRaisesRegex(setup.SetupError, f"Could not fetch Stargate .*{re.escape(FORK)}"):
-            setup.stage_selected(source_tools.StargateRequest(FORK, self.commit), dispatch=False,
+            setup.stage_selected(source_tools.StargateRequest(FORK, self.commit),
                                  directory=self.root / "next")
         self.assertNotIn(rendered.as_uri(), self.fetches)
         # A launch record from an earlier start, or none, establishes nothing either.
@@ -288,6 +288,23 @@ class SetupCutoverTest(SourcePreflightCase):
             staged = stage_stargate(REPO, self.commit, self.root / "proved")
         self.assertEqual((staged.repo, self.fetches), (REPO, [REPO]))
 
+    def test_rename_checks_the_installed_resolution_without_losing_automatic_upgrades(self):
+        self.installed_fleet(self.commit)
+        self.remotes[runtime.STARGATE_REPO] = self.repo
+        answers = json.loads((self.inputs / "answers.json").read_text())
+        answers["stargate"] = {"repo": runtime.STARGATE_REPO, "ref": "latest"}
+        for root, ref in ((self.inputs, "a" * 40), (self.etc, self.commit)):
+            path = root / "fleet.json"
+            fleet = json.loads(path.read_text())
+            fleet["stargate"] = {"repo": runtime.STARGATE_REPO, "resolvedRef": ref}
+            path.write_text(json.dumps(fleet))
+        scratch = self.root / "switch"
+        scratch.mkdir()
+        with patch.object(setup, "latest_stargate", side_effect=AssertionError("upgrade during rename")):
+            checked, _ = setup.check_switch(answers, setup.Scratch(scratch), dry_run=True)
+        self.assertEqual(checked.config["stargate"], {"repo": runtime.STARGATE_REPO, "resolvedRef": self.commit})
+        self.assertIsNone(setup.gather(setup.parse_args(self.argv), answers)["stargateRequest"].ref)
+
     def test_rename_rejects_an_unavailable_pin_even_with_the_api_off(self):
         self.installed_fleet("a" * 40)
         before = self.snapshot()
@@ -305,7 +322,7 @@ class SetupCutoverTest(SourcePreflightCase):
                          {"repo": FORK, "ref": self.commit})
 
     def test_feature_checks_and_installer_share_the_staged_checkout(self):
-        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+        source = setup.stage_selected(source_tools.StargateRequest(REPO, self.commit),
                                       directory=self.root / "stage")
         self.assertTrue((source.path / "fixture").is_file())
 
@@ -323,7 +340,7 @@ class SetupCutoverTest(SourcePreflightCase):
     def test_missing_prerequisites_are_reported_without_fetching(self):
         with patch.object(source_tools.shutil, "which", return_value=None), \
                 self.assertRaisesRegex(setup.SetupError, "Install git"):
-            setup.stage_selected(source_tools.StargateRequest(REPO, self.commit), dispatch=False,
+            setup.stage_selected(source_tools.StargateRequest(REPO, self.commit),
                                  directory=self.root / "stage")
         with patch.object(source_tools, "CA_BUNDLE", self.root / "missing-ca"), self.assertRaisesRegex(runtime.Invalid, "Install ca-certificates"):
             stage_stargate(REPO, self.commit, self.root / "stage")
@@ -953,7 +970,8 @@ class SetupCutoverTest(SourcePreflightCase):
                 raise setup.SetupError(str(error)) from None
 
         self.install.side_effect = installer
-        with self.assertRaisesRegex(setup.SetupError, "needs a Stargate revision with assignment requests"):
+        with patch.object(setup, "hosted_checks"), \
+                self.assertRaisesRegex(setup.SetupError, "needs a Stargate revision with assignment requests"):
             setup.rename_officers(["--inputs", str(self.inputs), "--no-api-records"])
         self.assertEqual(self.snapshot(), before)
         self.save.assert_not_called()

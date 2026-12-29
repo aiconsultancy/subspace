@@ -9,7 +9,7 @@ from engineer_forge import (ForgeError, GitHubOpener, HTTPFailure, MAX_CHECK_PAG
 from engineer_git import MAX_BLOB, commit_file
 from engineer_source_cache import FetchError
 from github_policy import github_repository_key
-from stargate_pin import RUNTIME, PinError, ordered_tags, parse_pin, published_tag, release_pattern
+from stargate_pin import RUNTIME, PinError, follows_latest, ordered_tags, parse_pin, published_tag, release_pattern
 
 if TYPE_CHECKING:
     from engineer_inventory import Component, LocalReport
@@ -20,6 +20,7 @@ class CatalogueError(FetchError):
 
 class ReleaseCatalogue(Protocol):
     def published(self, repo: str) -> set[str]: ...
+    def latest(self, repo: str) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,12 @@ class GitHubReleases:
             raise CatalogueError(f"The public GitHub release catalogue returned HTTP {error.code}.{hint}") from None
         except ForgeError:
             raise CatalogueError("Could not read the public GitHub release catalogue.") from None
+
+    def latest(self, repo):
+        tag = release_tag(self.read(repo, "/releases/latest"))
+        if tag is None or not release_pattern("v*").fullmatch(tag):
+            raise CatalogueError("GitHub did not report a stable vX.Y.Z release.")
+        return tag
 
     def published(self, repo):
         tags = set()
@@ -132,22 +139,24 @@ def read_file(objects, commit, path, limit):
 
 
 def read_recommendation(objects, commit):
-    """The candidate's literal Stargate pin, never by running its code."""
+    """Read the candidate's legacy pin or None for latest without running its code."""
     runtime = read_file(objects, commit, RUNTIME, MAX_BLOB)
     if runtime is None:
         raise FetchError("the candidate has no installer runtime.py")
     try:
-        return parse_pin(runtime)
+        return None if follows_latest(runtime) else parse_pin(runtime)
     except PinError as error:
         raise FetchError(f"the candidate's {error}") from None
 
 
-def recommended_stargate(cache, subspace, stargate_repo) -> Release:
-    """Prove the installer's exact recommendation. Only the release tool evaluates holds."""
+def recommended_stargate(cache, subspace, stargate_repo, *, catalogue=None) -> Release:
+    """Prove the recommended release at its remote, including when the candidate selects latest."""
     pin = cache.fetch_release(subspace.repo, subspace.tag, subspace.commit, inspect=read_recommendation)
-    tag, commit = pin.release, pin.ref
-    tags = cache.remote_tags(stargate_repo)
-    if tags.get(tag) != commit:
+    tag = (catalogue or GitHubReleases()).latest(stargate_repo) if pin is None else pin.release
+    commit = cache.remote_tags(stargate_repo).get(tag)
+    if not commit:
+        raise FetchError("the recommended Stargate release has no verified remote tag")
+    if pin is not None and commit != pin.ref:
         raise FetchError("the recommended Stargate tag does not name the installer's pinned commit")
     cache.fetch_release(stargate_repo, tag, commit)
     return Release(stargate_repo, tag, commit)

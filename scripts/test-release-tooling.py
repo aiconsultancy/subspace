@@ -237,6 +237,16 @@ class StargatePinTests(unittest.TestCase):
                              ("v0.44.0", "e" * 40, "lightweight"), ("v0.43.1", "f" * 40, "draft"),
                              ("v0.43.0", OLD, "lightweight"), ("v0.42.0", "9" * 40, "lightweight")])
 
+    def test_install_time_selection_never_proposes_a_bump(self) -> None:
+        text = 'STARGATE_DEFAULT = "latest"\n' + RUNTIME
+        self.runtime.write_text(text)
+        for option in ("--check", "--json", "--update"):
+            code, out, _ = self.run_pin(self.behind(), option)
+            self.assertEqual(code, 0)
+            if option == "--json":
+                self.assertEqual(json.loads(out)["state"], "automatic")
+            self.assertEqual(self.runtime.read_text(), text)
+
     def test_a_current_pin_passes(self) -> None:
         fake = FakeStargate([("v0.43.0", OLD, "lightweight")])
         code, out, _ = self.run_pin(fake, "--check")

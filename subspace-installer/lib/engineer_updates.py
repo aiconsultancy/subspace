@@ -959,7 +959,7 @@ def release_target(cache, newest: Release, stargate_source: RecommendedStargate 
     """Resolve the Stargate source for an already proved Subspace release."""
     match stargate_source:
         case RecommendedStargate(repo):
-            stargate = recommended_stargate(cache, newest, repo)
+            stargate = recommended_stargate(cache, newest, repo, catalogue=catalogue)
         case Stream() as independent:
             stargate = next(release_candidates(cache, independent, catalogue=catalogue), None)
             if stargate is None:

@@ -340,6 +340,13 @@ class PairTests(unittest.TestCase):
             self.assertIn("--property=AppArmorProfile=subspace-engineer-pair", argv)
             self.assertIn("--disable-userns", argv)
 
+    def test_explicit_pair_pin_has_only_legacy_stargate_fields(self):
+        inputs = engineer_fixture()
+        inputs.config["stargate"] = {"resolvedRef": "a" * 40, "api": {"port": 8484}}
+        selected = pair.pair_inputs(inputs, stargate_source.StargatePin(REPO, STARGATE))
+        self.assertEqual(selected.config["stargate"], {"repo": REPO, "ref": STARGATE, "api": {"port": 8484}})
+        self.assertIn("resolvedRef", inputs.config["stargate"])
+
     def test_pins_plan_isolation_check_order_and_disposal(self):
         with patch.object(pair.shutil, "which", return_value="/usr/bin/shellcheck"):
             results = self.run_pair()

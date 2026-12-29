@@ -129,16 +129,14 @@ FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
                  "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
                  "the VM's network security group, firewall or proxy settings, then run setup again.")
-# Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
-# dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
-# against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_MAIN = stargate_source_tools.ENTRYPOINT
+# Read by the release check and the Chief Engineer without executing the installer.
+STARGATE_DEFAULT = "latest"
+# Legacy snapshots with neither an explicit nor a resolved ref used this version. Keep offline validation and
+# reapply deterministic for them. A normal install or upgrade resolves the public release in checked_install.
 STARGATE_RELEASE = "v0.57.0"
 STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
 SIGNED_CREW_PLUGIN = "plugins/opencode/github"
-# The first merged Stargate change to coordinate automatic offers across shared initiatives.
-SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
-LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
 # A hosted Subspace API (api.enrolment): Stargate's subspaceAgents section, its signing proxy and its MCP bridge,
 # first in this commit; a checkout has them when it has SUBSPACE_AGENTS_FILE. Releases up to v0.43 lack them.
 SUBSPACE_AGENTS_COMMIT = "5630a5ce9ca1e7cd533bc7a5ab951bb4681757be"
@@ -391,11 +389,6 @@ def dedicated_irc_account(value, role, expression, irc, agents, medical=None):
     name = pattern(value, expression, f"{role} IRC account")
     require(name not in claimed_irc_accounts(irc, agents, medical), f"Use a dedicated {role} IRC account.")
     return name
-
-
-def shared_fleet_dispatch_ref(release, ref):
-    version = tuple(int(part) for part in release.removeprefix("v").split("."))
-    return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
 def stargate_fetch_hint(repo):
@@ -1816,7 +1809,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     proxy_port = port(proxy.get("port", PROXY_PORT), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
-    # Its ref, when it names none, is the compatible one, decided below.
+    # Offline validation accepts the last resolution. Install and upgrade resolve the default in checked_install.
     stargate = stargate_config(cfg.get("stargate", {}), "Stargate source")
     stargate_api = stargate["api"]
     listeners = [dashboard["port"], proxy_port]
@@ -2026,8 +2019,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
     check_officer_slack(agents, integrations["slack"])
-    compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
-                      if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)
     tools = toolchain_config(cfg.get("toolchains", {}))
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
@@ -2052,7 +2043,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         **({"nettAccess": nett_access} if nett_access else {}),
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {**stargate, "ref": stargate["ref"] or compatible_ref},
+        "stargate": {**stargate, "ref": stargate["ref"] or STARGATE_REF},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
@@ -7263,7 +7254,7 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage, restore=None):
+def stage_and_check(cfg, checkout, *, stage, restore=None, selection=None):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
@@ -7273,7 +7264,7 @@ def stage_and_check(cfg, checkout, *, stage, restore=None):
         path = install_restore.build_path(APP, restore)
         source = stargate_source_tools.StagedStargate(repo, ref, path)
     elif checkout is None:
-        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
+        source = stargate_source_tools.stage_pin(APP, selection or stargate_source_tools.StargatePin(repo, ref), target,
                                                  stargate_fetch_hint(repo), installed_stargate())
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
@@ -7358,6 +7349,27 @@ def checked_install(options, *, preparing=False, restore=None):
     host.snapshot(options.stage, config)
     cfg = validate(config, private, check_files=host.check_files, installed={} if prior is DEFERRED else prior,
                    checkout_rows=checkout_rows)
+    # A guided run already resolved and staged its checkout. Repair and restore replay their recorded commit.
+    selection = None
+    gateway = config.get("stargate", {})
+    if "ref" not in gateway:
+        repo = cfg["stargate"]["repo"]
+        if not is_public_stargate(repo):
+            # A repo-only fork used the built-in commit of its original installer, which can differ from ours.
+            if restore is not None:
+                ref = restore["commit"]  # The repository is checked below.
+            else:
+                running = installed_stargate()
+                require(running is not None and running.repo == repo,
+                        f"Stargate repository {repo} requires stargate.ref.")
+                ref = running.ref
+            gateway["ref"] = cfg["stargate"]["ref"] = ref
+        elif not (options.stargate_checkout or restore or getattr(options, "reapply", False)):
+            release, ref = stargate_source_tools.latest_release(repo, OUTBOUND_HELP)
+            selection = stargate_source_tools.StargateSelection(repo, ref, release)
+            cfg["stargate"]["ref"] = ref
+            config.setdefault("stargate", {})["resolvedRef"] = ref
+            print(f"Selected Stargate {release} at {ref}.")
     if restore is not None:
         require((cfg["stargate"]["repo"], cfg["stargate"]["ref"]) == (restore["repository"], restore["commit"]),
                 "The restore file does not match the configured Stargate source.")
@@ -7380,7 +7392,7 @@ def checked_install(options, *, preparing=False, restore=None):
     host.listeners(cfg["sites"])
     checked_fleet_inputs(cfg, saved, installed)
     check_repository_reservations(cfg["repositories"])
-    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
+    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage, selection=selection,
                                        **({"restore": restore} if restore is not None else {}))
     inputs = collect_install_inputs(cfg, options, saved, host, preparing=preparing)
     engineer_notes(cfg, verb, policy)
