@@ -14,22 +14,22 @@ export interface EarlierRepliesProps {
 /** Stands for the replies to a message further back than what is loaded. */
 export function EarlierReplies({ root, replies }: EarlierRepliesProps) {
   return (
-    <p className="flex min-h-[26px] flex-wrap items-center gap-x-3 px-2 pl-[50px] text-[13px] text-muted-foreground">
-      <span>
-        Replies to an earlier message ·{" "}
-        <ThreadLink
-          thread={root}
-          label={`${replyCount(replies)} to an earlier message`}
-          className={`${valueLinkClass} max-md:py-3`}
-        >
-          {replyCount(replies)}
-        </ThreadLink>
-      </span>
+    <p className="flex min-h-[26px] flex-wrap items-stretch pr-2 text-[13px] text-muted-foreground">
+      <ThreadLink
+        thread={root}
+        label={`${replyCount(replies)} to an earlier message`}
+        className="flex flex-1 items-center rounded-md pr-3 pl-[50px] hover:bg-foreground/4 focus-visible:outline-2 focus-visible:outline-ring max-md:py-3"
+      >
+        <span>
+          Replies to an earlier message ·{" "}
+          <span className={valueLinkClass}>{replyCount(replies)}</span>
+        </span>
+      </ThreadLink>
       <Link
         to="."
         search={(previous) => ({ ...previous, message: root })}
         resetScroll={false}
-        className={`${valueLinkClass} max-md:py-3`}
+        className={`${valueLinkClass} flex items-center max-md:py-3`}
       >
         Go to the message
       </Link>

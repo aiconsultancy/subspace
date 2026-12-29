@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -27,6 +28,17 @@ export function DetailsHeader({
   toggleExpanded,
   place,
 }: DetailsHeaderProps) {
+  const close = useRef<HTMLAnchorElement>(null);
+
+  const retainFocus = useCallback((element: HTMLButtonElement | null) => {
+    if (!element) return;
+
+    return () => {
+      if (document.activeElement === element)
+        close.current?.focus({ preventScroll: true });
+    };
+  }, []);
+
   const sizeLabel = expanded ? "Restore split view" : `Expand ${shown}`;
 
   const views = hasThread
@@ -65,6 +77,7 @@ export function DetailsHeader({
           variant="ghost"
           size="icon"
           className="text-muted-foreground"
+          ref={retainFocus}
           title={sizeLabel}
           aria-label={sizeLabel}
           onClick={toggleExpanded}
@@ -74,6 +87,7 @@ export function DetailsHeader({
       ) : null}
       <Link
         to="."
+        ref={close}
         search={withoutDetails}
         aria-label="Close details"
         className={buttonVariants({

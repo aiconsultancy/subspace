@@ -53,7 +53,9 @@ export function MessageArticle({
       event.detail > 1 ||
       !(event.target instanceof Element) ||
       !event.currentTarget.contains(event.target) ||
-      event.target.closest("a, button, input, [role=button], [role=link]") ||
+      event.target.closest(
+        "a, button, input, summary, label, textarea, select, [role=button], [role=link], [contenteditable=true], [tabindex]",
+      ) !== event.currentTarget ||
       document.getSelection()?.isCollapsed === false
     )
       return;

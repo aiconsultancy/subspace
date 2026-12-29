@@ -62,7 +62,7 @@ export function ChannelsFrame({ fleets, readAt, atList }: ChannelsFrameProps) {
       )}
       <div
         className={cn(
-          "flex min-h-0 min-w-0 flex-col split:col-start-3",
+          "isolate flex min-h-0 min-w-0 flex-col split:col-start-3",
           atList && "not-split:hidden",
         )}
       >

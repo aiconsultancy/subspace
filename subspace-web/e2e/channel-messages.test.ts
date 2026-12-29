@@ -437,6 +437,9 @@ test("keeps the reply box at the foot of short threads and the drafts through ex
 
   await page.setViewportSize({ width: 390, height: 740 });
   await expect(messages(page)).toBeHidden();
+  await expect(
+    details(page).getByRole("link", { name: "Close details" }),
+  ).toBeFocused();
   await expect(reply).toHaveValue("Thread draft");
   await expect(reply).toBeInViewport();
   await page.setViewportSize({ width: 1600, height: 900 });
