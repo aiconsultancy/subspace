@@ -25,9 +25,9 @@ fn holding_the_drag_at_the_top_copies_rows_after_the_anchor_unmounts(cx: &mut Te
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(edge, Some(MouseButton::Left), Modifiers::default());
     for _ in 0..200 {
+        // Advancing the clock runs the auto-scroll timer and scheduled redraws.
         cx.executor().advance_clock(Duration::from_millis(32));
         cx.run_until_parked();
-        cx.update(|window, cx| window.render_frame(cx));
         if cx.update(|window, _| {
             window
                 .try_find(ids[0].clone())

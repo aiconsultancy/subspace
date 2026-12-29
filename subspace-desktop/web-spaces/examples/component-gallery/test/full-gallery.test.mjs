@@ -25,18 +25,27 @@ test('all180canonical cards render real DOM in both themes without missing imple
   page.on('pageerror', error => errors.push(error.message));
   try {
     await page.goto(origin);
+    const themeSelect = page.getByLabel('Theme', { exact: true });
+    const componentSelect = page.getByLabel('Component', { exact: true });
     for (const theme of ['one-dark', 'cupertino-dark']) {
-      await page.getByLabel('Theme', { exact: true }).selectOption(theme);
+      await themeSelect.selectOption(theme);
       assert.equal(await page.locator('html').getAttribute('data-theme'), theme);
       for (const item of inventory) {
-        await page.getByLabel('Component', { exact: true }).selectOption(item.id);
+        await componentSelect.selectOption(item.id);
         const card = page.getByRole('article', { name: item.name, exact: true });
         await card.waitFor();
-        assert.equal(await card.getAttribute('data-card-id'), item.id);
-        assert.equal(await card.getAttribute('data-implemented'), 'true');
-        assert.ok(await card.locator('.sample-caption').count() > 0, item.name);
-        assert.equal(await card.locator('canvas, iframe, object, embed').count(), 0, item.name);
-        assert.ok(await card.locator('button, input, textarea, select, svg, p, span, table, details, fieldset').count() > 0, item.name);
+        const facts = await card.evaluate(element => ({
+          id: element.getAttribute('data-card-id'),
+          implemented: element.getAttribute('data-implemented'),
+          captions: element.querySelectorAll('.sample-caption').length,
+          prohibited: element.querySelectorAll('canvas, iframe, object, embed').length,
+          semantic: element.querySelectorAll('button, input, textarea, select, svg, p, span, table, details, fieldset').length,
+        }));
+        assert.equal(facts.id, item.id);
+        assert.equal(facts.implemented, 'true');
+        assert.ok(facts.captions > 0, item.name);
+        assert.equal(facts.prohibited, 0, item.name);
+        assert.ok(facts.semantic > 0, item.name);
       }
     }
     assert.deepEqual(errors, []);

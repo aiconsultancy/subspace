@@ -94,7 +94,7 @@ pub(crate) fn toasts(
     said
 }
 
-pub(crate) fn click(id: &'static str, view: &mut VisualTestContext) {
+pub(crate) fn click(id: impl Into<gpui_kit::ElementId>, view: &mut VisualTestContext) {
     view.update(|window, cx| window.click(id, cx));
     settle(view);
 }

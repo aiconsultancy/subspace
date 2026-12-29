@@ -7,12 +7,13 @@ use subspace_framework::dashboard::{
     icon_button::IconButtonSize,
 };
 
-use super::{Page, narrow, writable_record};
+use super::{Page, writable_record};
 use crate::milestone_page::{HoverPreview, IssuePreview};
+use crate::view::tests::narrow_no_frame;
 
 #[gpui_kit::test]
 fn a_loaded_milestone_preview_grows_from_its_loading_height(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::default(), Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::default(), Page::Overview, cx);
     board.update(view, |board, cx| {
         let mut record = writable_record();
         record.milestones = Ok(vec![

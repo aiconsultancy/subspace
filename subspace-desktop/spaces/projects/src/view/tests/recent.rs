@@ -1,11 +1,13 @@
-use super::{Page, ProjectSection, settle, wide};
+use super::{Page, ProjectSection, settle};
 use crate::documents::tests::row;
+use crate::view::tests::click_and_draw;
+use crate::view::tests::wide_no_frame;
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 #[gpui_kit::test]
 fn overview_shows_recent_documents_and_links_to_the_projects_documents(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::default(), Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::default(), Page::Overview, cx);
     board.update(view, |board, cx| {
         board.documents.recent.result = Some(Ok(serde_json::from_value(serde_json::json!([
             {"id":"newer","title":"Newer plan","version":1,"revisionNumber":2,
@@ -21,7 +23,7 @@ fn overview_shows_recent_documents_and_links_to_the_projects_documents(cx: &mut 
         let newer = window.find("project-recent-document:newer");
         let older = window.find("project-recent-document:older");
         assert!(newer.bounds().top() < older.bounds().top());
-        window.click("project-see-documents", cx);
+        click_and_draw(window, "project-see-documents", cx);
     });
     settle(view);
     view.update(|window, cx| {
@@ -34,7 +36,7 @@ fn overview_shows_recent_documents_and_links_to_the_projects_documents(cx: &mut 
 
 #[gpui_kit::test]
 fn a_recent_document_opens_beside_the_overview(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::default(), Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::default(), Page::Overview, cx);
     let mut recent = row("newer", "Newer plan");
     recent.last_edited_at = Some("2026-11-28T10:00:00Z".parse().unwrap());
     board.update(view, |board, cx| {
@@ -42,7 +44,7 @@ fn a_recent_document_opens_beside_the_overview(cx: &mut TestAppContext) {
         cx.notify();
     });
     settle(view);
-    view.update(|window, cx| window.click("project-recent-document:newer", cx));
+    view.update(|window, cx| click_and_draw(window, "project-recent-document:newer", cx));
     settle(view);
     view.update(|window, cx| {
         let open = &board.read(cx).documents.open;
@@ -51,7 +53,7 @@ fn a_recent_document_opens_beside_the_overview(cx: &mut TestAppContext) {
         assert_eq!(back.label(), Some("Back to overview"));
         let tabs = window.within("projects-open-tabs");
         assert_eq!(tabs.find(0usize).label(), Some("Overview"));
-        window.click("project-document-back", cx);
+        click_and_draw(window, "project-document-back", cx);
     });
     settle(view);
     view.update(|window, _| {

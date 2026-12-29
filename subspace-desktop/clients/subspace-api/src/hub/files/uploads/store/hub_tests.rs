@@ -4,7 +4,7 @@ use super::KEPT_FOR;
 use super::store_tests::{ISSUE, MIB, OTHER, add, awaiting_check, open, upload};
 use crate::hub::{AttachmentState, Hub, lock};
 use crate::uploads::UploadError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use subspace_framework::client_test_support::{Mock, Request};
 
@@ -164,9 +164,17 @@ fn kept_failure(hub: &Hub) -> bool {
 fn an_upload_in_progress_when_its_issue_closes_is_shown_again_when_it_reopens() {
     let base = Arc::new(Mutex::new(String::new()));
     let served = Arc::clone(&base);
+    let (started, wait_for_completion) = mpsc::channel();
+    let (release_completion, release) = mpsc::channel();
+    let release = Mutex::new(release);
     let mock = Mock::with_headers(move |request| {
         if request.path.ends_with("/attachments/from-upload") {
-            std::thread::sleep(Duration::from_millis(400));
+            started.send(()).unwrap();
+            release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(20))
+                .unwrap();
             return (202, vec![("Retry-After".into(), "120".into())], "{}".into());
         }
         let (status, body) = nett(&served, request);
@@ -184,12 +192,11 @@ fn an_upload_in_progress_when_its_issue_closes_is_shown_again_when_it_reopens() 
     .unwrap();
     // The bytes reached the file host and completion is under way when the
     // person moves away from the issue.
-    wait_for("the completion", &|| {
-        mock.requests()
-            .iter()
-            .any(|request| request.path.ends_with("/attachments/from-upload"))
-    });
+    wait_for_completion
+        .recv_timeout(Duration::from_secs(20))
+        .unwrap();
     hub.close_issue();
+    release_completion.send(()).unwrap();
     wait_for("the outcome, kept aside", &|| kept_failure(&hub));
     hub.open_issue("OPS-1", crate::PROFILE_ID).unwrap();
     let snapshot = hub.snapshot();

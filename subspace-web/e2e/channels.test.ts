@@ -189,6 +189,30 @@ test("keeps the last status, unverified, when a refresh fails", async ({
   await expect(page.getByText("Status unverified")).toBeHidden();
 });
 
+for (const [width, height] of [
+  [390, 480],
+  [1100, 320],
+] as const)
+  test(`the filter and Comms keep their height above a long list at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/channels?${mock}`);
+
+    const list = page.getByRole("navigation", { name: "Channels" });
+    const channel = list.getByRole("link", { name: /^Beacon/u });
+    await expect(channel).toBeVisible();
+    expect(
+      await list.evaluate((nav) => nav.scrollHeight - nav.clientHeight),
+    ).toBeGreaterThan(100);
+
+    const row = await channel.boundingBox();
+    const comms = list.getByRole("link", { name: /^Comms/u });
+
+    for (const other of [list.getByLabel("Initiative"), comms])
+      expect((await other.boundingBox())?.height).toBe(row?.height);
+  });
+
 test("shows the list and the channel as separate screens on a phone", async ({
   page,
 }) => {

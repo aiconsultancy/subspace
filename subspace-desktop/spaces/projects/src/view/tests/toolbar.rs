@@ -7,11 +7,12 @@ use super::{
     LEADING, LEADING_SIDE, Page, ProjectSection, TRAILING_SIDE, choose, choose_view, narrow,
     reachable, settle,
 };
+use crate::view::tests::{click_and_draw, click_at_and_draw};
 
 #[gpui_kit::test]
 fn a_narrow_pane_keeps_every_leading_control_reachable(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::Small, Page::Milestone, cx);
-    view.update(|window, cx| window.click("milestone-back", cx));
+    view.update(|window, cx| click_and_draw(window, "milestone-back", cx));
     view.update(|_, cx| {
         assert!(
             board.read(cx).milestone_pages.detail.is_none(),
@@ -68,9 +69,11 @@ fn the_largest_icon_buttons_keep_new_milestone_and_refresh_reachable(cx: &mut Te
 fn leaving_projects_closes_the_trailing_overflow_menu(cx: &mut TestAppContext) {
     let (board, view) = narrow(IconButtonSize::ExtraLarge, Page::Overview, cx);
     view.update(|window, cx| {
-        window
+        let bounds = window
             .within(TRAILING_SIDE)
-            .click("overflow-toolbar-button", cx);
+            .find("overflow-toolbar-button")
+            .bounds();
+        click_at_and_draw(window, bounds.center(), cx);
     });
     settle(view);
     view.update(|window, _| assert!(window.try_find("popup-menu").is_some(), "the menu opened"));

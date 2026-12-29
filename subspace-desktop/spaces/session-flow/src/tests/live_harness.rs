@@ -9,16 +9,15 @@ use subspace_client_fleet::session_flow::{SessionFlowAge, TranscriptQuery};
 use subspace_client_fleet::{FleetAddress, FleetApi, FleetClient, FleetRecord, TokenStore};
 use subspace_framework::client_test_support::Mock;
 use subspace_framework::core::Secret;
-use subspace_framework::dashboard::test_support::ToolbarTestAppContext as _;
 use subspace_framework::dashboard::{
     Dashboard as _, DashboardEvent, ReturnPoint, bind_keys, prefs,
 };
 
+use super::draw;
 use super::live_fixtures::{
     FLEET_OVERVIEW_WITH_FLOW, LIVE_ACTIVITY_JSON, LIVE_CREW_ACTIVITY_JSON, LIVE_DIFF_JSON,
     LIVE_FLOW_JSON, LIVE_TRANSCRIPT_JSON,
 };
-use super::{draw, root};
 use crate::SessionFlow;
 use crate::live::from_session_flow;
 use crate::live_transcript::{merge_diffs, merge_transcript};
@@ -58,7 +57,7 @@ pub(super) fn mount_with_fleet<'a>(
         });
         assert!(cx.foreground_executor.block_test(saved).is_ok());
     }
-    let (board, cx) = cx.mount_toolbar(1280.0, root);
+    let (board, cx) = super::mount_toolbar(cx);
     let handle = board.read_with(cx, |this, cx| this.focus_handle(cx));
     cx.update(|window, cx| window.focus(&handle, cx));
     draw(cx);

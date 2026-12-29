@@ -33,10 +33,10 @@ fn enter_opens_the_row(board: &Entity<Issues>, cx: &mut VisualTestContext) {
 fn a_click_on_a_day_heading_leaves_the_keys_with_the_rows(cx: &mut TestAppContext) {
     let offline = fixture();
     let (board, cx) = opened(&offline, cx);
-    cx.update(|window, cx| window.click(TODAY, cx));
+    cx.update(|window, cx| crate::tests::click_id(window, TODAY, cx));
     render(cx);
     assert!(folded(&board, cx), "the click folds the day");
-    cx.update(|window, cx| window.click(TODAY, cx));
+    cx.update(|window, cx| crate::tests::click_id_current(window, TODAY, cx));
     render(cx);
     assert!(!folded(&board, cx), "and the next unfolds it");
     cx.update(|window, _| assert_eq!(window.find(TODAY).focused(), Some(false)));

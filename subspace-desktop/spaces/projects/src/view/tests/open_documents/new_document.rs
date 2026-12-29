@@ -1,10 +1,12 @@
 //! The New document form, which waits for the document types.
 
-use gpui_kit::{Context, TestAppContext, VisualTestContext, Window, test::TestWindowExt as _};
+use gpui_kit::{Context, TestAppContext, VisualTestContext, Window};
 use subspace_framework::dashboard::{Dashboard as _, icon_button::IconButtonSize};
 
-use super::super::{Page, settle, wide};
+use super::super::{Page, settle};
 use super::{click, list, open};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::wide_no_frame;
 use crate::{ProjectSection, Projects, milestone_page::Detail, navigation::Destination};
 
 #[gpui_kit::test]
@@ -26,7 +28,7 @@ fn a_new_documents_form_opens_only_over_the_list(cx: &mut TestAppContext) {
             board.deactivate(window, cx);
         }),
     ];
-    let (board, view) = wide(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     list(&board, view);
     open("notes", &board, view);
     let back_to_the_list = |view: &mut VisualTestContext| {
@@ -41,7 +43,7 @@ fn a_new_documents_form_opens_only_over_the_list(cx: &mut TestAppContext) {
     for (name, leave) in ways {
         back_to_the_list(view);
         view.update(|window, cx| {
-            window.click("project-document-add", cx);
+            click_and_draw(window, "project-document-add", cx);
             board.update(cx, |board, cx| {
                 assert!(board.documents.busy(), "the types are being read");
                 leave(board, window, cx);

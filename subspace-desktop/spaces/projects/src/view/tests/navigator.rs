@@ -10,6 +10,7 @@ use subspace_framework::dashboard::{
 };
 
 use super::{Page, choose_view, narrow, settle, wide, writable_record};
+use crate::view::tests::click_and_draw;
 use crate::{ProjectSection, Projects};
 
 /// The open project and another beside it, in a window with both docks.
@@ -29,8 +30,7 @@ fn two_projects(cx: &mut TestAppContext) -> (Entity<Projects>, &mut VisualTestCo
 }
 
 fn click(id: &'static str, view: &mut VisualTestContext) {
-    view.update(|window, cx| window.click(id, cx));
-    settle(view);
+    crate::view::tests::fast_click(view, id);
 }
 
 fn section(board: &Entity<Projects>, view: &mut VisualTestContext) -> ProjectSection {
@@ -138,7 +138,7 @@ fn a_view_menu_stands_in_for_a_hidden_navigator(cx: &mut TestAppContext) {
     // After the sections come the projects, the open one first.
     let other_project = ("menu-option", ProjectSection::ALL.len() + 1);
     click("projects-view-button", view);
-    view.update(|window, cx| window.click(other_project, cx));
+    view.update(|window, cx| click_and_draw(window, other_project, cx));
     settle(view);
     board.read_with(view, |board, _| {
         assert_eq!(board.selected.as_deref(), Some("project-nav"));

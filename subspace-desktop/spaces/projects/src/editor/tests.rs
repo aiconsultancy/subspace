@@ -3,11 +3,12 @@ use subspace_api_client::Backend;
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::fields_for;
-use crate::view::tests::{Page, settle, wide};
+use crate::view::tests::wide_no_frame;
+use crate::view::tests::{Page, click_and_draw, settle};
 
 #[gpui_kit::test]
 fn deleting_a_milestone_asks_first(cx: &mut TestAppContext) {
-    let (board, view) = wide(IconButtonSize::Small, Page::Milestones, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Milestones, cx);
     let milestone = serde_json::from_value(serde_json::json!({
         "id": "delivery", "name": "First delivery", "targetDate": "2026-12-14",
         "status": "next", "version": 1
@@ -19,7 +20,7 @@ fn deleting_a_milestone_asks_first(cx: &mut TestAppContext) {
     view.update(|window, cx| {
         let dialog = window.find("confirm-dialog");
         assert_eq!(dialog.label(), Some("Delete milestone"));
-        window.click("confirm-cancel", cx);
+        click_and_draw(window, "confirm-cancel", cx);
         assert!(window.try_find("confirm-dialog").is_none());
     });
 }

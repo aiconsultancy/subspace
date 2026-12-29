@@ -217,8 +217,9 @@ fn waiting_for_a_place_among_the_accounts_requests_counts_against_the_budget() {
     let taken: Vec<_> = (0..crate::nett::flow::CONCURRENT)
         .map(|_| crate::nett::flow::acquire(account).unwrap())
         .collect();
+    let (finished, wait) = std::sync::mpsc::channel::<()>();
     let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(3));
+        let _ = wait.recv_timeout(Duration::from_secs(3));
         drop(taken);
     });
     let root = serde_json::from_value(issue(ROOT, "WEB-7", ("team-web", "WEB"), 3)).unwrap();
@@ -245,6 +246,7 @@ fn waiting_for_a_place_among_the_accounts_requests_counts_against_the_budget() {
         .filter(|request| request.path.contains("/issues/"))
         .count();
     assert_eq!(reads, 0, "no read went out after its time");
+    drop(finished);
     release.join().unwrap();
 }
 

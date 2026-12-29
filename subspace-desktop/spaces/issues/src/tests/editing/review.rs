@@ -36,14 +36,14 @@ fn several_create_matches_keep_the_editor_frozen_and_submit_disabled(cx: &mut Te
         None
     });
     let (board, cx) = create_and_submit(&fixture, cx, "Unclear fixture");
-    cx.update(|w, cx| w.click("issue-editor-check", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-editor-check", cx));
     settle_board(&board, cx, |b| b.editor.as_ref().is_some_and(|e| !e.busy()));
     render(cx);
     cx.update(|w, _| assert_eq!(w.find("issue-editor-save").disabled(), Some(true)));
     cx.update(|w, cx| {
-        w.click("issue-editor-save", cx);
-        w.press(subspace_framework::dashboard::secondary!("enter"), cx);
-        w.input(" extra", cx);
+        crate::tests::click_id(w, "issue-editor-save", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("enter"), cx);
+        crate::tests::commit_text(w, " extra", cx);
     });
     render(cx);
     cx.update(|w, _| assert_eq!(w.find("issue-edit-title").value(), Some("Unclear fixture")));

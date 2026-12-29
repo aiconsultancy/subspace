@@ -4,6 +4,42 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.23.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.22.1...subspace-framework-v0.23.0) (2026-12-29)
+
+
+### Features
+
+* **dashboard:** add a notice with actions ([0433a06](https://github.com/aiconsultancy/subspace/commit/0433a061e7104be245fccbbd65737541482d5d09))
+* **dashboard:** keep a pane's toolbar to one line ([5ab6d0c](https://github.com/aiconsultancy/subspace/commit/5ab6d0cc8d290f1869aac86151e4fbcf9bd17a22))
+* **dashboard:** let a navigator row say its rows are expanded ([cb2ce69](https://github.com/aiconsultancy/subspace/commit/cb2ce69af4d66fa400b4c7de0bcf4c93bd9bb268))
+* **desktop:** add the document editing client ([116e6f9](https://github.com/aiconsultancy/subspace/commit/116e6f979fd634452762b8bd1bdd998a8c9e2ed2))
+* **framework:** expose private JSON storage helpers ([7e86c37](https://github.com/aiconsultancy/subspace/commit/7e86c376fe9ca823122b0b4d17f24efef5499efc))
+* **projects:** list sections in the navigator and open documents in tabs ([5c5a1c0](https://github.com/aiconsultancy/subspace/commit/5c5a1c0c52e905aab4ef1e9175f5786e970ff03f))
+* **projects:** show a document's uses and revisions in Desktop ([8506145](https://github.com/aiconsultancy/subspace/commit/8506145de322a1bfc53c3a5b59f619da3002018d))
+
+
+### Bug Fixes
+
+* **framework:** check the host of an mcp --attach address ([1b1f0a1](https://github.com/aiconsultancy/subspace/commit/1b1f0a1bf71fac4ca7cb9a78c492de2ce1eabd87))
+* **framework:** keep a damaged GitHub account list aside ([451655a](https://github.com/aiconsultancy/subspace/commit/451655ac618655f5b8e1be6ddc91aa4778c8d896))
+* **framework:** keep a vault file that cannot be read ([3ae0207](https://github.com/aiconsultancy/subspace/commit/3ae0207771b029856b829114cd882a2d2f052f87))
+* **framework:** keep Deny and Allow in view below a long request ([d58fb5c](https://github.com/aiconsultancy/subspace/commit/d58fb5c0b8054660398582ca1d683c88bbc0e474))
+* **framework:** keep Deny and Allow in view in a short chat pane ([bdc8d24](https://github.com/aiconsultancy/subspace/commit/bdc8d240b493460b4df53aa335d6a78d41d31e0c))
+* **framework:** keep the MCP token out of agent processes ([cc01154](https://github.com/aiconsultancy/subspace/commit/cc01154753a70be566cb4d6d0548f857196bdf2c))
+* **framework:** open each waiting request at the top of its card ([1f4b4cc](https://github.com/aiconsultancy/subspace/commit/1f4b4cc856786b65a8afb3ce3c7c40254a3d3635))
+* **framework:** refuse a repeated Host or Origin header ([49dc463](https://github.com/aiconsultancy/subspace/commit/49dc463b77a5dc770b46cb7b4d616fb3bb84ce13))
+* **framework:** show every part of an ACP request, once ([5964a0e](https://github.com/aiconsultancy/subspace/commit/5964a0ee7bedea79b806683ec30d024bd8b7a476))
+* **framework:** show the end of a command an ACP summary cuts ([b407880](https://github.com/aiconsultancy/subspace/commit/b40788010275c7d15cc305f661ea208e56687b94))
+* **framework:** show the whole request on an ACP approval card ([0b8ad70](https://github.com/aiconsultancy/subspace/commit/0b8ad707d6c9f6d2cc6bd8fcacbe915706739fcf))
+* **projects:** compare documents by the blocks the rich text draws ([8e7e36d](https://github.com/aiconsultancy/subspace/commit/8e7e36dc827251f2cbdce0f19b1e111e095ff124))
+
+
+### Performance Improvements
+
+* **dashboard:** prepare Markdown in one pass ([6564c14](https://github.com/aiconsultancy/subspace/commit/6564c14291daa7d1f8b249001790e0a66ef7c7f2))
+* **framework:** reduce repeated test fixture setup ([bc50655](https://github.com/aiconsultancy/subspace/commit/bc506550d412d4de98d6cba4464f3e46d5f034fe))
+* **framework:** reduce repeated test fixture setup ([41e83ac](https://github.com/aiconsultancy/subspace/commit/41e83ac0ea449355a4ae35ec3699b85cadc8887f))
+
 ## [0.22.1](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.22.0...subspace-framework-v0.22.1) (2026-12-19)
 
 

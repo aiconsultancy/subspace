@@ -203,7 +203,7 @@ fn until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> b
         if done(cx) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(5));
     }
     false
 }

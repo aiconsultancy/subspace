@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
+import { useShownFleets } from "@/integrations/fleets/shown-fleets.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import {
   initiativeRepositoriesQuery,
@@ -24,7 +24,6 @@ type Change =
 export function useInitiativeFleetSettings(initiative: Initiative) {
   const { api } = useServices();
   const client = useQueryClient();
-  const fleets = useQuery(fleetDirectoryQuery(api));
   const catalogue = useQuery(initiativeRepositoriesQuery(api, initiative.id));
 
   const [draft, setDraft] = useState<{
@@ -35,6 +34,8 @@ export function useInitiativeFleetSettings(initiative: Initiative) {
   const [name, setName] = useState("");
   const direct = initiative.fleetIds ?? [];
   const selected = draft?.fleetIds ?? direct;
+  // One that is assigned stays in the list, so that it can be taken away.
+  const fleets = useShownFleets([...direct, ...selected]);
   const repository = name.trim().toLowerCase();
   const editable = !initiative.archived && !initiative.ancestorArchived;
 

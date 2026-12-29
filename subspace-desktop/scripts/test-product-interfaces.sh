@@ -92,12 +92,12 @@ test "$(jq -r .binary_name "$fixture/output")" = subspace
 boards="$(jq -c .boards "$fixture/output")"
 # Neither unreleased Space (Space Lab, the Component gallery) is in the
 # default build.
-expected_boards='["irc","issues","github","projects","decisions","actions"]'
+expected_boards='["irc","issues","github","projects","decisions","actions","session-flow"]'
 invoke --about
 built_for="$(sed -n 's/^Rust target: //p' "$fixture/output")"
 case "$built_for" in
     *-apple-darwin | *-windows-*)
-        expected_boards="$(jq -c '.[:-1] + ["agentsview", .[-1]]' <<<"$expected_boards")"
+        expected_boards="$(jq -c 'index("actions") as $i | .[:$i] + ["agentsview"] + .[$i:]' <<<"$expected_boards")"
         ;;
 esac
 if [[ "${SUBSPACE_FIXTURE_COPILOT:-0}" == 1 ]]; then
@@ -110,7 +110,7 @@ if [[ "${SUBSPACE_FIXTURE_SPACE_LAB:-0}" == 1 ]]; then
         echo "SUBSPACE_FIXTURE_SPACE_LAB=1 needs a macOS ARM64 build (aarch64-apple-darwin), not ${built_for:-an unknown target}" >&2
         exit 2
     fi
-    expected_boards="$(jq -c '.[:-1] + ["space-lab", .[-1]]' <<<"$expected_boards")"
+    expected_boards="$(jq -c '((if index("agentsview") then index("agentsview") else index("actions") end)) as $i | .[:$i] + ["space-lab"] + .[$i:]' <<<"$expected_boards")"
 fi
 test "$boards" = "$expected_boards"
 invoke --version

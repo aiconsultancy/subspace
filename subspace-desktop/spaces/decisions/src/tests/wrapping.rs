@@ -8,7 +8,7 @@ use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, si
 
 use crate::Decisions;
 use crate::load::Leased;
-use crate::tests::{mount, render, select};
+use crate::tests::{mount_no_frame, render, select};
 
 /// An unbroken value far wider than any column.
 const LONG: &str = "notes/relay-calibration/2026-12-01T10:00:00Z/an-unbroken-reference-that-is-far-wider-than-any-column-0123456789abcdef0123456789abcdef";
@@ -22,7 +22,7 @@ fn bounds(cx: &mut VisualTestContext, scope: &'static str, id: &'static str) -> 
 
 /// The Space in a window 900 points wide, both docks shown.
 fn narrow(cx: &mut TestAppContext) -> (Entity<Decisions>, &mut VisualTestContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     cx.simulate_resize(size(px(900.), px(900.)));
     render(cx);
     (board, cx)
@@ -76,9 +76,8 @@ fn the_inspector_wraps_a_long_address_and_tag(cx: &mut TestAppContext) {
         });
     });
     board.update(cx, |board, cx| board.read(true, cx));
-    render(cx);
+    cx.run_until_parked();
     select(&board, "d1", cx);
-    render(cx);
     let inspector = bounds(cx, "decisions-workspace", "decisions-inspector");
     let reference = bounds(cx, "decisions-inspector", "inspector-fact:Reference");
     let tags = bounds(cx, "decisions-inspector", "inspector-fact:Tags");
@@ -106,7 +105,6 @@ fn a_long_comment_wraps_within_the_page(cx: &mut TestAppContext) {
         };
     });
     board.update(cx, |board, cx| board.open_decision("d1", cx));
-    render(cx);
     render(cx);
     let page = bounds(cx, "decisions-workspace", "decisions-page");
     let body = bounds(cx, "decisions-page", "decisions-comment-body:c1");
