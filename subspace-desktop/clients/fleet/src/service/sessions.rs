@@ -138,7 +138,7 @@ fn read_access(fleet: &str) -> (Access, Option<FleetAddress>) {
                 Err(_) => Access::Managed(None),
             }
         }
-        Ok(None) | Err(Error::NotFound) => Access::Direct,
+        Ok(None) => Access::Direct,
         Err(error) if transient(error) => Access::Transient,
         Err(_) => Access::Unknown,
     };

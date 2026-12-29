@@ -39,6 +39,7 @@ struct FleetAccess {
 
 #[derive(Deserialize)]
 struct FleetReadServices {
+    #[serde(deserialize_with = "Option::deserialize")]
     stargate: Option<String>,
 }
 
@@ -126,5 +127,13 @@ mod tests {
         assert_eq!(Some(origin), registered);
         assert_eq!(token.expose(), "fixture-session");
         assert_eq!(lifetime, Duration::from_secs(300));
+    }
+
+    #[test]
+    fn stargate_access_distinguishes_direct_access_from_an_unclassified_fleet() {
+        let direct =
+            serde_json::from_str::<FleetAccess>(r#"{"services":{"stargate":null}}"#).unwrap();
+        assert_eq!(direct.services.stargate, None);
+        assert!(serde_json::from_str::<FleetAccess>(r#"{"services":{}}"#).is_err());
     }
 }
