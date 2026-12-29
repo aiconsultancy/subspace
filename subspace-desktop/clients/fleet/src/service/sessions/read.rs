@@ -11,10 +11,7 @@ impl Read {
         origin: Option<FleetAddress>,
     ) -> Option<bool> {
         let changed_origin = origin.is_some() && origin != self.origin;
-        if !changed_origin
-            && access == Access::Transient
-            && matches!(&self.access, Access::Managed(Some(session)) if session.client().is_ok())
-        {
+        if !changed_origin && self.has_usable_lease_during(&access) {
             return None;
         }
         if changed_origin {
@@ -29,6 +26,11 @@ impl Read {
         let scope_changed = changed_origin || !self.access.same_scope(&access);
         self.access = access;
         Some(scope_changed)
+    }
+
+    fn has_usable_lease_during(&self, access: &Access) -> bool {
+        *access == Access::Transient
+            && matches!(&self.access, Access::Managed(Some(session)) if session.client().is_ok())
     }
 
     pub(super) fn publish_lease(&mut self, scope_changed: bool, revision: u64) {
