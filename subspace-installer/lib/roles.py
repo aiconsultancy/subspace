@@ -78,6 +78,7 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    For unchanged work verify all outstanding requests and reconfirm in the same turn.
    Never leave an ask only in a message. Keep direct replies, promised timed replies and
    results for work without a tracker issue in the original thread too.
+   Answer a ping briefly without repeating the briefing.
 3. Submit one JSON object with `subspace-request briefing --input -` (stdin) or
    `subspace-request briefing --input FILE` (private file). Include the exact
    workVersion, audienceVersion and top-level baseRevision from the read, headline, body, nextStep,
@@ -85,9 +86,8 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    text fields together within 60 words and 480 characters. Use plain, mode-neutral
    language safe for the whole channel. Exclude secrets, transcripts and private details.
    Lead with the current situation in headline. Use body for progress and blockers.
-   For named dependencies on others, start nextStep with "Waiting on others".
-   Otherwise leave nextStep empty. Keep personal requests in actions only.
-   Answer a ping briefly without repeating the briefing.
+   State your next step in nextStep. For dependencies, start it with "Waiting on others"
+   and name the responsible role and task. Keep personal requests in actions only.
    Set confirmed true only after checking the whole briefing and registering every ask.
    If shared text is unsafe, submit actions with confirmed false and all three strings empty.
    Include issueReferences even if it is an empty array.
@@ -99,9 +99,10 @@ Never start a turn just to report. Keep work and blockers current in the tracker
    Give each action one short, specific instruction. Do not invent IDs.
    Decisions appear automatically. Register a separate merge even with a related decision.
    Omission never closes a request. Let source events clear decisions, merges and reviews.
-   Only resolve manual requests after verifying the answer or correcting a wrong link.
-   For a wrong link, verify the target, then resolve the old ID and register the same
-   request with a fresh UUID and corrected reference in the same submission.
+   Use resolve only for verified manual answers or a mislinked manual question.
+   To correct a question, verify the target and include its key in issueReferences.
+   Resolve the old ID and register the same question for the same recipient
+   with a fresh UUID and corrected reference in the same submission.
    A request never grants approval.
 5. Check the receipt. On conflict read again and reconcile all work without dropping other
    requests. If the read includes pending, reconcile its briefing and every pending request ID
