@@ -34,9 +34,13 @@ function makeRuntime(entry, createClient, now) {
   return runtime;
 }
 
-const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token && a.headscale === b.headscale && a.scopeRevision === b.scopeRevision;
+const sameSource = (a, b) => a.endpoint === b.endpoint && a.token === b.token && a.headscale === b.headscale
+  && a.scopeRevision === b.scopeRevision && a.sessionExpiresAt === b.sessionExpiresAt;
 const renewedSession = (a, b) => a.managed && b.managed && a.token && b.token
   && typeof a.scopeRevision === "string" && a.scopeRevision === b.scopeRevision && a.endpoint === b.endpoint;
+const sessionDeadline = (entry) => entry.managed && entry.token && Number.isFinite(entry.sessionExpiresAt)
+  ? entry.sessionExpiresAt
+  : Infinity;
 
 /**
  * @param {object} options
@@ -118,6 +122,12 @@ export function createFleetManager({ entries, createClient, createLive, onChange
   function check() {
     timer = null;
     const t = now();
+    const entries = order.map((id) => runtimes.get(id).entry);
+    const expired = entries.filter((entry) => sessionDeadline(entry) <= t);
+    if (expired.length) {
+      reconcile(entries);
+      for (const entry of expired) onChange?.(entry.id);
+    }
     for (const id of order) {
       if (nextPollAt(runtimes.get(id), { landscape, interval: pollMs, hidden }) <= t) poll(id);
     }
@@ -129,7 +139,9 @@ export function createFleetManager({ entries, createClient, createLive, onChange
     timer = null;
     if (stopped) return;
     let next = Infinity;
-    for (const runtime of runtimes.values()) next = Math.min(next, nextPollAt(runtime, { landscape, interval: pollMs, hidden }));
+    for (const runtime of runtimes.values()) {
+      next = Math.min(next, sessionDeadline(runtime.entry), nextPollAt(runtime, { landscape, interval: pollMs, hidden }));
+    }
     if (next < Infinity) timer = setTimer(check, Math.max(0, next - now()));
   }
 
@@ -185,7 +197,10 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       if (watch?.fleet === id) endWatch();
       if (diffWatch?.fleet === id) endDiff();
     }
-    for (const entry of next) {
+    for (const source of next) {
+      const entry = sessionDeadline(source) <= now()
+        ? { ...source, token: null, problem: "managed-access-unavailable" }
+        : source;
       const existing = runtimes.get(entry.id);
       if (existing && sameSource(existing.entry, entry)) {
         existing.entry = entry;
@@ -329,15 +344,25 @@ export function createFleetManager({ entries, createClient, createLive, onChange
       if (!runtime?.client) return null;
       const own = { fleet: id, onReset, onEnded };
       diffWatch = own;
-      const current = () => {
-        const client = diffWatch === own ? runtimes.get(id)?.client : null;
-        if (!client) throw new Error("The diff view no longer has a fleet to read.");
-        return client;
+      const current = () => diffWatch === own ? runtimes.get(id) : null;
+      const read = async (method, args) => {
+        const started = current();
+        if (!started?.client) throw new Error("The diff view no longer has a fleet to read.");
+        try {
+          return await started.client[method](...args);
+        } catch (error) {
+          const next = current();
+          if (next?.client && next !== started && [401, 403].includes(error?.status)
+              && renewedSession(started.entry, next.entry)) {
+            return next.client[method](...args);
+          }
+          throw error;
+        }
       };
       return {
         client: {
-          diff: async (...args) => current().diff(...args),
-          diffFile: async (...args) => current().diffFile(...args),
+          diff: (...args) => read("diff", args),
+          diffFile: (...args) => read("diffFile", args),
         },
         stop() {
           if (diffWatch === own) diffWatch = null;

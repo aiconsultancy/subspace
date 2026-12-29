@@ -5,6 +5,8 @@ use serde_json::json;
 
 use super::*;
 use crate::TokenStore;
+use crate::directory::TokenLoad;
+use crate::tokens::SavedToken;
 
 const ORIGIN: &str = "https://fleet.example.com";
 
@@ -60,6 +62,7 @@ fn managed_refresh_replaces_the_bridge_and_native_token_without_falling_back(
             Read {
                 access: Access::Checking,
                 origin: None,
+                renewal: SessionRenewal::default(),
                 _task: Task::ready(()),
             },
         );
@@ -102,4 +105,82 @@ fn managed_refresh_replaces_the_bridge_and_native_token_without_falling_back(
         );
         assert!(api.shared_fleets()[0].token.is_none());
     });
+}
+
+#[gpui_kit::test]
+fn an_account_switch_keeps_the_endpoint_fence_without_the_old_lease(cx: &mut TestAppContext) {
+    let api = cx.new(|_| FleetApi::new(Arc::new(TokenStore::memory())));
+    api.update(cx, |api, cx| {
+        let recorded = FleetAddress::parse("https://recorded.example.com").unwrap();
+        let fleet = FleetRecord::new("fleet", "Fleet", Some(recorded.as_str().to_owned()));
+        api.fleets.push(fleet.clone());
+        api.reads.sessions.insert("fleet".into(), pending_session());
+        api.apply_session(
+            "fleet",
+            Access::Managed(Session::issued(
+                ORIGIN,
+                issued(ORIGIN, "old-session", 300),
+                SystemTime::now(),
+            )),
+            FleetAddress::parse(ORIGIN).ok(),
+            cx,
+        );
+        api.set_fleets(Vec::new(), cx);
+        assert!(api.shared_fleets().is_empty());
+        assert_eq!(
+            api.blocked_standalone_endpoints(),
+            [ORIGIN, recorded.as_str()]
+        );
+
+        api.fleets.push(fleet);
+        api.reads.sessions.insert("fleet".into(), pending_session());
+        api.tokens.insert(
+            "fleet".into(),
+            TokenLoad::Saved(SavedToken::new(&recorded, Secret::new("saved"))),
+        );
+        assert_eq!(api.client("fleet").err(), Some(FleetState::Checking));
+        api.apply_session("fleet", Access::Direct, None, cx);
+        assert_eq!(
+            api.client("fleet").err(),
+            Some(FleetState::ManagedUnavailable)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn an_expiry_retires_the_lease_and_bridge_token_without_a_refresh_result(cx: &mut TestAppContext) {
+    let api = cx.new(|_| FleetApi::new(Arc::new(TokenStore::memory())));
+    api.update(cx, |api, cx| {
+        api.fleets
+            .push(FleetRecord::new("fleet", "Fleet", Some(ORIGIN.into())));
+        api.reads.sessions.insert("fleet".into(), pending_session());
+        let start = SystemTime::now();
+        api.apply_session(
+            "fleet",
+            Access::Managed(Session::issued(
+                ORIGIN,
+                issued(ORIGIN, "session", 300),
+                start,
+            )),
+            FleetAddress::parse(ORIGIN).ok(),
+            cx,
+        );
+        let rev = api.directory_revision();
+        api.retire_expired(start + MAX_LIFETIME, cx);
+        assert_eq!(
+            api.client("fleet").err(),
+            Some(FleetState::ManagedUnavailable)
+        );
+        assert!(api.shared_fleets()[0].token.is_none());
+        assert_ne!(api.directory_revision(), rev);
+    });
+}
+
+fn pending_session() -> Read {
+    Read {
+        access: Access::Checking,
+        origin: None,
+        renewal: SessionRenewal::default(),
+        _task: Task::ready(()),
+    }
 }

@@ -2,16 +2,18 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use gpui_kit::{AppContext as _, Context, Entity, Task};
-use subspace_api_client::{
-    Backend, Client, Error, StargateSession, initiatives::Catalog, signed_in_generation,
-};
+use gpui_kit::{AppContext as _, Context, Task};
+use subspace_api_client::{Backend, Client, Error, StargateSession, signed_in_generation};
 use subspace_framework::core::Secret;
 use url::Url;
 
 use super::{FleetApi, FleetInfo};
+use crate::client::SessionRenewal;
 use crate::directory::{self, FleetRecord, FleetState, SharedFleet, address_of};
 use crate::{FleetAddress, FleetClient};
+
+mod guard;
+pub(super) use guard::track_account;
 
 const MAX_LIFETIME: Duration = Duration::from_secs(300);
 const REFRESH_EARLY: Duration = Duration::from_secs(60);
@@ -39,13 +41,20 @@ pub(super) struct Session {
 pub(super) struct Read {
     pub(super) access: Access,
     origin: Option<FleetAddress>,
+    renewal: SessionRenewal,
     _task: Task<()>,
+}
+
+impl Drop for Read {
+    fn drop(&mut self) {
+        self.renewal.clear();
+    }
 }
 
 impl Access {
     pub(super) fn client(&self) -> Result<FleetClient, FleetState> {
         match self {
-            Self::Checking => Err(FleetState::Checking),
+            Self::Checking | Self::Unknown | Self::Transient => Err(FleetState::Checking),
             Self::Managed(Some(session)) => session.client(),
             _ => Err(FleetState::ManagedUnavailable),
         }
@@ -149,13 +158,16 @@ impl FleetApi {
     /// or saved token. Run its calls in the background.
     pub fn client(&self, fleet: &str) -> Result<FleetClient, FleetState> {
         let record = self.record(fleet).ok_or(FleetState::NotConfigured)?;
-        if let Some(session) = self
-            .reads
-            .sessions
-            .get(fleet)
-            .filter(|_| self.managed(record))
-        {
-            return session.access.client();
+        if !self.permits_saved_access(record) {
+            let read = self
+                .reads
+                .sessions
+                .get(fleet)
+                .ok_or(FleetState::ManagedUnavailable)?;
+            return read
+                .access
+                .client()
+                .map(|client| read.renewal.client(client));
         }
         directory::ready_client(record, self.token_load(fleet))
     }
@@ -247,34 +259,30 @@ impl FleetApi {
             return;
         }
         let scope_changed = changed_origin || !read.access.same_scope(&access);
+        if scope_changed {
+            read.renewal.clear();
+            read.renewal = SessionRenewal::default();
+        }
+        let revision = self.directory_revision.wrapping_add(1);
+        if let Access::Managed(Some(session)) = &access
+            && let Ok(client) = session.client()
+        {
+            read.renewal.publish(revision, client);
+        }
         read.access = access;
         if scope_changed {
-            self.connection_revisions
-                .insert(id.to_owned(), self.directory_revision.wrapping_add(1));
+            self.connection_revisions.insert(id.to_owned(), revision);
+        }
+        self.remember_managed_endpoints(id);
+        if self
+            .record(id)
+            .is_some_and(|record| self.permits_saved_access(record))
+            && matches!(self.token_load(id), directory::TokenLoad::Loading)
+        {
+            self.load_token(id.to_owned(), cx);
         }
         self.changed(cx);
     }
-}
-
-/// A fleet-only window can outlive the account without any tracker Space open.
-pub(super) fn track_account(catalogue: Entity<Catalog>, cx: &mut Context<FleetApi>) -> Task<()> {
-    let mut account = signed_in_generation();
-    cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor().timer(super::follow::TICK).await;
-            let current = signed_in_generation();
-            if std::mem::replace(&mut account, current) != current
-                && this
-                    .update(cx, |this, cx| {
-                        this.set_fleets(Vec::new(), cx);
-                        catalogue.update(cx, |catalogue, cx| catalogue.refresh(cx));
-                    })
-                    .is_err()
-            {
-                break;
-            }
-        }
-    })
 }
 
 fn watch(fleet: String, cx: &mut Context<FleetApi>) -> Read {
@@ -310,6 +318,7 @@ fn watch(fleet: String, cx: &mut Context<FleetApi>) -> Read {
     Read {
         access: Access::Checking,
         origin: None,
+        renewal: SessionRenewal::default(),
         _task: task,
     }
 }

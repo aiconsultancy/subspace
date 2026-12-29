@@ -32,7 +32,9 @@ pub(crate) fn current(retry: bool, cx: &mut App) -> Value {
     if retry {
         service.update(cx, |service, cx| service.reload_unreadable(cx));
     }
-    let fleets = service.read(cx).shared_fleets();
+    let service = service.read(cx);
+    let fleets = service.shared_fleets();
+    let blocked = service.blocked_standalone_endpoints();
     let selected = crate::fleet_sites::follows_fleet()
         .then(|| Catalog::shared(cx))
         .and_then(|catalogue| catalogue.read(cx).selected()?.fleet_id.clone());
@@ -58,18 +60,23 @@ pub(crate) fn current(retry: bool, cx: &mut App) -> Value {
                 }
                 entry
             })
+            .chain(
+                blocked
+                    .into_iter()
+                    .map(|endpoint| json!({"blockedEndpoint": endpoint})),
+            )
             .collect(),
     )
 }
 
-/// One fleet: `{id, name, endpoint, token, problem}`, with `token` only
-/// when it was saved for `endpoint`.
+/// One fleet, with its credential scoped to `endpoint`.
 pub(crate) fn fleet_json(fleet: &SharedFleet) -> Value {
     json!({
         "id": fleet.id,
         "name": fleet.name,
         "endpoint": fleet.endpoint,
         "token": fleet.token.as_ref().map(|token| token.expose()),
+        "sessionExpiresAt": fleet.session_expires_at,
         "problem": fleet.problem,
         "headscale": fleet.headscale,
         "managed": fleet.managed,

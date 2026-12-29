@@ -207,6 +207,17 @@ test("an assigned managed fleet uses its session and does not fall back to a sav
   });
   assert.equal(mixed.mode, "live");
   assert.deepEqual(mixed.fleets.map(({ endpoint, token }) => [endpoint, token]), [[managed.endpoint, null], ["https://standalone.example.com", "standalone"]]);
+  const switched = resolveFleets({
+    ...base,
+    api: [{ blockedEndpoint: managed.endpoint }, { blockedEndpoint: managed.recordedEndpoint }],
+    list: [{ id: "fpage00002", endpoint: managed.recordedEndpoint }, { id: "fpage00001", endpoint: "https://standalone.example.com" }],
+    secrets: {
+      token: "saved",
+      [tokenKey("fpage00002")]: packToken(managed.recordedEndpoint, "retired"),
+      [tokenKey("fpage00001")]: packToken("https://standalone.example.com", "standalone"),
+    },
+  });
+  assert.deepEqual(switched.fleets.map(({ endpoint, token }) => [endpoint, token]), [["https://standalone.example.com", "standalone"]]);
 });
 
 test("the initiative selects the same Stargate endpoint when settings already list that fleet", () => {
@@ -292,14 +303,22 @@ test("the form never shows a saved token, and escapes names", () => {
 
 test("renewing a managed bearer reconnects without clearing the fleet or open diff", async () => {
   const first = { id: "fleet", endpoint: "https://fleet.example.com", token: "first", managed: true, scopeRevision: "1" };
-  const { manager, streams, settle } = harness({ entries: [first] });
+  const pending = Promise.withResolvers();
+  const { manager, streams, settle } = harness({
+    entries: [first],
+    diffRead: (entry) => entry.token === "first" ? pending.promise : entry.token,
+  });
   manager.start();
   await settle();
   manager.activate(first.id);
   const before = manager.get(first.id).state;
   let resets = 0;
-  manager.openDiff(first.id, { onReset: () => { resets++; } });
+  const watch = manager.openDiff(first.id, { onReset: () => { resets++; } });
+  const read = watch.client.diff();
+  const file = watch.client.diffFile();
   manager.update([{ ...first, token: "fresh" }]);
+  pending.reject(Object.assign(new Error("refused"), { status: 401 }));
+  assert.deepEqual(await Promise.all([read, file]), ["fresh", "fresh"]);
   assert.equal(streams.length, 2);
   assert.equal(manager.get(first.id).state, before);
   assert.equal(resets, 0);
@@ -309,7 +328,21 @@ test("renewing a managed bearer reconnects without clearing the fleet or open di
   manager.stop();
 });
 
-function harness({ entries, failing = new Set(), statuses = {} }) {
+test("a managed lease expires and stops the open views while renewal is still pending", async () => {
+  const first = { id: "fleet", endpoint: "https://fleet.example.com", token: "first", managed: true, scopeRevision: "1", sessionExpiresAt: 1_000_010 };
+  const { manager, streams, advance } = harness({ entries: [first] });
+  let ended = 0;
+  manager.activate(first.id);
+  manager.openDiff(first.id, { onEnded: () => { ended++; } });
+  manager.setHidden(true);
+  await advance(1000);
+  assert.equal(ended, 1);
+  assert.equal(streams[0].stopped, true);
+  assert.equal(manager.get(first.id).entry.token, null);
+  manager.stop();
+});
+
+function harness({ entries, failing = new Set(), statuses = {}, diffRead }) {
   const timers = [];
   let clock = 1_000_000;
   const reads = [];
@@ -327,6 +360,8 @@ function harness({ entries, failing = new Set(), statuses = {} }) {
       if (timers[id - 1]) timers[id - 1].cancelled = true;
     },
     createClient: (entry) => ({
+      diff: () => diffRead?.(entry),
+      diffFile: () => diffRead?.(entry),
       fleet: async () => {
         reads.push(entry.id);
         if (statuses[entry.id]) throw Object.assign(new Error("http"), { status: statuses[entry.id] });

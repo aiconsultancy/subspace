@@ -156,9 +156,12 @@ While the page is open every fleet is followed, so the state is the live one.
 
 The web bridge's `subspace.fleets.get()` answers only the app's built-in
 Fleet Console (board ID `fleet-console`, marked `builtIn`, not one the person
-installed under that ID), and only with its `secrets` grant. It returns each
-fleet as `{id, name, endpoint, token, problem}` with `token` only when it was
-saved for `endpoint`; every other web Space gets an error. The page hears
+installed under that ID), and only with its `secrets` grant. It returns fleet
+entries with their endpoint, a saved token for confirmed direct access or a
+managed read session for the registered origin, and the managed session's
+expiry. Endpoint-only entries keep the Console from using a saved connection
+while an assigned endpoint is checked or after managed access is retired.
+Every other web Space gets an error. The page hears
 `subspace:fleets-changed` when a fleet, its address or its token changes.
 `subspace.fleets.get()` never reads the keychain. Only the page's
 **Retry** calls `subspace.fleets.retry()`, which reads again any token the

@@ -16,6 +16,9 @@ use crate::diff::{DiffFilePage, DiffTarget, V1Diff, V1DiffFilePage};
 use crate::model::{FleetOverview, ShipDetail};
 use crate::{Error, FleetAddress};
 
+mod renewal;
+pub(crate) use renewal::SessionRenewal;
+
 /// Stargate ends its reads one second before its 20 s request deadline.
 pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -66,6 +69,7 @@ pub struct FleetClient {
     address: FleetAddress,
     token: Option<Secret>,
     session: Option<(Option<u64>, SystemTime)>,
+    renewal: Option<(SessionRenewal, u64)>,
 }
 
 impl FleetClient {
@@ -76,6 +80,7 @@ impl FleetClient {
             address,
             token: Some(token),
             session: None,
+            renewal: None,
         }
     }
 
@@ -84,6 +89,7 @@ impl FleetClient {
             address,
             token: None,
             session: None,
+            renewal: None,
         }
     }
 
@@ -173,7 +179,7 @@ impl FleetClient {
         cursor: Option<&str>,
     ) -> Result<Option<V1Diff>, Error> {
         let url = target.list_url(self.address(), cursor)?;
-        match self.get_json(&url, MAX_DIFF_BYTES, Error::InvalidResponse) {
+        match self.diff_json(&url, MAX_DIFF_BYTES) {
             Ok(page) => Ok(Some(page)),
             Err(Error::NotFound) if cursor.is_none() => Ok(None),
             Err(Error::NotFound | Error::UnexpectedStatus(409)) => Err(Error::StaleDiff),
@@ -189,7 +195,7 @@ impl FleetClient {
         request: DiffFilePage<'_>,
     ) -> Result<V1DiffFilePage, Error> {
         let url = target.file_url(self.address(), request)?;
-        self.get_json(&url, MAX_FILE_BYTES, Error::InvalidResponse)
+        self.diff_json(&url, MAX_FILE_BYTES)
             .map_err(|error| match error {
                 Error::UnexpectedStatus(409) => Error::StaleDiff,
                 other => other,

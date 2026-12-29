@@ -851,7 +851,7 @@ async function startManager(mode, fleets, selectedFleet = null) {
     mode === "live"
       ? createFleetManager({
           entries: fleets,
-          createClient: (entry) => createApiClient({ endpoint: entry.endpoint, token: entry.token, fetch: globalThis.fetch.bind(globalThis) }),
+          createClient: (entry) => createApiClient({ ...entry, fetch: globalThis.fetch.bind(globalThis) }),
           createLive: (options) => createLiveSource(options),
           onChange: onFleetChange,
         })

@@ -103,6 +103,7 @@ struct Deferred {
 #[derive(Default)]
 struct Reads {
     sessions: BTreeMap<String, sessions::Read>,
+    managed_endpoints: std::collections::BTreeSet<String>,
     /// When each fleet's unreadable token was last read again, or allowed
     /// to be: the interval runs from here.
     last: BTreeMap<String, Instant>,
@@ -246,7 +247,7 @@ impl FleetApi {
         for fleet in new {
             if self
                 .record(&fleet)
-                .is_some_and(|record| !self.managed(record))
+                .is_some_and(|record| self.permits_saved_access(record))
             {
                 self.load_token(fleet, cx);
             }

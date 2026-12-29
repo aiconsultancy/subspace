@@ -221,6 +221,8 @@ pub struct SharedFleet {
     pub endpoint: Option<String>,
     /// A read session or saved token for `endpoint`.
     pub token: Option<Secret>,
+    /// The managed bearer deadline, in Unix milliseconds.
+    pub session_expires_at: Option<u64>,
     pub headscale: bool,
     pub managed: bool,
     /// The desktop address to suppress when the managed route supersedes it.
@@ -249,6 +251,12 @@ pub(crate) fn shared_fleet(
         .or(registered)
         .or(recorded.as_ref())
         .map(|address| address.as_str().to_owned());
+    let session_expires_at = client
+        .as_ref()
+        .ok()
+        .and_then(FleetClient::session_expiry)
+        .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
     let (token, headscale, problem) = match client {
         Ok(client) => (client.token().cloned(), client.token().is_none(), None),
         Err(state) => (None, false, Some(problem_code(&state))),
@@ -258,6 +266,7 @@ pub(crate) fn shared_fleet(
         name: record.name.clone(),
         endpoint,
         token,
+        session_expires_at,
         headscale,
         managed,
         recorded_endpoint: recorded.map(|address| address.as_str().to_owned()),

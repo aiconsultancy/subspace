@@ -60,7 +60,9 @@ export function apiFleets(list = [], normalizeEndpoint) {
     const token = !headscale && typeof item.token === "string" && item.token.trim() ? item.token.trim() : null;
     const problem = headscale || token ? null : typeof item.problem === "string" && item.problem ? item.problem : "no-token";
     const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : null;
-    const managed = item.managed === true ? { managed: true, scopeRevision: item.scopeRevision } : {};
+    const managed = item.managed === true
+      ? { managed: true, scopeRevision: item.scopeRevision, sessionExpiresAt: item.sessionExpiresAt }
+      : {};
     return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, ...(headscale ? { headscale } : {}), ...managed, problem }];
   });
 }
@@ -95,8 +97,9 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
   const provisioned = apiFleets(api, normalizeEndpoint);
   const headscale = provisioned.some((entry) => entry.headscale);
   const managedEndpoints = new Set((Array.isArray(api) ? api : [])
-    .filter((entry) => entry?.managed)
-    .flatMap((entry) => [entry.endpoint, entry.recordedEndpoint])
+    .flatMap((entry) => entry?.managed
+      ? [entry.endpoint, entry.recordedEndpoint]
+      : [entry?.blockedEndpoint])
     .map(normalizeEndpoint)
     .filter((address) => address.ok)
     .map((address) => address.url));
