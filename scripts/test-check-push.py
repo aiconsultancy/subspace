@@ -14,6 +14,7 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).with_name("check-push.py")
 HOOK = runpy.run_path(str(SCRIPT))
 DOCS = ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
+LINK_CHECK = ("subspace-ios", ("python3", "scripts/check-doc-links.py"))
 SAMPLE_DATA = ("subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py"))
 
 
@@ -148,6 +149,18 @@ class CheckPush(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(dependents([path]), set())
 
+    def test_a_path_gone_from_the_working_tree_runs_the_ios_link_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "subspace-web").mkdir()
+            (root / "subspace-web/kept.ts").write_text("")
+            with patch.dict(HOOK["routed_checks"].__globals__, {"ROOT": root}):
+                routed = HOOK["routed_checks"]
+                self.assertEqual(routed(["subspace-web/kept.ts"]), self.checks("subspace-web/kept.ts"))
+                self.assertEqual(routed(["subspace-web/gone.ts"]), [*self.checks("subspace-web/gone.ts"), LINK_CHECK])
+                # lint-checks runs the link check already.
+                self.assertEqual(routed(["subspace-ios/gone.md"]), [("subspace-ios", ("make", "lint-checks"))])
+
     def test_ios_paths_run_non_xcode_checks(self):
         result = self.checks("subspace-ios/Subspace/App/RootView.swift")
         self.assertEqual(result, [("subspace-ios", ("make", "lint-checks"))])
@@ -186,6 +199,10 @@ class PushHistory(unittest.TestCase):
         self.git("add", "--", path)
         self.git("commit", "-qm", f"Update {path}")
         return self.git("rev-parse", "HEAD")
+
+    def routed_checks(self, paths):
+        with patch.dict(HOOK["routed_checks"].__globals__, {"ROOT": self.root}):
+            return HOOK["routed_checks"](paths)
 
     def paths(self, before, *argv, remote=None):
         """The paths the hook routes for a push from `before` to HEAD; self.rule
@@ -302,95 +319,26 @@ class PushHistory(unittest.TestCase):
         self.git("switch", "-q", "feature")
         self.git("merge", "-q", "--no-edit", "main")
 
-        paths = self.paths(before)
-        self.assertCountEqual(paths, [target, ios])
-        self.assertEqual(list(HOOK["project_checks"](paths)), [("subspace-ios", ("make", "lint-checks"))])
-
-    def test_removed_skill_keeps_ios_link_checks(self):
-        self.assert_ios_link_target_deletion_routes_docs("agent-skills/skills/example/SKILL.md")
-
-    def test_removed_root_agent_guidance_keeps_ios_link_checks(self):
-        self.assert_ios_link_target_deletion_routes_docs("AGENTS.md")
-
-    def test_removed_repository_docs_keep_ios_link_checks(self):
-        self.assert_ios_link_target_deletion_routes_docs("docs/changes/subspace-ios/acceptance-matrix.md")
-
-    def test_removed_capture_tool_guide_keeps_ios_link_checks(self):
-        self.assert_ios_link_target_deletion_routes_docs("tools/capn/README.md")
+        self.assertEqual(self.paths(before), [target])
+        self.assertEqual(self.routed_checks([target]), [LINK_CHECK])
 
     def test_removed_web_sample_data_guide_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("subspace-web/docs/sample-data.md")
 
-    def test_removed_framework_guide_inherits_no_desktop_documentation(self):
-        # The desktop's documentation checks skip links into other projects.
-        guide = "subspace-framework/docs/guide.md"
-        self.commit(guide, "# Guide\n")
-        self.git("switch", "-qc", "feature")
-        self.git("rm", "-q", "--", guide)
-        self.git("commit", "-qm", "Remove the guide")
-        before = self.git("rev-parse", "HEAD")
-        self.git("switch", "-q", "main")
-        self.commit("subspace-desktop/docs/page.md", "[Guide](../../subspace-framework/docs/guide.md)\n")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.git("switch", "-q", "feature")
-        self.git("merge", "-q", "--no-edit", "main")
-        paths = self.paths(before)
-        self.assertEqual(paths, [guide])
-        self.assertEqual(list(HOOK["project_checks"](paths)), [("subspace-framework", DOCS)])
-
-    def test_code_branch_inherits_no_documentation(self):
-        web = "subspace-web/src/main.tsx"
-        before, _ = self.merge_main(web, main_path="subspace-ios/docs/guide.md")
-        self.assertEqual(self.paths(before), [web])
-
-    def test_edited_documentation_inherits_none(self):
-        # Only a removed target breaks a link: the project whose page changed
-        # checks its own documentation anyway.
-        guide = "subspace-framework/docs/guide.md"
-        self.commit(guide)
-        before, _ = self.merge_main("subspace-framework/docs/other.md", main_path="subspace-ios/docs/guide.md")
-        self.assertEqual(self.paths(before), ["subspace-framework/docs/other.md"])
-
     def test_removed_link_target_that_is_not_documentation_keeps_ios_link_checks(self):
         self.assert_ios_link_target_deletion_routes_docs("tools/capn/capn.py")
 
-    def test_removing_a_page_that_main_added_keeps_its_links_checked(self):
-        page = "subspace-framework/docs/new.md"
+    def test_plain_push_that_removes_a_path_runs_the_ios_link_check(self):
+        target = "tools/capn/README.md"
+        self.commit(target)
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.git("switch", "-qc", "feature")
         before = self.commit("subspace-installer/fixture.sh")
-        self.git("switch", "-q", "main")
-        self.commit(page)
-        self.commit("subspace-ios/docs/guide.md", "[New](../../subspace-framework/docs/new.md)\n")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.git("switch", "-q", "feature")
-        self.git("merge", "-q", "--no-edit", "main")
-        self.git("rm", "-q", "--", page)
-        self.git("commit", "-qm", "Remove the page")
-        self.assertEqual(self.paths(before), [page, "subspace-installer/fixture.sh", "subspace-ios/docs/guide.md"])
-
-    def test_inherited_documentation_starts_no_expensive_check(self):
-        guide = "subspace-framework/docs/guide.md"
-        self.commit(guide)
-        self.git("switch", "-qc", "feature")
-        before = self.commit("subspace-framework/docs/other.md")
-        self.git("switch", "-q", "main")
-        inherited = ["subspace-ios/core/README.md", "subspace-ios/docs/evidence/after.png"]
-        # Code, and documentation outside iOS, stay main's.
-        for path in [*inherited, "subspace-desktop/docs/evidence/after.png", "subspace-framework/README.md",
-                     "subspace-api/docs/evidence/a.png", "subspace-web/docs/evidence/b.png",
-                     "subspace-ios/Subspace/App/RootView.swift", "subspace-desktop/src/main.rs"]:
-            self.commit(path)
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.git("switch", "-q", "feature")
-        self.git("rm", "-q", "--", guide)
+        self.git("rm", "-q", "--", target)
         self.git("commit", "-qm", "Remove the guide")
-        self.git("merge", "-q", "--no-edit", "main")
-        paths = self.paths(before)
-        self.assertEqual(paths, sorted([guide, "subspace-framework/docs/other.md", *inherited]))
-        self.assertEqual(list(HOOK["project_checks"](paths)), [
-            ("subspace-ios", ("make", "lint-checks")),
-            ("subspace-framework", DOCS),
-        ])
+        self.assertEqual(self.paths(before), [target])
+        self.assertIn("no newer main", self.rule)
+        self.assertEqual(self.routed_checks([target]), [LINK_CHECK])
 
     def test_skill_markdown_keeps_api_checks_when_main_changes_the_tool_catalogue(self):
         skill = "agent-skills/skills/subspace-evidence/SKILL.md"
