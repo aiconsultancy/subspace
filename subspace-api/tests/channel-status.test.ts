@@ -873,7 +873,32 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     const restored = yield* channelStatus(signed(captain), fleet, { shipId });
     expect(restored.actions.some((a) => a.title === manual.title)).toBe(true);
     expect((yield* channelStatus(signed(admiral), fleet, { shipId })).actions).toHaveLength(0);
-    yield* publish({ ...base, ...fence(restored), resolve: [manual.id] });
+    const others = Array.from({ length: 4 }, (_, i) => ({
+      ...manual,
+      id: crypto.randomUUID(),
+      title: `Confirm step ${i + 1}`,
+    }));
+    yield* publish({ ...base, ...fence(restored), actions: others });
+    const beforeCorrection = yield* read();
+    const corrected = { ...manual, id: crypto.randomUUID(), reference: "WEB-1" };
+    const correction = {
+      ...base,
+      ...(yield* officer()),
+      resolve: [manual.id],
+      actions: [corrected],
+    };
+    const correctedReceipt = yield* publish(correction);
+    expect(yield* publish(correction)).toEqual(correctedReceipt);
+    const page = yield* read();
+    expect(page.current?.headline).toBe(base.headline);
+    const retained = (a: (typeof page.actions)[number]) => a.title !== manual.title;
+    expect(page.actions.filter(retained)).toEqual(beforeCorrection.actions.filter(retained));
+    expect(page.actions.filter((a) => !retained(a)).map((a) => a.reference)).toEqual(["WEB-1"]);
+    yield* publish({
+      ...base,
+      ...(yield* officer()),
+      resolve: [corrected.id, ...others.map((a) => a.id)],
+    });
     expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
     yield* alter(sql`delete from channel_requests returning channel_key`);
   });

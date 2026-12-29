@@ -4070,6 +4070,16 @@ Do not retry with text from a narrower project. To deliver an action
 without publishing shared prose, send empty strings for all three fields
 and `"confirmed": false`. Private requests do not create public revisions.
 
+Show the officer's headline and progress before all the reader's live requests.
+Use the registered reference for each link. Never infer a target from the title.
+Show the next step after the list. Keep personal requests out of shared prose.
+
+To correct a mislinked question, verify the issue and the recipient on a fresh
+signed read. In one update, include the key in `issueReferences`, put the old
+ID in `resolve` and register the same question for the same recipient with a
+fresh UUID and the correct `reference` in `actions`. Check the receipt.
+This does not change automatic clearance for decisions, merges or reviews.
+
 - Reuse each request UUID for edits. An edit cannot change its recipient,
   kind, target or reviewer. Omitting a request preserves it. Supply up
   to 32 references, action updates and resolution IDs per write. Each
