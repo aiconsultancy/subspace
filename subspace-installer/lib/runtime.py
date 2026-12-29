@@ -2914,6 +2914,23 @@ def collects_usage(cfg, source):
             and not web.management(cfg) and source.has("usage_collector"))
 
 
+def require_usage_guard_state(cfg, source):
+    """With the collector, Stargate opens the guard's state file without following links and refuses anything but a
+    regular file with one link (readPinnedState), so the guard could never change its policy again: refuse the
+    install first. A missing file is fine; nothing here changes it."""
+    if not collects_usage(cfg, source):
+        return
+    path = usage_guard_file()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1,
+            f"The usage guard's state file {path} is not a regular file with one link, which Stargate's quota "
+            "snapshots refuse. Replace it with a regular file that has the same contents, then run the installer "
+            "again.")
+
+
 def subspace_agents_settings(cfg, gateway_home):
     """Stargate's subspaceAgents section for the gateway that runs as the gateway user: one entry per officer,
     named as the API registration names them (fleet_records.agent_name: its ID with plain names; the rear
@@ -5752,6 +5769,7 @@ def render(cfg, extra, source=None, prune=False, *, install=True, stage=None, bu
         source = stargate_features(source_checkout(APP, "stargate", cfg["stargate"]["ref"]))
     require_stargate_capabilities(cfg, source)
     if install:
+        require_usage_guard_state(cfg, source)
         # Refuse operator overlap and unsafe gateway ownership before creating accounts or writing firewall rules.
         accounts = people.Accounts()
         admit = None if stage is None else (
@@ -7324,6 +7342,7 @@ def stage_and_check(cfg, checkout, *, stage, restore=None):
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
     features = stargate_features(source.path)
     require_stargate_capabilities(cfg, features)
+    require_usage_guard_state(cfg, features)
     return source, features
 
 

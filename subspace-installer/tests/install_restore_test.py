@@ -402,6 +402,66 @@ class FirstUsageCollection(unittest.TestCase):
                 self.assertFalse([call for call in calls if call[0] == "systemctl" and COLLECTOR in call])
 
 
+class UsageGuardStateFile(unittest.TestCase):
+    """With the collector, Stargate refuses a guard state file that is a link or has other links: so does the install,
+    before it collects the install inputs or renders the fleet."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        patcher = patch.object(runtime, "STATE", self.state)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.path = runtime.usage_guard_file()
+        self.path.parent.mkdir()
+
+    def refused(self, collector=True):
+        with patch.object(runtime, "collects_usage", return_value=collector):
+            try:
+                runtime.require_usage_guard_state({}, None)
+            except Invalid as error:
+                return str(error)
+        return None
+
+    def test_only_a_regular_file_with_one_link_or_none_passes(self):
+        message = (f"The usage guard's state file {self.path} is not a regular file with one link, which Stargate's "
+                   "quota snapshots refuse. Replace it with a regular file that has the same contents, then run the "
+                   "installer again.")
+        self.assertIsNone(self.refused(), "missing")
+        self.path.write_text('{"policy": "fixture"}\n')
+        self.assertIsNone(self.refused(), "regular")
+        other = self.state / "quota-elsewhere.json"
+        os.link(self.path, other)
+        self.assertEqual(self.refused(), message, "hard link")
+        self.assertIsNone(self.refused(collector=False), "no collector, no refusal")
+        other.unlink()
+        self.path.rename(other)
+        self.path.symlink_to(other)
+        self.assertEqual(self.refused(), message, "symlink")
+        self.assertIsNone(self.refused(collector=False), "no collector, no refusal")
+        self.assertEqual(other.read_text(), '{"policy": "fixture"}\n', "nothing changed")
+
+    def test_both_entries_refuse_before_the_install_inputs_or_the_fleet_render(self):
+        self.path.symlink_to(self.state / "missing.json")
+        cfg = {"stargate": {"repo": "https://example.com/stargate.git", "ref": "a" * 40}}
+        with patch.object(runtime, "collects_usage", return_value=True), \
+                patch.object(runtime, "stargate_features"), patch.object(runtime, "require_stargate_capabilities"), \
+                patch.object(runtime.stargate_source_tools, "stage_pin"), \
+                patch.object(runtime, "collect_install_inputs") as collect:
+            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
+                runtime.stage_and_check(cfg, None, stage=self.state)
+            collect.assert_not_called()
+        with patch.object(runtime, "collects_usage", return_value=True), \
+                patch.object(runtime, "before_engineer_render"), \
+                patch.object(runtime, "require_stargate_capabilities"), \
+                patch.object(runtime, "resolve_hosts") as hosts, patch.object(runtime, "render_fleet") as fleet:
+            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
+                runtime.render(cfg, {}, Mock())
+            hosts.assert_not_called()
+            fleet.assert_not_called()
+
+
 class RestoreRun(unittest.TestCase):
     """A restore against the normal upgrade fixture, with its extra checks and options."""
 
