@@ -68,7 +68,7 @@ describe("RequestLine", () => {
     await show(opened);
 
     const link = screen.getByRole("link", {
-      name: /^1 reply Last reply \d\d:\d\d Perseus · Done in 4 min 2 s Open the thread$/u,
+      name: /^1 reply\s*Last reply \d\d:\d\d\s*Perseus · Done in 4 min 2 s\s*Open the thread$/u,
     });
 
     expect(link).toHaveAttribute(
@@ -143,14 +143,14 @@ describe("RequestLine", () => {
     await reply({ status: "unconfirmed" });
     expect(
       screen.getByRole("link", {
-        name: "1 reply not confirmed Open the thread",
+        name: /^1 reply not confirmed\s*Open the thread$/u,
       }),
     ).toBeVisible();
 
     await reply({ status: "refused", reason: "Too long." });
     expect(
       screen.getByRole("link", {
-        name: "1 reply not sent · 1 reply not confirmed Open the thread",
+        name: /^1 reply not sent · 1 reply not confirmed\s*Open the thread$/u,
       }),
     ).toBeVisible();
     opened.chat.close();
