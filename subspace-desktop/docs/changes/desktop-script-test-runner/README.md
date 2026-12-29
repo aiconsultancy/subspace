@@ -25,6 +25,8 @@ checks even though most fixtures are independent.
 - The regression fixture also cleans its own detached caller session on outer
   `HUP`, `INT` or `TERM`, blocking cancellation signals while it spawns so the
   cleanup cannot miss a startup process.
+- POSIX-only signal and process-group names are checked before use at import,
+  so a Windows Python skips the fixture without touching missing attributes.
 
 ## Delivery
 
@@ -40,6 +42,8 @@ checks even though most fixtures are independent.
   a detached startup caller and a running detached runner with all recorded
   descendants. The tests check exit 143, process death and log removal with
   bounded waits.
+- Importing the fixture with `signal.SIGHUP` removed and with simulated
+  Windows attributes skips all five tests without an import error.
 - The real script fixtures and `mise run check` pass.
 
 ## Tasks

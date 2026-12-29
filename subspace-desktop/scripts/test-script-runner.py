@@ -62,7 +62,20 @@ sleep 60
 
 CLEANUPS = []
 CLEANING = False
-SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+POSIX = (
+    os.name == "posix"
+    and hasattr(os, "killpg")
+    and hasattr(signal, "SIGHUP")
+    and hasattr(signal, "SIGINT")
+    and hasattr(signal, "SIGTERM")
+    and hasattr(signal, "SIGKILL")
+    and hasattr(signal, "SIGSTOP")
+)
+SIGNALS = tuple(
+    getattr(signal, name)
+    for name in ("SIGHUP", "SIGINT", "SIGTERM")
+    if hasattr(signal, name)
+)
 
 
 def register_cleanup(callback):
@@ -90,12 +103,14 @@ def handle_signal(signum, _frame):
 
 
 def install_signal_handlers():
+    if not POSIX:
+        return
     for sig in SIGNALS:
         signal.signal(sig, handle_signal)
 
 
 def block_signals():
-    if not hasattr(signal, "pthread_sigmask"):
+    if not POSIX or not hasattr(signal, "pthread_sigmask"):
         return None
     return signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
 
@@ -109,7 +124,11 @@ def unblock_child_signals():
     signal.pthread_sigmask(signal.SIG_SETMASK, [])
 
 
-CHILD_PREEXEC = unblock_child_signals if hasattr(signal, "pthread_sigmask") else None
+CHILD_PREEXEC = (
+    unblock_child_signals
+    if POSIX and hasattr(signal, "pthread_sigmask")
+    else None
+)
 
 
 def wait_until(predicate, timeout):
@@ -362,7 +381,7 @@ def run_outer_fixture(base):
     return 1
 
 
-@unittest.skipIf(os.name != "posix" or not hasattr(os, "killpg"), "uses POSIX process groups")
+@unittest.skipUnless(POSIX, "uses POSIX process groups and signals")
 class ScriptRunnerSignalTests(unittest.TestCase):
     def _caller_alive(self, fixture):
         return (fixture.state / "caller.alive").exists()
