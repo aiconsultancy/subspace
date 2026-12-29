@@ -30,7 +30,13 @@ export function useProjectIssues(
   inProject: boolean,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useIssueProjectScope(projectKey, false);
+
+  const { selection, refetch, projectIds } = useIssueProjectScope(
+    projectKey,
+    false,
+    inProject,
+  );
+
   const view = readView(requestedView);
   const { empty, isInitiallyFolded } = issueViews[view];
 
@@ -46,7 +52,9 @@ export function useProjectIssues(
   const workflow = useWorkflow(project?.key ?? null);
 
   const query =
-    project || all ? projectIssuesQuery(project?.key, view, applied) : null;
+    project || all
+      ? projectIssuesQuery(project?.key, view, applied, projectIds)
+      : null;
 
   useRecordIssueReturn(
     query

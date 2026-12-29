@@ -3,14 +3,12 @@ import { useLocation } from "@tanstack/react-router";
 import { RailBadge } from "./RailBadge.tsx";
 import { RailItem } from "./RailItem.tsx";
 import { RailFavourites } from "./favourites/RailFavourites.tsx";
-import { railHeadingClass } from "./rail-classes.ts";
+import { InitiativeScope } from "./InitiativeScope.tsx";
 import { useRailAccess } from "./use-rail-access.ts";
 import { useRailFavourites } from "./use-rail-favourites.ts";
 
 interface RailSectionsProps {
   readonly collapsed: boolean;
-  /** The current item (see `activeRailItem`). */
-  readonly active: string | null;
   readonly onNavigate: () => void;
 }
 
@@ -18,12 +16,8 @@ interface RailSectionsProps {
  * The menu after Work: Favourites, Your initiatives and, for whoever can open
  * an administration page, Admin.
  */
-export function RailSections({
-  collapsed,
-  active,
-  onNavigate,
-}: RailSectionsProps) {
-  const { identity, adminPages, pending } = useRailAccess();
+export function RailSections({ collapsed, onNavigate }: RailSectionsProps) {
+  const { adminPages, pending } = useRailAccess();
   const { items, shown } = useRailFavourites();
   const { pathname } = useLocation();
   const [adminPage] = adminPages;
@@ -45,30 +39,7 @@ export function RailSections({
         onNavigate={onNavigate}
       />
 
-      {identity.initiatives.length > 0 ? (
-        <>
-          <p id="rail-initiatives" className={railHeadingClass(collapsed)}>
-            Your initiatives
-          </p>
-          <ul
-            aria-labelledby="rail-initiatives"
-            className="flex flex-col gap-0.5"
-          >
-            {identity.initiatives.map((initiative) => (
-              <RailItem
-                collapsed={collapsed}
-                onNavigate={onNavigate}
-                key={initiative.id}
-                to="/projects"
-                search={{ initiative: initiative.id }}
-                label={initiative.name}
-                icon="initiative"
-                active={active === `initiative:${initiative.id}`}
-              />
-            ))}
-          </ul>
-        </>
-      ) : null}
+      <InitiativeScope collapsed={collapsed} onNavigate={onNavigate} />
 
       {adminPage ? (
         <ul className="mt-3 border-t border-line pt-3">

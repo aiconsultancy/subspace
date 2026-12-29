@@ -20,7 +20,8 @@ export function DecisionsPage() {
   const [logging, setLogging] = useState(false);
   const results = useRef<HTMLElement>(null);
 
-  const decisions = list.data?.pages.flatMap((page) => page.items);
+  const empty = log.directory.scoped && log.directory.data?.length === 0;
+  const decisions = empty ? [] : list.data?.pages.flatMap((page) => page.items);
 
   // A failed first read shows the problem; "Try again" shows the skeleton.
   const listError =
@@ -101,7 +102,11 @@ export function DecisionsPage() {
           projectName={log.project?.name}
           projectMissing={log.projectMissing}
           decisions={countsError === null ? decisions : undefined}
-          error={listError ?? countsError}
+          error={
+            log.directory.scoped && !log.directory.data
+              ? log.directory.error
+              : (listError ?? countsError)
+          }
           showProject={filters.project === null && log.severalProjects}
           hasMore={list.hasNextPage}
           loadingMore={list.isFetchingNextPage}
@@ -110,6 +115,12 @@ export function DecisionsPage() {
             void list.fetchNextPage();
           }}
           onRetry={() => {
+            if (log.directory.scoped && !log.directory.data) {
+              void log.directory.refetch();
+
+              return;
+            }
+
             void list.refetch();
             void counts.refetch();
           }}

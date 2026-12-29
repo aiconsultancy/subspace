@@ -133,11 +133,7 @@ export function Rail({
       </ul>
 
       <Suspense fallback={null}>
-        <RailSections
-          collapsed={collapsed}
-          active={active}
-          onNavigate={onNavigate}
-        />
+        <RailSections collapsed={collapsed} onNavigate={onNavigate} />
       </Suspense>
     </nav>
   );

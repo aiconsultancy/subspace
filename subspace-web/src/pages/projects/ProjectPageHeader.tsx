@@ -1,5 +1,6 @@
 import { linkOptions } from "@tanstack/react-router";
 
+import { OutsideInitiative } from "./OutsideInitiative.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { PageTabs } from "@/components/patterns/PageTabs.tsx";
 import { useHubProject } from "./use-hub-project.ts";
@@ -87,14 +88,17 @@ export function ProjectPageHeader({
   ) : null;
 
   return (
-    <PageHeader
-      title={title}
-      description={
-        current === "Overview" ? description : (identity ?? description)
-      }
-      actions={actions}
-      width={width}
-      tabs={tabs}
-    />
+    <>
+      <PageHeader
+        title={title}
+        description={
+          current === "Overview" ? description : (identity ?? description)
+        }
+        actions={actions}
+        width={width}
+        tabs={tabs}
+      />
+      <OutsideInitiative initiativeId={project?.initiativeId} />
+    </>
   );
 }

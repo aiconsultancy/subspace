@@ -1,6 +1,5 @@
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useInitiatives } from "@/integrations/initiatives/queries.ts";
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
 
 import { listNames } from "./initiative-view.ts";
 import { useProjectRows } from "./use-project-rows.ts";
@@ -13,8 +12,8 @@ import { useTabTitle } from "./use-tab-title.ts";
  */
 export function useProjectList(tabTitle: string) {
   const identity = useIdentity();
-  const directory = useProjectDirectory();
-  const initiatives = useInitiatives();
+  const directory = useWorkDirectory();
+  const { scope } = directory;
 
   const projects = (directory.data ?? []).filter(
     (project) => !project.archived,
@@ -27,30 +26,33 @@ export function useProjectList(tabTitle: string) {
   const scoped = identity.me.initiativeAccessMode === "scoped";
 
   const names = new Map(
-    (initiatives.data ?? []).map((initiative) => [
-      initiative.id,
-      initiative.name,
-    ]),
+    scope.allInitiatives.map((initiative) => [initiative.id, initiative.name]),
   );
 
+  const showMembership =
+    scoped && !identity.me.isAdmin && identity.initiatives.length > 0;
+
   const yours = identity.initiatives.map((initiative) => initiative.name);
+
+  const membershipNote = showMembership
+    ? `You see the projects of ${listNames(yours)}, ${
+        yours.length === 1
+          ? "the initiative you are assigned to."
+          : "the initiatives you are assigned to."
+      }`
+    : null;
 
   return {
     scoped,
     projects,
     rowProgress,
     directory,
-    loading: directory.data === undefined || initiatives.isPending,
+    loading: directory.data === undefined || scope.pending,
     initiativeName: (id: string | null) =>
       id === null ? undefined : names.get(id),
     /** "You see the projects of …", for members in scoped mode; null otherwise. */
-    scopeNote:
-      scoped && !identity.me.isAdmin && yours.length > 0
-        ? `You see the projects of ${listNames(yours)}, ${
-            yours.length === 1
-              ? "the initiative you are assigned to."
-              : "the initiatives you are assigned to."
-          }`
-        : null,
+    scopeNote: scope.selected
+      ? `Showing projects in ${scope.selected.name} and its sub-initiatives.`
+      : membershipNote,
   };
 }

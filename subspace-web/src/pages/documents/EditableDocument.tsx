@@ -2,6 +2,7 @@ import { Suspense, lazy, useState } from "react";
 
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { Button } from "@/components/ui/button.tsx";
 
@@ -163,6 +164,7 @@ export function EditableDocument({
           </>
         }
       />
+      <OutsideInitiative initiativeId={project?.initiativeId} />
       {enabled && denied ? (
         <Callout tone="info" className="mb-4">
           Editing is unavailable. Check access and whether the source is

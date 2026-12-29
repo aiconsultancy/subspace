@@ -1,3 +1,4 @@
+import { NoProjects } from "@/pages/projects/NoProjects.tsx";
 import { EmptyState } from "@/components/patterns/EmptyState.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { hasFilters } from "@/pages/decisions/filters.ts";
@@ -20,6 +21,8 @@ export function DecisionEmptyState({
   readonly allProjects: ReactNode;
   readonly onClearFilters: () => void;
 }) {
+  if (filters.projectIds?.length === 0) return <NoProjects />;
+
   if (hasFilters(filters))
     return (
       <EmptyState

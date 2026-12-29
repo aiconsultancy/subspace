@@ -43,9 +43,15 @@ export function useMyIssues(
   controls: ListControls,
 ) {
   const identity = useIdentity();
-  const { selection, refetch } = useIssueProjectScope(projectReference, true);
+
+  const { selection, refetch, projectIds } = useIssueProjectScope(
+    projectReference,
+    true,
+  );
+
   const project = selection.status === "selected" ? selection.project : null;
   const key = project?.key;
+  const scopeKey = key ?? projectIds?.join(",");
   const ready = selection.status === "all" || project !== null;
   const { subIssues } = controls;
   const [filters, setFilters] = useState(noFilters);
@@ -55,7 +61,7 @@ export function useMyIssues(
     readonly tab: TabChoice["id"];
   } | null>(null);
 
-  const defaultTab = firstTab?.project === key ? firstTab?.tab : undefined;
+  const defaultTab = firstTab?.project === scopeKey ? firstTab?.tab : undefined;
 
   const tabQueries = useMemo(
     () =>
@@ -64,9 +70,10 @@ export function useMyIssues(
           tab.id,
           applicableFilters(filters, myIssuesFilterFields(tab.id)),
           key,
+          projectIds,
         ),
       ),
-    [filters, key],
+    [filters, key, projectIds],
   );
 
   const counts = useIssueCounts(tabQueries, ready);
@@ -78,14 +85,16 @@ export function useMyIssues(
     defaultTab === undefined &&
     counts.every((count) => !count.isPending)
   )
-    setFirstTab({ project: key, tab: firstTabWithIssues(counts) });
+    setFirstTab({ project: scopeKey, tab: firstTabWithIssues(counts) });
 
   const tab = urlTab ?? defaultTab ?? null;
   const fields = myIssuesFilterFields(tab);
   const applied = applicableFilters(filters, fields);
 
   const list = useIssueListView(
-    !ready || tab === null ? null : myIssuesQuery(tab, applied, key),
+    !ready || tab === null
+      ? null
+      : myIssuesQuery(tab, applied, key, projectIds),
     { showSubIssues: subIssues, groupBy: "stateType", trackerProject: null },
   );
 
@@ -112,9 +121,9 @@ export function useMyIssues(
       setFilters((previous) => ({ ...previous, ...patch }));
     },
     peopleProjects: current,
-    counts: counts.map((count) =>
-      count.isError ? null : (count.data ?? null),
-    ),
+    counts: ready
+      ? counts.map((count) => (count.isError ? null : (count.data ?? null)))
+      : [],
     list,
     editable,
     canCreate: canEdit && editable.length > 0,
