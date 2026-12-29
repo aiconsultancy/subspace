@@ -407,7 +407,7 @@ class InventoryTests(InventoryTestCase):
         self.assertEqual(subspace["checkout"], {"path": str(fx.root / "not-a-checkout"), "revision": None})
         self.assertEqual((stargate["status"], stargate["desiredPin"], stargate["runningRevision"]),
                          ("unknown", None, None))
-        self.assertTrue(any("built-in pin" in line for line in stargate["evidence"]))
+        self.assertIn(f"unknown: installed fleet.json names no stargate ref: {declare.BUILTIN}", stargate["evidence"])
         self.assertTrue(any("is failed" in line for line in stargate["evidence"]))
         self.assertTrue(any("agent-missing.service failed" in line for line in result["evidence"]))
         self.assertTrue(any("answers" in line and "unreadable" in line for line in result["evidence"]))

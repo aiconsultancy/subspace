@@ -60,7 +60,10 @@ export function apiFleets(list = [], normalizeEndpoint) {
     const token = !headscale && typeof item.token === "string" && item.token.trim() ? item.token.trim() : null;
     const problem = headscale || token ? null : typeof item.problem === "string" && item.problem ? item.problem : "no-token";
     const name = typeof item.name === "string" && item.name.trim() ? item.name.trim() : null;
-    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, ...(headscale ? { headscale } : {}), problem }];
+    const managed = item.managed === true
+      ? { managed: true, sessionExpiresAt: item.sessionExpiresAt }
+      : {};
+    return [{ id: `api_${item.id}`, name, endpoint: endpoint.url, origin: "api", tokenKey: null, token, scopeRevision: item.scopeRevision, ...(headscale ? { headscale } : {}), ...managed, problem }];
   });
 }
 
@@ -81,6 +84,26 @@ export function mergeFleets({ settings = null, api = [], local = [] }) {
   return merged;
 }
 
+function blockedEndpoints(api, normalizeEndpoint) {
+  return new Set((Array.isArray(api) ? api : [])
+    .flatMap((entry) => entry?.managed
+      ? [entry.endpoint, entry.recordedEndpoint]
+      : [entry?.blockedEndpoint])
+    .map(normalizeEndpoint)
+    .filter((address) => address.ok)
+    .map((address) => address.url));
+}
+
+/** A failed bridge lookup keeps only the last confirmed endpoint fences. */
+export function trackFleetLookup(normalizeEndpoint) {
+  let fences = [];
+  return (list) => {
+    if (!Array.isArray(list)) return fences;
+    fences = Array.from(blockedEndpoints(list, normalizeEndpoint), (blockedEndpoint) => ({ blockedEndpoint }));
+    return list;
+  };
+}
+
 /**
  * Decide the mode from everything Subspace allows. Live when at least one
  * fleet has an address and a token; otherwise sample mode, with the reason
@@ -92,16 +115,20 @@ export function resolveFleets({ present, allowed, capabilities, settings, secret
   const motion = allowed.settings ? (settings?.motion === "Reduced" ? "Reduced" : "Full") : null;
   const perfReadout = allowed.settings && settings?.perfReadout === "On";
   const provisioned = apiFleets(api, normalizeEndpoint);
-  const managed = provisioned.some((entry) => entry.headscale);
-  const canStore = !managed && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
+  const headscale = provisioned.some((entry) => entry.headscale);
+  const managedEndpoints = blockedEndpoints(api, normalizeEndpoint);
+  const standalone = (entry) => entry && !managedEndpoints.has(entry.endpoint);
+  const canStore = !headscale && Boolean(capabilities.secretsSet && allowed.secrets && allowed.saveSecrets);
   const fromSettings = settingsFleet({ allowed, settings, secrets, capabilities, normalizeEndpoint });
+  const settingsEntry = !headscale && standalone(fromSettings.entry) ? fromSettings.entry : null;
   const fleets = mergeFleets({
-    settings: managed ? null : fromSettings.entry,
+    settings: settingsEntry,
     api: provisioned,
-    local: managed ? [] : localFleets({ list, secrets, allowed, normalizeEndpoint }),
+    local: headscale ? [] : localFleets({ list, secrets, allowed, normalizeEndpoint }).filter(standalone),
   });
   if (!fleets.some((entry) => entry.headscale || entry.token)) {
-    return { mode: "sample", reason: sampleReason(fromSettings.problem, fleets), motion, perfReadout, fleets: [], canStore };
+    const settingsProblem = fromSettings.entry && !settingsEntry ? null : fromSettings.problem;
+    return { mode: "sample", reason: sampleReason(settingsProblem, fleets), motion, perfReadout, fleets: [], canStore };
   }
   const selected = Array.isArray(api) ? api.find((item) => item?.selected === true) : null;
   const selectedEndpoint = selected ? normalizeEndpoint(selected.endpoint) : null;

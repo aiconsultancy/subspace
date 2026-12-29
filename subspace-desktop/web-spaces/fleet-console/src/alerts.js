@@ -70,27 +70,48 @@ export function mergeAlerts(alerts, universe = "space") {
  */
 export function createNotifier({ send, now = Date.now, setTimer = setTimeout, universe = () => "space" }) {
   let pending = [];
+  let refreshing = null;
   let lastSent = -Infinity;
   let timer = null;
 
+  function schedule() {
+    if (!pending.length || timer !== null || refreshing) return;
+    timer = setTimer(flush, Math.max(0, lastSent + NOTIFY_SPACING_MS - now()));
+  }
+
   function flush() {
     timer = null;
-    if (pending.length === 0) return;
-    const message = mergeAlerts(pending, universe());
+    if (refreshing) return;
+    const alerts = pending.flatMap((batch) => batch.current() ? batch.alerts : []);
     pending = [];
+    if (!alerts.length) return;
     lastSent = now();
-    Promise.resolve()
-      .then(() => send(message))
-      .catch(() => {});
+    try {
+      Promise.resolve(send(mergeAlerts(alerts, universe()))).catch(() => {});
+    } catch {
+      // A closing bridge may reject a notification synchronously.
+    }
   }
 
   return {
-    push(alerts) {
+    // A changed directory may retire an account before its new list arrives.
+    async holdUntil(refresh) {
+      refreshing = refresh;
+      try {
+        await refresh;
+      } catch {
+        if (refreshing === refresh) pending = [];
+      } finally {
+        if (refreshing === refresh) {
+          refreshing = null;
+          schedule();
+        }
+      }
+    },
+    push(alerts, current = () => true) {
       if (!alerts.length) return;
-      pending.push(...alerts);
-      if (timer !== null) return;
-      const wait = Math.max(0, lastSent + NOTIFY_SPACING_MS - now());
-      timer = setTimer(flush, wait);
+      pending.push({ alerts, current });
+      schedule();
     },
   };
 }
@@ -124,19 +145,19 @@ export function createAlertWatcher(notifier, universe = () => "space") {
 }
 
 /**
- * One watcher per fleet and address, made by `make(fleet)`: a fleet whose
+ * One watcher per account, fleet and address, made by `make(fleet, current)`: a fleet whose
  * address changed starts a new baseline, and `retain(fleets)` forgets
  * fleets that are gone.
  */
 export function createWatcherSet(make) {
   const watchers = new Map();
-  const keyOf = (fleet) => `${fleet.id}\n${fleet.entry?.endpoint ?? ""}`;
+  const keyOf = (fleet) => `${fleet.id}\n${fleet.entry?.endpoint ?? ""}\n${fleet.entry?.scopeRevision ?? ""}`;
   return {
     for(fleet) {
       const key = keyOf(fleet);
       let watcher = watchers.get(key);
       if (!watcher) {
-        watcher = make(fleet);
+        watcher = make(fleet, () => watchers.get(key) === watcher);
         watchers.set(key, watcher);
       }
       return watcher;

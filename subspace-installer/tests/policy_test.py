@@ -2209,16 +2209,12 @@ class FleetPolicyTests(unittest.TestCase):
         result = rules({"dashboard": 8070, "agentsview": 8080, "proxy": 8317, "stargate-api": 8484}, [1700], [701], 703)
         self.assertIn('oifname "lo" tcp dport 8484 meta skuid != { 0, 1700 } reject', result)
 
-    def test_stargate_is_pinned_to_a_release_with_agent_dispatch(self):
-        # A commit, labelled with its release. scripts/stargate-pin.py checks the label names that commit
-        # and moves both to Stargate's latest release; the installer fetches the tag so the Fleet API
-        # reports the version.
-        self.assertRegex(runtime.STARGATE_REF, r"\A[0-9a-f]{40}\Z")
-        release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", runtime.STARGATE_RELEASE)
-        self.assertIsNotNone(release, runtime.STARGATE_RELEASE)
-        self.assertGreaterEqual(tuple(int(part) for part in release.groups()), (0, 43, 0))
-        cfg = validate(example_config(), officer_secrets())
-        self.assertEqual(cfg["stargate"]["ref"], runtime.STARGATE_REF)
+    def test_stargate_offline_validation_preserves_the_resolved_release_and_explicit_override(self):
+        config = example_config()
+        config["stargate"] = {"resolvedRef": "b" * 40}
+        self.assertEqual(validate(config, officer_secrets())["stargate"]["ref"], "b" * 40)
+        config["stargate"]["ref"] = "a" * 40
+        self.assertEqual(validate(config, officer_secrets())["stargate"]["ref"], "a" * 40)
 
     def test_toolchain_versions_are_data(self):
         # More in toolchains_test.py.
@@ -5516,7 +5512,8 @@ systemctl() { printf '%s\n' "$*" >> "$state/calls"; }
                 source, path_assignments = re.subn(r"^export PATH=.*$", "export PATH", source, flags=re.M)
                 self.assertEqual(path_assignments, 1)
                 host_paths = ("/etc/subspace-fleet", "/var/lib/subspace-fleet", "/opt/subspace-fleet", "/etc/sudoers.d",
-                              "/etc/systemd/system", "/usr/local/bin", "/usr/local/sbin", "/run/lock/subspace-fleet.lock",
+                              "/etc/systemd/system", "/etc/needrestart", "/usr/local/bin", "/usr/local/sbin",
+                              "/run/lock/subspace-fleet.lock",
                               "/usr/sbin/nft", "/usr/bin/sudo", "/usr/sbin/visudo",
                               "/etc/os-release", "/proc/1/comm")
                 for path in host_paths:

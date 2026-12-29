@@ -1203,12 +1203,16 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       service: "stargate",
     });
     expect(readIssued.status).toBe(200);
-    const { session: readSession } = (await readIssued.json()) as { session: string };
+    const { session: readSession, origin } = (await readIssued.json()) as {
+      session: string;
+      origin: string;
+    };
+    expect(origin).toBe("https://stargate.example.com");
     const readCheck = (service: string, origin: string) =>
       api.call(`${readPath}/check/${service}`, readSession, "GET", undefined, {
         "X-Subspace-Service-Origin": origin,
       });
-    expect((await readCheck("stargate", "https://stargate.example.com")).status).toBe(204);
+    expect((await readCheck("stargate", origin)).status).toBe(204);
     expect((await readCheck("stargate", "https://other.example.com")).status).toBe(403);
     expect((await readCheck("agentsview", "https://agentsview.example.com")).status).toBe(401);
 

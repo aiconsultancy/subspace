@@ -49,6 +49,7 @@ Hazel and Finch, works on `MOB`. Every ship has a status from its captain, in
 | A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
 | Documents nested to the deepest level                         | "Billing questions" in `WEB`                      |
 | Comments on a document: on passages, resolved, on lost text   | **Customer portal brief** in `WEB`                |
+| A shared draft awaiting the administrator’s review            | **Mobile release plan** in `MOB`                  |
 | Templates of a project and the organisation, one archived     | New document and the settings of `WEB`            |
 | A template whose document type is retired                     | **Handover to another team**, of the organisation |
 | Favourite documents in the main menu                          | Signed in as an administrator                     |

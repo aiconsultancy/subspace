@@ -26,6 +26,7 @@ const Save = Schema.Struct({
   token: Schema.optionalKey(Uuid),
 });
 const Finish = Schema.Struct({ token: Uuid });
+const Publish = Schema.Struct({ ...Finish.fields, documentVersion: Schema.optionalKey(Version) });
 const State = Schema.Struct({ latestRevision: Version, draft: Schema.NullOr(Draft) });
 
 export function documentDraft(member: Member, target: DraftTarget, action: DraftAction) {
@@ -92,7 +93,7 @@ export const documentDraftGroup = HttpApiGroup.make("documentDrafts")
   .add(
     HttpApiEndpoint.get("readDraft", base, endpoint),
     HttpApiEndpoint.put("saveDraft", base, { ...endpoint, payload: Save }),
-    HttpApiEndpoint.post("publishDraft", `${base}/publish`, { ...endpoint, payload: Finish }),
+    HttpApiEndpoint.post("publishDraft", `${base}/publish`, { ...endpoint, payload: Publish }),
     HttpApiEndpoint.post("discardDraft", `${base}/discard`, { ...endpoint, payload: Finish }),
   )
   .prefix(versionedApi)
@@ -107,9 +108,7 @@ export const documentDraftHandlers = (
   handles
     .handle("readDraft", ({ params }) => run(params, { kind: "read" }))
     .handle("saveDraft", ({ params, payload }) => run(params, { kind: "save", input: payload }))
-    .handle("publishDraft", ({ params, payload }) =>
-      run(params, { kind: "publish", token: payload.token }),
-    )
+    .handle("publishDraft", ({ params, payload }) => run(params, { kind: "publish", ...payload }))
     .handle("discardDraft", ({ params, payload }) =>
       run(params, { kind: "discard", token: payload.token }),
     );

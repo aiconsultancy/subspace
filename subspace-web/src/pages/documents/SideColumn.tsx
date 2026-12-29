@@ -1,3 +1,4 @@
+import { ReviewSettings } from "./reviews/ReviewSettings.tsx";
 import { ToggleTabs } from "@/components/patterns/ToggleTabs.tsx";
 import { DocumentDetails } from "@/pages/projects/DocumentDetails.tsx";
 
@@ -35,6 +36,7 @@ export function SideColumn({ document, comments, revisions }: SideColumnProps) {
       {tab === "details" ? (
         <>
           <DocumentDetails document={document} />
+          <ReviewSettings document={document} />
           {revisions}
         </>
       ) : null}

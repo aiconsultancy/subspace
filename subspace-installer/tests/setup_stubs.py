@@ -74,7 +74,7 @@ def prepared_stage(config, private, extra, directory):
     render takes one."""
     pin = config.get("stargate", {})
     source = installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
-                                            "ref": pin.get("ref", runtime.STARGATE_REF)}})
+                                            "ref": pin.get("ref", pin.get("resolvedRef", runtime.STARGATE_REF))}})
     directory.mkdir(mode=0o700, exist_ok=True)
     prepared = PreparedStargate(source.repo, source.ref, source.path, "", bun_digest="a" * 64, lock_digest="b" * 64,
                                 bun_asset=BUN_ASSET)
@@ -92,7 +92,7 @@ def applied_source():
         return Path(runtime.read_json(settings)["entrypoint"]).parent.parent
     pin = runtime.read_json(runtime.ETC / "fleet.json", private=True).get("stargate", {})
     return installed_source({"stargate": {"repo": pin.get("repo", runtime.STARGATE_REPO),
-                                          "ref": pin.get("ref", runtime.STARGATE_REF)}}).path
+                                          "ref": pin.get("ref", pin.get("resolvedRef", runtime.STARGATE_REF))}}).path
 
 
 def write_empty_plan(*_, result=None, **_options):
@@ -189,7 +189,9 @@ class OfflineStargateTest(HostlessTest):
         def stage(_app, selected, directory, _hint, **_):
             return staged_files(runtime)(selected.repo, selected.ref, directory, selected.release)
 
-        with patch.object(runtime.stargate_source_tools, "lookup_release", return_value=""), \
+        with patch.object(runtime.stargate_source_tools, "latest_release",
+                          return_value=(runtime.STARGATE_RELEASE, runtime.STARGATE_REF)), \
+             patch.object(runtime.stargate_source_tools, "lookup_release", return_value=""), \
              patch.object(runtime.stargate_source_tools, "stage_stargate", stage), \
              patch.object(runtime, "applied_stargate", applied_source), \
              patch.object(runtime, "installed_stargate", lambda: None), \
@@ -275,7 +277,8 @@ def fake_install(fleet_setup, args, capture, inspect):
     path, secrets, secrets_dir = option("--config"), option("--secrets"), option("--secrets-dir")
     config = runtime.read_json(path)
     private = runtime.read_json(secrets, private=True)
-    repo, ref = (config["stargate"][key] for key in ("repo", "ref"))
+    pin = runtime.stargate_config(config["stargate"], "source")
+    repo, ref = pin["repo"], pin["ref"]
     source = StagedStargate(repo, ref, checkout)
     result = option("--plan-result") if stage is None else stage / "plan.json"
     if stage is not None:

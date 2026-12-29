@@ -10,10 +10,20 @@ impl DocumentDraftSession {
     /// `edit` becomes the retained copy, so it stays usable after a failure.
     /// The screen must lock the editor until this call returns.
     pub fn publish(&self, edit: &mut DocumentDraft) -> DraftResult<u32> {
+        self.publish_at_version(edit, None)
+    }
+
+    /// The editor supplies the version whose destination the author saw.
+    /// A move can change that version without touching the revision number.
+    pub fn publish_at_version(
+        &self,
+        edit: &mut DocumentDraft,
+        expected: Option<u32>,
+    ) -> DraftResult<u32> {
         self.with_delivery_lock(|| {
             let draft = self.stage_edit(edit, Change::Text)?;
             edit.clone_from(&draft);
-            let result = once_more(|| self.publish_staged(&draft));
+            let result = once_more(|| self.publish_staged(&draft, expected));
             match &result {
                 Ok(_) => {
                     self.clear_if_current(&draft)?;
@@ -35,7 +45,7 @@ impl DocumentDraftSession {
         })
     }
 
-    fn publish_staged(&self, draft: &DocumentDraft) -> DraftResult<u32> {
+    fn publish_staged(&self, draft: &DocumentDraft, expected: Option<u32>) -> DraftResult<u32> {
         let current = self.client.read_core_document(&self.document)?;
         if current.archived_at.is_none()
             && draft.title == current.title
@@ -46,7 +56,7 @@ impl DocumentDraftSession {
             return Ok(current.revision_number);
         }
         let version = current.version;
-        if let Some(error) = revision_error(draft, current) {
+        if let Some(error) = revision_error(draft, current, expected) {
             return Err(error);
         }
         let staged = self.sync_draft(draft.clone())?;
@@ -55,8 +65,9 @@ impl DocumentDraftSession {
         }
         match &staged.delivery {
             Delivery::Server { token } => {
-                let published =
-                    self.publish_noted(&staged, || self.finish_remote(Finish::Publish, token));
+                let published = self.publish_noted(&staged, || {
+                    self.finish_remote(Finish::Publish(expected), token)
+                });
                 if let Some(state) = self.available(published)? {
                     return Ok(state.latest_revision);
                 }
@@ -65,7 +76,9 @@ impl DocumentDraftSession {
             Delivery::Pending { .. } => return Err(DocumentWriteError::DraftChanged),
             Delivery::Device => {}
         }
-        self.publish_noted(&staged, || self.publish_device(&staged, version))
+        self.publish_noted(&staged, || {
+            self.publish_device(&staged, version, expected.is_none())
+        })
     }
 
     /// Notes in the draft's file that its text is on its way to be published,
@@ -94,13 +107,18 @@ impl DocumentDraftSession {
     }
 
     // qual:allow(iosp) reason: "Retry only a metadata version change, using the current version from that write's conflict."
-    fn publish_device(&self, draft: &DocumentDraft, version: u32) -> DraftResult<u32> {
+    fn publish_device(
+        &self,
+        draft: &DocumentDraft,
+        version: u32,
+        retry_metadata: bool,
+    ) -> DraftResult<u32> {
         let mut edit =
             DocumentEdit::new(version, draft.base_revision, &draft.title, &draft.content);
         loop {
             match self.client.save_document(&self.document, &edit) {
                 Err(DocumentWriteError::Conflict { current })
-                    if current.revision_number == edit.base_revision =>
+                    if retry_metadata && current.revision_number == edit.base_revision =>
                 {
                     edit.version = current.version;
                 }
@@ -113,12 +131,15 @@ impl DocumentDraftSession {
 pub(super) fn revision_error(
     draft: &DocumentDraft,
     current: CoreDocument,
+    expected: Option<u32>,
 ) -> Option<DocumentWriteError> {
     if current.archived_at.is_some() {
         Some(DocumentWriteError::Archived {
             current: Box::new(current),
         })
-    } else if current.revision_number != draft.base_revision {
+    } else if current.revision_number != draft.base_revision
+        || expected.is_some_and(|version| version != current.version)
+    {
         Some(DocumentWriteError::Conflict {
             current: Box::new(current),
         })

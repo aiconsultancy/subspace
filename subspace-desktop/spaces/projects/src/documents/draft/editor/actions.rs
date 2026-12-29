@@ -50,11 +50,15 @@ impl DraftEditor {
 
     pub(in crate::documents::draft) fn publish(
         &mut self,
+        version: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.lock_for(
-            |keeper| keeper.with_session(|session, draft| session.publish(draft)),
+            move |keeper| {
+                keeper
+                    .with_session(|session, draft| session.publish_at_version(draft, Some(version)))
+            },
             |_, revision, _, cx| cx.emit(DraftEvent::Published(revision)),
             window,
             cx,
@@ -73,7 +77,7 @@ impl DraftEditor {
     ) {
         let draft = &self.draft;
         if draft.maybe_published() || (draft.is_stored() && draft.set_aside.is_empty()) {
-            return self.publish(window, cx);
+            return self.publish(revision.version, window, cx);
         }
         self.lock_for(
             move |keeper| {

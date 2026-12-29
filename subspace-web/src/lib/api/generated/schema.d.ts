@@ -12485,6 +12485,7 @@ export interface operations {
                 kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
+                reviewInitiative?: string;
                 decisionAssignees?: "true";
                 membership?: "none";
             };
@@ -29516,6 +29517,7 @@ export interface operations {
                 "application/json": {
                     /** Format: uuid */
                     token: string;
+                    documentVersion?: number;
                 };
             };
         };
@@ -41538,6 +41540,7 @@ export interface operations {
                     "application/json": {
                         session: string;
                         expiresIn: number;
+                        origin: string;
                     };
                 };
             };

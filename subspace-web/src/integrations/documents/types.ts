@@ -1,5 +1,9 @@
 /** Document limits and types from the API contract. */
-import type { components, operations } from "@/lib/api/generated/schema.d.ts";
+import type {
+  components,
+  operations,
+  paths,
+} from "@/lib/api/generated/schema.d.ts";
 
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
@@ -176,3 +180,31 @@ export type DraftWrite =
       readonly action: "publish" | "discard";
       readonly body: operations["documentDrafts.publishDraft"]["requestBody"]["content"]["application/json"];
     };
+
+export type ReviewState = components["schemas"]["DocumentReviewState"];
+
+export type ReviewDraft = NonNullable<ReviewState["draft"]>;
+
+export type ReviewPolicy = ReviewState["policy"];
+
+type JsonBody<
+  Operation extends {
+    requestBody: { content: { "application/json": unknown } };
+  },
+> = Operation["requestBody"]["content"]["application/json"];
+
+export type SetReviewPolicy = JsonBody<
+  paths["/api/v1/document-review-policies/{homeKind}/{homeId}"]["put"]
+>;
+
+export type SaveReviewDraft = JsonBody<
+  paths["/api/v1/documents/{reference}/drafts"]["post"]
+>;
+
+export type RequestReview = JsonBody<
+  paths["/api/v1/documents/{reference}/review-requests"]["post"]
+>;
+
+export type DecideReview = JsonBody<
+  paths["/api/v1/documents/{reference}/review-requests/verdicts"]["post"]
+>;

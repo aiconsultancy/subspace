@@ -1,0 +1,12 @@
+{
+  "title": "Review the field trial date · Twilight Two",
+  "panels": [
+    {
+      "image": "before-dark.png"
+    },
+    {
+      "image": "comparison-dark.png"
+    }
+  ],
+  "crop": [216, 82, 998, 875]
+}

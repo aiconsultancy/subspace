@@ -161,7 +161,7 @@ impl super::Stored {
             "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": person(by),
             "archivedAt": self.archived.then_some("2026-12-20T10:00:00Z"),
             "documentType": self.kind_id.as_ref().map(|id| kind(id)), "childCount": self.below(), "subscription": self.subscription(),
-            "home": (!self.without_home).then(|| json!({"kind": "project", "id": "project-sub", "name": "Subspace fixture"}))
+            "home": (!self.without_home).then(|| json!({"kind": "project", "id": self.home_id, "name": "Subspace fixture"}))
         })
     }
 }

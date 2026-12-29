@@ -129,16 +129,14 @@ FLEET_PATH = f"{APP}/bin:{TOOL_HOME}/shims:/usr/local/bin:/usr/bin:/bin"
 OUTBOUND_HELP = ("Open outbound HTTPS (TCP 443) from the VM to github.com and *.githubusercontent.com, "
                  "download.docker.com and the package mirror in /etc/apt (HTTP, TCP 80, unless it uses HTTPS), in "
                  "the VM's network security group, firewall or proxy settings, then run setup again.")
-# Stargate's latest release and the commit its tag names; every install gets exactly that commit. Agent
-# dispatch on the rear admiral's gateway needs v0.43.0 or later. scripts/stargate-pin.py checks the two
-# against GitHub and moves them together: see "Stargate pin" in subspace-installer/README.md.
 STARGATE_MAIN = stargate_source_tools.ENTRYPOINT
+# Read by the release check and the Chief Engineer without executing the installer.
+STARGATE_DEFAULT = "latest"
+# Legacy snapshots with neither an explicit nor a resolved ref used this version. Keep offline validation and
+# reapply deterministic for them. A normal install or upgrade resolves the public release in checked_install.
 STARGATE_RELEASE = "v0.57.0"
 STARGATE_REF = "9e99375e94ca858f136aaec3af888f2e39ede340"
 SIGNED_CREW_PLUGIN = "plugins/opencode/github"
-# The first merged Stargate change to coordinate automatic offers across shared initiatives.
-SHARED_FLEET_DISPATCH_REF = "84708e478cf5d079fa60f305b1511ee68d86678f"
-LAST_LEGACY_DISPATCH_RELEASE = (0, 54, 0)
 # A hosted Subspace API (api.enrolment): Stargate's subspaceAgents section, its signing proxy and its MCP bridge,
 # first in this commit; a checkout has them when it has SUBSPACE_AGENTS_FILE. Releases up to v0.43 lack them.
 SUBSPACE_AGENTS_COMMIT = "5630a5ce9ca1e7cd533bc7a5ab951bb4681757be"
@@ -391,11 +389,6 @@ def dedicated_irc_account(value, role, expression, irc, agents, medical=None):
     name = pattern(value, expression, f"{role} IRC account")
     require(name not in claimed_irc_accounts(irc, agents, medical), f"Use a dedicated {role} IRC account.")
     return name
-
-
-def shared_fleet_dispatch_ref(release, ref):
-    version = tuple(int(part) for part in release.removeprefix("v").split("."))
-    return SHARED_FLEET_DISPATCH_REF if version <= LAST_LEGACY_DISPATCH_RELEASE else ref
 
 
 def stargate_fetch_hint(repo):
@@ -1816,7 +1809,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     proxy_port = port(proxy.get("port", PROXY_PORT), "proxy.port")
     retries = proxy.get("requestRetries", 2)
     require(type(retries) is int and 0 <= retries <= 10, "Proxy requestRetries must be between 0 and 10.")
-    # Its ref, when it names none, is the compatible one, decided below.
+    # Offline validation accepts the last resolution. Install and upgrade resolve the default in checked_install.
     stargate = stargate_config(cfg.get("stargate", {}), "Stargate source")
     stargate_api = stargate["api"]
     listeners = [dashboard["port"], proxy_port]
@@ -2026,8 +2019,6 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             raise Invalid(str(error)) from None
     integrations = integrations_config(cfg)
     check_officer_slack(agents, integrations["slack"])
-    compatible_ref = (shared_fleet_dispatch_ref(STARGATE_RELEASE, STARGATE_REF)
-                      if dispatch and dispatch["enabled"] and dispatch["readyOffers"] else STARGATE_REF)
     tools = toolchain_config(cfg.get("toolchains", {}))
     return {
         "slug": slug, "name": string(cfg["name"], "fleet name"), "officerNames": naming, "members": agents, "irc": irc,
@@ -2052,7 +2043,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
         "officerCode": officer_web, "sites": sites, "loopbackGateway": local_gateway,
         **({"nettAccess": nett_access} if nett_access else {}),
         "maintenance": maintenance_config(cfg.get("maintenance", {}), repositories, tools),
-        "stargate": {**stargate, "ref": stargate["ref"] or compatible_ref},
+        "stargate": {**stargate, "ref": stargate["ref"] or STARGATE_REF},
         "dashboard": dashboard, "agentsview": view, "api": api,
         "agentDispatch": dispatch and {**dispatch, "token": dispatch_token},
         "incidentMonitoring": monitoring, "incidentMonitoringEnv": monitoring_env,
@@ -4832,27 +4823,55 @@ def report_restore(cfg, roots, rear_directory, homes, missing):
                       f"{', '.join(absent)}: no worktree on disk.")
 
 
+def restart_record():
+    """The planned restart still to finish (lib/fleet_restart.py). No gateway starts while this file exists, unless
+    restart_permit() does too."""
+    return STATE / "restart.json"
+
+
+def restart_permit():
+    """Lets the gateways start while a planned restart checks them. A boot clears it, but not the record."""
+    return fleet_sections.RUN_ROOT / "restart-permit"
+
+
+def resume_unit():
+    """After a boot, finish the planned reboot or restart that left a record. systemd skips the unit without one."""
+    write(SYSTEMD / fleet_sections.RESUME_UNIT, "\n".join([
+        "[Unit]", "Description=Finish a planned fleet restart", "After=network-online.target",
+        "Wants=network-online.target", f"ConditionPathExists={restart_record()}", "",
+        "[Service]", "Type=oneshot", "UMask=0077", "TimeoutStartSec=45min",
+        f"ExecStart={APP}/lib/fleetctl.py resume --wait 30", "",
+        "[Install]", "WantedBy=multi-user.target", "",
+    ]), 0o644)
+    return fleet_sections.RESUME_UNIT
+
+
+def auxiliary_ships(cfg):
+    """The ships the Fleet API may report besides the captains': the stakeholder and officers' chat bots."""
+    return {*(f"fleet-stakeholder-{transport}" for transport in ("slack", "teams") if cfg["integrations"][transport]),
+            *(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))}
+
+
 def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
     from http.client import HTTPException
     import sqlite3
     from urllib.error import HTTPError, URLError
     from urllib.request import Request, urlopen
 
-    import crew_mapping
-
     if not cfg["fleetCheckout"]:
         return
     if (STATE / "pending").exists():
         print("Fleet checkout waits for the current installer changes to be applied.")
+        return
+    if restart_record().exists():
+        print("Fleet checkout waits for the unfinished fleet restart.")
         return
     receipt = STATE / "pending-fleet-checkouts"
     rejected = ETC / "fleet-checkouts-rejected.json"
     rear, *captains = cfg["members"]
     user = f"ss-{rear['id']}"
     ships = [person["id"] for person in captains]
-    auxiliary = {f"fleet-stakeholder-{transport}" for transport in ("slack", "teams")
-                 if cfg["integrations"][transport]}
-    auxiliary.update(slack_bot_id(person["id"]) for person in cfg["members"] if person.get("slack"))
+    auxiliary = auxiliary_ships(cfg)
     registry = ETC / "fleet-checkouts.json"
     active = read_json(registry, private=True) if registry.exists() else []
     progress = (read_json(receipt, private=True) if receipt.exists() else
@@ -4924,11 +4943,7 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
         active_irc = None
 
     def observe():
-        token = (STATE / "gateway/data/api-token").read_text().strip()
-        overview = crew_mapping.read(port, token, "fleet")
-        return overview, {
-            ship: crew_mapping.read(port, token, f"ships/{ship}") for ship in ships
-        }
+        return fleet_checkout.observe(port, STATE / "gateway/data/api-token", ships)
 
     def services_idle(recovering=False):
         def active(unit):
@@ -4982,12 +4997,8 @@ def provision_fleet_checkouts(config, secrets_snapshot, cfg, homes):
             try:
                 overview, details = observe()
                 expected = {None, *list(candidate["repositories"])[1:]}
-                return (bool(overview.get("admiral")) and not overview.get("overviewStale")
-                        and fleet_checkout.matches_ships((ship["id"] for ship in overview["ships"]),
-                                                         ships, auxiliary)
-                        and all(details[person["id"]].get("available")
-                                and not details[person["id"]].get("detailStale")
-                                and not (details[person["id"]].get("crew") or {}).get("partial")
+                return (fleet_checkout.map_current(overview, details, ships, auxiliary)
+                        and all(not (details[person["id"]].get("crew") or {}).get("partial")
                                 and {member["id"] for member in details[person["id"]]["crewMembers"]}
                                 == {worker["id"] for worker in person["crew"]}
                                 and all({item["project"] for item in member["contexts"]} == expected
@@ -6032,7 +6043,9 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         units.append(serve_unit(
             group, "Stargate fleet gateway", " ".join(gateway_unit_argv(APP, runtime_path)), user, after,
             pre_start=" ".join(launch_record_command(APP, checkout)),
-            user_paths=writable, unit_options=[f"ConditionPathExists={path}" for path in options["ready"]],
+            user_paths=writable, unit_options=[*(f"ConditionPathExists={path}" for path in options["ready"]),
+                                               f"ConditionPathExists=|!{restart_record()}",
+                                               f"ConditionPathExists=|{restart_permit()}"],
             toolchain=not options["native"], service_options=options["service"],
         ))
         require(units[-1] == check.unit, "The rendered gateway unit does not match its settings.")
@@ -6078,6 +6091,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     write(ETC / "toolchains.toml", toolchains.mise_config(cfg["toolchains"]), 0o644)
     install_toolchains(cfg, homes, restore=restore)
     units.extend(maintenance_units(cfg))
+    units.append(resume_unit())
     units.extend(engineer_units(cfg, service_passwords, units, checkout, status_group=status_group))
     if status_group is not None:
         engineer_install.grant_status(STATE / "engineer-status", status_group)
@@ -7263,7 +7277,7 @@ def prune_prepared(directory):
     stargate_source_tools.prune(APP, handoff.source.repo, handoff.source.ref)
 
 
-def stage_and_check(cfg, checkout, *, stage, restore=None):
+def stage_and_check(cfg, checkout, *, stage, restore=None, selection=None):
     repo, ref = (cfg["stargate"][key] for key in ("repo", "ref"))
     target = stage / "stargate"
     stargate_source_tools.require_git()
@@ -7273,7 +7287,7 @@ def stage_and_check(cfg, checkout, *, stage, restore=None):
         path = install_restore.build_path(APP, restore)
         source = stargate_source_tools.StagedStargate(repo, ref, path)
     elif checkout is None:
-        source = stargate_source_tools.stage_pin(APP, stargate_source_tools.StargatePin(repo, ref), target,
+        source = stargate_source_tools.stage_pin(APP, selection or stargate_source_tools.StargatePin(repo, ref), target,
                                                  stargate_fetch_hint(repo), installed_stargate())
     else:
         source = stargate_source_tools.import_checkout(repo, ref, checkout, target)
@@ -7358,6 +7372,27 @@ def checked_install(options, *, preparing=False, restore=None):
     host.snapshot(options.stage, config)
     cfg = validate(config, private, check_files=host.check_files, installed={} if prior is DEFERRED else prior,
                    checkout_rows=checkout_rows)
+    # A guided run already resolved and staged its checkout. Repair and restore replay their recorded commit.
+    selection = None
+    gateway = config.get("stargate", {})
+    if "ref" not in gateway:
+        repo = cfg["stargate"]["repo"]
+        if not is_public_stargate(repo):
+            # A repo-only fork used the built-in commit of its original installer, which can differ from ours.
+            if restore is not None:
+                ref = restore["commit"]  # The repository is checked below.
+            else:
+                running = installed_stargate()
+                require(running is not None and running.repo == repo,
+                        f"Stargate repository {repo} requires stargate.ref.")
+                ref = running.ref
+            gateway["ref"] = cfg["stargate"]["ref"] = ref
+        elif not (options.stargate_checkout or restore or getattr(options, "reapply", False)):
+            release, ref = stargate_source_tools.latest_release(repo, OUTBOUND_HELP)
+            selection = stargate_source_tools.StargateSelection(repo, ref, release)
+            cfg["stargate"]["ref"] = ref
+            config.setdefault("stargate", {})["resolvedRef"] = ref
+            print(f"Selected Stargate {release} at {ref}.")
     if restore is not None:
         require((cfg["stargate"]["repo"], cfg["stargate"]["ref"]) == (restore["repository"], restore["commit"]),
                 "The restore file does not match the configured Stargate source.")
@@ -7380,7 +7415,7 @@ def checked_install(options, *, preparing=False, restore=None):
     host.listeners(cfg["sites"])
     checked_fleet_inputs(cfg, saved, installed)
     check_repository_reservations(cfg["repositories"])
-    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage,
+    source, features = stage_and_check(cfg, options.stargate_checkout, stage=options.stage, selection=selection,
                                        **({"restore": restore} if restore is not None else {}))
     inputs = collect_install_inputs(cfg, options, saved, host, preparing=preparing)
     engineer_notes(cfg, verb, policy)

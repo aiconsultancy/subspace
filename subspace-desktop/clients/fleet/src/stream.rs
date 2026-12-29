@@ -79,7 +79,7 @@ pub(crate) async fn connect(
         }
     }
     let mut request = http.get(url).header(ACCEPT, MEDIA_TYPE);
-    if let Some(token) = client.token() {
+    if let Some(token) = client.authorization().map_err(StreamEnd::Refused)? {
         let mut bearer = HeaderValue::from_str(&format!("Bearer {}", token.expose()))
             .map_err(|_| StreamEnd::Refused(Error::TokenRefused))?;
         bearer.set_sensitive(true);

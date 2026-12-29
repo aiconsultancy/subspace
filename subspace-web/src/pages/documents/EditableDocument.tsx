@@ -13,6 +13,7 @@ import type { ReactElement, ReactNode } from "react";
 import type {
   DraftState,
   DraftTarget,
+  ProjectDocument,
   SaveDraft,
 } from "@/integrations/documents/types.ts";
 import type { Project } from "@/integrations/projects/types.ts";
@@ -35,6 +36,7 @@ interface EditableDocumentProps {
   readonly kind: DraftTarget["kind"];
   readonly documentId: string;
   readonly latest: Text;
+  readonly reviewDocument?: ProjectDocument;
   readonly revision: number;
   readonly older: Text | undefined;
   readonly archived: boolean;
@@ -70,6 +72,7 @@ export function EditableDocument({
   kind,
   documentId,
   latest,
+  reviewDocument,
   revision,
   older,
   archived,
@@ -121,6 +124,7 @@ export function EditableDocument({
           state={shown}
           ended={editable ? undefined : ended}
           latest={latest}
+          reviewDocument={reviewDocument}
           revision={revision}
           restore={older}
           refreshing={

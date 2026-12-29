@@ -156,6 +156,16 @@ impl RichText {
         self
     }
 
+    /// Replaces the owner's link handler, keeping the prepared text and its
+    /// passage map. Return false to leave a link to the shared link policy.
+    pub fn claim_links(
+        mut self,
+        claim: impl Fn(&str, &mut Window, &mut App) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.claim = Arc::new(claim);
+        self
+    }
+
     /// Marks passages of the text and offers something for the one that a
     /// person selects. Only [`super::rich_text_prevalidated`] knows the way
     /// from its text to the Markdown that passages are of. The marks show
