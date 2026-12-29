@@ -1,10 +1,10 @@
 import { getRouteApi, useLocation } from "@tanstack/react-router";
 
 import { revisionSearch } from "@/lib/document-search.ts";
+import { ReviewScope } from "@/pages/documents/reviews/ReviewScope.tsx";
 import { DocumentActions } from "@/pages/documents/DocumentActions.tsx";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
 import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
-import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
@@ -39,15 +39,15 @@ export function ProjectDocumentPage() {
   const hidden = page.record === undefined;
 
   return (
-    <>
-      {hidden ? (
-        <DocumentPending
-          kind="project"
-          search={search}
-          error={page.document.error}
-          onRetry={page.handleRetry}
-        />
-      ) : null}
+    <ReviewScope
+      key={params.documentId}
+      available={!hidden}
+      pending={{
+        search,
+        error: page.document.error,
+        handleRetry: page.handleRetry,
+      }}
+    >
       {document === undefined ? null : (
         <EditableDocument
           key={JSON.stringify([key, document.id, search.revision])}
@@ -88,6 +88,6 @@ export function ProjectDocumentPage() {
           />
         </EditableDocument>
       )}
-    </>
+    </ReviewScope>
   );
 }

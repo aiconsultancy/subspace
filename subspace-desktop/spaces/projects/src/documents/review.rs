@@ -1,7 +1,7 @@
 //! Shared drafts live on the document tab. Sharing takes a copy of the editor
 //! at that instant and leaves the person's private draft and autosave alone.
 mod view;
-pub(super) use view::render;
+pub(super) use view::{read_error, render};
 
 use gpui_kit::{
     AppContext as _, Context, Entity, Task, Window,
@@ -89,7 +89,10 @@ impl Panel {
 
 impl OpenDocument {
     pub(crate) fn review_ready(&self) -> bool {
-        self.task.is_none() && !self.review.reading() && self.review.error.is_none()
+        self.task.is_none()
+            && !self.review.reading()
+            && self.review.error.is_none()
+            && !self.draft_moved()
     }
 
     pub(crate) fn requires_review(&self) -> bool {

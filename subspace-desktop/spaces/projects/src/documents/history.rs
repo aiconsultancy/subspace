@@ -196,6 +196,7 @@ pub(super) fn render(
     v_flex()
         .min_w_0()
         .gap_4()
+        .children(super::review::read_error(this, document, tokens, cx))
         .child(notice(this, document, older, tokens, cx))
         .child(text)
 }

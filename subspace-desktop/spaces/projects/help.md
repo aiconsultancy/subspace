@@ -129,19 +129,20 @@ If the home requires review, **Share draft** copies the title and Markdown
 from your private draft. Keep editing privately or select **Request review**
 to submit that numbered copy. To replace the request, edit the title or text
 and share again.
+If someone moves the document, confirm its new home before sharing or publishing.
 From an older revision, **Propose revision** shares that version for review.
 The first revision of a new document is always published immediately.
 
 Open the document and select **Compare** beside the draft number. Switch
 between the changes, the shared draft and the published revision. Eligible
 reviewers can approve and publish that draft, or choose **Request changes**.
-Explain what to change and optionally paste a unique passage from the draft's
-Markdown. If the words appear twice, include the heading above them. The
+Explain what to change. To quote a passage exactly, choose **Copy draft
+Markdown** and paste the relevant lines into **Passage**. If the words appear twice, include the heading above them. The
 author sees the quote with the feedback, even while editing. Use **Retry**
 if the connection drops. Managers set the review policy in the web app.
 
-Links to imported pages open the published document in its own tab.
-A link with a heading fragment opens the document at the top.
+Links to imported pages reuse the document's tab if it is open. Otherwise,
+Projects opens a new tab. Heading fragments are ignored.
 
 ### Project evidence
 

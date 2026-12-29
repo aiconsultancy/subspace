@@ -83,7 +83,7 @@ fn sharing_hint(draft: Option<&SharedDraft>, tokens: &Tokens) -> Div {
     div().text_sm().text_color(tokens.muted).child(message)
 }
 
-fn read_error(
+pub(in crate::documents) fn read_error(
     this: &Projects,
     tab: &OpenDocument,
     tokens: &Tokens,
@@ -178,6 +178,26 @@ fn response_fields(inputs: &Response, blocked: bool) -> Div {
         ))
 }
 
+fn copy_markdown(number: u32, cx: &Context<Projects>) -> impl IntoElement {
+    action_button(
+        "document-review-markdown",
+        Intent::Quiet,
+        None,
+        "Copy draft Markdown",
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        let draft = this
+            .documents
+            .open
+            .active()
+            .and_then(|tab| tab.review.state.as_ref())
+            .and_then(|state| state.draft.as_ref());
+        if let Some(draft) = draft.filter(|draft| draft.number == number) {
+            cx.write_to_clipboard(ClipboardItem::new_string(draft.content.clone()));
+        }
+    }))
+}
+
 fn decisions(
     tab: &OpenDocument,
     response: Option<&Response>,
@@ -191,6 +211,7 @@ fn decisions(
     let mut actions = h_flex().flex_wrap().gap_2();
     if let Some(inputs) = response {
         group = group.child(response_fields(inputs, writing));
+        actions = actions.child(copy_markdown(number, cx));
         actions = actions.child(
             action_button(
                 "document-review-send",

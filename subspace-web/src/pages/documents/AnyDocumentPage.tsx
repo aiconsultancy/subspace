@@ -6,6 +6,7 @@ import { isDocumentId } from "@/lib/document-search.ts";
 import { placeTitle } from "@/pages/projects/tab-titles.ts";
 import { useTabTitle } from "@/pages/projects/use-tab-title.ts";
 
+import { ReviewScope } from "./reviews/ReviewScope.tsx";
 import { DocumentPage } from "./DocumentPage.tsx";
 import { SharedDocument } from "./SharedDocument.tsx";
 import { useKeptRecord } from "./use-kept-record.ts";
@@ -32,5 +33,9 @@ export function AnyDocumentPage() {
   if (!byId || kept?.kind === "issue" || place?.kind === "issue")
     return <DocumentPage />;
 
-  return <SharedDocument place={place} query={query} search={search} />;
+  return (
+    <ReviewScope key={reference} available={place !== undefined}>
+      <SharedDocument place={place} query={query} search={search} />
+    </ReviewScope>
+  );
 }

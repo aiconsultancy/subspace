@@ -4,11 +4,11 @@ import { Callout } from "@/components/patterns/Callout.tsx";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
-import { useReviewDecision } from "@/integrations/documents/reviews.ts";
 import { placeProblem } from "@/pages/documents/place-problem.ts";
 
+import { useReviewFeedback } from "./review-inputs.ts";
+import { UnsentFeedback } from "./UnsentFeedback.tsx";
 import { ReviewComparison } from "./ReviewComparison.tsx";
-import type { ReviewInput } from "./ReviewComparison.tsx";
 
 import type {
   ProjectDocument,
@@ -22,25 +22,6 @@ const status = {
   approved: "Approved",
 };
 
-interface ReviewNote extends ReviewInput {
-  readonly number: number;
-}
-
-function staleNote(
-  note: ReviewNote | undefined,
-  state: ReviewState,
-  stale: boolean,
-) {
-  if (
-    note &&
-    (note.text || typeof note.selection === "object") &&
-    (note.number !== state.draft?.number || !state.canReview || stale)
-  )
-    return note;
-
-  return;
-}
-
 function draftOutdated({ draft }: ReviewState, document: ProjectDocument) {
   return (
     draft !== null &&
@@ -50,6 +31,7 @@ function draftOutdated({ draft }: ReviewState, document: ProjectDocument) {
 }
 
 interface ReviewPanelProps {
+  readonly scope: string;
   readonly document: ProjectDocument;
   readonly state: ReviewState;
   readonly failed: boolean;
@@ -60,6 +42,7 @@ interface ReviewPanelProps {
 
 /** Keep the published page available while a contributor reviews a specific draft. */
 export function ReviewPanel({
+  scope,
   document,
   state,
   failed,
@@ -67,15 +50,22 @@ export function ReviewPanel({
   onRefresh,
   onEdit,
 }: ReviewPanelProps) {
-  const write = useReviewDecision(document.id);
-  const [note, setNote] = useState<ReviewNote>();
   const [comparing, setComparing] = useState<number>();
   const { draft } = state;
   const expanded = draft && comparing === draft.number;
-  const disabled = write.isPending || fetching || failed;
-
   const stale = draftOutdated(state, document);
-  const unsent = write.isPending ? undefined : staleNote(note, state, stale);
+
+  const {
+    write,
+    unsent,
+    quote,
+    input,
+    interrupted,
+    clearFeedback,
+    onFeedback,
+  } = useReviewFeedback(document.id, scope, state, stale);
+
+  const disabled = write.isPending || fetching || failed;
 
   const title = draft ? `Shared draft ${draft.number}` : "Review required";
 
@@ -103,7 +93,7 @@ export function ReviewPanel({
             <Button
               size="sm"
               variant="outline"
-              disabled={disabled}
+              disabled={disabled || interrupted}
               onClick={onEdit}
             >
               {draft && draft.status !== "approved"
@@ -152,26 +142,8 @@ export function ReviewPanel({
           {placeProblem(write.error, "review", {}).summary}
         </Callout>
       ) : null}
-      {unsent ? (
-        <Callout tone="warning">
-          Unsent feedback on draft {unsent.number}. Copy anything you want to
-          keep, then discard it to review another draft.
-          {typeof unsent.selection === "object" ? (
-            <q className="wrap-anywhere whitespace-pre-wrap">
-              {unsent.selection.quote}
-            </q>
-          ) : null}
-          <p className="wrap-anywhere whitespace-pre-wrap">{unsent.text}</p>
-          <Button
-            size="xs"
-            variant="link"
-            onClick={() => {
-              setNote(undefined);
-            }}
-          >
-            Discard feedback
-          </Button>
-        </Callout>
+      {unsent && !write.isPending ? (
+        <UnsentFeedback quote={quote} onDiscard={clearFeedback} />
       ) : null}
       {expanded && draft.status !== "approved" ? (
         <ReviewComparison
@@ -181,15 +153,11 @@ export function ReviewPanel({
           disabled={disabled}
           submitting={write.isPending}
           canReview={state.canReview && !stale && !unsent}
-          input={note?.number === draft.number ? note : undefined}
-          onFeedback={(input) => {
-            setNote({ ...input, number: draft.number });
-          }}
+          input={input}
+          onFeedback={onFeedback}
           onDecision={(decision) => {
             write.mutate(decision, {
-              onSuccess: () => {
-                setNote(undefined);
-              },
+              onSuccess: clearFeedback,
             });
           }}
         />
@@ -198,7 +166,7 @@ export function ReviewPanel({
         <Button
           className="self-end"
           size="sm"
-          disabled={disabled || unsent !== undefined}
+          disabled={disabled || unsent}
           onClick={() => {
             write.mutate({ draftNumber: draft.number });
           }}

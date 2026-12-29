@@ -20,6 +20,8 @@ approval rules.
    **Request review**. If the document changes in the meantime, compare it
    again and save another draft. If the document moves while you edit, copy
    your text or confirm the destination before saving it in the new home.
+   If you lose read access, you can still copy the fields you changed before
+   you leave the page or sign out.
 
 ## Decide a request
 
@@ -31,9 +33,11 @@ the full draft and published revision below the notice.
 For feedback about a passage, select it in the draft and enter
 **Feedback**. **Request changes** leaves the published revision untouched and
 shows your feedback with the quote. The editor can then save a new draft and
-request a fresh review. If a replacement draft arrives while you write,
-copy any feedback you need before choosing **Discard feedback** to start a
-new review.
+request a fresh review. If a replacement draft arrives, the document moves
+or reviews are turned off while you write, copy any feedback you need before
+choosing **Discard feedback**. Your text stays on this page until you
+discard it, leave or sign out. A quote from a previous home disappears when
+the document moves.
 
 **Approve and publish** publishes exactly the numbered draft shown. You
 cannot approve a draft you wrote or submitted. A reviewer needs access to the

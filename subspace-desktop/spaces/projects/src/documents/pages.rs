@@ -267,12 +267,8 @@ impl Projects {
         let docs = &self.documents;
         if let Some(tab) = docs.open.active() {
             if !docs.reading() && tab.older.is_none() {
-                if tab.editing().is_some() {
-                    // Feedback can change while the author keeps typing.
-                    self.read_review(&tab.row.id.clone(), cx);
-                } else {
-                    self.read_open_document(cx);
-                }
+                // Read the destination before its policy, including while editing.
+                self.read_open_document(cx);
             }
             return;
         }

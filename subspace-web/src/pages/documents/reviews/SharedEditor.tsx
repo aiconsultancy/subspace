@@ -3,12 +3,12 @@ import { Suspense, lazy, useState } from "react";
 import { Callout } from "@/components/patterns/Callout.tsx";
 import { Drawer } from "@/components/patterns/Drawer.tsx";
 import { DiscardFooter } from "@/components/patterns/DiscardFooter.tsx";
-import { useDiscardGuard } from "@/components/patterns/use-discard-guard.ts";
 import { Button } from "@/components/ui/button.tsx";
 import { useSaveReviewDraft } from "@/integrations/documents/reviews.ts";
 import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { placeProblem } from "@/pages/documents/place-problem.ts";
 
+import { useSharedEdits } from "./review-inputs.ts";
 import { reviewHomeKey } from "./review-home.ts";
 
 import type {
@@ -82,8 +82,12 @@ export function SharedEditor({
     content: (copy ?? current).content,
   });
 
-  const [title, setTitle] = useState(base.title);
-  const [content, setContent] = useState(base.content);
+  const { title, content, change, guard, close } = useSharedEdits(
+    base,
+    Boolean(copy),
+    save.isPending,
+    onClose,
+  );
 
   const moved = home !== base.home;
 
@@ -92,13 +96,6 @@ export function SharedEditor({
     base.number !== number ||
     base.version !== document.version ||
     base.policy !== policyVersion;
-
-  const guard = useDiscardGuard({
-    dirty: title !== base.title || content !== base.content,
-    onClose: () => {
-      if (!save.isPending) onClose();
-    },
-  });
 
   const blocked =
     disabled ||
@@ -148,7 +145,7 @@ export function SharedEditor({
                   },
                   {
                     onSuccess: () => {
-                      onClose();
+                      close();
                       onSaved?.();
                     },
                   },
@@ -235,8 +232,12 @@ export function SharedEditor({
               content={content}
               locked={save.isPending}
               readOnly={!state?.canEdit || moved}
-              onTitle={setTitle}
-              onContent={setContent}
+              onTitle={(value) => {
+                change(value, content);
+              }}
+              onContent={(value) => {
+                change(title, value);
+              }}
             />
           </Suspense>
         )}

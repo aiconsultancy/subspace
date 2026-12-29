@@ -97,6 +97,45 @@ describe("review refreshes", () => {
     ).resolves.toHaveValue("off");
   });
 
+  it("keeps unsent feedback but drops the selected passage when the document moves", async () => {
+    const { services } = await renderApp(plan);
+    await click("Compare draft");
+
+    const source = screen.getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Draft 1 · Mobile release plan",
+    });
+
+    const start = source.value.indexOf("22 January");
+    source.focus();
+    source.setSelectionRange(start, start + 10);
+    fireEvent.select(source);
+    await screen.findByText("22 January");
+    fireEvent.change(screen.getByRole("textbox", { name: "Feedback" }), {
+      target: { value: "Check the dates." },
+    });
+    moveToPlatform();
+    const release = holdReads("*/api/v1/documents/:reference/review-requests");
+
+    try {
+      await act(async () => {
+        await services.queryClient.invalidateQueries({ queryKey: key });
+      });
+      await screen.findByRole("button", { name: "Discard feedback" });
+      expect(screen.getByText("Check the dates.")).toBeVisible();
+      expect(screen.queryByText("22 January")).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Request changes" }),
+      ).toBeNull();
+    } finally {
+      release();
+    }
+
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect(screen.getByText("Check the dates.")).toBeVisible();
+  });
+
   it("keeps local edits through a move and requires agreement to share in the new home", async () => {
     const { services } = await renderApp(plan);
     const target = readableSavedDocument(architectureId)?.home?.id;

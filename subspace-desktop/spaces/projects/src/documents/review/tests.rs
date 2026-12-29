@@ -175,6 +175,11 @@ fn pasting_the_heading_with_a_repeated_line_identifies_the_passage(cx: &mut Test
     view.simulate_resize(size(px(1200.), px(1200.)));
     click("document-review-compare", view);
     click("document-review-feedback", view);
+    click("document-review-markdown", view);
+    assert_eq!(
+        view.read_from_clipboard().and_then(|item| item.text()),
+        Some(draft)
+    );
     board.update_in(view, |board, window, cx| {
         let panel = &board.documents.open.active().unwrap().review;
         let inputs = panel.response.as_ref().unwrap();
@@ -193,4 +198,47 @@ fn pasting_the_heading_with_a_repeated_line_identifies_the_passage(cx: &mut Test
     let record = service.record();
     assert_eq!(record.shared_draft["passage"]["quote"], passage);
     assert_eq!(record.shared_draft["feedback"], "Check the timing");
+}
+
+#[gpui_kit::test]
+fn moving_an_open_draft_requires_confirmation_before_publishing(cx: &mut TestAppContext) {
+    let service = serving(Kind::Subspace, Value::Null);
+    let (board, view) = opened(cx);
+    click("document-edit", view);
+    view.simulate_input("Private change. ");
+    settle(view);
+    {
+        let mut record = service.record();
+        record.home_id = "project-other";
+        record.version += 1;
+        record.features.retain(|name| *name != "documentReviews");
+    }
+    board.update(view, |board, cx| board.refresh_pages(cx));
+    settle(view);
+    assert!(shows("document-draft-accept-home", view));
+    board.update_in(view, |board, window, cx| {
+        assert!(!board.documents.open.active().unwrap().review_ready());
+        board.publish_draft(window, cx);
+    });
+    settle(view);
+    assert_eq!(service.record().revisions.len(), 2);
+    click("document-draft-accept-home", view);
+    assert!(!shows("document-draft-accept-home", view));
+    assert!(shows("document-draft", view));
+    assert!(shows("document-draft-publish", view));
+}
+
+#[gpui_kit::test]
+fn a_review_timeout_can_be_retried_from_history(cx: &mut TestAppContext) {
+    let _service = serving(Kind::Subspace, Value::Null);
+    let (board, view) = opened(cx);
+    click("document-revision:1", view);
+    board.update(view, |board, cx| {
+        board.documents.open.active_mut().unwrap().review.error = Some("Timed out.".into());
+        cx.notify();
+    });
+    settle(view);
+    click("document-review-retry", view);
+    assert!(!shows("document-review-retry", view));
+    assert!(shows("document-restore", view));
 }

@@ -133,6 +133,7 @@ pub(crate) fn render(
     let alone = !this.shown_docks(cx).inspector;
     let page = if let Some(draft) = document.draft_view() {
         page.children(error)
+            .children(draft::home_notice(this, document, tokens, cx))
             .children(super::review::render(this, document, tokens, cx))
             .child(draft)
             .children(alone.then(|| v_flex().gap_2().children(facts(this, document, cx))))

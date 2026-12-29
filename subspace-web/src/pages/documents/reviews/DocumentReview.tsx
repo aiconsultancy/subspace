@@ -6,6 +6,7 @@ import { useDocumentReview } from "@/integrations/documents/reviews.ts";
 
 import { reviewHomeKey } from "./review-home.ts";
 import { ReviewPanel } from "./ReviewPanel.tsx";
+import { UnsentFeedback } from "./UnsentFeedback.tsx";
 import { SharedEditor } from "./SharedEditor.tsx";
 
 import type { ProjectDocument } from "@/integrations/documents/types.ts";
@@ -18,6 +19,7 @@ interface DocumentReviewProps {
 export function DocumentReview({ document }: DocumentReviewProps) {
   const { state, query, failed } = useDocumentReview(document);
   const [editing, setEditing] = useState(false);
+  const scope = `${reviewHomeKey(document.home)}:${state?.policy.version}`;
 
   const refresh = () => {
     void query.refetch();
@@ -45,7 +47,8 @@ export function DocumentReview({ document }: DocumentReviewProps) {
       ) : null}
       {state && state.policy.mode !== "off" ? (
         <ReviewPanel
-          key={reviewHomeKey(document.home)}
+          key={scope}
+          scope={scope}
           document={document}
           state={state}
           failed={failed}
@@ -55,7 +58,9 @@ export function DocumentReview({ document }: DocumentReviewProps) {
             setEditing(true);
           }}
         />
-      ) : null}
+      ) : (
+        <UnsentFeedback />
+      )}
     </>
   );
 }
