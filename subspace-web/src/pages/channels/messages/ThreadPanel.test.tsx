@@ -12,7 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { chatDraftKey, chatDraftsFor } from "@/integrations/chat/drafts.ts";
 import { openConversation, reader } from "@/test/chat.ts";
 import { LiveConversation } from "@/test/LiveConversation.tsx";
-import { renderWithProviders } from "@/test/render.tsx";
+import { renderWithHistory } from "@/test/render.tsx";
 import { createPageServices } from "@/test/services.ts";
 
 import { ThreadPanel } from "./ThreadPanel.tsx";
@@ -35,11 +35,12 @@ async function showThread(before: Before, opened: string) {
   chats.push(conversation);
 
   const show = () =>
-    renderWithProviders(
+    renderWithHistory(
       <LiveConversation opened={conversation}>
         {(current) => <ThreadPanel conversation={current} opened={opened} />}
       </LiveConversation>,
       services,
+      "/channels",
     );
 
   return { ...conversation, services, show, user: userEvent.setup() };
