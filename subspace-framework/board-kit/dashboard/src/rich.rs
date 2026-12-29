@@ -30,12 +30,17 @@ pub(crate) mod markdown_guard;
 mod menu;
 #[cfg(test)]
 mod menu_tests;
+mod passages;
 #[cfg(test)]
 mod payload_tests;
 pub(crate) mod plain;
+mod source_map;
 mod view;
 
+pub use markdown_guard::parse_options;
+pub use passages::{Mark, Passages, Reveal};
 pub use plain::PlainText;
+use source_map::{Rewritten, SourceMap};
 pub use view::{RichText, RichTextContext};
 
 struct LocalChatEnabled(bool);
@@ -130,26 +135,39 @@ pub fn rich_text_with_links(
 }
 
 /// Markdown already processed by [`prepare_markdown`] and `markdown_guard`,
-/// safe to pass to [`rich_text_prevalidated`].
+/// safe to pass to [`rich_text_prevalidated`]. It knows its way back to the
+/// Markdown it was made from.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreparedMarkdown(SharedString);
+pub struct PreparedMarkdown {
+    text: SharedString,
+    map: SourceMap,
+}
 
 impl PreparedMarkdown {
     pub fn as_str(&self) -> &str {
-        self.0.as_ref()
+        self.text.as_ref()
     }
 }
 
 /// Sanitises and preflights Markdown once so callers can cache the prepared
 /// value across streaming frames and pass it to [`rich_text_prevalidated`].
 pub fn prepare_markdown_safe(source: &str) -> PreparedMarkdown {
-    PreparedMarkdown(markdown_guard::prepare(prepare_markdown(source).into()))
+    let (prepared, rewritten) = rewrite(source);
+    let prepared = SharedString::from(prepared);
+    let text = markdown_guard::prepare(prepared.clone());
+    let map = if text == prepared {
+        SourceMap::new(rewritten)
+    } else {
+        SourceMap::default()
+    };
+    PreparedMarkdown { text, map }
 }
 
 /// Renders Markdown already prepared by [`prepare_markdown_safe`], skipping
 /// per-frame sanitisation and preflight parsing.
 pub fn rich_text_prevalidated(id: impl Into<ElementId>, source: PreparedMarkdown) -> RichText {
-    RichText::new(id.into(), source.0, Arc::new(|_, _, _| false))
+    let text = RichText::new(id.into(), source.text, Arc::new(|_, _, _| false));
+    text.made_from(source.map)
 }
 
 /// Markdown the caller has already made safe. Skips `prepare_markdown` while
@@ -260,75 +278,69 @@ pub fn data_image(uri: &str) -> Option<(ImageFormat, Vec<u8>)> {
 /// Rewrites Markdown for display: `![alt](url)` images and inline `<img>`
 /// tags follow the image rule, and dropped HTML elements go.
 pub fn prepare_markdown(markdown: &str) -> String {
+    rewrite(markdown).0
+}
+
+/// [`prepare_markdown`], with the pieces it did not take as they were.
+fn rewrite(markdown: &str) -> (String, Vec<Rewritten>) {
     let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    enum Next {
-        Image(usize),
-        Tag(usize),
-    }
-    loop {
-        let next = match (rest.find("!["), rest.find('<')) {
-            (Some(at), None) => Next::Image(at),
-            (Some(at), Some(tag)) if at < tag => Next::Image(at),
-            (_, Some(at)) => Next::Tag(at),
-            (None, None) => break,
+    let mut rewritten = Vec::new();
+    let mut read = 0;
+    // One pass over the text: a comparison of two long documents holds tens
+    // of thousands of tags.
+    for (at, mark) in markdown.match_indices(['<', '!']) {
+        if at < read {
+            continue;
+        }
+        let text = &markdown[at..];
+        let shown = if mark == "<" {
+            shown_tag(text)
+        } else {
+            markdown_image(text)
         };
-        match next {
-            Next::Image(at) => {
-                out.push_str(&rest[..at]);
-                match markdown_image(&rest[at..]) {
-                    Some((replacement, len)) => {
-                        out.push_str(&replacement);
-                        rest = &rest[at + len..];
-                    }
-                    None => {
-                        out.push_str("![");
-                        rest = &rest[at + 2..];
-                    }
-                }
-            }
-            Next::Tag(at) => {
-                out.push_str(&rest[..at]);
-                let text = &rest[at..];
-                match markup(text) {
-                    Some(Markup::Tag(tag)) if !tag.closing && DROP.contains(&tag.name.as_str()) => {
-                        rest = skip_element(&text[tag.len..], &tag.name);
-                    }
-                    Some(Markup::Tag(tag)) if tag.name == "img" => {
-                        out.push_str(&image_markdown(
-                            &attribute(tag.attributes, "src").unwrap_or_default(),
-                            &attribute(tag.attributes, "alt").unwrap_or_default(),
-                            false,
-                        ));
-                        rest = &text[tag.len..];
-                    }
-                    _ => {
-                        out.push('<');
-                        rest = &text[1..];
-                    }
-                }
-            }
+        if let Some((replacement, len)) = shown {
+            out.push_str(&markdown[read..at]);
+            let start = out.len();
+            out.push_str(&replacement);
+            read = at + len;
+            rewritten.push(Rewritten {
+                source: at..read,
+                prepared: start..out.len(),
+            });
         }
     }
-    out.push_str(rest);
-    out
+    out.push_str(&markdown[read..]);
+    (out, rewritten)
+}
+
+/// What shows for the tag at the start of `text`, and the length read, if
+/// that is not the tag itself.
+fn shown_tag(text: &str) -> Option<(String, usize)> {
+    let Some(Markup::Tag(tag)) = markup(text) else {
+        return None;
+    };
+    if !tag.closing && DROP.contains(&tag.name.as_str()) {
+        let rest = skip_element(&text[tag.len..], &tag.name);
+        return Some((String::new(), text.len() - rest.len()));
+    }
+    (tag.name == "img").then(|| {
+        let value = |name| attribute(tag.attributes, name).unwrap_or_default();
+        (image_markdown(&value("src"), &value("alt"), false), tag.len)
+    })
 }
 
 /// Reads `![alt](url "title")` at the start of `text`: the replacement and
 /// the length read.
 fn markdown_image(text: &str) -> Option<(String, usize)> {
-    let alt_end = text[2..].find(']')? + 2;
-    let alt = &text[2..alt_end];
-    let after = text[alt_end + 1..].strip_prefix('(')?;
-    let close = after.find(')')?;
-    let inside = after[..close].trim();
+    let (alt, after) = text.strip_prefix("![")?.split_once(']')?;
+    let (inside, rest) = after.strip_prefix('(')?.split_once(')')?;
     let url = inside
         .split_whitespace()
         .next()
         .unwrap_or("")
         .trim_start_matches('<')
         .trim_end_matches('>');
-    Some((image_markdown(url, alt, false), alt_end + 2 + close + 1))
+    Some((image_markdown(url, alt, false), text.len() - rest.len()))
 }
 
 pub(crate) fn image_markdown(src: &str, alt: &str, linked: bool) -> String {
@@ -431,6 +443,12 @@ mod tests {
         assert_eq!(
             prepare_markdown("a <script>x</script>b <em>c</em>"),
             "a b <em>c</em>"
+        );
+        assert_eq!(
+            prepare_markdown(
+                "![a] <b>![b](https://x.example/b.png)</b> <![c](https://x.example/c.png) <"
+            ),
+            "![a] <b>[\\[b ↗\\]](https://x.example/b.png)</b> <[\\[c ↗\\]](https://x.example/c.png) <"
         );
     }
 

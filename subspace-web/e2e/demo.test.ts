@@ -12,6 +12,9 @@ import type { Page } from "@playwright/test";
 const refusal =
   "This is a read-only demo, so nothing is saved. Install Subspace to make changes.";
 
+const fleet = "00000000-0000-4000-8000-000000000040";
+const anvil = "00000000-0000-4000-8000-000000070004";
+
 /** Every test fails on a request outside the demo's folder, or on an error. */
 const test = base.extend<{ quiet: undefined }>({
   quiet: [
@@ -69,6 +72,8 @@ function watchToasts(page: Page) {
 const pages = [
   ["inbox", "Inbox"],
   ["channels/comms", "Channels"],
+  [`channels/${fleet}/${anvil}`, "Channels"],
+  [`channels/${fleet}/starbase?tab=messages`, "Channels"],
   ["issues/mine", "My issues"],
   ["issues?project=PLAT", "Issues"],
   ["issues?project=PLAT&layout=board", "Issues"],
@@ -83,7 +88,7 @@ const pages = [
   ["documents/PLAT-DOC-4", "PLAT-DOC-4"],
   ["project-evidence?project=PLAT", "Project evidence"],
   ["admin/people", "People"],
-  ["admin/access", "Initiatives and access"],
+  ["admin/access", "Access"],
   ["admin/fleet-activity", "Fleet activity"],
   ["admin/fleet-access", "Fleet access"],
   ["admin/document-types", "Organisation"],
@@ -184,6 +189,66 @@ test.describe("the demo", () => {
 
     await expect(page.getByRole("alert")).toHaveText(refusal);
     await expect(comment).toHaveValue("On it.");
+  });
+
+  test("shows each ship's messages, with tiles for the work they name", async ({
+    page,
+  }) => {
+    await page.goto(`channels/${fleet}/${anvil}?tab=messages`);
+
+    const completed = page
+      .getByRole("article", { name: "Message from Moss" })
+      .filter({ hasText: "is completed." });
+
+    await expect(completed).toBeVisible();
+    await expect(
+      completed.getByRole("link", { name: /^WEB-(?:29|30|31)$/u }),
+    ).toHaveCount(3);
+
+    const list = page.getByRole("navigation", { name: "Channels" });
+
+    for (const [ship, text] of [
+      ["Beacon", "Please try the whole page"],
+      ["Compass", "your status is two days old"],
+      ["Harbour", "I will answer it before you start."],
+      ["Skiff", "The order holds on my test phone now"],
+    ] as const) {
+      await list
+        .getByRole("link", { name: new RegExp(`^${ship}`, "u") })
+        .click();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await expect(page.getByText(text)).toBeVisible();
+    }
+  });
+
+  test("refuses a message, says why, and keeps its text", async ({ page }) => {
+    await page.goto(`channels/${fleet}/${anvil}?tab=messages`);
+
+    const box = page.getByRole("textbox", { name: "Message #example-anvil" });
+
+    await box.fill("Well done.");
+    await box.press("Enter");
+    await expect(page.getByRole("alert")).toContainText(refusal);
+    await expect(page.getByRole("alert")).toContainText("Well done.");
+    await expect(
+      page.getByRole("article", { name: "Message from ada" }),
+    ).toHaveCount(1);
+  });
+
+  test("refuses a reaction, and says why", async ({ page }) => {
+    await page.goto(`channels/${fleet}/${anvil}?tab=messages`);
+
+    const reaction = page.getByRole("button", { name: /🎉/u }).first();
+
+    await expect(reaction).toBeVisible();
+
+    const toasts = watchToasts(page);
+
+    await reaction.click();
+    await expect(() => {
+      expect(toasts).toStrictEqual([refusal]);
+    }).toPass();
+    await expect(reaction).toHaveAttribute("aria-pressed", "false");
   });
 
   test("refuses a file, and says why on its row", async ({ page }) => {
@@ -304,3 +369,28 @@ test.describe("the demo", () => {
       await expectNoViolations(page);
     });
 });
+
+// Not `test`: the browser reports each file that does not arrive. And only a
+// built site says so in the way that the app listens for.
+base(
+  "stays open offline when a page's file does not arrive",
+  async ({ context, page }) => {
+    // The error page's own file comes after the start.
+    await page.goto("issues/mine", { waitUntil: "networkidle" });
+    await context.setOffline(true);
+
+    const decisions = page.getByRole("link", { name: /^Decisions/u }).first();
+
+    await decisions.click();
+    await expect(
+      page.getByRole("heading", { name: "This page did not load" }),
+    ).toBeVisible();
+    await expect(decisions).toBeVisible();
+
+    await context.setOffline(false);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Decisions" }),
+    ).toBeVisible();
+  },
+);

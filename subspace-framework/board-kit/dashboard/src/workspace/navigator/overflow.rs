@@ -84,6 +84,7 @@ impl RowProjection {
             quiet: self.quiet,
             strong: self.strong,
             indent: 0,
+            expanded: None,
             on_click: self.on_click.clone(),
             menu: None,
             side_only: false,

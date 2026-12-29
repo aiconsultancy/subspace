@@ -57,8 +57,8 @@ fn a_refused_token_is_renewed_once_and_the_stream_carries_on() {
     let mock = Mock::start(&["updates"], &[]);
     let renewals = install_renewing_account(&mock);
     let hub = open_issue_on_live_hub();
-    assert_first_renewal_keeps_content(&mock, &hub, &renewals);
-    assert_second_renewal_recovers_content(&mock, &hub, &renewals);
+    let recovered = assert_first_renewal_keeps_content(&mock, &hub, &renewals);
+    assert_second_renewal_recovers_content(&mock, &hub, &renewals, recovered);
     hub.stop();
 }
 
@@ -122,7 +122,7 @@ fn shown(hub: &Hub) -> bool {
             .is_some_and(|issue| issue.detail().is_some())
 }
 
-fn assert_first_renewal_keeps_content(mock: &Mock, hub: &Hub, renewals: &AtomicUsize) {
+fn assert_first_renewal_keeps_content(mock: &Mock, hub: &Hub, renewals: &AtomicUsize) -> Instant {
     // NETT revokes the token before it expires: the stream closes, and the
     // reads that catch up are refused. The token is renewed once, the list
     // and the issue are read again with it, and the stream opens again.
@@ -134,6 +134,7 @@ fn assert_first_renewal_keeps_content(mock: &Mock, hub: &Hub, renewals: &AtomicU
     wait("the renewal", &|| renewals.load(Ordering::SeqCst) == 1);
     wait("the stream opened again", &|| mock.streams() >= 2);
     wait("everything back", &|| shown(hub));
+    let recovered = Instant::now();
     std::thread::sleep(Duration::from_millis(500));
     watching.store(false, Ordering::SeqCst);
     watcher.join().unwrap();
@@ -144,6 +145,7 @@ fn assert_first_renewal_keeps_content(mock: &Mock, hub: &Hub, renewals: &AtomicU
         0,
         "nothing was cleared and no sign-in was asked for"
     );
+    recovered
 }
 
 fn watch_for_cleared_issue(
@@ -169,13 +171,18 @@ fn watch_for_cleared_issue(
     })
 }
 
-fn assert_second_renewal_recovers_content(mock: &Mock, hub: &Hub, renewals: &AtomicUsize) {
+fn assert_second_renewal_recovers_content(
+    mock: &Mock,
+    hub: &Hub,
+    renewals: &AtomicUsize,
+    recovered: Instant,
+) {
     // The renewed token is refused too, soon after: the reads that catch
     // up count that as a failed renewal and clear what is shown. The
     // stream's own renewal then succeeds, and the list and the issue are
     // read again with the new token. Past the window in which one renewal
     // stands for the next, so the provider is asked again.
-    std::thread::sleep(Duration::from_secs(6));
+    std::thread::sleep(Duration::from_secs(6).saturating_sub(recovered.elapsed()));
     mock.hook("tokens/revoke", &json!({"token": "nett-fixture-renewed"}));
     wait("the second renewal", &|| {
         renewals.load(Ordering::SeqCst) == 2

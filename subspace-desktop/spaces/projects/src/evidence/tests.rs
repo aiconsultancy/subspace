@@ -18,9 +18,11 @@ use subspace_api_client::{
 use subspace_framework::dashboard::{Dashboard, icon_button::IconButtonSize};
 
 use super::{Availability, Filters, PageResponse, Pending, Read, ReadResult};
+use crate::view::tests::narrow_no_frame;
+use crate::view::tests::wide_no_frame;
 use crate::{
-    Projects, Tab,
-    view::tests::{Page, narrow, reachable, settle},
+    ProjectSection, Projects,
+    view::tests::{Page, reachable, settle},
 };
 
 pub(super) fn page(group: Value, rows: Vec<Value>) -> ProjectEvidence {
@@ -60,7 +62,7 @@ pub(super) fn row(number: usize, group: &str, screenshots: usize) -> Value {
 
 #[gpui_kit::test]
 fn grouping_renders_the_directory_and_summary_counts(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let tracker = json!({"tracker":{"id":"tracker","identifier":"TST-1","title":"Playback"}});
     let milestone = json!({"milestone":{"id":"delivery","name":"First delivery"}});
     for (mode, key, bucket) in [
@@ -71,7 +73,7 @@ fn grouping_renders_the_directory_and_summary_counts(cx: &mut TestAppContext) {
         ("milestone", "none", Value::Null),
     ] {
         board.update(view, |board, cx| {
-            board.tab = Tab::Evidence;
+            board.section = ProjectSection::Evidence;
             board.evidence.filters = Filters::parse(mode, "all").unwrap();
             board
                 .evidence
@@ -109,13 +111,13 @@ fn assert_visible(id: &'static str, view: &mut VisualTestContext) {
 fn a_refresh_keeps_the_rows_and_scroll_through_pending_equal_and_failed_replies(
     cx: &mut TestAppContext,
 ) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let report = page(
         group("all", Value::Null),
         (2..12).map(|number| row(number, "all", 0)).collect(),
     );
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board.evidence.seed_for_test(report.clone());
         cx.notify();
     });
@@ -166,9 +168,9 @@ fn assert_rows_and_scroll(view: &mut VisualTestContext, board: &gpui_kit::Entity
 
 #[gpui_kit::test]
 fn narrow_evidence_keeps_filters_reachable_and_wraps_thumbnails(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::ExtraLarge, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::ExtraLarge, Page::Overview, cx);
     board.update(view, |board, cx| {
-        board.tab = Tab::Evidence;
+        board.section = ProjectSection::Evidence;
         board
             .evidence
             .seed_for_test(page(group("all", Value::Null), vec![row(2, "all", 5)]));
@@ -176,7 +178,7 @@ fn narrow_evidence_keeps_filters_reachable_and_wraps_thumbnails(cx: &mut TestApp
     });
     settle(view);
     reachable(
-        "workspace-toolbar-trailing",
+        "workspace-toolbar-leading",
         &[
             ("project-evidence-group-by", "Tracker"),
             ("project-evidence-state", "All states"),
@@ -196,7 +198,7 @@ fn narrow_evidence_keeps_filters_reachable_and_wraps_thumbnails(cx: &mut TestApp
 fn changing_project_or_access_retires_the_evidence_scope(cx: &mut TestAppContext) {
     use crate::requests::ProjectScope;
 
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = narrow_no_frame(IconButtonSize::Small, Page::Overview, cx);
     board.update(view, |board, cx| {
         let first = ProjectScope::selected(board).unwrap();
         assert!(first.current(board));

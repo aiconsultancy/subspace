@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use ureq::http::StatusCode;
 
 use super::{
-    CoreDocument, DocumentHome, DocumentType, DocumentWriteError,
+    CoreDocument, DocumentAncestor, DocumentHome, DocumentType, DocumentWriteError,
+    ProjectDocument,
     requests::{Request, WriteMethod},
     shared::ArchivedPolicy,
 };
@@ -55,6 +56,39 @@ pub struct DocumentPage {
     pub document_type: Option<DocumentType>,
 }
 
+/// What a page's path says of one above it. Its revision is 0 until it is read.
+impl From<&DocumentAncestor> for ProjectDocument {
+    fn from(page: &DocumentAncestor) -> Self {
+        Self {
+            id: page.id.clone(),
+            title: page.title.clone(),
+            revision_number: 0,
+            archived_at: None,
+            document_type: None,
+            last_edited_at: None,
+            already_referenced: false,
+            version: None,
+            home: None,
+        }
+    }
+}
+
+impl From<DocumentPage> for ProjectDocument {
+    fn from(page: DocumentPage) -> Self {
+        Self {
+            id: page.id,
+            title: page.title,
+            revision_number: page.revision_number,
+            archived_at: page.archived_at.map(|at| at.to_rfc3339()),
+            document_type: page.document_type,
+            last_edited_at: Some(page.last_saved_at),
+            already_referenced: false,
+            version: Some(page.version),
+            home: page.home,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentPosition<'a> {
     Before(&'a str),
@@ -73,7 +107,6 @@ impl DocumentPosition<'_> {
 // qual:allow(coupling, oi) reason: "The page API composes the existing document transport and scoped pagination."
 impl Client {
     /// Lists the root pages of a home, or the children of one parent.
-    // qual:api — for the Projects Space document views.
     pub fn document_pages(
         &self,
         home: DocumentHomeRef<'_>,
@@ -94,16 +127,36 @@ impl Client {
         })
     }
 
-    /// Creates a last child, inheriting the parent's home.
-    // qual:api — for the Projects Space document views.
+    /// Lists every level for the move dialog. Archived descendants still count
+    /// towards the nesting limit, even when the visible child count is zero.
+    pub fn document_tree(&self, home: DocumentHomeRef<'_>) -> Result<Vec<DocumentPage>, Error> {
+        crate::collect_pages(|page| {
+            let mut query = page.parameters(PAGE_SIZE)?;
+            query.extend(home.filters());
+            query.extend([
+                ("includeArchived".into(), "true".into()),
+                ("sort".into(), "position".into()),
+            ]);
+            self.read_documents(Request {
+                path: vec!["documents"],
+                query,
+                feature: Some(Feature::DocumentNesting),
+                ..Default::default()
+            })
+        })
+    }
+
+    /// Creates a last child only if its parent is still in the chosen home.
     pub fn create_document_page(
         &self,
+        home: DocumentHomeRef<'_>,
         parent: &str,
         title: &str,
         content: &str,
         document_type: Option<&str>,
     ) -> Result<CoreDocument, DocumentWriteError> {
-        let mut body = json!({"parentId": parent, "title": title, "content": content});
+        let mut body =
+            json!({"home": home.payload(), "parentId": parent, "title": title, "content": content});
         if let Some(id) = document_type {
             body["documentTypeId"] = json!(id);
         }
@@ -121,7 +174,6 @@ impl Client {
 
     /// Pass the current parent and place the page before or after a neighbour
     /// to move up or down. A missing parent moves it to the top level.
-    // qual:api — for the Projects Space document views.
     pub fn set_document_parent(
         &self,
         document: &str,

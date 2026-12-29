@@ -2,8 +2,10 @@ import { Marked } from "marked";
 
 import { isIssueFileUrl, isMarkdownFileUrl } from "@/lib/files/file-kind.ts";
 
+import { imageLabel } from "./image-label.ts";
 import { mentionExtension } from "./mentions.ts";
 import { escapeHtml, isExternalHref, safeHref } from "./safe-href.ts";
+import { leafExtension } from "./source-positions.ts";
 
 import type { RendererObject, Tokens } from "marked";
 
@@ -89,10 +91,6 @@ export function issueImageUrls(content: string) {
   return [...urls];
 }
 
-function imageLabel(text: string): string {
-  return `[Image: ${escapeHtml(text.trim() === "" ? "Image" : text)}]`;
-}
-
 function titleAttribute(title: string | null | undefined): string {
   return title === null || title === undefined || title === ""
     ? ""
@@ -114,7 +112,7 @@ function renderImage(
   const alt = text.trim() === "" ? "Image" : text;
 
   if (target === null)
-    return `<span class="${MARKDOWN_CLASSES.imageLink}">${imageLabel(text)}</span>`;
+    return `<span class="${MARKDOWN_CLASSES.imageLink}">${escapeHtml(imageLabel(text))}</span>`;
 
   const name = isMarkdownFileUrl(target) ? fileNameAttribute(text) : "";
 
@@ -126,7 +124,7 @@ function renderImage(
     ? ' target="_blank" rel="noopener noreferrer"'
     : "";
 
-  return `<a class="${MARKDOWN_CLASSES.imageLink}" href="${escapeHtml(target)}"${titleAttribute(title)}${newTab}${name}>${imageLabel(text)}</a>`;
+  return `<a class="${MARKDOWN_CLASSES.imageLink}" href="${escapeHtml(target)}"${titleAttribute(title)}${newTab}${name}>${escapeHtml(imageLabel(text))}</a>`;
 }
 
 function renderer(options: MarkdownParserOptions): RendererObject {
@@ -165,7 +163,7 @@ export function createMarkdownParser(options: MarkdownParserOptions): Marked {
     breaks: false,
     async: false,
     renderer: renderer(options),
-    extensions: [mentionExtension],
+    extensions: [mentionExtension, leafExtension],
   });
 }
 

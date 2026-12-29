@@ -5,6 +5,7 @@ on:
     paths:
       # check-review-clearance recognises the policy by this file's digest.
       - "AGENTS.md"
+      - ".agents/abilities/**"
       - "abilities/**"
       - "abilities.json"
       - "agent-skills/bin/**"

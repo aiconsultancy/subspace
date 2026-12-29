@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
@@ -12,6 +12,7 @@ import { renderApp } from "@/test/render.tsx";
 
 const endpoint = "*/api/v1/document-references/project/PLAT";
 const architecture = /^Platform API architecture/u;
+const rows = projectDocuments.map((item) => ({ ...item, home: null }));
 
 describe("Documents", () => {
   it("searches issue documents and opens the revision from the result", async () => {
@@ -48,19 +49,79 @@ describe("Documents", () => {
     ).toHaveValue("session storage");
   });
 
+  it("returns from a revision to the same issue documents tab inside its project", async () => {
+    const { router } = await renderApp(
+      "/projects/PLAT/documents?tab=issue&q=storage&cursor=0",
+    );
+
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("link", { name: /^Session storage design/u }),
+    );
+    await user.click(await screen.findByRole("link", { name: "Revision 3" }));
+    await screen.findByRole("region", {
+      name: "Human approval history · revision 3",
+    });
+    await user.click(screen.getByRole("link", { name: "Back to Documents" }));
+    await screen.findByRole("button", {
+      name: "Issue documents",
+      pressed: true,
+    });
+    expect(router.state.location.pathname).toBe("/projects/PLAT/documents");
+    expect(router.state.location.search).toMatchObject({
+      tab: "issue",
+      q: "storage",
+      cursor: "0",
+    });
+    expect(router.state.location.search.project).toBeUndefined();
+    expect(
+      within(screen.getByRole("list", { name: "Work" })).getByRole("link", {
+        current: "page",
+      }),
+    ).toHaveTextContent("Projects");
+    expect(
+      screen.getByRole("navigation", { name: "Platform API pages" }),
+    ).toBeVisible();
+  });
+
+  it("creates a document and returns to the filtered catalogue tab and page", async () => {
+    const catalogue =
+      "/projects/PLAT/documents?tab=issue&q=storage&cursor=%220%22";
+
+    const { router } = await renderApp(catalogue);
+    const user = userEvent.setup();
+
+    await screen.findByRole("link", { name: /^Session storage design/u });
+    await user.click(
+      await screen.findByRole("button", { name: "New document" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "New document" });
+    await user.type(within(dialog).getByLabelText("Title"), "Late fees{Enter}");
+    await user.click(
+      await screen.findByRole("button", { name: "Close editor" }),
+    );
+    await expect(
+      screen.findByRole("link", { name: "Back to Documents" }),
+    ).resolves.toHaveAttribute("href", catalogue);
+    await user.click(screen.getByRole("link", { name: "Back to Documents" }));
+    await screen.findByRole("link", { name: /^Session storage design/u });
+    expect(router.state.location.href).toBe(catalogue);
+  });
+
   it("keeps the cursor in the address and restores that page when going back", async () => {
     server.use(
       http.get(
         endpoint,
         () =>
           HttpResponse.json({
-            items: [projectDocuments[0]],
+            items: [rows[0]],
             nextCursor: "1",
           }),
         { once: true },
       ),
     );
-    const { router } = await renderApp("/documents?project=PLAT");
+    const { router } = await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole("button", { name: "Next page" }));
@@ -71,6 +132,7 @@ describe("Documents", () => {
 
     expect(router.state.location.search).toMatchObject({
       project: "PLAT",
+      q: "the",
       cursor: "1",
     });
     await user.click(result);
@@ -84,7 +146,7 @@ describe("Documents", () => {
 
   it("returns from the reader to page three, then goes back one cursor at a time", async () => {
     mockDocumentPages();
-    await renderApp("/documents?project=PLAT");
+    await renderApp("/documents?project=PLAT&q=the");
     const user = userEvent.setup();
     const next = () => screen.findByRole("button", { name: "Next page" });
 
@@ -115,7 +177,10 @@ describe("Documents", () => {
   it("isolates visits by search and clears them when access changes", async () => {
     mockDocumentPages();
 
-    const { services, router } = await renderApp("/documents?project=PLAT");
+    const { services, router } = await renderApp(
+      "/documents?project=PLAT&q=the",
+    );
+
     const user = userEvent.setup();
     const previous = { name: "Previous page" };
 
@@ -140,7 +205,7 @@ describe("Documents", () => {
           project: "PLAT",
           cursor: "middle",
           tab: undefined,
-          q: undefined,
+          q: "the",
         },
       });
     });
@@ -149,6 +214,14 @@ describe("Documents", () => {
       services.accessResets.run();
     });
     expect(screen.queryByRole("button", { name: "Previous page" })).toBeNull();
+  });
+
+  it("puts the project's files one heading level below the page", async () => {
+    await renderApp("/documents?project=PLAT");
+
+    await expect(
+      screen.findByRole("heading", { level: 2, name: /^Files/u }),
+    ).resolves.toBeVisible();
   });
 
   it("reads a shared issue tab and allows switching back to project documents", async () => {
@@ -215,10 +288,12 @@ describe("Documents", () => {
     });
 
     server.use(
-      http.get(endpoint, () => HttpResponse.json({}, { status: 403 })),
+      http.get("*/api/v1/documents", () =>
+        HttpResponse.json({}, { status: 403 }),
+      ),
     );
     act(() => {
-      live.change("PLAT", "fixture", "PLAT-31");
+      live.documentChanged();
     });
 
     await screen.findByRole("heading", { name: "Not allowed" });
@@ -239,7 +314,7 @@ function mockDocumentPages() {
       const index = [null, "middle", "last"].indexOf(cursor);
 
       return HttpResponse.json({
-        items: [projectDocuments[index]],
+        items: [rows[index]],
         nextCursor: ["middle", "last", null][index],
       });
     }),

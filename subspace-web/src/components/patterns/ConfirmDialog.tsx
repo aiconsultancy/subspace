@@ -2,6 +2,7 @@ import { AlertDialog } from "radix-ui";
 import { useRef } from "react";
 
 import { Button } from "@/components/ui/button.tsx";
+import { returnFocus } from "@/lib/return-focus.ts";
 
 import type { MouseEvent, ReactNode } from "react";
 
@@ -9,6 +10,8 @@ interface ConfirmDialogProps {
   readonly open: boolean;
   readonly question: string;
   readonly description: ReactNode;
+  /** A choice to make, or what went wrong, under the description. */
+  readonly children?: ReactNode;
   readonly cancel: string;
   readonly confirm: string;
   readonly onCancel: () => void;
@@ -18,19 +21,12 @@ interface ConfirmDialogProps {
   readonly onCloseAutoFocus?: (event: Event) => void;
 }
 
-/** As after a change of page, but not behind a drawer. */
-function focusPage() {
-  const page = document.querySelector<HTMLElement>("#main");
-
-  if (page?.closest("[aria-hidden='true']") === null)
-    page.focus({ preventScroll: true });
-}
-
 /** Asks before an action that cannot be undone. */
 export function ConfirmDialog({
   open,
   question,
   description,
+  children,
   cancel,
   confirm,
   onCancel,
@@ -64,20 +60,16 @@ export function ConfirmDialog({
             )
               return;
 
-            event.preventDefault();
-
-            if (opener.current instanceof HTMLElement) opener.current.focus();
-
-            // What asked can be off or gone once the action is confirmed.
-            if (document.activeElement === document.body) focusPage();
+            returnFocus(event, opener.current);
           }}
         >
-          <AlertDialog.Title className="text-heading font-semibold text-strong">
+          <AlertDialog.Title className="text-heading font-semibold wrap-anywhere text-strong">
             {question}
           </AlertDialog.Title>
           <AlertDialog.Description className="text-[13px] text-foreground">
             {description}
           </AlertDialog.Description>
+          {children}
           <div className="flex justify-end gap-2">
             <AlertDialog.Cancel asChild>
               <Button size="sm" variant="ghost">

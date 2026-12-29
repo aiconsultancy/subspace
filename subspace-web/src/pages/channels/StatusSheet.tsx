@@ -31,12 +31,19 @@ export function StatusSheet({
   const coverage = coverageOf(status, read);
 
   if (coverage === "empty" && lead === undefined)
-    return <NoStatus channel={channel} />;
+    return (
+      <NoStatus channel={channel} initial={status.freshness === "empty"} />
+    );
 
   return (
     <article className="flex flex-col gap-5">
       {current === null ? null : (
-        <StatusOfficer briefing={current} channel={channel} />
+        <StatusOfficer
+          briefing={current}
+          channel={channel}
+          checkedAt={status.checkedAt ?? undefined}
+          unchanged={coverage === "current" || coverage === "unconfirmed"}
+        />
       )}
       <div className="flex flex-col gap-3">
         <StatusAttention coverage={coverage} requests={requests.length} />

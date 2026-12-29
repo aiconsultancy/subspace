@@ -1,13 +1,12 @@
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { getRouteApi } from "@tanstack/react-router";
 
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { toApiError } from "@/lib/api/errors.ts";
 
-import { ProjectOverviewActions } from "./ProjectOverviewActions.tsx";
 import { OverviewContent } from "./OverviewContent.tsx";
+import { ProjectPageHeader } from "./ProjectPageHeader.tsx";
 import { useProjectOverview } from "./use-project-overview.ts";
 import { useTabTitle } from "./use-tab-title.ts";
 
@@ -29,7 +28,12 @@ export function ProjectOverviewPage() {
   if (project === undefined)
     return (
       <>
-        <PageHeader title={key} width="full" />
+        <ProjectPageHeader
+          query={overview.project}
+          current="Overview"
+          title={key}
+          width="full"
+        />
         {overview.project.error ? (
           <ProblemState
             error={toApiError(overview.project.error)}
@@ -44,7 +48,9 @@ export function ProjectOverviewPage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        query={overview.project}
+        current="Overview"
         title={project.name}
         width="full"
         description={
@@ -52,7 +58,6 @@ export function ProjectOverviewPage() {
             ? project.key
             : `${overview.initiativeName} initiative · ${project.key}`
         }
-        actions={<ProjectOverviewActions project={project} />}
       />
       <RefreshNotice failed={overview.project.isRefetchError} />
       <OverviewContent project={project} overview={overview} />

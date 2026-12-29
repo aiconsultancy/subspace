@@ -1,5 +1,4 @@
 import {
-  keepPreviousData,
   queryOptions,
   useInfiniteQuery,
   useQueries,
@@ -46,7 +45,9 @@ export function issueListQuery(api: ApiClient, query: IssueQuery) {
     queryKey: issueKeys.list(query),
     queryFn: async () => fetchIssues(api, query),
     placeholderData: (previous, previousQuery) =>
-      previousQuery?.queryKey[2].project === query.project
+      previousQuery?.queryKey[2].project === query.project &&
+      previousQuery?.queryKey[2].projectIds?.join(",") ===
+        query.projectIds?.join(",")
         ? previous
         : undefined,
   });
@@ -69,7 +70,6 @@ export function useIssueCounts(queries: readonly IssueQuery[], enabled = true) {
     queries: queries.map((query) => ({
       queryKey: issueKeys.count(query),
       queryFn: async () => countIssues(api, query),
-      placeholderData: keepPreviousData,
       enabled,
     })),
   });
@@ -79,12 +79,16 @@ export function useIssueCounts(queries: readonly IssueQuery[], enabled = true) {
  * Trackers that may be the parent of a listed sub-issue, read only when a
  * row's parent is not in the list.
  */
-export function useTrackers(projectKey: string | null, enabled: boolean) {
+export function useTrackers(
+  projectKey: string | null,
+  enabled: boolean,
+  projectIds?: string[],
+) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: issueKeys.trackers(projectKey),
-    queryFn: async () => fetchTrackers(api, projectKey),
+    queryKey: [...issueKeys.trackers(projectKey), projectIds],
+    queryFn: async () => fetchTrackers(api, projectKey, projectIds),
     enabled,
   });
 }

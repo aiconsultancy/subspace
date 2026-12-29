@@ -1,13 +1,11 @@
-import { formatDate } from "@/lib/format/dates.ts";
+import { decisionDate, formatDate } from "@/lib/format/dates.ts";
 import { describeStatus } from "@/lib/format/statuses.ts";
-import {
-  PROJECT_KEY_PATTERN,
-  compileRefPattern,
-  findRefs,
-} from "@/lib/refs/ref-pattern.ts";
+import { wholeRef } from "@/lib/refs/whole-ref.ts";
 
 import type { SearchResults } from "@/integrations/search/types.ts";
 import type { SearchKind, SearchPick } from "@/lib/search-recents.ts";
+import type { ActionOffer, Offers } from "./use-palette-start.ts";
+import type { Offer, PageOffer } from "./use-search-pages.ts";
 
 export type SearchFilter = "all" | SearchKind;
 
@@ -19,18 +17,6 @@ export const filters = [
   { id: "project", label: "Projects" },
 ] as const;
 
-const searchPages = [
-  { to: "/issues/mine", title: "My issues" },
-  { to: "/inbox", title: "Inbox" },
-  { to: "/issues", title: "Issues" },
-  { to: "/trackers", title: "Trackers" },
-  { to: "/decisions", title: "Decisions" },
-  { to: "/projects", title: "Projects" },
-  { to: "/project-evidence", title: "Project evidence" },
-] as const;
-
-type PageTarget = (typeof searchPages)[number]["to"];
-
 export type SearchRow =
   | {
       readonly type: "record" | "open";
@@ -39,7 +25,21 @@ export type SearchRow =
       /** The text around the match in a document. */
       readonly snippet?: string | null;
     }
-  | { readonly type: "page"; readonly to: PageTarget; readonly title: string };
+  | ({ readonly type: "page" } & PageOffer)
+  | ({
+      readonly type: "action";
+      /** Where New issue starts; empty when search does not say. */
+      readonly project: string;
+    } & ActionOffer);
+
+/** Tells a row from the others, wherever it is in the list. */
+export function rowKey(row: SearchRow) {
+  if (row.type === "page") return row.to;
+
+  return row.type === "action"
+    ? row.id
+    : `${row.record.kind}:${row.record.key}`;
+}
 
 export interface ResultGroup {
   readonly name: string;
@@ -47,26 +47,21 @@ export interface ResultGroup {
   readonly hasMore?: boolean;
 }
 
+/**
+ * A whole key typed in, as a row that opens it. Nothing has confirmed the
+ * record, so the row promises only to open the key and is not remembered.
+ */
 function directReference(
   text: string,
   filter: SearchFilter,
 ): SearchPick | undefined {
-  const key = text.toUpperCase();
+  const ref = wholeRef(text);
 
-  const projectKey = key.startsWith("D-")
-    ? key.split("-")[2]
-    : key.split("-")[0];
+  if (ref === undefined || (filter !== "all" && filter !== ref.kind)) return;
 
-  if (projectKey === undefined || !PROJECT_KEY_PATTERN.test(projectKey)) return;
+  const { kind, key, projectKey } = ref;
 
-  const [ref] = findRefs(key, compileRefPattern([projectKey]));
-
-  if (ref?.key !== key || ref.kind === "document" || ref.kind === "pullRequest")
-    return;
-
-  if (filter !== "all" && filter !== ref.kind) return;
-
-  return { kind: ref.kind, key, title: `Open ${key}`, projectKey };
+  return { kind, key, title: `Open ${key}`, projectKey };
 }
 
 function recordRow(
@@ -86,16 +81,27 @@ function recordRow(
   };
 }
 
+/** The offers whose title holds the text, or whose area or names start with it. */
+function matching<Item extends Offer>(offers: readonly Item[], text: string) {
+  const wanted = text.toLowerCase();
+
+  return offers.filter(
+    ({ title, context, names = [] }) =>
+      title.toLowerCase().includes(wanted) ||
+      [context, ...names].some((name) => name.toLowerCase().startsWith(wanted)),
+  );
+}
+
 export function resultGroups(
   text: string,
   filter: SearchFilter,
   data: SearchResults | undefined,
   recent: readonly SearchPick[],
-  evidence: boolean,
-  scopedProject: boolean,
+  offers: Offers,
+  project: string,
 ) {
   const groups: ResultGroup[] = [];
-  const direct = scopedProject ? undefined : directReference(text, filter);
+  const direct = project === "" ? directReference(text, filter) : undefined;
   const wants = (kind: SearchKind) => filter === "all" || filter === kind;
 
   const append = (
@@ -105,6 +111,43 @@ export function resultGroups(
   ) => {
     if (rows.length > 0) groups.push({ name, rows, hasMore });
   };
+
+  // New issue starts in the project chosen in search, or is not offered.
+  const possible = offers.actions.filter(
+    ({ id }) =>
+      id !== "newIssue" ||
+      project === "" ||
+      offers.editable.some(({ key }) => key === project),
+  );
+
+  // A typed key finds no action by name, but says where an issue would go.
+  const typed = offers.editable.find(({ key }) => key === direct?.projectKey);
+
+  const actions: ActionOffer[] =
+    typed === undefined
+      ? matching(possible, text)
+      : [{ id: "newIssue", title: "New issue", context: typed.name }];
+
+  const appendActions = () => {
+    if (filter === "all")
+      append(
+        "Actions",
+        actions.map((action) => ({
+          type: "action",
+          project: typed?.key ?? project,
+          ...action,
+        })),
+      );
+  };
+
+  // Typing an action's name puts it first, so that Enter runs it.
+  const named =
+    text !== "" &&
+    actions.some(({ title }) =>
+      title.toLowerCase().startsWith(text.toLowerCase()),
+    );
+
+  if (named) appendActions();
 
   if (text === "") {
     append(
@@ -132,7 +175,7 @@ export function resultGroups(
         "decision",
         row,
         row.decidedOn
-          ? `${describeStatus("decision", row.status).label} · ${formatDate(row.decidedOn)}`
+          ? `${describeStatus("decision", row.status).label} · ${formatDate(decisionDate(row))}`
           : "",
       ),
     ) ?? [];
@@ -164,7 +207,12 @@ export function resultGroups(
       data?.documents?.items.map(({ id, title, snippet }) => ({
         type: "record",
         snippet,
-        record: { kind: "document", key: id, title, projectKey: null },
+        record: {
+          kind: "document",
+          key: id,
+          title,
+          projectKey: project === "" ? null : project,
+        },
       })) ?? [],
       data?.documents?.hasMore,
     );
@@ -190,15 +238,11 @@ export function resultGroups(
   if (filter === "all") {
     append(
       "Go to",
-      searchPages.flatMap((page) => {
-        if (!evidence && page.to === "/project-evidence") return [];
-
-        if (!page.title.toLowerCase().includes(text.toLowerCase())) return [];
-
-        return [{ type: "page", ...page }];
-      }),
+      matching(offers.pages, text).map((page) => ({ type: "page", ...page })),
     );
   }
+
+  if (!named) appendActions();
 
   return groups;
 }

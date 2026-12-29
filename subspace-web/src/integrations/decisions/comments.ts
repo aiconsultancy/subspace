@@ -70,7 +70,12 @@ export function useDecisionComment(id: string, commentId: string | undefined) {
 export function useWriteDecisionComment(id: string) {
   const { api, queryClient } = useServices();
 
+  const refresh = async () =>
+    queryClient.invalidateQueries({ queryKey: decisionCommentKey(id) });
+
   return useMutation({
+    // Without a network it fails, and gives the text back.
+    networkMode: "always",
     mutationFn: async (change: DecisionCommentWrite) => {
       if (change.action === "add") {
         const body: { body: string; parentCommentId?: string } = {
@@ -105,7 +110,10 @@ export function useWriteDecisionComment(id: string) {
         }),
       );
     },
-    onSettled: async () =>
-      queryClient.invalidateQueries({ queryKey: decisionCommentKey(id) }),
+    onSuccess: refresh,
+    // The text comes back at once, not after the reads.
+    onError: () => {
+      void refresh();
+    },
   });
 }

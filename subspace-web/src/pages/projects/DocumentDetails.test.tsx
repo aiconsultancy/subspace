@@ -8,6 +8,7 @@ import { architectureId, launchGuideId } from "@/mocks/fixtures/documents.ts";
 import {
   briefPath,
   linkElsewhere,
+  openDetails,
   panelNamed,
   publishElsewhere,
 } from "@/test/linked-documents.ts";
@@ -30,6 +31,7 @@ async function names(list: "Issues" | "Projects") {
 describe("a document's details", () => {
   it("shows its home and everything that links to it, projects first", async () => {
     const { container } = await renderApp(briefPath);
+    await openDetails();
 
     await expect(names("Projects")).resolves.toStrictEqual([
       "MOB · Mobile app",
@@ -50,6 +52,7 @@ describe("a document's details", () => {
 
   it("links to the home, the projects and the issues", async () => {
     await renderApp(briefPath);
+    await openDetails();
 
     const panel = await panelNamed("Details");
     const home = within(panel.getByRole("definition"));
@@ -70,6 +73,7 @@ describe("a document's details", () => {
 
   it("counts only what the person can open", async () => {
     await renderApp(briefPath, { persona: "viewer" });
+    await openDetails();
 
     await expect(names("Projects")).resolves.toStrictEqual([
       "WEB · Customer portal",
@@ -84,6 +88,7 @@ describe("a document's details", () => {
       ),
     );
     await renderApp(`/documents/${launchGuideId}`);
+    await openDetails();
 
     const panel = await panelNamed("Details");
 
@@ -114,6 +119,7 @@ describe("a document's details", () => {
       ),
     );
     await renderApp(architecture);
+    await openDetails();
     await expect(names("Issues")).resolves.toHaveLength(10);
 
     await userEvent.click(
@@ -129,6 +135,7 @@ describe("a document's details", () => {
   it("says the list did not load, and reads it again", async () => {
     server.use(http.get(uses, () => new HttpResponse(null, { status: 500 })));
     await renderApp(briefPath);
+    await openDetails();
 
     const panel = await panelNamed("Details");
 
@@ -143,6 +150,8 @@ describe("a document's details", () => {
 
   it("shows a link and a revision that someone else made", async () => {
     const { live } = await renderLive(architecture);
+
+    await openDetails();
 
     await expect(names("Issues")).resolves.toHaveLength(3);
 

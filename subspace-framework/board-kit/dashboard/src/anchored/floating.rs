@@ -10,7 +10,6 @@ use gpui_kit::{
 const MARGIN_PX: f32 = 8.;
 
 /// `content` floating at its layout position, above what is drawn later.
-// qual:api
 pub fn floating(content: impl IntoElement) -> AnyElement {
     let placed = anchored()
         .snap_to_window_with_margin(px(MARGIN_PX))

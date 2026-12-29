@@ -47,9 +47,13 @@ export const features = [
   "fleetAccess",
   "documents",
   "documentHomes",
+  "documentNesting",
   "documentIssueLinks",
   "issueDocuments",
   "documentComments",
+  "documentReviews",
+  "documentTemplates",
+  "documentFavourites",
 ];
 
 /** True when the persona is not an admin and has no initiative or project access. */

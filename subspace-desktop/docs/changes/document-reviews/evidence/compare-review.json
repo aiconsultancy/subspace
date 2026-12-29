@@ -1,0 +1,19 @@
+{
+  "title": "Review the field trial date",
+  "description": "Draft 1 proposes 22 January. The published page still says 15 January.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "before.png"
+    },
+    {
+      "image": "compare.png"
+    }
+  ],
+  "crop": [
+    270,
+    90,
+    1242,
+    856
+  ]
+}

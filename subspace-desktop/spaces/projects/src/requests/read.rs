@@ -6,7 +6,7 @@ use subspace_api_client::{
     signed_in_generation,
 };
 
-use crate::{Projects, Record, Tab};
+use crate::{ProjectSection, Projects, Record};
 
 pub(crate) fn transient_read(error: Error) -> bool {
     error.is_unreachable()
@@ -62,9 +62,10 @@ impl Projects {
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if !self.editing_held() {
-            if self.tab == Tab::Evidence {
+            if self.section == ProjectSection::Evidence {
                 self.refresh_evidence(cx);
             }
+            self.read_favourites(cx);
             self.refresh_directory(cx);
         }
     }
@@ -136,6 +137,7 @@ impl Projects {
         }
         let result = result.map(|rows| self.sorted_directory(rows));
         self.apply_live_directory(result);
+        self.miss_linked_document(cx);
         let before = self.selected.clone();
         self.reconcile_selection(cx);
         if self.selected == before

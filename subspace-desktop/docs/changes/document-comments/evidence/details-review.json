@@ -1,0 +1,10 @@
+{
+  "title": "Following the document",
+  "description": "The Details tab shows where the document is used and lets the reader stop following it.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "details.png"
+    }
+  ]
+}

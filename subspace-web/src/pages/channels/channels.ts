@@ -1,3 +1,5 @@
+import { shownFleets } from "@/integrations/fleets/shown-fleets.ts";
+
 import type { FleetStatuses } from "@/integrations/channels/queries.ts";
 import type {
   ChannelRequest,
@@ -21,6 +23,8 @@ export interface Channel {
   readonly officer: string | null;
   /** The nick by which messages address that officer. */
   readonly officerNick: string | null;
+  /** Stargate registration candidates for the ship's captain. */
+  readonly captainIds?: readonly string[] | undefined;
   /** Undefined while it is not known, and always for command, which has none. */
   readonly status: ChannelStatus | undefined;
 }
@@ -67,6 +71,27 @@ function officerOf(
 const statusOf = (statuses: FleetStatuses | undefined, id: string | null) =>
   statuses?.items?.find(({ shipId }) => shipId === id);
 
+const captainId = /^[a-z][a-z0-9-]{0,19}$/u;
+
+/** The installer records legacy IDs in #<fleet-slug>-<captain-id>. */
+function captainIds(fleet: Fleet, channel: string | null, nick: string) {
+  const prefix = `#${fleet.slug}-`;
+  const id = channel?.startsWith(prefix) ? channel.slice(prefix.length) : "";
+
+  if (!captainId.test(id)) return [nick];
+
+  // A plain captain ID can also start with the fleet slug.
+  if (channel !== `#${nick}` || !captainId.test(nick)) return [id];
+
+  const otherPlainCaptain = fleet.ships.some(
+    (ship) =>
+      ship.channel === `#${id}` &&
+      officerOf(fleet, "captain", ship.id)?.ircNick === id,
+  );
+
+  return otherPlainCaptain ? [nick] : [id, nick];
+}
+
 function shipChannel(
   fleet: Fleet,
   ship: Fleet["ships"][number],
@@ -83,6 +108,7 @@ function shipChannel(
     label: ship.name,
     officer: captain?.name ?? null,
     officerNick: nick ?? null,
+    captainIds: nick ? captainIds(fleet, ship.channel, nick) : undefined,
     status: statusOf(statuses, ship.id),
   };
 }
@@ -188,13 +214,13 @@ export const channelsOf = ({
   ...ships,
 ];
 
-/** The fleets of `directory` that the person operates, as the pages show them. */
+/** The fleets of `directory` that are set up and that the person operates, as the pages show them. */
 export const operatedChannels = (
   directory: readonly Fleet[],
   operated: readonly Pick<FleetChannels, "canMessage" | "id">[],
   statuses: ReadonlyMap<string, FleetStatuses>,
 ) =>
-  directory.flatMap((fleet) => {
+  shownFleets(directory).flatMap((fleet) => {
     const own = operated.find(({ id }) => id === fleet.id);
 
     return own === undefined

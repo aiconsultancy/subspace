@@ -336,8 +336,12 @@ lint rules cannot:
 
 - the production build has `index.html`, hashed assets, no mock marker, no
   fixture e-mail domain and no `mockServiceWorker.js`;
-- the entry (the JavaScript and CSS that `index.html` loads) is at most
-  123,000 bytes after Brotli at quality 11;
+- the JavaScript and CSS that `index.html` loads fit the
+  [entry budget](../scripts/conventions/check-dist.ts) after Brotli compression
+  at quality 11;
+- no style sheet holds a font as a `data:` URL, which the API's
+  `font-src 'self'` refuses, and the entry declares no font beyond basic
+  Latin (`src/styles/all-fonts.css` loads those later);
 - the mock build (`dist-mock/`) has the marker and the worker.
 
 `scripts/check-demo.ts` checks the demo (`dist-demo/`), built for
@@ -429,8 +433,9 @@ The desktop app has its own client in Rust. Both must show the same thing:
   about half a minute, so no hook runs it. Run it after a change to
   `src/lib/irc/` or to the image.
 
-In mock mode and in tests, `src/mocks/irc-server.ts` stands in for the server
-behind MSW's WebSocket.
+`src/mocks/irc-server.ts` stands in for the server: in mock mode and in tests
+behind MSW's WebSocket, and in the public demo inside the page
+(`src/mocks/in-page-chat.ts`).
 
 ## Sample data
 

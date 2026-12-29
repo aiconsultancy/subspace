@@ -39,10 +39,18 @@ describe("the shell", () => {
       within(rail).getByRole("link", { name: "Projects" }),
     ).toHaveAttribute("aria-current", "page");
     expect(
-      within(within(rail).getByRole("list", { name: "Your initiatives" }))
-        .getAllByRole("link")
-        .map((link) => link.textContent),
-    ).toStrictEqual(["Mobile client", "Platform launch"]);
+      within(
+        await within(rail).findByRole("list", { name: "Your initiatives" }),
+      )
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toStrictEqual([
+      "All initiatives",
+      "Mobile client",
+      "Payments",
+      "Platform launch",
+      "Research",
+    ]);
     await expect(
       within(rail).findByText("awaiting access", { exact: false }),
     ).resolves.toBeInTheDocument();
@@ -59,7 +67,7 @@ describe("the shell", () => {
     const work = within(screen.getByRole("list", { name: "Work" }));
 
     const inbox = await work.findByRole("link", {
-      name: /^Inbox\s*10\s*unread$/u,
+      name: /^Inbox\s*11\s*unread$/u,
     });
 
     const channels = await work.findByRole("link", {
@@ -100,10 +108,9 @@ describe("the shell", () => {
 
     const rail = await screen.findByRole("navigation", { name: "Main menu" });
 
-    expect(within(rail).getByRole("link", { name: "Admin" })).toHaveAttribute(
-      "href",
-      "/admin/fleet-access",
-    );
+    await expect(
+      within(rail).findByRole("link", { name: "Admin" }),
+    ).resolves.toHaveAttribute("href", "/admin/fleet-access");
     expect(
       within(rail).getByRole("link", { name: "My issues" }),
     ).toHaveAttribute("aria-current", "page");

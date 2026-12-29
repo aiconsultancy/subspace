@@ -8,14 +8,14 @@ import { FakeIrcServer } from "@/mocks/irc-server.ts";
 import { fleetChannels } from "@/pages/channels/channels.ts";
 
 import type { LineEvents, OpenLines } from "@/lib/irc/lines-transport.ts";
-import type { ChatRecord } from "@/mocks/irc-server.ts";
+import type { ChatRecord, RefuseMessage } from "@/mocks/irc-server.ts";
 import type { Conversation } from "@/pages/channels/messages/conversation.ts";
 
 /** The person whose chat it is, as the mock API has them. */
 export { chatReader as reader };
 
 /** A way to a stand-in server that a test can cut and mend. */
-function lineTo(server: FakeIrcServer) {
+function lineTo(server: FakeIrcServer, refuse?: RefuseMessage) {
   const opened = new Set<LineEvents>();
   let isCut = false;
 
@@ -24,7 +24,7 @@ function lineTo(server: FakeIrcServer) {
       queueMicrotask(() => {
         if (opened.has(events)) events.onLine(line);
       });
-    });
+    }, refuse);
 
     opened.add(events);
     queueMicrotask(() => {
@@ -80,12 +80,21 @@ export interface OpenedConversation {
 export async function openConversation(
   before: readonly (Pick<ChatRecord, "nick" | "text" | "time"> &
     Partial<ChatRecord>)[] = [],
-  { canMessage = true, isStarted = true } = {},
+  {
+    canMessage = true,
+    isStarted = true,
+    refuse,
+  }: {
+    readonly canMessage?: boolean;
+    readonly isStarted?: boolean;
+    /** Why the server refuses what Ada says; it passes it on without this. */
+    readonly refuse?: RefuseMessage;
+  } = {},
 ): Promise<OpenedConversation> {
   const fleet = fleetChannels(exampleFleet, canMessage);
   const channel = fleet.starbase;
   const server = new FakeIrcServer();
-  const line = lineTo(server);
+  const line = lineTo(server, refuse);
 
   server.openChannel(
     channel.name,

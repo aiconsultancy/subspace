@@ -29,6 +29,7 @@ export function Composer({
         project={conversation.projectKey}
         placeholder="Write a comment."
         value={conversation.newComment}
+        readOnly={conversation.sendingNewComment}
         onChange={conversation.handleNewCommentChange}
         className="min-h-22"
       />

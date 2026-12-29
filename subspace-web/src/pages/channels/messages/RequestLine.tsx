@@ -1,8 +1,7 @@
-import { cn } from "cn";
-
 import { chatDraftKey } from "@/integrations/chat/drafts.ts";
 import { useChatDraft } from "@/integrations/chat/use-chats.ts";
 
+import { ReplySummary } from "./ReplySummary.tsx";
 import { replyCount } from "./request-label.ts";
 import { RequestMark } from "./RequestMark.tsx";
 import { ThreadLink } from "./ThreadLink.tsx";
@@ -23,7 +22,8 @@ export interface RequestLineProps {
  */
 export function RequestLine({ conversation, line }: RequestLineProps) {
   const id = line.id ?? "";
-  const replies = readThreads(conversation.view.lines).get(id)?.length ?? 0;
+  const answers = readThreads(conversation.view.lines).get(id) ?? [];
+  const replies = answers.length;
   const { reports, state } = useOfficerReports(conversation, line);
   const { unsent } = useChatDraft(chatDraftKey(conversation, id));
 
@@ -36,26 +36,59 @@ export function RequestLine({ conversation, line }: RequestLineProps) {
 
   if (reports.length + replies === 0 && !isWaiting) return null;
 
-  const parts = [
-    reports.map(({ name, label }) => `${name} · ${label}`).join(", "),
-    replies > 0 ? replyCount(replies) : "",
+  const status = reports
+    .map(({ name, label }) => `${name} · ${label}`)
+    .join(", ");
+
+  const delivery = [
     refused > 0 ? `${replyCount(refused)} not sent` : "",
     unconfirmed > 0 ? `${replyCount(unconfirmed)} not confirmed` : "",
-  ].filter(Boolean);
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const className = `mt-1 inline-flex min-h-8 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md text-[13px] ${isWaiting ? "text-warning" : "text-muted-foreground"}`;
+
+  const summary = (
+    <>
+      {reports.length === 0 ? null : <RequestMark state={state} />}
+      {reports.length > 0 || isWaiting ? (
+        <span className="min-w-0 wrap-anywhere">
+          {[status, delivery].filter(Boolean).join(" · ")}
+        </span>
+      ) : null}
+    </>
+  );
+
+  const viewOnly = reports.length > 0 && !conversation.fleet.canMessage;
+  const canRecover = isWaiting && conversation.fleet.canMessage;
+
+  if (replies === 0 && !viewOnly && !canRecover)
+    return (
+      <span role="note" aria-label="Request status" className={className}>
+        {summary}
+      </span>
+    );
 
   return (
     <ThreadLink
       thread={id}
-      className={cn(
-        "mt-1 inline-flex min-h-[26px] max-w-full items-center gap-2 rounded-md text-[13px] hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11",
-        isWaiting ? "text-warning" : "text-muted-foreground",
-      )}
+      className={`${className} hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-solid focus-visible:outline-ring max-md:min-h-11`}
     >
-      {reports.length === 0 ? null : <RequestMark state={state} />}
-      <span className="min-w-0 wrap-anywhere">
-        {parts.join(" · ")}
-        <span className="sr-only">, open the thread</span>
-      </span>
+      {replies === 0 ? null : (
+        <ReplySummary
+          officers={conversation.fleet.officers}
+          answers={answers}
+        />
+      )}
+      {summary}
+      {replies === 0 ? (
+        <span className="font-semibold text-link">
+          {canRecover ? "Review unsent replies" : "View request"}
+        </span>
+      ) : (
+        <span className="sr-only">Open the thread</span>
+      )}
     </ThreadLink>
   );
 }

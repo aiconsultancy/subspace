@@ -74,7 +74,7 @@ fn show_tracked_matches(cx: &mut TestAppContext, initial_mode: SubIssues) {
         window.render_frame(cx);
         assert!(window.find("issues-show-matching-subissues").visible());
         assert!(window.find("issues-sub-issues").visible());
-        window.click("issues-show-matching-subissues", cx);
+        crate::tests::click_id(window, "issues-show-matching-subissues", cx);
     });
     settle_board(&board, cx, |board| board.issue("issue:5").is_some());
     board.read_with(cx, |board, _| {

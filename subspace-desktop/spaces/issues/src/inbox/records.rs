@@ -1,4 +1,4 @@
-//! The issues and decisions the listed notifications are about, for the
+//! The issues, decisions and documents the listed notifications are about, for the
 //! rows' identifiers and the inspector, and who sent each one. A record is
 //! read when its row first lists, again when a refresh, a new row or a gap
 //! in the update stream says it may have changed, and again after a read
@@ -10,15 +10,16 @@ use gpui_kit::SharedString;
 use subspace_api_client::model::{
     Actor, DecisionDetail, IssueDetail, IssueSubscription, Notification, NotificationFrom,
 };
-use subspace_api_client::{Client, Error};
+use subspace_api_client::{Client, Error, documents::CoreDocument};
 use subspace_framework::dashboard::workspace::Sender;
 
-/// The record a notification is about: a decision when it names one, as a
-/// mention in a decision does, else its issue.
+/// The record a notification is about: a decision or a document when it names
+/// one, as a mention there does, else its issue.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Target {
     Issue(String),
     Decision(String),
+    Document(String),
 }
 
 impl Target {
@@ -27,6 +28,7 @@ impl Target {
             .decision_id
             .clone()
             .map(Self::Decision)
+            .or_else(|| notification.document_id.clone().map(Self::Document))
             .or_else(|| notification.issue_id.clone().map(Self::Issue))
     }
 
@@ -37,6 +39,9 @@ impl Target {
             Self::Decision(id) => client
                 .decision(id)
                 .map(|decision| Record::Decision(Box::new(decision))),
+            Self::Document(id) => client
+                .read_document_with_access(id)
+                .map(|document| Record::Document(Box::new(document))),
         }
     }
 }
@@ -45,6 +50,7 @@ impl Target {
 pub(crate) enum Record {
     Issue(Box<IssueDetail>),
     Decision(Box<DecisionDetail>),
+    Document(Box<CoreDocument>),
 }
 
 impl Record {
@@ -53,6 +59,7 @@ impl Record {
         match self {
             Self::Issue(issue) => Some(&issue.fields.identifier),
             Self::Decision(decision) => decision.item.identifier.as_deref(),
+            Self::Document(_) => None,
         }
     }
 }
@@ -142,7 +149,7 @@ impl Records {
     pub(crate) fn following(&self, issue_id: &str) -> Option<bool> {
         match self.get(&Target::Issue(issue_id.to_owned()))? {
             Record::Issue(issue) => issue.subscription.as_ref().map(|choice| choice.subscribed),
-            Record::Decision(_) => None,
+            Record::Decision(_) | Record::Document(_) => None,
         }
     }
 

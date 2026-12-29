@@ -34,8 +34,9 @@ export function RowPreview({
     >
       {onToggleTracker && expanded !== undefined ? (
         <Button
-          // Beside the state icon, also where the row's details wrap.
-          className="absolute top-[calc(50%-0.875rem)] left-1 z-1 narrow-row:top-2"
+          // Beside the state icon, also where the row's details wrap. It stays
+          // small there, and takes a finger around it.
+          className="absolute top-[calc(50%-0.875rem)] left-1 z-1 min-h-0 min-w-0 narrow-row:top-2 pointer-coarse:after:absolute pointer-coarse:after:-inset-3"
           variant="ghost"
           size="icon-xs"
           aria-label={`Sub-issues for ${issue.identifier}`}

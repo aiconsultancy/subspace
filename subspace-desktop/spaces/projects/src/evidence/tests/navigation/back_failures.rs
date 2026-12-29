@@ -3,14 +3,16 @@ use subspace_api_client::{Error, project_evidence::ProjectEvidenceRead};
 use subspace_framework::dashboard::icon_button::IconButtonSize;
 
 use super::{first_page, open_second_page_issue};
+use crate::view::tests::click_and_draw;
+use crate::view::tests::wide_no_frame;
 use crate::{
     evidence::tests::{Filters, Read, assert_visible, finish_read},
-    view::tests::{Page, narrow},
+    view::tests::Page,
 };
 
 #[gpui_kit::test]
 fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     let cursor: String = "second".into();
     board.update(view, |board, cx| {
@@ -40,7 +42,7 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
     assert_visible("project-evidence-error", view);
     view.update(|window, cx| {
         assert!(window.try_find("project-evidence-row:TST-12").is_none());
-        window.click("project-evidence-retry", cx);
+        click_and_draw(window, "project-evidence-retry", cx);
         assert_eq!(
             board.read(cx).evidence.pending.as_ref().map(|p| &p.read),
             Some(&Read::More(cursor))
@@ -50,7 +52,7 @@ fn back_stops_on_a_malformed_continuation_and_offers_retry(cx: &mut TestAppConte
 
 #[gpui_kit::test]
 fn back_shares_one_stale_cursor_restart_between_refresh_and_continuation(cx: &mut TestAppContext) {
-    let (board, view) = narrow(IconButtonSize::Small, Page::Overview, cx);
+    let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     let key = open_second_page_issue(&board, view);
     board.update(view, |board, cx| {
         assert!(board.return_to_evidence(&key, cx));

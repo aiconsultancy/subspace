@@ -1,4 +1,6 @@
-"""Keep the fleet installer's Stargate pin on Stargate's latest release.
+"""Report install-time release selection, or maintain a legacy installer's Stargate pin.
+
+An installer following latest has no release-time pin to bump. The remaining options describe legacy releases.
 
 Usage: python3 scripts/stargate-pin.py [--check | --update [--expect TAG] | --json
                                         | --pr-title STATUS | --pr-body STATUS --tests FILE]
@@ -54,7 +56,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "subspace-installer/lib"))
 from stargate_pin import (HOLD as HOLD_PATH, RUNTIME as RUNTIME_PATH, LAPSED, NOT_THE_PIN, SUPERSEDED, Hold, Pin,  # noqa: E402
-                          PinError, hold_lapse, parse_hold, parse_pin, published_tag, valid_commit, version, write_pin)
+                          PinError, follows_latest, hold_lapse, parse_hold, parse_pin, published_tag, valid_commit, version, write_pin)
 
 RUNTIME = ROOT / RUNTIME_PATH
 HOLD = ROOT / HOLD_PATH
@@ -326,6 +328,12 @@ def main(argv: list[str] | None = None, github: GitHub | None = None,
     today = today or datetime.date.today()
     try:
         text = RUNTIME.read_text()
+        if follows_latest(text):
+            if options.json:
+                print(json.dumps({"state": "automatic", "latest": {"tag": None}}))
+            else:
+                print("The installer selects Stargate's latest public release at install and upgrade time.")
+            return OK
         pin = parse_pin(text)
         hold = parse_hold(HOLD.read_text() if HOLD.exists() else None)
         result = state(github, pin, hold, today)

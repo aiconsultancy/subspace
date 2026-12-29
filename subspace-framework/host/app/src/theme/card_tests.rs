@@ -8,7 +8,7 @@ use subspace_dashboard::Tokens;
 use subspace_dashboard::contrast::ratio_over;
 
 use super::loader::ThemeChoices;
-use super::preview_tests::init_app;
+use super::preview_tests::init_app_full;
 use super::{FontChoices, SUBSPACE_THEMES, apply_document, initialize};
 
 /// The least contrast the card's edge keeps against either page colour.
@@ -81,7 +81,7 @@ fn shortfalls(name: &str, own: bool, tokens: &Tokens) -> Vec<Failure> {
 fn every_bundled_theme_sets_the_reference_card_apart(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        init_app(cx, root.path(), root.path().join("state.json"));
+        init_app_full(cx, root.path(), root.path().join("state.json"));
         initialize(cx);
         let own = subspace_theme_names();
         let documents = cx.global::<ThemeChoices>().documents.clone();

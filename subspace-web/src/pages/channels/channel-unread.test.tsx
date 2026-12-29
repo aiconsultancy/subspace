@@ -87,7 +87,7 @@ describe("what is unread in the list", () => {
 
   it("puts the focus back on the channel just left, on a phone", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: query.includes("max-width"),
+      matches: /max-width|^not /u.test(query),
       addEventListener: () => null,
       removeEventListener: () => null,
     }));

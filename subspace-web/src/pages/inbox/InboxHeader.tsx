@@ -45,7 +45,6 @@ export function InboxHeader({
   return (
     <PageHeader
       title="Inbox"
-      width="wide"
       actions={
         denied ? null : (
           <>

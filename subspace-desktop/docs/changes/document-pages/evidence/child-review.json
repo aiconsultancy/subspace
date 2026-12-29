@@ -1,0 +1,10 @@
+{
+  "title": "A page in Cupertino Light",
+  "description": "The path above the title opens its parent.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "child.png"
+    }
+  ]
+}

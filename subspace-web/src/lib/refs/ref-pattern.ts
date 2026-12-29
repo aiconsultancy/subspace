@@ -1,3 +1,5 @@
+import { PROJECT, PROJECT_KEY_PATTERN } from "./project-key.ts";
+
 /**
  * Recognises issue, decision and document keys in text, for the project
  * keys the reader can open, and pull requests. Pure: no DOM and no requests.
@@ -63,13 +65,9 @@ const NOT_KEYS = /^(?:ISO-8601|UTF-8)$/u;
 /** A word holding one of these is an address. */
 const ADDRESS = /:\/\/|www\.|mailto:/iu;
 
-const PROJECT = "[A-Z][A-Z0-9]{1,9}";
 const NUMBER = String.raw`[1-9]\d{0,9}`;
 const REPOSITORY = String.raw`[A-Za-z0-9\-]{1,39}\/[A-Za-z0-9_.\-]{1,100}`;
 const GAP = String.raw`[ \t ]+`;
-
-/** The API's rule for project keys. */
-export const PROJECT_KEY_PATTERN = new RegExp(`^${PROJECT}$`, "u");
 
 const WHOLE_KEYS = {
   decision: new RegExp(String.raw`^D-\d{5,10}-${PROJECT}$`, "u"),

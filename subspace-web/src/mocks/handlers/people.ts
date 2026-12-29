@@ -1,7 +1,7 @@
 /**
  * `GET /users`, the one handler for the route: the people directory (the
  * whole organisation, or those who reach a project), the decision
- * assignees of a project, and the administrators' access view.
+ * assignees of a project, initiative reviewers, and the administrators' access view.
  */
 import { http } from "msw";
 
@@ -9,7 +9,8 @@ import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { accessMode, readableProjects } from "@/mocks/scope.ts";
 
-import { accessView } from "./admin.ts";
+import { accessView, readableInitiatives } from "./admin.ts";
+import { eligibleReviewer, policyFor } from "./document-reviews-store.ts";
 import { decisionAssignees } from "./decisions.ts";
 
 import type { UserChoice } from "@/integrations/people/types.ts";
@@ -66,6 +67,32 @@ function directory(url: URL) {
   );
 }
 
+function initiativeReviewers(homeId: string, url: URL) {
+  const homeKind = "initiative";
+  const query = url.searchParams;
+
+  if (
+    query.has("project") ||
+    query.has("decisionAssignees") ||
+    query.get("kind") === "agent"
+  )
+    return problem(400, "Choose an initiative and human reviewers only.");
+
+  const home = readableInitiatives().find(({ id }) => id === homeId);
+
+  if (!home || !policyFor(homeKind, homeId)?.canManage)
+    return problem(404, "Initiative not found.");
+
+  if (home.archived || home.ancestorArchived) return pageResponse([], url);
+
+  return pageResponse(
+    everyone
+      .filter(({ id }) => eligibleReviewer(id, { homeKind, homeId }))
+      .map((person) => choice(person)),
+    url,
+  );
+}
+
 export const handlers = [
   http.get(
     "*/api/v1/users",
@@ -80,6 +107,11 @@ export const handlers = [
           400,
           "The membership filter requires the initiative access view.",
         );
+
+      const homeId = query.get("reviewInitiative");
+
+      if (homeId !== null)
+        return initiativeReviewers(homeId.toLowerCase(), url);
 
       if (query.get("decisionAssignees") === "true")
         return decisionAssignees(url);

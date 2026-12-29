@@ -17,8 +17,8 @@ pub(crate) use fixture::{FleetFixture, TOKEN, closed_address, eventually};
 
 fn quick() -> Pace {
     Pace {
-        first_retry: Duration::from_millis(100),
-        max_retry: Duration::from_millis(400),
+        first_retry: Duration::from_millis(20),
+        max_retry: Duration::from_millis(80),
         stable: Duration::from_secs(1),
         poll: Duration::from_millis(200),
         stream_retry: Duration::from_secs(2),
@@ -46,6 +46,16 @@ fn reads_the_fleet_and_a_ship_with_its_crew() {
             .all(|member| !member.contexts.is_empty())
     );
     assert_eq!(client.ship("missing").err(), Some(Error::NotFound));
+}
+
+#[test]
+fn renewing_the_feed_keeps_its_snapshot_while_the_stream_reconnects() {
+    let fixture = FleetFixture::start(&[]);
+    let feed = Feed::start_with(fixture.client(TOKEN), quick());
+    assert!(eventually(|| feed.snapshot().overview.is_some()));
+    let overview = feed.snapshot().overview;
+    let renewed = feed.renew(FleetClient::new(closed_address(), Secret::new(TOKEN)));
+    assert_eq!(renewed.snapshot().overview, overview);
 }
 
 #[test]

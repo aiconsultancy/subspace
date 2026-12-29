@@ -1,0 +1,12 @@
+{
+  "title": "Review the field trial date · Subspace Channel Light",
+  "panels": [
+    {
+      "image": "before-light.png"
+    },
+    {
+      "image": "comparison-light.png"
+    }
+  ],
+  "crop": [216, 82, 998, 875]
+}

@@ -11,7 +11,8 @@ use subspace_framework::dashboard::{
 };
 use subspace_framework::lucide::IconName;
 
-use super::{Form, Projects, editor};
+use super::{Form, Projects};
+use crate::initiative;
 
 pub(in super::super) fn render(
     this: &Projects,
@@ -40,7 +41,7 @@ pub(in super::super) fn render(
                     .as_ref()
                     .map(|error| fields::field_error(tokens, "project-error", error)),
             )
-            .children(editor::initiative_warning(this, tokens))
+            .children(initiative::warning(this, tokens))
             .children(
                 busy.then(|| feedback::loading_line(tokens, "project-saving", "Saving project…")),
             )

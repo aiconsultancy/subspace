@@ -8,6 +8,7 @@ import { useRemoveIssueEvidenceImage } from "@/integrations/issues/mutations.ts"
 import { UploadList } from "@/pages/issues/components/files/UploadList.tsx";
 import { useTargetUploads } from "@/pages/issues/components/files/use-target-uploads.ts";
 
+import { EvidenceRemovalProblem } from "./EvidenceRemovalProblem.tsx";
 import {
   useEvidenceItemFocus,
   useIssueEvidenceRemoval,
@@ -112,18 +113,15 @@ export function IssueEvidenceGallery({
           );
         }}
         onCloseAutoFocus={removal.handleRestoreFocus}
-      />
+      >
+        <EvidenceRemovalProblem message={removal.problem} />
+      </ConfirmDialog>
       <UploadList
         label="Screenshots being added"
         entries={uploads.entries}
         onDismiss={uploads.handleDismiss}
         onRetry={canEdit ? uploads.handleRetry : undefined}
       />
-      {removal.problem ? (
-        <p role="alert" className="text-[13px] text-danger">
-          {removal.problem}
-        </p>
-      ) : null}
     </>
   );
 }

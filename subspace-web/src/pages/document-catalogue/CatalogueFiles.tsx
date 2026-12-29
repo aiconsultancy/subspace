@@ -20,16 +20,25 @@ export function CatalogueFiles({ project }: { readonly project: Project }) {
     enableBeforeUnload: false,
     shouldBlockFn: ({ current, next }) =>
       sending &&
-      (current.routeId !== "/_shell/documents/" ||
-        next.routeId !== "/_shell/documents/" ||
-        next.search.project !== current.search.project ||
-        next.search.tab !== current.search.tab),
+      !(
+        current.routeId === "/_shell/documents/" &&
+        next.routeId === current.routeId &&
+        next.search.project === current.search.project &&
+        next.search.tab === current.search.tab
+      ) &&
+      !(
+        current.routeId === "/_shell/projects/$projectKey/documents/" &&
+        next.routeId === current.routeId &&
+        next.params.projectKey === current.params.projectKey &&
+        next.search.tab === current.search.tab
+      ),
   });
 
   return (
     <>
       <ProjectAttachmentsPanel
         projectKey={project.key}
+        headingLevel={2}
         canEdit={canEditWorkIn(identity, project)}
       />
       <ConfirmDialog

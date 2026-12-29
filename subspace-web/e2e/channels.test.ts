@@ -9,12 +9,10 @@ const beacon = "00000000-0000-4000-8000-000000070001";
 const harbour = "00000000-0000-4000-8000-000000070002";
 const mock = "as=admin&latency=0";
 
-/** Each persona's fleets, as Channels shows them; none closes it. */
-const roles = [
+/** The fleets each operator can use in Comms and Channels. */
+const operators = [
   ["admin", ["Example fleet", "Training fleet"]],
   ["contributor", ["Example fleet"]],
-  ["owner", []],
-  ["viewer", []],
 ] as const;
 
 /** Each screen's address, and text of its own that shows once it has loaded. */
@@ -93,27 +91,46 @@ test("the list stays still while Tab moves over rows in view", async ({
   await expect(scrolled()).resolves.toBe(before);
 });
 
-for (const [persona, fleets] of roles)
+for (const [persona, fleets] of operators)
   test(`shows ${persona} the fleets they operate`, async ({ page }) => {
     await page.goto(`/channels/comms?as=${persona}&latency=0`);
 
     const rail = page.getByRole("list", { name: "Work" });
     await expect(rail.getByRole("link", { name: /^Inbox/u })).toBeVisible();
 
-    if (fleets.length === 0)
-      await expect(
-        page.getByRole("heading", { name: "You can’t see this page" }),
-      ).toBeVisible();
-
-    await expect(rail.getByRole("link", { name: /^Channels/u })).toHaveCount(
-      fleets.length === 0 ? 0 : 1,
-    );
+    await expect(rail.getByRole("link", { name: /^Channels/u })).toBeVisible();
     await expect(
       page
         .getByRole("navigation", { name: "Channels" })
         .getByRole("region")
         .getByRole("button", { name: /fleet$/u }),
     ).toHaveText([...fleets]);
+    await expectNoViolations(page);
+  });
+
+for (const persona of ["owner", "viewer"] as const)
+  test(`shows ${persona} crew diffs and keeps chat closed`, async ({
+    page,
+  }) => {
+    await page.goto(`/channels/comms?as=${persona}&latency=0`);
+
+    const rail = page.getByRole("list", { name: "Work" });
+
+    await expect(rail.getByRole("link", { name: /^Inbox/u })).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "You can’t see this page" }),
+    ).toBeVisible();
+    await rail.getByRole("link", { name: "Channels", exact: true }).click();
+
+    const list = page.getByRole("navigation", { name: "Channels" });
+
+    await expect(
+      list
+        .getByRole("region", { name: "Example fleet crew" })
+        .getByRole("button", { name: "Beacon", exact: true }),
+    ).toBeVisible();
+    await expect(list.getByRole("link")).toHaveCount(0);
+    await expect(list.getByRole("button", { name: /fleet$/u })).toHaveCount(0);
     await expectNoViolations(page);
   });
 
@@ -188,6 +205,30 @@ test("keeps the last status, unverified, when a refresh fails", async ({
   await refreshUntil(page, "Nothing needed from you");
   await expect(page.getByText("Status unverified")).toBeHidden();
 });
+
+for (const [width, height] of [
+  [390, 480],
+  [1100, 320],
+] as const)
+  test(`Comms keeps its height above a long list at ${width} px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/channels?${mock}`);
+
+    const list = page.getByRole("navigation", { name: "Channels" });
+    const channel = list.getByRole("link", { name: /^Beacon/u });
+    await expect(channel).toBeVisible();
+    expect(
+      await list.evaluate((nav) => nav.scrollHeight - nav.clientHeight),
+    ).toBeGreaterThan(100);
+
+    const row = await channel.boundingBox();
+    const comms = list.getByRole("link", { name: /^Comms/u });
+
+    expect((await comms.boundingBox())?.height).toBe(row?.height);
+    await expect(list.getByLabel("Initiative")).toHaveCount(0);
+  });
 
 test("shows the list and the channel as separate screens on a phone", async ({
   page,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAge, formatDate } from "./dates.ts";
+import { decisionDate, formatAge, formatDate } from "./dates.ts";
 
 /* Vitest runs with TZ=UTC. */
 describe("formatDate", () => {
@@ -38,5 +38,19 @@ describe("formatAge", () => {
     ["2026-12-01", "3d ago"],
   ])("ages %s as %s", (value, expected) => {
     expect(formatAge(value, now)).toBe(expected);
+  });
+});
+
+describe("decisionDate", () => {
+  const decidedOn = "2026-12-01";
+  const answeredAt = "2026-12-27T09:14:00Z";
+
+  it("prefers the answer to the date given when the decision was logged", () => {
+    expect(decisionDate({ decidedOn, answeredAt })).toBe(answeredAt);
+  });
+
+  it("keeps the given date without an answer, or from an older API", () => {
+    expect(decisionDate({ decidedOn, answeredAt: null })).toBe(decidedOn);
+    expect(decisionDate({ decidedOn })).toBe(decidedOn);
   });
 });

@@ -33,8 +33,8 @@ export function fleetProvisioningEditsSqlite(
     owner: (organisationId, request) => ensureOwnerSqlite(tx, organisationId, request),
     findFleet: (organisationId, slug) => fleets.findFleet(organisationId, slug, true),
     fleetWrites: (work) => work(fleets),
-    access: (owner, fleetId, created, spec) =>
-      provisionFleetAccessSqlite(tx, accessChanged, owner, fleetId, created, spec),
+    access: (owner, fleetId, created, spec, stargateOrigin) =>
+      provisionFleetAccessSqlite(tx, accessChanged, owner, fleetId, created, spec, stargateOrigin),
     ships: (organisationId, fleetId) =>
       readFleetShips(sqliteRows(tx), canonical(organisationId), fleetId),
     agents: agentEditsSqlite(tx),

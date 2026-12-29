@@ -3,8 +3,8 @@ import { createFileRoute } from "@tanstack/react-router";
 import { guardShell } from "@/app/guards.ts";
 import { titleHead } from "@/lib/page-title.ts";
 import { AccountProblemPage } from "@/pages/problem/AccountProblemPage.tsx";
-import { AppShell } from "@/pages/shell/AppShell.tsx";
 import { OpeningPage } from "@/pages/shell/OpeningPage.tsx";
+import { SignedInShell } from "@/pages/shell/SignedInShell.tsx";
 
 /**
  * Pathless layout: every signed-in page renders inside the shell. If the
@@ -16,7 +16,7 @@ export const Route = createFileRoute("/_shell")({
     await guardShell(context, location);
   },
   head: ({ match }) => (match.status === "error" ? titleHead("Problem") : {}),
-  component: AppShell,
+  component: SignedInShell,
   pendingComponent: OpeningPage,
   errorComponent: AccountProblemPage,
 });

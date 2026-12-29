@@ -168,6 +168,27 @@ test.describe("the issue board", () => {
     await expect(preview).toContainText("Ready for agents");
   });
 
+  test("shows a preview's words in a window too short for all of it", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 900, height: 320 });
+    await openProject(page, "&layout=board");
+
+    const card = page.getByRole("link", { name: /^PLAT-31:/u });
+    const words = page.getByRole("tooltip").getByText(/^Pages poll today/u);
+
+    // Scrolling the card into view stops a preview that is about to open.
+    await expect(async () => {
+      await page.mouse.move(0, 0);
+      await card.hover();
+      await expect(words).toBeAttached({ timeout: 1000 });
+    }).toPass();
+
+    expect(
+      await words.evaluate((text) => text.scrollHeight - text.clientHeight),
+    ).toBe(0);
+  });
+
   test("keeps a card's preview when the pointer moves onto it", async ({
     page,
   }) => {

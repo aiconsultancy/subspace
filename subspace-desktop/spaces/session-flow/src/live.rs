@@ -111,6 +111,7 @@ pub(crate) fn fleet_state_banner(state: &FleetState) -> Option<(String, String)>
         FleetState::NotConfigured
         | FleetState::InvalidAddress
         | FleetState::NoToken
+        | FleetState::ManagedUnavailable
         | FleetState::AddressChanged { .. }
         | FleetState::StoreUnavailable
         | FleetState::ClearFailed
@@ -134,7 +135,8 @@ pub(crate) fn fleet_badge(state: &FleetState) -> &'static str {
             "sync"
         }
         FleetState::NoToken => "token",
-        FleetState::Followed(Link::TokenRefused | Link::Forbidden) => "auth",
+        FleetState::ManagedUnavailable
+        | FleetState::Followed(Link::TokenRefused | Link::Forbidden) => "auth",
         FleetState::AddressChanged { .. }
         | FleetState::StoreUnavailable
         | FleetState::ClearFailed

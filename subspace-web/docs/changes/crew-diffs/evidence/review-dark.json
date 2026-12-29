@@ -1,0 +1,14 @@
+{
+  "title": "Crew diffs in the ship header · dark",
+  "description": "Open the crew checkouts directly from Beacon’s conversation.",
+  "issue": "SUB-236",
+  "crop": [442, 88, 1440, 196],
+  "panels": [
+    {
+      "image": "before-dark.png"
+    },
+    {
+      "image": "after-dark.png"
+    }
+  ]
+}

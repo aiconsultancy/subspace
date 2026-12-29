@@ -41,6 +41,8 @@ export function useAccessRosters(
         ? accessRows(roster, ancestors)
         : null,
     error,
+    /** The latest could not be read; `rows` are what was read before. */
+    stale: reads.some((read) => read.isRefetchError),
     /** Changes when the selected roster changes, not on every refresh. */
     readKey: roster?.version ?? 0,
   };

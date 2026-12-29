@@ -1,24 +1,40 @@
+mod access;
+pub(crate) mod archive;
 mod catalogue;
+pub(crate) mod comments;
+mod compare;
+mod create;
+mod details;
+pub(crate) mod draft;
+pub(crate) mod follow;
 mod form;
+mod history;
 mod linked;
-mod reader;
+mod open;
+pub(crate) mod page;
+pub(crate) mod pages;
+mod prepared;
+mod published;
 mod recent;
+mod review;
+mod row;
 pub(crate) mod settings;
+mod start;
 mod view;
+mod write;
 
+pub(crate) use open::{OpenDocument, OpenDocuments};
 pub(crate) use recent::Recent;
+pub(crate) use row::open_row;
 pub(crate) use view::render;
 
-use gpui_kit::{AppContext as _, Context, ScrollHandle, Task, Window};
-use subspace_api_client::{
-    Client, Error,
-    documents::{DocumentContent, DocumentTarget, DocumentWriteError, ProjectDocuments},
-    signed_in_generation,
-};
-use subspace_framework::dashboard::{DashboardEvent, ReturnLocation, Toast};
+use gpui_kit::{Context, Task, Window};
+use subspace_api_client::{Client, Error, documents::ProjectDocuments, signed_in_generation};
+use subspace_framework::dashboard::ReturnLocation;
 
 use crate::{
-    Projects, Tab,
+    ProjectSection, Projects,
+    navigation::{Destination::Page, Shown},
     requests::{ProjectScope, transient_read},
 };
 
@@ -32,11 +48,13 @@ pub(crate) struct Documents {
         subspace_api_client::model::Page<subspace_api_client::documents::ProjectIssueDocument>,
     >,
     list: Option<ProjectDocuments>,
+    pages: pages::Pages,
     candidates: Option<ProjectDocuments>,
     choosing: bool,
     form: Option<form::Form>,
-    pub(crate) reader: Option<DocumentContent>,
-    pub(crate) reader_scroll: ScrollHandle,
+    pub(crate) open: OpenDocuments,
+    /// Which tab of the inspector shows, whatever the document.
+    inspector: comments::InspectorPage,
     pub(crate) error: Option<String>,
     task: Option<Task<()>>,
     writing: bool,
@@ -48,8 +66,40 @@ impl Documents {
         self.task.is_some()
     }
 
+    /// Whether the list or an open document is being read.
+    pub(crate) fn reading(&self) -> bool {
+        self.busy() || self.open.busy()
+    }
+
     pub(crate) fn stays_open(&self) -> bool {
-        self.form.is_some() || (self.writing && self.busy())
+        self.form.is_some() || (self.writing && self.busy()) || self.open.locked()
+    }
+
+    fn accept_page(&mut self, mut page: ProjectDocuments, candidates: bool, more: bool) {
+        let current = if candidates {
+            &mut self.candidates
+        } else {
+            &mut self.list
+        };
+        if more && let Some(previous) = current.as_mut() {
+            if previous.version != page.version {
+                self.error =
+                    Some("The project changed. Reload the documents and try again.".into());
+                return;
+            }
+            previous.items.append(&mut page.items);
+            previous.next_cursor = page.next_cursor;
+        } else {
+            if !candidates
+                && page.can_change_references
+                && let Some(form) = self.form.as_mut()
+            {
+                form.follow_project(page.version);
+            }
+            if current.as_ref() != Some(&page) {
+                *current = Some(page);
+            }
+        }
     }
 
     fn failed_page(&mut self, candidates: bool, error: Error) {
@@ -58,20 +108,27 @@ impl Documents {
             _ if candidates => self.candidates = None,
             Error::Forbidden | Error::NotFound => {
                 self.close_page();
-                self.list = None;
+                self.open.close_refused();
+                self.forget_list();
                 self.recent = Recent::default();
             }
-            _ => self.list = None,
+            _ => self.forget_list(),
         }
         self.error = Some(error.to_string());
     }
 
+    fn forget_list(&mut self) {
+        self.list = None;
+        self.pages = pages::Pages::default();
+    }
+
+    /// Leaves the list as it first shows. The open documents keep their tabs.
     pub(crate) fn close_page(&mut self) {
-        self.reader = None;
         self.candidates = None;
         self.choosing = false;
         self.error = None;
         self.task = None;
+        self.pages.stop();
         self.uncertain = false;
     }
 }
@@ -113,8 +170,12 @@ impl Projects {
         );
     }
 
+    fn shows_documents_list(&self) -> bool {
+        matches!(self.shown(), Shown::Section(ProjectSection::Documents))
+    }
+
     pub(crate) fn catalogue_place(&self) -> Option<ReturnLocation> {
-        if self.tab != crate::Tab::Documents
+        if !self.shows_documents_list()
             || !self.documents.issues
             || self.account != signed_in_generation()
         {
@@ -165,12 +226,8 @@ impl Projects {
         self.documents.title = query.to_owned();
         self.documents.search = (!query.is_empty())
             .then(|| crate::editor::input(query, "Search documents", window, cx));
-        if self.tab == Tab::Documents {
-            self.close_milestone(cx);
-            self.show_documents(cx);
-        } else {
-            self.show_page(crate::navigation::Destination::Page(Tab::Documents), cx);
-        }
+        self.show_page(Page(ProjectSection::Documents), cx);
+        self.show_documents(cx);
         true
     }
 
@@ -180,20 +237,8 @@ impl Projects {
             |_, _| Err::<(), _>(Error::Network),
             |this, _, _| {
                 // Supply the fixture at completion without signing in to any API.
-                this.documents.list = Some(ProjectDocuments {
-                    version: 1,
-                    can_change_references: false,
-                    items: vec![subspace_api_client::documents::ProjectDocument {
-                        id: "fixture-notes".into(),
-                        title: "Fixture notes".into(),
-                        revision_number: 1,
-                        archived_at: None,
-                        document_type: None,
-                        last_edited_at: None,
-                        already_referenced: false,
-                    }],
-                    next_cursor: None,
-                });
+                this.documents
+                    .seed_list(vec![tests::row("fixture-notes", "Fixture notes")]);
             },
             cx,
         );
@@ -221,159 +266,30 @@ impl Projects {
             .flatten();
         self.documents.choosing = candidates;
         let title = self.documents.title.clone();
+        let whole = !candidates && !more && title.is_empty();
+        let open = self.open_pages.clone();
+        self.documents.pages.stop();
         self.document_io(
             move |client, project| {
-                client.search_project_documents(&project, candidates, cursor.as_deref(), &title)
+                if whole {
+                    return pages::read(&client, &project, &open);
+                }
+                let cursor = cursor.as_deref();
+                let page = client.search_project_documents(&project, candidates, cursor, &title)?;
+                Ok((page, None))
             },
-            move |this, result, _| {
+            move |this, result, cx| {
                 let docs = &mut this.documents;
                 match result {
-                    Ok(mut page) => {
-                        let current = if candidates {
-                            &mut docs.candidates
-                        } else {
-                            &mut docs.list
-                        };
-                        if more && let Some(previous) = current.as_mut() {
-                            if previous.version != page.version {
-                                docs.error = Some(
-                                    "The project changed. Reload the documents and try again."
-                                        .into(),
-                                );
-                                return;
-                            }
-                            previous.items.append(&mut page.items);
-                            previous.next_cursor = page.next_cursor;
-                        } else {
-                            if !candidates
-                                && page.can_change_references
-                                && let Some(form) = docs.form.as_mut()
-                            {
-                                form.version = Some(page.version);
-                            }
-                            if current.as_ref() != Some(&page) {
-                                *current = Some(page);
-                            }
+                    Ok((page, tree)) => {
+                        if whole {
+                            docs.pages.show(tree, cx);
                         }
+                        docs.accept_page(page, candidates, more);
                     }
                     Err(error) => docs.failed_page(candidates, error),
                 }
-            },
-            cx,
-        );
-    }
-
-    fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.documents.list.as_ref() else {
-            return;
-        };
-        if !page.can_change_references {
-            return;
-        }
-        let version = page.version;
-        let selected = self.selected.clone();
-        let account = self.account;
-        self.documents.error = None;
-        self.documents.uncertain = false;
-        let read = cx.background_spawn(async move {
-            let client = Client::new()?;
-            if signed_in_generation() != account {
-                return Err(Error::SignInNeeded);
-            }
-            client.all_document_types(false)
-        });
-        self.documents.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let types = read.await;
-            _ = this.update_in(cx, |this, window, cx| {
-                if this.selected != selected
-                    || signed_in_generation() != account
-                    || this.tab != Tab::Documents
-                {
-                    return;
-                }
-                this.documents.task = None;
-                let choices = match &types {
-                    Ok(list) => Some(list.items.as_slice()),
-                    Err(Error::NotFound) => None,
-                    Err(error) => {
-                        this.documents.error =
-                            Some(format!("Couldn’t load document types. {error}"));
-                        None
-                    }
-                };
-                this.documents.form = Some(form::Form::new(version, choices, window, cx));
-                cx.notify();
-            });
-        }));
-        cx.notify();
-    }
-
-    fn create_document(&mut self, cx: &mut Context<Self>) {
-        if self.documents.uncertain || self.documents.task.is_some() {
-            return;
-        }
-        let Some(form) = self.documents.form.as_ref() else {
-            return;
-        };
-        let input = match form.payload(cx) {
-            Ok(input) => input,
-            Err(error) => {
-                self.documents.error = Some(error.to_owned());
-                cx.notify();
-                return;
-            }
-        };
-        self.documents.writing = true;
-        self.document_io(
-            move |client, project| client.create_project_document(&project, &input),
-            |this, result, cx| match result {
-                Ok(_) => {
-                    this.documents.form = None;
-                    this.read_record(cx);
-                    this.read_documents(false, false, cx);
-                    cx.emit(DashboardEvent::Toast(Toast::info("Document created.")));
-                }
-                Err(error) => {
-                    if error.is_conflict()
-                        && let Some(form) = this.documents.form.as_mut()
-                    {
-                        form.version = None;
-                    }
-                    this.documents.uncertain = matches!(error, DocumentWriteError::Unconfirmed);
-                    this.documents.error = Some(error.to_string());
-                }
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn open_project_document(
-        &mut self,
-        id: String,
-        revision: u32,
-        cx: &mut Context<Self>,
-    ) {
-        if self.documents.busy() {
-            return;
-        }
-        self.document_io(
-            move |client, project| {
-                client.read_document(&DocumentTarget::Project {
-                    project,
-                    document: id,
-                })
-            },
-            move |this, result, _| match result {
-                Ok(content) if content.revision != revision => {
-                    this.documents.error = Some(
-                        "The revision changed. Reload documents to see the latest version.".into(),
-                    );
-                }
-                Ok(content) => {
-                    this.documents.reader_scroll = ScrollHandle::new();
-                    this.documents.reader = Some(content);
-                }
-                Err(error) => this.documents.error = Some(error.to_string()),
+                this.read_open_branches(cx);
             },
             cx,
         );
@@ -418,12 +334,12 @@ impl Projects {
         let Some(scope) = ProjectScope::selected(self) else {
             return;
         };
-        let tab = self.tab;
+        let section = self.section;
         self.documents.error = None;
         self.documents.task = Some(scope.spawn(
             work,
             move |this, result, cx| {
-                if this.tab == tab {
+                if this.section == section {
                     this.documents.task = None;
                     this.documents.writing = false;
                     done(this, result, cx);
@@ -437,25 +353,4 @@ impl Projects {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_project_documents_refusal_closes_the_reader() {
-        let mut docs = Documents {
-            reader: Some(DocumentContent {
-                issue_id: None,
-                title: "Fixture notes".into(),
-                content: "Project content".into(),
-                revision: 1,
-            }),
-            ..Documents::default()
-        };
-        docs.failed_page(false, Error::Network);
-        assert!(docs.reader.is_some());
-        docs.failed_page(true, Error::Forbidden);
-        assert!(docs.reader.is_some());
-        docs.failed_page(false, Error::Forbidden);
-        assert!(docs.reader.is_none());
-    }
-}
+pub(crate) mod tests;

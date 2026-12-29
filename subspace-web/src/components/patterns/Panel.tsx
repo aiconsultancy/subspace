@@ -12,12 +12,16 @@ export interface PanelProps {
   readonly headingLevel?: 2 | 3;
   /** Makes the heading a programmatic focus target. */
   readonly headingRef?: Ref<HTMLHeadingElement>;
+  /** The heading's own ID, to focus it by. It makes the heading a target too. */
+  readonly headingId?: string | undefined;
   /** Muted text after the title, such as "2 of 5 done". */
-  readonly count?: string | undefined;
+  readonly count?: ReactNode;
   /** A control at the end of the heading's row. */
   readonly action?: ReactNode;
   /** The panel's name when it has no title. */
   readonly label?: string;
+  /** Keeps the panel's state while it has nothing to show. */
+  readonly hidden?: boolean;
   readonly className?: string;
   readonly children?: ReactNode;
 }
@@ -36,13 +40,16 @@ export function Panel({
   title,
   headingLevel = 3,
   headingRef,
+  headingId,
   count,
   action,
   label,
+  hidden,
   className,
   children,
 }: PanelProps) {
-  const id = useId();
+  const ownId = useId();
+  const id = headingId ?? ownId;
   const Heading = headingLevel === 2 ? "h2" : "h3";
 
   const heading =
@@ -50,13 +57,13 @@ export function Panel({
       <Heading
         ref={headingRef}
         id={id}
-        tabIndex={headingRef === undefined ? undefined : -1}
-        className={cn(
-          panelHeadingClass,
-          "flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring",
-        )}
+        tabIndex={
+          headingRef === undefined && headingId === undefined ? undefined : -1
+        }
+        // Not through `cn`, which takes `text-heading` for a colour and drops it.
+        className={`${panelHeadingClass} flex items-baseline gap-2 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring`}
       >
-        {title}
+        {title}{" "}
         {count === undefined ? null : (
           <span className="text-[13px] font-normal text-muted-foreground">
             {count}
@@ -67,6 +74,7 @@ export function Panel({
 
   return (
     <section
+      hidden={hidden}
       aria-label={label}
       aria-labelledby={title === undefined ? undefined : id}
       className={cn(panelClass, "flex min-w-0 flex-col gap-3", className)}

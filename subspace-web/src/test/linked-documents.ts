@@ -6,7 +6,7 @@ import { webDocumentIds } from "@/mocks/fixtures/web/ids.ts";
 
 import { call, send } from "./mock-requests.ts";
 
-export { checklistId } from "./document-by-id.ts";
+export { checklistId, openDetails } from "./document-by-id.ts";
 
 /** The Customer portal brief: used in two projects and five issues. */
 export const briefPath = `/projects/WEB/documents/${webDocumentIds.brief}`;

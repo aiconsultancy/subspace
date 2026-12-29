@@ -12,12 +12,13 @@ const pages = [
   {
     title: "Decisions",
     path: `/decisions?${asAdmin}`,
-    filtered: "&project=PLAT&maker=agent",
+    filtered: "&maker=agent&assignedToMe=true",
     count: 2,
     filter: ["combobox", "Project"],
     first: ["list", "Decisions"],
-    // The status tabs, and the button with the search.
-    below: 100,
+    // The status tabs, the button with the search, and the button for the
+    // decisions that wait.
+    below: 190,
   },
   {
     title: "Inbox",
@@ -27,7 +28,7 @@ const pages = [
     filter: ["button", /^Everyone/u],
     first: ["list", "Notifications"],
     // The read status with the button, and Select loaded.
-    below: 100,
+    below: 130,
   },
   {
     title: "Project evidence",
@@ -36,8 +37,8 @@ const pages = [
     count: 1,
     filter: ["combobox", "Added by"],
     first: ["status", "Evidence totals"],
-    // The project with its tabs, and the button with the search.
-    below: 100,
+    // The project with its states, and the button with the search.
+    below: 125,
   },
   {
     title: "Fleet activity",
@@ -46,8 +47,8 @@ const pages = [
     count: 2,
     filter: ["combobox", "Event type"],
     first: ["list", "Fleet events"],
-    // Both rows of tabs, the fleet with the outcome, and the button.
-    below: 200,
+    // The fleet with the outcome, each under its label, and the button.
+    below: 150,
   },
 ] as const;
 
@@ -90,10 +91,11 @@ test.describe("on a phone", () => {
       await expect(filters(page)).toHaveAttribute("aria-expanded", "false");
       await expect(control).toBeHidden();
 
-      const bar = await page.getByRole("banner").boundingBox();
+      // From under the top bar and, on one project, its row of tabs.
+      const main = await page.getByRole("main").boundingBox();
       const top = (await list.boundingBox())?.y ?? Number.NaN;
 
-      expect(top - (bar?.y ?? 0) - (bar?.height ?? 0)).toBeLessThan(below);
+      expect(top - (main?.y ?? 0)).toBeLessThan(below);
       await expectNoViolations(page);
 
       // The filters follow the button, for the keyboard as on the screen.

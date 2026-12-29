@@ -1,34 +1,55 @@
 import { useMatch, useParams } from "@tanstack/react-router";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
-import { ProblemState } from "@/components/patterns/ProblemState.tsx";
-import { Skeleton } from "@/components/patterns/Skeleton.tsx";
+import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useWatchAllProjects } from "@/integrations/live/activity.ts";
-import { toApiError } from "@/lib/api/errors.ts";
-import { NoAccessPage } from "@/pages/shell/NoAccessPage.tsx";
 
+import { ChannelLoadState } from "./ChannelLoadState.tsx";
 import { ChannelsFrame } from "./ChannelsFrame.tsx";
+import { ObserverChannels } from "./crew/ObserverChannels.tsx";
+import { useObservedFleets } from "./crew/use-observed-fleets.ts";
 import { useChannels } from "./use-channels.ts";
+import { useChannelChats } from "./use-comms.ts";
 
 /**
  * The frame of every Channels page: the list beside the open channel. On a
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { closed, failure, fleets, readAt, retry } = useChannels();
+  const { closed, failure, fleets, listed, filter, readAt, retry } =
+    useChannels();
+
   const { fleet: fleetId } = useParams({ strict: false });
+  const { me } = useIdentity();
+  const observed = useObservedFleets(me.userId);
+
+  const scopedObservers = observed.fleets.filter((fleet) =>
+    filter.includes(fleet),
+  );
+
+  const pending =
+    fleets === undefined ||
+    (fleetId === undefined && (filter.pending || filter.error !== null));
 
   const atList =
     useMatch({ from: "/_shell/channels/", shouldThrow: false }) !== undefined;
 
   useWatchAllProjects();
+  useChannelChats(fleets ?? [], readAt);
 
-  if (closed)
+  if (closed || (atList && listed?.length === 0 && scopedObservers.length > 0))
     return (
-      <NoAccessPage title="Channels">
-        Only a fleet’s admirals and administrators see its channels. A fleet
-        administrator gives this access.
-      </NoAccessPage>
+      <ObserverChannels
+        atList={atList}
+        pending={observed.pending || filter.pending}
+        fleets={observed.fleets}
+        scoped={scopedObservers}
+        initiative={filter.scope.selected?.name}
+        failure={filter.error}
+        onRetry={() => {
+          void filter.scope.retry();
+        }}
+      />
     );
 
   return (
@@ -36,26 +57,30 @@ export function ChannelsPage() {
       <PageHeader
         title="Channels"
         description={
-          fleets?.find(({ id }) => id === fleetId)?.name ?? "All fleets"
+          fleets?.find(({ id }) => id === fleetId)?.name ??
+          filter.scope.selected?.name ??
+          "All fleets"
         }
         width="fill"
       />
-      {fleets === undefined ? (
-        <div className="p-4 sm:p-6">
-          {failure === null ? (
-            <Skeleton variant="rows" count={6} label="Loading channels" />
-          ) : (
-            <ProblemState
-              error={toApiError(failure)}
-              what="channel list"
-              onRetry={() => {
-                void retry();
-              }}
-            />
-          )}
-        </div>
+      {pending ? (
+        <ChannelLoadState
+          failure={failure}
+          onRetry={() => {
+            void retry();
+          }}
+        />
       ) : (
-        <ChannelsFrame fleets={fleets} readAt={readAt} atList={atList} />
+        <ChannelsFrame
+          empty={
+            scopedObservers.length === 0 &&
+            (fleets.length === 0 ||
+              (listed?.length === 0 && fleetId === undefined))
+          }
+          observers={scopedObservers}
+          initiative={filter.scope.selected?.name}
+          atList={atList}
+        />
       )}
     </>
   );

@@ -6,7 +6,7 @@
 import { HttpResponse, http } from "msw";
 
 import { fixtureChannels } from "@/mocks/fixtures/channels.ts";
-import { mockRoute, problem } from "@/mocks/http.ts";
+import { inOrderMade, mockRoute, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { fleetRole } from "./fleets.ts";
@@ -41,6 +41,12 @@ function toStatus(
   return {
     shipId: channel.shipId,
     enabled: channel.enabled,
+    checkedAt:
+      channel.briefings[0] === undefined
+        ? null
+        : new Date(
+            Date.parse(channel.briefings[0].updatedAt) + 60_000,
+          ).toISOString(),
     confirmed: covered.every(({ confirmed }) => confirmed),
     baseRevision: null,
     issueReferences: [],
@@ -54,8 +60,7 @@ function toStatus(
       .toSorted(
         (left, right) =>
           Number(right.urgent) - Number(left.urgent) ||
-          left.createdAt.localeCompare(right.createdAt) ||
-          left.id.localeCompare(right.id),
+          inOrderMade(left, right),
       ),
   };
 }

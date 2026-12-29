@@ -6,7 +6,7 @@ use ureq::http::StatusCode;
 use uuid::Uuid;
 
 use super::{
-    Delivery, DocumentDraft, DocumentDraftSession, DraftResult,
+    Delivery, DocumentDraft, DocumentDraftSession, DraftResult, DraftText,
     publish::revision_error,
     server_draft::{ServerDocumentDraft, fingerprint, same_text},
     storage,
@@ -14,10 +14,9 @@ use super::{
 use crate::{
     Error,
     documents::{
-        DocumentWriteError,
+        DocumentRefusal, DocumentWriteError,
         requests::{Request, WriteMethod},
     },
-    transport::hidden_endpoint,
 };
 
 #[derive(Deserialize)]
@@ -29,23 +28,8 @@ pub(super) struct RemoteState {
 
 #[derive(Clone, Copy)]
 pub(super) enum Finish {
-    Publish,
+    Publish(Option<u32>),
     Discard,
-}
-
-/// An unavailable route is distinct from a route that currently has no draft.
-pub(super) fn available<T>(result: DraftResult<T>) -> DraftResult<Option<T>> {
-    match result {
-        Err(DocumentWriteError::Read(error))
-            if error == Error::Unsupported || hidden_endpoint(error) =>
-        {
-            Ok(None)
-        }
-        Err(DocumentWriteError::Refused(error)) if error.status == StatusCode::NOT_FOUND => {
-            Ok(None)
-        }
-        result => result.map(Some),
-    }
 }
 
 /// A 409 means the draft or document moved after it was read. Every attempt
@@ -60,6 +44,31 @@ pub(super) fn once_more<T>(attempt: impl Fn() -> DraftResult<T>) -> DraftResult<
 }
 
 impl DocumentDraftSession {
+    /// `None` if the service has no draft routes, unlike one that has no draft
+    /// now.
+    pub(super) fn available<T>(&self, result: DraftResult<T>) -> DraftResult<Option<T>> {
+        match result {
+            Err(DocumentWriteError::Read(Error::Unsupported)) => Ok(None),
+            Err(DocumentWriteError::Refused(refusal))
+                if refusal.status == StatusCode::NOT_FOUND =>
+            {
+                Err(self.why_refused(refusal))
+            }
+            result => result.map(Some),
+        }
+    }
+
+    /// The service refuses a document that cannot be edited, but does not say if
+    /// that is because it is archived.
+    fn why_refused(&self, refusal: DocumentRefusal) -> DocumentWriteError {
+        match self.client.read_core_document(&self.document) {
+            Ok(current) if current.archived_at.is_some() => DocumentWriteError::Archived {
+                current: Box::new(current),
+            },
+            _ => refusal.into(),
+        }
+    }
+
     pub(super) fn refresh(&self) -> DraftResult<Option<DocumentDraft>> {
         let before = storage::read(&self.file)?;
         if let Some(unsent) = before
@@ -68,27 +77,27 @@ impl DocumentDraftSession {
         {
             return self.sync_draft(unsent.clone()).map(Some);
         }
-        let remote = available(self.read_remote())?;
+        let remote = self.available(self.read_remote())?;
         self.with_storage_lock(|| {
             let retained = storage::read(&self.file)?;
             let Some(state) = remote else {
                 return retained
-                    .map(|mut draft| {
-                        draft.delivery = Delivery::Device;
-                        storage::write(&self.file, &draft)?;
-                        Ok(draft)
-                    })
+                    .map(|draft| self.store_delivery(draft, Delivery::Device))
                     .transpose();
             };
             // The server has all the text kept here, unless typing went on during the request.
-            match state.draft {
-                _ if retained != before => Ok(retained),
-                Some(remote) => {
-                    let unchanged = retained.filter(|draft| same_text(&remote, draft));
-                    self.store_remote(remote, unchanged.and_then(|draft| draft.generation))
+            match (state.draft, retained) {
+                (_, retained) if retained != before => Ok(retained),
+                (Some(remote), Some(draft)) if same_text(&remote, &draft) => {
+                    let token = remote.token;
+                    self.store_delivery(draft, Delivery::Server { token })
                         .map(Some)
                 }
-                None => {
+                (Some(remote), retained) => {
+                    let set_aside = retained.map(|draft| draft.set_aside).unwrap_or_default();
+                    self.store_remote(remote, set_aside).map(Some)
+                }
+                (None, _) => {
                     storage::remove(&self.file)?;
                     Ok(None)
                 }
@@ -96,19 +105,34 @@ impl DocumentDraftSession {
         })
     }
 
+    /// The text stays, and with it all that is noted about it.
+    fn store_delivery(
+        &self,
+        mut draft: DocumentDraft,
+        delivery: Delivery,
+    ) -> DraftResult<DocumentDraft> {
+        if draft.delivery != delivery {
+            draft.delivery = delivery;
+            storage::write(&self.file, &draft)?;
+        }
+        Ok(draft)
+    }
+
     pub(super) fn store_remote(
         &self,
         remote: ServerDocumentDraft,
-        generation: Option<Uuid>,
+        set_aside: Vec<DraftText>,
     ) -> DraftResult<DocumentDraft> {
         let draft = DocumentDraft {
             title: remote.title,
             content: remote.content,
             base_revision: remote.base_revision,
+            set_aside,
+            maybe_published: false,
             delivery: Delivery::Server {
                 token: remote.token,
             },
-            generation: generation.or_else(|| Some(Uuid::new_v4())),
+            generation: Some(Uuid::new_v4()),
         };
         storage::write(&self.file, &draft)?;
         Ok(draft)
@@ -118,7 +142,7 @@ impl DocumentDraftSession {
         if draft.delivery == Delivery::Device {
             return Ok(draft);
         }
-        let token = available(once_more(|| self.deliver(&draft)))?;
+        let token = self.available(once_more(|| self.deliver(&draft)))?;
         let delivery = token.map_or(Delivery::Device, |token| Delivery::Server { token });
         self.set_delivery(&draft, delivery)
     }
@@ -191,7 +215,7 @@ impl DocumentDraftSession {
             return Ok(());
         }
         let current = self.client.read_core_document(&self.document)?;
-        Err(revision_error(draft, current).unwrap_or(DocumentWriteError::DraftChanged))
+        Err(revision_error(draft, current, None).unwrap_or(DocumentWriteError::DraftChanged))
     }
 
     fn path(&self) -> Result<Vec<&str>, Error> {
@@ -206,19 +230,22 @@ impl DocumentDraftSession {
     }
 
     fn read_remote(&self) -> DraftResult<RemoteState> {
-        self.client.current()?;
-        let result = self.client.get(&self.path()?, &[]);
-        self.client.current()?;
-        result.map_err(Into::into)
+        self.client.read_optional(&self.path()?)
     }
 
     pub(super) fn finish_remote(&self, action: Finish, token: &str) -> DraftResult<RemoteState> {
         let mut path = self.path()?;
+        let mut body = json!({"token":token});
         path.push(match action {
-            Finish::Publish => "publish",
+            Finish::Publish(version) => {
+                if let Some(version) = version {
+                    body["documentVersion"] = json!(version);
+                }
+                "publish"
+            }
             Finish::Discard => "discard",
         });
-        self.write_remote(path, json!({"token":token}), WriteMethod::Post)
+        self.write_remote(path, body, WriteMethod::Post)
     }
 
     fn write_remote(
@@ -227,17 +254,15 @@ impl DocumentDraftSession {
         body: serde_json::Value,
         method: WriteMethod,
     ) -> DraftResult<RemoteState> {
-        self.client.send_document_write(
-            Request {
-                path,
-                body,
-                ..Default::default()
-            },
-            StatusCode::OK,
-            method,
-        )
+        let request = Request {
+            path,
+            body,
+            ..Default::default()
+        };
+        self.client.write_optional(&request, method)
     }
 
+    /// Discard the server draft, if it still is this one and the service keeps any.
     pub(super) fn discard_remote(&self, draft: &DocumentDraft) -> DraftResult<()> {
         let discard = || {
             if draft.delivery != Delivery::Device
@@ -248,14 +273,12 @@ impl DocumentDraftSession {
             }
             Ok(())
         };
-        match discard() {
-            Err(error)
-                if !DocumentWriteError::retryable(&error)
-                    && !matches!(error, DocumentWriteError::Read(Error::SignInNeeded)) =>
-            {
+        match self.available(discard()) {
+            // It has changed since it was read.
+            Err(DocumentWriteError::Refused(error)) if error.status == StatusCode::CONFLICT => {
                 Ok(())
             }
-            result => result,
+            result => result.map(drop),
         }
     }
 
@@ -270,7 +293,7 @@ impl DocumentDraftSession {
         delivery: Delivery,
     ) -> DraftResult<DocumentDraft> {
         self.with_storage_lock(|| {
-            let mut current = storage::read(&self.file)?.ok_or(DocumentWriteError::DraftChanged)?;
+            let current = storage::read(&self.file)?.ok_or(DocumentWriteError::DraftChanged)?;
             if current.delivery == Delivery::Device {
                 return Ok(current);
             }
@@ -280,11 +303,7 @@ impl DocumentDraftSession {
                 }
                 _ => delivery,
             };
-            if current.delivery != delivery {
-                current.delivery = delivery;
-                storage::write(&self.file, &current)?;
-            }
-            Ok(current)
+            self.store_delivery(current, delivery)
         })
     }
 }

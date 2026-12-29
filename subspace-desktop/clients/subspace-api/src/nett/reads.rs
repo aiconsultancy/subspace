@@ -120,24 +120,40 @@ impl Client {
         serde_json::from_value(value).map_err(|_| Error::InvalidResponse)
     }
 
+    /// As [`Self::nett_get`], but never a read already in flight, which could
+    /// predate a change this client has just been told of.
+    pub(crate) fn nett_get_afresh<T: DeserializeOwned>(
+        &self,
+        path: &[&str],
+        query: &[(String, String)],
+    ) -> Result<T, Error> {
+        let url = self.endpoint(path, query)?;
+        let mut value = self.patient_read(&url)?;
+        self.current()?;
+        wire::normalise(&mut value);
+        serde_json::from_value(value).map_err(|_| Error::InvalidResponse)
+    }
+
     fn coalesced_read(&self, url: &url::Url) -> Result<Value, Error> {
-        super::flow::coalesce(self.account_key(), url.as_str(), || {
-            let mut attempt = 1;
-            loop {
-                match transport::get(&self.agent, url, self.access_jwt.as_ref()) {
-                    // Tried again only after a pause short enough to wait
-                    // out; a longer one is reported, never cut short.
-                    Err(Error::UnexpectedStatus(429 | 503))
-                        if attempt < super::flow::READ_ATTEMPTS
-                            && super::flow::paused_for(self.flow_account())
-                                .is_none_or(|wait| wait <= super::flow::MAX_WAIT) =>
-                    {
-                        attempt += 1;
-                    }
-                    other => return other,
+        super::flow::coalesce(self.account_key(), url.as_str(), || self.patient_read(url))
+    }
+
+    fn patient_read(&self, url: &url::Url) -> Result<Value, Error> {
+        let mut attempt = 1;
+        loop {
+            match transport::get(&self.agent, url, self.access_jwt.as_ref()) {
+                // Tried again only after a pause short enough to wait
+                // out; a longer one is reported, never cut short.
+                Err(Error::UnexpectedStatus(429 | 503))
+                    if attempt < super::flow::READ_ATTEMPTS
+                        && super::flow::paused_for(self.flow_account())
+                            .is_none_or(|wait| wait <= super::flow::MAX_WAIT) =>
+                {
+                    attempt += 1;
                 }
+                other => return other,
             }
-        })
+        }
     }
 
     /// `/auth/context`: the caller, and the organisations it can use. The

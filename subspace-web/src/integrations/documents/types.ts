@@ -1,8 +1,15 @@
 /** Document limits and types from the API contract. */
-import type { components, operations } from "@/lib/api/generated/schema.d.ts";
+import type {
+  components,
+  operations,
+  paths,
+} from "@/lib/api/generated/schema.d.ts";
 
 /** The API counts UTF-16 code units in the Markdown source, as String.length does. */
 export const documentContentLimit = 200_000;
+
+/** The most levels a tree of pages can have. */
+export const maxDocumentLevels = 5;
 
 /** The API links or unlinks at most this many documents at once. */
 export const documentLinkLimit = 50;
@@ -36,6 +43,39 @@ export type DocumentListQuery = NonNullable<
   operations["coreDocuments.list"]["parameters"]["query"]
 >;
 
+/** What `POST /documents` takes. */
+export type NewDocument =
+  operations["coreDocuments.create"]["requestBody"]["content"]["application/json"];
+
+/** One template in a list, without its text. */
+export type DocumentTemplateSummary =
+  components["schemas"]["DocumentTemplateSummary"];
+
+/** `GET /document-templates/{templateId}`, with its Markdown. */
+export type DocumentTemplate = components["schemas"]["DocumentTemplate"];
+
+/** A place in a list: before or after another document, or at one of its ends. */
+export type DocumentPosition = components["schemas"]["DocumentPosition"];
+
+/** What `POST /document-templates` takes. */
+export type NewTemplate =
+  operations["coreDocuments.createTemplate"]["requestBody"]["content"]["application/json"];
+
+/** What `PUT /document-templates/{templateId}` takes: all of its text. */
+export type SaveTemplate =
+  operations["coreDocuments.editTemplate"]["requestBody"]["content"]["application/json"];
+
+/** What `PUT /documents/{reference}/parent` takes. */
+export type DocumentMove =
+  operations["coreDocuments.setParent"]["requestBody"]["content"]["application/json"];
+
+/** What becomes of a page's child pages when it is archived. */
+export type ArchivedChildren = NonNullable<
+  NonNullable<
+    operations["documents.archive"]["parameters"]["query"]
+  >["children"]
+>;
+
 /** The project or issue whose linked documents are read or changed. */
 export type LinkTarget =
   operations["coreDocuments.references"]["parameters"]["path"];
@@ -50,7 +90,13 @@ export type DocumentUse =
 /** The parts of a project's list rows the app shows. */
 export type ProjectDocumentSummary = Pick<
   DocumentListItem,
-  "id" | "title" | "documentType" | "revisionNumber" | "archivedAt"
+  | "id"
+  | "title"
+  | "documentType"
+  | "revisionNumber"
+  | "archivedAt"
+  | "home"
+  | "parentId"
 >;
 
 /** `GET /documents/{id}` for a project document, with its Markdown. */
@@ -134,3 +180,31 @@ export type DraftWrite =
       readonly action: "publish" | "discard";
       readonly body: operations["documentDrafts.publishDraft"]["requestBody"]["content"]["application/json"];
     };
+
+export type ReviewState = components["schemas"]["DocumentReviewState"];
+
+export type ReviewDraft = NonNullable<ReviewState["draft"]>;
+
+export type ReviewPolicy = ReviewState["policy"];
+
+type JsonBody<
+  Operation extends {
+    requestBody: { content: { "application/json": unknown } };
+  },
+> = Operation["requestBody"]["content"]["application/json"];
+
+export type SetReviewPolicy = JsonBody<
+  paths["/api/v1/document-review-policies/{homeKind}/{homeId}"]["put"]
+>;
+
+export type SaveReviewDraft = JsonBody<
+  paths["/api/v1/documents/{reference}/drafts"]["post"]
+>;
+
+export type RequestReview = JsonBody<
+  paths["/api/v1/documents/{reference}/review-requests"]["post"]
+>;
+
+export type DecideReview = JsonBody<
+  paths["/api/v1/documents/{reference}/review-requests/verdicts"]["post"]
+>;

@@ -1,0 +1,10 @@
+{
+  "title": "Archive a page with children",
+  "description": "Choose whether to move the children up a level or archive them too.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "archive.png"
+    }
+  ]
+}

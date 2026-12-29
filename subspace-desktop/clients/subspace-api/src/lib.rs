@@ -66,7 +66,7 @@ pub use embedded_proxy::{
 pub use fixture::fixture_from_env;
 pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};
-pub use management::ManagementSession;
+pub use management::{ManagementSession, StargateSession};
 #[cfg(feature = "gpui")]
 pub use native::use_native_account;
 pub use native::{
@@ -78,7 +78,7 @@ pub use query::{DecisionQuery, IssueQuery, MAX_DECISION_PAGE_SIZE, PageRequest};
 use serde::de::DeserializeOwned;
 use subspace_client_route::Route;
 use subspace_framework::core::Secret;
-pub use transport::Error;
+pub use transport::{Error, collect_pages};
 use url::Url;
 pub use writing::{CommentIntent, CommentPost, WriteError};
 

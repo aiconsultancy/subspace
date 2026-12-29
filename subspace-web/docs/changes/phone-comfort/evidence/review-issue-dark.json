@@ -1,0 +1,12 @@
+{
+  "title": "An issue on a phone · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "issue-dark-before.png"
+    },
+    {
+      "image": "issue-dark-after.png"
+    }
+  ]
+}

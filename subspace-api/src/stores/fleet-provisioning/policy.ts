@@ -1,5 +1,5 @@
-import { Effect } from "effect";
-import { validateFleetServices } from "../../fleet-access-schema";
+import { Effect, Schema } from "effect";
+import { StargateReadOrigin, validateFleetServices } from "../../fleet-access-schema";
 import { reconcileFleetOfficer } from "../agent-catalogue/policy";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
@@ -21,6 +21,7 @@ type RosterOfficer =
 
 const grantLifetime = 600;
 const lower = (value: string) => value.toLowerCase();
+const isStargateReadOrigin = Schema.is(StargateReadOrigin);
 
 export function validateRoster(spec: FleetProvisionInput) {
   const officers = [spec.rearAdmiral, ...spec.captains];
@@ -160,7 +161,11 @@ export const provisionFleetWith = (
     });
     if (registered) yield* edits.audit(organisation.id, registered);
     const fleet = yield* reconcileFleet(edits, owner, spec.fleet);
-    if (spec.fleetAccess) yield* edits.access(owner, fleet.id, fleet.created, spec.fleetAccess);
+    // Only the root command's explicit input is trusted as a managed origin. Fleet rows can be edited over HTTP.
+    const { fleetApiUrl } = spec.fleet;
+    const stargateOrigin = isStargateReadOrigin(fleetApiUrl) ? fleetApiUrl : undefined;
+    if (spec.fleetAccess || stargateOrigin)
+      yield* edits.access(owner, fleet.id, fleet.created, spec.fleetAccess ?? {}, stargateOrigin);
     const officers = yield* reconcileRoster(edits, owner, fleet, spec);
     const initiativeId = yield* edits.initiative(owner, fleet, spec);
     const projects = yield* edits.projects(organisation.id, spec.repositories ?? []);

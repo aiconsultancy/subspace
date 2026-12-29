@@ -11,6 +11,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
+import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
@@ -68,6 +69,20 @@ export function useAssignable(projectKey: string | null, enabled = true) {
   });
 }
 
+/**
+ * The people a comment can mention: those of its project, or with null, for
+ * a text in no project, everyone the person can see.
+ */
+export function useMentionable(project: string | null, enabled: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...usersQuery(api, project === null ? {} : { project }),
+    enabled,
+    staleTime: 5 * 60_000,
+  });
+}
+
 /** The people who may be assigned a proposal in a project, while `enabled`. */
 export function useDecisionAssignees(projectKey: string, enabled: boolean) {
   const { api } = useServices();
@@ -79,6 +94,27 @@ export function useDecisionAssignees(projectKey: string, enabled: boolean) {
     }),
     select: humans,
     enabled,
+  });
+}
+
+/** Decisions and reviews require the same active human project contributors.
+ * An initiative needs its own scope, even when it contains projects. */
+export function useDocumentReviewers(
+  home: NonNullable<DocumentHome>,
+  enabled: boolean,
+) {
+  const { api } = useServices();
+
+  const scope: UserQuery =
+    home.kind === "project"
+      ? { project: home.id, decisionAssignees: "true" }
+      : { reviewInitiative: home.id };
+
+  return useQuery({
+    ...usersQuery(api, scope),
+    select: humans,
+    enabled,
+    staleTime: 0,
   });
 }
 

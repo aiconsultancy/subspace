@@ -22,7 +22,7 @@ for (const width of [720, 1280])
     const place = await tabs.boundingBox();
 
     for (const [row, link, title] of [
-      [tabs, "Initiatives", "Initiatives and access"],
+      [tabs, "Access", "Access"],
       [tabs, "Fleets", "Fleet access"],
       [fleets, "Fleet activity", "Fleet activity"],
       [tabs, "Organisation", "Organisation"],
@@ -31,4 +31,13 @@ for (const width of [720, 1280])
       await expect(heading).toHaveText(title);
       expect(await tabs.boundingBox(), title).toStrictEqual(place);
     }
+
+    // A project's tabs start at the same point.
+    await page.goto("/projects/PLAT?as=admin&latency=0");
+    await expect(heading).toHaveText("Platform API");
+    await expect(
+      page
+        .getByRole("navigation", { name: "Platform API pages" })
+        .boundingBox(),
+    ).resolves.toMatchObject({ x: place?.x, y: place?.y });
   });

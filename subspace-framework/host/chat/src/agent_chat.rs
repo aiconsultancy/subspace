@@ -103,6 +103,8 @@ const MIN_WIDTH: f32 = 300.;
 const MAX_WIDTH_FRACTION: f32 = 0.6;
 
 const PENDING_HEIGHT: f32 = 240.;
+/// About one line: what a short pane leaves of a request above its buttons.
+const PENDING_MIN_TEXT: f32 = 20.;
 const HANDLE_LEFT: f32 = -3.;
 const HANDLE_WIDTH: f32 = 6.;
 const FULL_FRACTION: f32 = 1.;

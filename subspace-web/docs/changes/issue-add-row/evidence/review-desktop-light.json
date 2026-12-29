@@ -1,0 +1,12 @@
+{
+  "title": "An empty issue on a desktop · light theme",
+  "layout": "stacked",
+  "panels": [
+    {
+      "image": "desktop-light-before.png"
+    },
+    {
+      "image": "desktop-light-after.png"
+    }
+  ]
+}

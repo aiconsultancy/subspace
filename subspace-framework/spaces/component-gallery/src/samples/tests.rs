@@ -220,6 +220,7 @@ fn feedback_builders_caption_every_state(cx: &mut TestAppContext) {
             feedback::error_box_with_actions(g, t, w, cx),
             feedback::error_banner(g, t, w, cx),
             feedback::error_banner_with_actions(g, t, w, cx),
+            feedback::notice(g, t, w, cx),
             feedback::toasts(g, t, w, cx),
         ]
     });

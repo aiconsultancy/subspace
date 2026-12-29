@@ -5,10 +5,17 @@ import { DocumentColumns } from "@/pages/projects/DocumentColumns.tsx";
 import { ProjectRevisionLine } from "@/pages/projects/ProjectRevisionLine.tsx";
 import { projectDocumentDescription } from "@/pages/projects/project-documents.ts";
 
-import type { ProjectDocument } from "@/integrations/documents/types.ts";
+import { ChildPages } from "./ChildPages.tsx";
+import { DocumentActions } from "./DocumentActions.tsx";
+import { DocumentSidebarButton } from "./DocumentSidebarButton.tsx";
+import { DocumentPath } from "./DocumentPath.tsx";
 
-interface UnplacedDocumentProps {
-  readonly document: ProjectDocument;
+import type { ChildPagesProps } from "./ChildPages.tsx";
+
+interface UnplacedDocumentProps extends Pick<
+  ChildPagesProps,
+  "document" | "search"
+> {
   /** What `?revision=` asks for, when that is not the latest. */
   readonly missing: number | string | null;
   readonly refreshFailed: boolean;
@@ -20,6 +27,7 @@ interface UnplacedDocumentProps {
  */
 export function UnplacedDocument({
   document,
+  search,
   missing,
   refreshFailed,
 }: UnplacedDocumentProps) {
@@ -33,7 +41,14 @@ export function UnplacedDocument({
           document.home?.name ?? "No project",
           document,
         )}
+        actions={
+          <>
+            <DocumentActions document={document} />
+            <DocumentSidebarButton documentId={document.id} />
+          </>
+        }
       />
+      <DocumentPath document={document} search={search} />
       {document.archivedAt === null ? null : (
         <Callout tone="info" className="mb-4">
           This document is archived.
@@ -46,7 +61,12 @@ export function UnplacedDocument({
         </Callout>
       )}
       <RefreshNotice failed={refreshFailed} />
-      <DocumentColumns document={document} shown={document}>
+      <DocumentColumns
+        document={document}
+        shown={document}
+        latest
+        below={<ChildPages document={document} search={search} />}
+      >
         <ProjectRevisionLine
           shown={revision}
           latest={revision}

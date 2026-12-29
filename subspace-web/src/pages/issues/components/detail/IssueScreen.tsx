@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { PageHeader } from "@/components/patterns/PageHeader.tsx";
 import { ProblemState } from "@/components/patterns/ProblemState.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Skeleton } from "@/components/patterns/Skeleton.tsx";
 import { useIssuePage } from "@/pages/issues/use-issue-page.ts";
@@ -13,6 +14,7 @@ import { IssueDetailView } from "./IssueDetailView.tsx";
 /** The issue page for one key: header, then the issue, its loading or its problem. */
 export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
   const [editing, setEditing] = useState(false);
+  const [first, setFirst] = useState<"title" | "description">("title");
   const [propertyDirty, setPropertyDirty] = useState(false);
   const [accessResets, setAccessResets] = useState(0);
 
@@ -28,7 +30,15 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
 
   const actions =
     issue && page.canEdit ? (
-      <EditIssueAction issue={issue} open={editing} onOpenChange={setEditing} />
+      <EditIssueAction
+        issue={issue}
+        open={editing}
+        onOpenChange={(open) => {
+          if (open) setFirst("title");
+          setEditing(open);
+        }}
+        first={first}
+      />
     ) : null;
 
   return (
@@ -47,6 +57,7 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
       ) : (
         <PageHeader title={issueKey} width="full" />
       )}
+      <OutsideInitiative initiativeId={page.project?.initiativeId} />
       <RefreshNotice failed={page.refreshFailed} />
       {issue ? (
         <IssueDetailView
@@ -59,6 +70,10 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
           states={page.states}
           userId={page.userId}
           onPropertyDirtyChange={setPropertyDirty}
+          onAddDescription={() => {
+            setFirst("description");
+            setEditing(true);
+          }}
         />
       ) : null}
       {!issue && page.failure ? (

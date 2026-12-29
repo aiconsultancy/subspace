@@ -1,0 +1,10 @@
+{
+  "title": "Reply to a thread",
+  "description": "Write or preview a reply under the original comment. The other threads stay in view.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "reply.png"
+    }
+  ]
+}

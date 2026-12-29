@@ -5,7 +5,7 @@ export interface SearchPick {
   /** The issue's, decision's or project's key; a document's ID. */
   readonly key: string;
   readonly title: string;
-  /** Null for a document: its home may be an initiative. */
+  /** Null for a document found in every project: its home may be an initiative. */
   readonly projectKey: string | null;
 }
 

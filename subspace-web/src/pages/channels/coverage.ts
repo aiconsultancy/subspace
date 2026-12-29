@@ -40,7 +40,7 @@ export function attentionLabel(coverage: Coverage, requests: number) {
     }
 
     case "empty": {
-      return "No status yet";
+      return "Waiting for the first briefing";
     }
 
     case "stale": {

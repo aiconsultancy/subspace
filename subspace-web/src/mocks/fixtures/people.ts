@@ -110,6 +110,12 @@ export const people = {
   lynx: agent("00000000-0000-4000-8000-000000000012", "Lynx"),
   /** The Example fleet's rear admiral, who files what Stargate finds. */
   rowan: agent("00000000-0000-4000-8000-000000071001", "Rowan"),
+  /** Captain of Anvil, which builds and releases. */
+  moss: agent("00000000-0000-4000-8000-000000071002", "Moss"),
+  /** Captain of Harbour, which looks after the API's limits. */
+  sable: agent("00000000-0000-4000-8000-000000071004", "Sable"),
+  /** Captain of Skiff in the Training fleet, on the mobile app. */
+  finch: agent("00000000-0000-4000-8000-000000071006", "Finch"),
   /** Owns Payments and Mobile client; seen mostly on the administration pages. */
   jonas: {
     ...human(
@@ -184,13 +190,20 @@ export const personaLabels: Readonly<Record<Persona, string>> = {
   "many-projects": `${people.tom.displayName}, several projects`,
 };
 
-/** The agents' ranks in their fleet. */
-const agentRanks: Readonly<
-  Record<string, NonNullable<Person["agent"]>["rank"]>
-> = {
-  [people.rowan.id]: "rearAdmiral",
-  [people.perseus.id]: "captain",
-  [people.lynx.id]: "crew",
+type Posting = Pick<NonNullable<Person["agent"]>, "rank" | "fleet">;
+
+const example = (rank: Posting["rank"]): Posting => ({
+  rank,
+  fleet: "Example fleet",
+});
+
+/** The agents' ranks, and their fleets. */
+const postings: Readonly<Record<string, Posting>> = {
+  [people.rowan.id]: example("rearAdmiral"),
+  [people.perseus.id]: example("captain"),
+  [people.moss.id]: example("captain"),
+  [people.sable.id]: example("captain"),
+  [people.finch.id]: { rank: "captain", fleet: "Training fleet" },
 };
 
 /** A fixture person as the API's `Person`, the shape issues, documents and milestones embed. */
@@ -204,8 +217,7 @@ export function personOf(person: FixturePerson): Person {
     agent:
       person.kind === "agent"
         ? {
-            rank: agentRanks[person.id] ?? "crew",
-            fleet: "Example fleet",
+            ...(postings[person.id] ?? example("crew")),
             ship: null,
             fleetId: null,
             shipId: null,

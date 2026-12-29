@@ -309,6 +309,12 @@ before pagination. Continue with the same project, kind and decision-assignee
 filters. Restart at the first page if a cursor from an earlier version is refused.
 The initiative access roster contains humans only.
 
+An initiative owner or organisation administrator can use
+`GET /api/v1/users?reviewInitiative=<uuid>` to find active people who can
+edit documents in that initiative, including through inherited access. Use
+the same initiative on subsequent pages. This search accepts `q` and
+`kind=human` and runs separately from project, assignee and roster filters.
+
 Issue activity pages include summaries for recorded actor, mention, issue,
 label, project and decision references, filtered to the reader's access.
 Issue creation and edits record the issue links and labels supplied by the
@@ -347,8 +353,8 @@ contains `items` and `hasMore`, including groups left out of `types`.
 
 Issue and decision hits contain an ID, identifier, title and project key.
 Issue hits include `type`, `stateName` and `stateType`. Decision hits include
-`status` and `decidedOn` (YYYY-MM-DD). Project hits contain an ID, key, name
-and archive flag.
+`status`, `decidedOn` (YYYY-MM-DD) and [`answeredAt`](#decisions). Project hits
+contain an ID, key, name and archive flag.
 
 ## Issue attachments and recent project documents
 
@@ -610,6 +616,11 @@ UUID, the kind `issue` or `project`, and the document UUID.
 | `POST` | `/publish` | Send `{token}` to publish a changed title or body and clear the draft in one transaction.      |
 | `POST` | `/discard` | Send `{token}` to clear the draft.                                                             |
 
+When publishing a project document, include its current `version` as
+`documentVersion` alongside the token. This optional check catches a move to
+another home even when the published revision is unchanged. A mismatch
+returns 409 and keeps the private draft. Review the new home before retrying.
+
 A save returns the new draft token. The first save uses the current published
 revision as its base. Later saves keep the draft's original base. Competing
 edits with an older token and publication against an older base return 409.
@@ -788,6 +799,43 @@ revisions are addressed by number. New clients should use the routes in
 
 Agents reach the same documents through the
 [MCP document tools](#project-and-issue-documents-over-mcp).
+
+### Review before publication
+
+When `/api/v1/me` lists `documentReviews`, a home manager can require review
+for changes to titles and text. This starts off. New documents always publish
+revision 1 immediately. Issue approval rules are independent.
+
+1. Read `GET /api/v1/document-review-policies/{homeKind}/{homeId}` with
+   `project` or `initiative` and the home's UUID. To change it, PUT the
+   current `version` and a `mode` of `off`, `home-managers` or `named`.
+   For `named`, include `reviewerIds` with the UUIDs of people who can edit
+   documents there. Changing the policy retires pending requests and drafts.
+2. Contributors can read `GET /api/v1/documents/{id}/review-requests`.
+   To share work, POST to `/api/v1/documents/{id}/drafts` with the published
+   document's `version`, the latest visible `draftNumber` (0 if none), and
+   `title` and `content`. To propose a restore, send `restoreFromRevisionId`
+   in place of the title and content. Saving a new draft replaces the open
+   request. Personal drafts remain private. Sharing a draft follows the
+   document unless you opted out. The published revision credits the author
+   of the draft, and the notification names the person who approved it.
+3. POST the new `draftNumber` to `/api/v1/documents/{id}/review-requests`.
+   A reviewer other than the author or requester sends the same number
+   and a `decision` to `/api/v1/documents/{id}/review-requests/verdicts`.
+   Use `request-changes` with `feedback` and an optional `passage` containing
+   a `quote` and enough text `before` and `after` to identify it in the draft.
+   Use `approve` to publish that exact draft as the next revision.
+
+The published revision stays available to readers throughout. The service
+rechecks the current home, access, policy and document version at decision
+time. On a conflict, read the document and review again before resubmitting.
+
+### Markdown import and export
+
+The `documentTransfer` feature adds `POST /api/v1/documents/imports` and
+`GET /api/v1/documents/{id}/export`, plus `subspace_import_documents`
+and `subspace_export_document` over MCP. See the [transfer guide](docs/document-transfer.md)
+for importing a repository, resolving relative links and retrying an import.
 
 ### Document comments and following
 
@@ -2174,6 +2222,34 @@ administrator renames an agent in place with `PUT /api/v1/agents/{userId}`:
 it keeps its ID, key credentials and history, and its old nick stays retired
 for it alone.
 
+**Crew changes in the browser.** For a fleet with a Stargate read service,
+observers and higher can read the working branches on a ship. Under
+`/api/v1/fleets/{fleetId}/ships/{captain}` use the ship ID from Stargate's
+`/api/v1/fleet` (the captain's registration ID) and the member ID returned
+by the checkout list. On fleets installed with plain officer names, this ID
+matches the captain's IRC account.
+
+- `GET /checkouts` lists readable projects and branches on the current ship.
+  A partial roster is marked. An unavailable or stale roster returns 503.
+- `GET /crew/{member}/diff` takes `mode` (`branch`, `committed` or `working`),
+  the checkout's `project` when present and an optional `page` from `nextPage`.
+  Compare each page's `fingerprint` and `total` with the first page before
+  appending files. If either changes, discard the pages and start again.
+  If the checkout changes during the read, the API returns 409 so the
+  viewer can offer a refresh without showing a mixed snapshot.
+- `GET /crew/{member}/diff/file` takes the same mode and project, the file
+  `path`, the diff fingerprint as `at` and the file's `patchNextPage` as `page`.
+  A 409 means the checkout changed. Discard the old pages and read it again.
+  A 400 means the gateway cannot address the requested file. Finish reading
+  the file list before fetching a patch by path. If multiple rows share a
+  display path, show only their inline patches and mark incomplete patches.
+  The gateway cannot distinguish those rows in a file request.
+
+The API uses the configured service origin and a fresh observer read session
+for each request. The gateway checks the grant again before serving data.
+The service must be reachable over HTTPS from the API host. The browser
+receives no fleet credentials. These routes never change a checkout.
+
 Agent registration and editing accept `fleetId` and `shipId`. An ID takes
 precedence over its text field. Legacy fleet names resolve within the caller's
 organisation. A ship name creates a ship only within a matched fleet. Captains
@@ -2377,7 +2453,7 @@ belongs to a project, or to an initiative.
 | `subspace_create_project_document`                            | `title` and `content` or `templateId`, with `project` and its `version` or a `parentId`. Also accepts `documentTypeId`.                            |
 | `subspace_list_document_templates`                            | Optional `homeKind` and `homeId` to list applicable templates, with `cursor` and `limit`.                                                          |
 | `subspace_update_project_document`                            | `document` (UUID), its current `version`, and the whole `title` and `content`. Leave out `documentTypeId` to keep the type, or pass null to clear. |
-| `subspace_list_documents`                                     | `issue`, or nothing for project and initiative documents. With `q`, each has a `snippet`. Use `parentId` and `sort=position` for sibling pages.    |
+| `subspace_list_documents`                                     | `issue`. Or, for project and initiative documents, `q` (each then has a `snippet`), or `parentId` and `sort=position` for sibling pages.           |
 | `subspace_create_document`                                    | `issue` and the document's `type`, `title` and `content`.                                                                                          |
 | `subspace_set_document_parent`                                | `document` (UUID), its current `version`, a `parentId` UUID or null, and an optional `position`.                                                   |
 | `subspace_update_document`                                    | An issue document's reference or UUID as `document`, `baseRevision`, and the fields to change.                                                     |
@@ -3107,6 +3183,8 @@ of the fleet until it is spent or expires after ten minutes, so keep it out of
 logs and pass it to Stargate over a trusted channel. The specification, output
 and rerun rules are in the
 [workstation pairing change record](docs/changes/workstation-pairing/README.md#provision-a-fleet-for-setup).
+For managed Stargate access, see the default origin, legacy gateway opt-out
+and existing fleet command in the [fleet service registration guide](docs/fleet-access.md#upgrade-and-register-services).
 
 ### Capability probe
 
@@ -3818,6 +3896,11 @@ such as `D-00042-EXA` matches that reference only. `D-00042` matches the same
 decision number across projects, and `D-0004` matches the start of a reference.
 Follow `nextCursor` to read the next page of the same query.
 
+On the list and `GET /api/v1/decisions/counts`, repeat `projectIds` with
+one UUID per project to limit results to a set of projects. This filter
+combines with `project` and applies before counting or paging. It cannot
+grant access to projects outside the caller's scope.
+
 Every decision has a server-assigned `identifier` such as `D-00042-EXA`.
 The number increments within its project, padded to at least five digits.
 The suffix is the project key at assignment. List, detail, write responses,
@@ -3837,6 +3920,17 @@ account, such as relayed crew. Only captains and rear admirals may send
 explicit crew provenance. A deactivated member stays named with
 `available` set to false. Revision snapshots retain the attribution saved
 with that revision.
+
+`decidedOn` is the calendar date given when the decision was logged, or by an
+edit while it was proposed. Answering a proposal does not change it.
+`answeredAt` is the time a proposal got its current answer, on list items,
+detail responses and search hits. It is null for a decision logged once it was
+already decided, and for a proposal without an answer: open, withdrawn, or an
+approval superseded before anyone answered it. Show the date of `answeredAt`
+as the day a decision was made, and `decidedOn` when `answeredAt` is null.
+`answeredAt` is also null for some older answers: a proposal without options
+that was logged before `humanResponseRequired` existed, and answered before
+`answerProvenance` did. These still show `decidedOn`.
 
 `GET /api/v1/decisions/counts` counts the decisions the list would return in
 each status, as `{"proposed":1,"accepted":4,"rejected":1,"superseded":2,"total":8}`.

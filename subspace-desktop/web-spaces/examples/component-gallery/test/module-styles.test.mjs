@@ -36,17 +36,17 @@ test('lazy controls and content styles stay isolated in both navigation orders',
     ['fields::textarea', page => page.getByRole('textbox', { name: 'Fixture notes' })],
     ['fields::note', page => page.getByText('Changes take effect after a restart.', { exact: true })],
   ];
-  for (const theme of ['one-dark', 'cupertino-dark']) {
-    for (const [name, locate] of probes) {
-      const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
-      try {
-        await page.goto(`${origin}/?theme=${theme}`);
-        await select(page, name);
-        const before = await style(locate(page));
-        await select(page, name.startsWith('fields::') ? 'overflow_toolbar::OverflowToolbar' : 'anchored::Anchor');
-        await select(page, name);
-        assert.deepEqual(await style(locate(page)), before, `${theme}: ${name}`);
-      } finally { await page.close(); }
-    }
-  }
+  const cases = ['one-dark', 'cupertino-dark'].flatMap(theme =>
+    probes.map(([name, locate]) => ({ theme, name, locate })));
+  await Promise.all(cases.map(async ({ theme, name, locate }) => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
+    try {
+      await page.goto(`${origin}/?theme=${theme}`);
+      await select(page, name);
+      const before = await style(locate(page));
+      await select(page, name.startsWith('fields::') ? 'overflow_toolbar::OverflowToolbar' : 'anchored::Anchor');
+      await select(page, name);
+      assert.deepEqual(await style(locate(page)), before, `${theme}: ${name}`);
+    } finally { await page.close(); }
+  }));
 });

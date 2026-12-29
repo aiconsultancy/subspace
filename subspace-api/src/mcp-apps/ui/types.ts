@@ -165,6 +165,8 @@ export type Decision = {
   projectKey?: string;
   project?: { name: string };
   decidedOn?: string;
+  /** When the proposal was answered. Null, or left out, when `decidedOn` is the day it was made. */
+  answeredAt?: string | null;
   updatedAt?: string;
   issues?: { items: IssueReference[]; count: number };
   madeByType?: "human" | "agent";

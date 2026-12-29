@@ -41,6 +41,9 @@ pub struct DocumentHome {
     pub kind: DocumentHomeKind,
     pub id: String,
     pub name: String,
+    /// The reader checks the initiative itself, which can differ from channel membership.
+    #[serde(skip)]
+    pub initiative_access: Option<crate::model::InitiativeAccess>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -154,7 +157,6 @@ impl<'a> DocumentEdit<'a> {
     }
 
     /// Set a type, or pass `None` to clear it.
-    // qual:api — the document editor uses this to select or clear a type.
     pub fn with_document_type(mut self, type_id: Option<&'a str>) -> Self {
         self.document_type_id = Some(type_id);
         self

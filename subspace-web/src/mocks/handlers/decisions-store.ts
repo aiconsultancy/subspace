@@ -47,7 +47,10 @@ export function saveRecord(record: FixtureDecision) {
 }
 
 export function projectOf(key: string): Project | undefined {
-  return projects.find((project) => project.key === key.toUpperCase());
+  return projects.find(
+    (project) =>
+      project.key === key.toUpperCase() || project.id === key.toLowerCase(),
+  );
 }
 
 /** Can the persona read decisions in this project? Archived projects count. */
@@ -189,6 +192,21 @@ function related(id: string | null) {
   };
 }
 
+/**
+ * When a proposal got its answer; null for one logged as decided. The API
+ * tells them apart by fields the fixtures lack, so this reads the history.
+ */
+export function answerTime({ status, revisions, answeredAt }: FixtureDecision) {
+  const hasAnswer = revisions.some(
+    ({ changedFields }) =>
+      changedFields.includes("answerChange") ||
+      (changedFields.includes("status") &&
+        !changedFields.includes("supersededById")),
+  );
+
+  return hasAnswer && status !== "withdrawn" ? answeredAt : null;
+}
+
 /** A decision as `GET /decisions` lists it, for the persona. */
 export function toItem(record: FixtureDecision): Decision {
   const project = projectOf(record.projectKey);
@@ -218,6 +236,7 @@ export function toItem(record: FixtureDecision): Decision {
     customAnswer: record.customAnswer ?? null,
     answerNotes: record.answerNotes,
     decidedOn: record.decidedOn,
+    answeredAt: answerTime(record),
     projectId: project?.id ?? "",
     projectKey: record.projectKey,
     project: {

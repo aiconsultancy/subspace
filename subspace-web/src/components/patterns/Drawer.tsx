@@ -8,6 +8,7 @@ import {
   SheetDescription,
   SheetTitle,
 } from "@/components/ui/sheet.tsx";
+import { returnFocus } from "@/lib/return-focus.ts";
 
 import { Icon } from "./Icon.tsx";
 
@@ -24,7 +25,7 @@ export interface DrawerProps {
   readonly children: ReactNode;
   /** Buttons, right-aligned: "Cancel" then the primary action. */
   readonly footer?: ReactNode;
-  /** 420px (default) or 560px. */
+  /** 420px (default) or 560px; a phone gives it the whole width. */
   readonly size?: "md" | "lg";
   /**
    * Runs as the drawer closes, before focus goes back to the control that
@@ -38,7 +39,8 @@ export interface DrawerProps {
  * A side panel for creating and editing: slides in from the right, traps
  * focus, closes with its close button or Escape, and gives focus back to
  * the control that was focused when it opened (drawers open from many
- * places, not only a trigger of their own).
+ * places, not only a trigger of their own), or to the page when that has
+ * gone.
  *
  * ```tsx
  * <Drawer open={open} onOpenChange={setOpen} caption="Platform API" title="New issue"
@@ -74,8 +76,6 @@ export function Drawer({
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
-        side="right"
-        showCloseButton={false}
         onOpenAutoFocus={(event) => {
           // Still the opener, unless a field inside has already taken focus.
           const active = focusedElement();
@@ -97,26 +97,23 @@ export function Drawer({
 
           setOpener(null);
 
-          if (event.defaultPrevented || element === null) return;
-
-          if (!element.isConnected || element === document.body) return;
-
-          event.preventDefault();
-          element.focus();
+          if (!event.defaultPrevented) returnFocus(event, element);
         }}
         className={cn(
-          "w-[min(100vw-48px,420px)] gap-0 rounded-l-[20px] border-line sm:max-w-none",
-          size === "lg" && "w-[min(100vw-48px,560px)]",
+          "w-full gap-0 border-line pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] max-sm:border-l-0 sm:w-[420px] sm:max-w-none sm:rounded-l-[20px]",
+          size === "lg" && "sm:w-[min(100vw-48px,560px)]",
         )}
       >
         <header className="flex items-start gap-3 border-b border-line px-4 pt-4 pb-4 sm:px-[22px] sm:pt-[18px]">
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 wrap-anywhere">
             {caption === undefined ? null : (
-              <p className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+              <p className="text-[11px] pointer-coarse:text-xs font-semibold tracking-wider wrap-anywhere text-muted-foreground uppercase">
                 {caption}
               </p>
             )}
-            <SheetTitle className="text-[17px] text-strong">{title}</SheetTitle>
+            <SheetTitle className="text-[17px] wrap-anywhere text-strong">
+              {title}
+            </SheetTitle>
             <SheetDescription className="sr-only">
               {description ?? caption ?? title}
             </SheetDescription>
@@ -132,7 +129,7 @@ export function Drawer({
           {children}
         </div>
         {footer === undefined ? null : (
-          <footer className="flex flex-col gap-2.5 border-t border-line px-[22px] py-3.5 sm:flex-row sm:justify-end">
+          <footer className="flex flex-wrap justify-end gap-2.5 border-t border-line px-4 py-3.5 max-sm:*:flex-auto sm:px-[22px]">
             {footer}
           </footer>
         )}

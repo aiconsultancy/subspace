@@ -72,7 +72,7 @@ fn issue_properties_record_workflow_and_copy_keys_use_the_loaded_issue(cx: &mut 
     assert!(!has(cx, "issue-property:Cycle"));
     assert!(has(cx, "issue-more"));
     assert_copy_keys_copy(cx, "SUB-1");
-    cx.update(|window, cx| window.click("issue-more", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-more", cx));
     press(cx, "escape");
     assert!(
         has(cx, "issues-detail"),
@@ -98,7 +98,7 @@ fn issue_properties_record_workflow_and_copy_keys_use_the_loaded_issue(cx: &mut 
             "main-column navigation precedes tracker help"
         )
     });
-    cx.update(|window, cx| window.click("issue-tracker-help", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "issue-tracker-help", cx));
     assert!(has(cx, "issue-tracker-explanation"));
     press(cx, "escape");
     assert!(!has(cx, "issue-tracker-explanation"));

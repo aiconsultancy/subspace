@@ -1,15 +1,16 @@
 import { useRef, useState } from "react";
 
-import type { DragEvent } from "react";
+import { carriesFiles } from "@/lib/files/stray-files.ts";
 
-function carriesFiles(event: DragEvent) {
-  return event.dataTransfer.types.includes("Files");
-}
+import { openDialog } from "./open-dialog.ts";
+
+import type { DragEvent } from "react";
 
 /**
  * Takes files dropped on an element while `enabled`, and says while files
  * are dragged over it. Entering and leaving its children fire too, so it
- * counts them.
+ * counts them. React also passes on events from a dialog opened inside the
+ * element, whose files are not for it. The app refuses what it leaves alone.
  */
 export function useFileDrop(
   enabled: boolean,
@@ -23,32 +24,43 @@ export function useFileDrop(
     setDragging(false);
   };
 
+  const takes = (event: DragEvent) => {
+    const dialog = openDialog();
+
+    return (
+      enabled &&
+      carriesFiles(event.dataTransfer) &&
+      (dialog === undefined || dialog.contains(event.currentTarget))
+    );
+  };
+
   return {
     dragging: enabled && dragging,
     handleDragEnter: (event: DragEvent) => {
-      if (!enabled || !carriesFiles(event)) return;
+      if (!takes(event)) return;
 
+      event.preventDefault();
       depth.current += 1;
       setDragging(true);
     },
     handleDragOver: (event: DragEvent) => {
-      // Without this the browser opens a dropped file instead.
-      if (carriesFiles(event)) event.preventDefault();
+      // Without this, here and on entering, the element gets no drop.
+      if (takes(event)) event.preventDefault();
     },
     handleDragLeave: (event: DragEvent) => {
-      if (depth.current === 0 || !carriesFiles(event)) return;
+      if (depth.current === 0 || !carriesFiles(event.dataTransfer)) return;
 
       depth.current -= 1;
 
       if (depth.current <= 0) end();
     },
     handleDrop: (event: DragEvent) => {
-      if (!carriesFiles(event)) return;
-
-      event.preventDefault();
       end();
 
-      if (enabled) onFiles([...event.dataTransfer.files]);
+      if (!takes(event)) return;
+
+      event.preventDefault();
+      onFiles([...event.dataTransfer.files]);
     },
   };
 }

@@ -6,6 +6,7 @@ import {
   AnswerChange,
   AnswerHistory,
   AnswerNotes,
+  AnsweredAt,
   ApprovalRuleVersion,
   DecisionMember,
 } from "./decision-answer-contract";
@@ -113,6 +114,8 @@ const Decision = Schema.Struct({
   answerNotes: NullableString,
   answerProvenance: Schema.optional(Schema.NullOr(AnswerProvenance)),
   decidedOn: DateOnly,
+  // Revisions saved before this field lack it.
+  answeredAt: Schema.optional(AnsweredAt),
   projectId: Uuid,
   projectKey: Ref,
   project: Schema.Struct({ id: Uuid, name: Line(120), archived: Schema.Boolean }),
@@ -179,6 +182,7 @@ export const Query = Schema.Struct({
   assigneeId: Schema.optional(Uuid),
   assignedToMe: Schema.optional(Schema.Literal("true")),
   project: filterText,
+  projectIds: Schema.optional(Schema.Array(Uuid)),
   status: Schema.optional(Schema.Array(queryStatus)),
   madeByType: Schema.optional(queryMaker),
   tag: filterText,

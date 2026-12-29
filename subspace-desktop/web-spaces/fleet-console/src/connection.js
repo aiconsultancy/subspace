@@ -105,6 +105,7 @@ function apiTokenProblem(problem, words) {
   const fleet = lower(words.fleet);
   if (problem === "token-address") return { short: "Address changed", title: "Its address changed since its token was saved", body: `Check the new address, then paste the ${fleet}'s token again in ${subspaceFleets(words)}.` };
   if (problem === "token-checking") return { short: "Reading token", title: "Subspace is reading its saved token", body: "Fleet Console connects as soon as it has it." };
+  if (problem === "managed-access-unavailable") return { short: "Fleet access unavailable", title: "Subspace could not open a fleet session", body: "Sign in to Subspace and check your fleet access and private connection." };
   // Only Retry asks Subspace to read the keychain again.
   if (problem === "token-store") return { short: "Token not read", title: "Subspace could not read its saved token", body: "Unlock your system keychain, then choose Retry.", retry: true };
   return { short: "No token saved", title: "No token saved", body: `Paste the ${fleet}'s token in ${subspaceFleets(words)}.` };
@@ -167,6 +168,10 @@ function sampleReasons(words) {
     "api-token-store": {
       title: `${sample}: your ${fleet}'s token could not be read`,
       body: "Unlock your system keychain, then choose Retry.",
+    },
+    "api-managed-access-unavailable": {
+      title: `${sample}: fleet access unavailable`,
+      body: "Sign in to Subspace and check your fleet access and private connection.",
     },
   };
 }

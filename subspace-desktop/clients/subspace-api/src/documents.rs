@@ -11,12 +11,15 @@ mod pages;
 pub mod previews;
 mod projects;
 mod requests;
+pub mod reviews;
 mod shared;
 mod templates;
 mod updates;
-pub use comments::{DocumentComment, DocumentCommentTarget, DocumentPassage};
-pub use drafts::{DocumentDraft, DocumentDraftLocation, DocumentDraftSession, ServerDocumentDraft};
-pub use links::{DocumentLink, link_markdown, linked_markdown};
+pub use comments::{DocumentComment, DocumentPassage, DocumentThread, PassageError};
+pub use drafts::{
+    DocumentDraft, DocumentDraftLocation, DocumentDraftSession, DraftText, ServerDocumentDraft,
+};
+pub use links::{DocumentLink, link_markdown, linked_markdown, shared_document_id};
 pub use pages::{DocumentHomeRef, DocumentPage, DocumentPosition};
 pub use projects::{
     DocumentType, DocumentTypeRow, DocumentTypes, NewProjectDocument, ProjectDocument,
@@ -29,9 +32,9 @@ pub use shared::{
     DocumentRevisionSummary, DocumentUse, DocumentUses,
 };
 
-pub use templates::{DocumentTemplateRow, TemplateHome};
+pub use templates::{DocumentTemplateRow, TemplateHome, TemplateTarget};
 
-pub use updates::{DocumentAction, DocumentChanged, DocumentUpdate, DocumentUpdates};
+pub use updates::{DocumentChanged, DocumentUpdate, DocumentUpdates};
 
 use crate::{
     Backend, Client, Error, PageRequest,

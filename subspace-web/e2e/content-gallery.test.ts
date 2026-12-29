@@ -626,7 +626,7 @@ test.describe("the file viewer", () => {
     ).toContainText("The API keeps its state in one database");
   });
 
-  test("on a phone, a wide table and code scroll inside the text, which the keyboard reaches", async ({
+  test("on a phone, code wraps until switched off, then scrolls like a wide table", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -634,6 +634,16 @@ test.describe("the file viewer", () => {
 
     const table = page.getByRole("group", { name: "Table", exact: true });
     const code = page.getByRole("group", { name: "Code block", exact: true });
+
+    expect(
+      await code.evaluate(
+        (element) => element.scrollWidth - element.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(1);
+    await page.getByRole("button", { name: "Wrap", pressed: true }).click();
+    await expect(
+      page.getByRole("button", { name: "Wrap", pressed: false }),
+    ).toBeVisible();
 
     for (const block of [table, code]) {
       const overflow = await block.evaluate(

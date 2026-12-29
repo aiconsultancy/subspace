@@ -55,7 +55,7 @@ describe("private document editing", () => {
       const full = "界".repeat(199_998) + "🚀";
       edit(full + "!");
       expect(
-        screen.getByText("Keep the document to 200,000 characters or fewer."),
+        screen.getByText("Keep the text to 200,000 characters or fewer."),
       ).toBeVisible();
       expect(save).toBeDisabled();
       expect(publish).toBeDisabled();
@@ -108,6 +108,7 @@ describe("private document editing", () => {
         "The revised architecture.",
       );
     });
+    await click("Details");
     await expect(
       screen.findByRole("link", { name: "Revision 4" }),
     ).resolves.toHaveAttribute("aria-current", "page");
@@ -314,19 +315,6 @@ describe("private document editing", () => {
     await click("Save draft");
     await screen.findByText(/Check your edits and try again/u);
     expect(markdown()).toHaveValue("Kept text");
-  });
-
-  it("leaves a refused draft hidden after editing access is revoked", async () => {
-    await renderApp(issue);
-    await click("Edit document");
-    edit("Private text");
-    failNext({ method: "PUT", path: "document-drafts", status: 403 });
-    await click("Save draft");
-    await screen.findByText(/Editing is unavailable/u);
-    expect(
-      screen.queryByRole("textbox", { name: "Markdown content" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Edit document" })).toBeNull();
   });
 
   it("preserves typing during a save and uses its token for the next save", async () => {

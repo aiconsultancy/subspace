@@ -12,6 +12,21 @@ const changedAgents = exampleFleet.agents.map((agent) => ({
   rank: agent.name === "Moss" ? ("crew" as const) : agent.rank,
 }));
 
+const plainFleet = {
+  ...exampleFleet,
+  agents: exampleFleet.agents.map((agent) => {
+    if (agent.shipId === ships.beacon)
+      return { ...agent, ircNick: "example-beacon" };
+
+    if (agent.shipId === ships.anvil) return { ...agent, ircNick: "beacon" };
+
+    return agent;
+  }),
+  ships: exampleFleet.ships.map((ship) =>
+    ship.id === ships.anvil ? { ...ship, channel: "#beacon" } : ship,
+  ),
+};
+
 describe("fleetChannels", () => {
   it("names Starbase, command and each ship with its captain", () => {
     const fleet = fleetChannels(exampleFleet, true);
@@ -29,7 +44,19 @@ describe("fleetChannels", () => {
       label: "Harbour",
       officer: "Sable",
       officerNick: "example-sable",
+      captainIds: ["harbour"],
     });
+  });
+
+  it("uses the full ID of a plain captain when another ship has the shorter ID", () => {
+    const { ships: channels } = fleetChannels(plainFleet, true);
+
+    expect(
+      channels.find(({ id }) => id === ships.beacon)?.captainIds,
+    ).toStrictEqual(["example-beacon"]);
+    expect(
+      channels.find(({ id }) => id === ships.anvil)?.captainIds,
+    ).toStrictEqual(["beacon"]);
   });
 
   it("keeps who left for the names in old messages, and addresses only who is there", () => {

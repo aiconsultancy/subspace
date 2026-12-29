@@ -45,7 +45,7 @@ export function EntryTile({ item, compact, onOpen }: EntryTileProps) {
         <span
           className={cn(
             "truncate text-muted-foreground",
-            compact ? "text-[11px]" : "text-xs",
+            compact ? "text-[11px] pointer-coarse:text-xs" : "text-xs",
           )}
         >
           {summary}

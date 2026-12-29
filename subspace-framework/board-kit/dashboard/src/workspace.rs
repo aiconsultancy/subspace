@@ -12,6 +12,7 @@
 
 #[cfg(test)]
 mod crowded_strip_tests;
+mod dock_fit;
 mod docks;
 mod header;
 mod inspector;
@@ -46,6 +47,7 @@ use gpui_kit::{
     RenderOnce, Styled as _, TestSupportExt as _, Window, div, px, relative,
 };
 
+pub use dock_fit::{DockRoom, Docks};
 pub use docks::{SpaceDock, SpaceDocks, dock_switch};
 pub use inspector::{
     INSPECTOR_MAX_TABS, Inspector, InspectorTab, fact, fact_with_wide_label, section,

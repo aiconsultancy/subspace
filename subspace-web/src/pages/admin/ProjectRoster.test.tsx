@@ -118,7 +118,8 @@ describe("project access in People", () => {
 
     expect(role).toHaveValue("contributor");
     await user.selectOptions(role, "");
-    await drawer.findByText("Direct access removed from Platform API.");
+    await user.click(drawer.getByRole("button", { name: "Change" }));
+    await drawer.findByText("Saved as “Use initiative access”.");
     await user.click(drawer.getByRole("button", { name: "Done" }));
 
     const row = await screen.findByRole("row", {
@@ -188,8 +189,9 @@ describe("project access in People", () => {
       within(role).queryByRole("option", { name: "Contributor" }),
     ).toBeNull();
     await user.selectOptions(role, "");
+    await user.click(screen.getByRole("button", { name: "Change" }));
     await within(screen.getByRole("dialog")).findByText(
-      "Direct access removed from Platform API.",
+      "Saved as “Use initiative access”.",
     );
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("row", { name: /Tom Okafor/u })).toBeNull();

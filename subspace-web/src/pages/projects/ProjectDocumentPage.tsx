@@ -1,9 +1,10 @@
-import { getRouteApi } from "@tanstack/react-router";
+import { getRouteApi, useLocation } from "@tanstack/react-router";
 
 import { revisionSearch } from "@/lib/document-search.ts";
+import { ReviewScope } from "@/pages/documents/reviews/ReviewScope.tsx";
+import { DocumentActions } from "@/pages/documents/DocumentActions.tsx";
 import { EditableDocument } from "@/pages/documents/EditableDocument.tsx";
-import { DocumentPending } from "@/pages/documents/components/DocumentPending.tsx";
-import { CatalogueReturn } from "@/pages/documents/components/CatalogueReturn.tsx";
+import { BesideDraft } from "@/pages/documents/BesideDraft.tsx";
 
 import { ProjectDocumentContent } from "./ProjectDocumentContent.tsx";
 import { projectDocumentDescription } from "./project-documents.ts";
@@ -23,53 +24,70 @@ export function ProjectDocumentPage() {
   const navigate = route.useNavigate();
   const search = route.useSearch();
   const page = useProjectDocumentPage(key, params.documentId, search.revision);
-  const document = page.record;
+  const document = page.kept;
+
+  const created = useLocation({
+    select: (location) => location.state.documentCreated === true,
+  });
 
   useTabTitle(
     routeId,
     title,
-    page.snapshot?.title ?? document?.title ?? "Document",
+    page.snapshot?.title ?? page.record?.title ?? "Document",
   );
 
-  if (document === undefined)
-    return (
-      <DocumentPending
-        kind="project"
-        search={search}
-        error={page.document.error}
-        onRetry={page.handleRetry}
-      />
-    );
+  const hidden = page.record === undefined;
 
   return (
-    <EditableDocument
-      key={JSON.stringify([key, document.id, search.revision])}
-      kind="project"
-      documentId={document.id}
-      project={page.project}
-      latest={document}
-      revision={document.revisionNumber}
-      older={page.snapshot}
-      available={
-        document.archivedAt === null && page.requested.kind !== "invalid"
-      }
-      ready={page.older === null || page.snapshot?.number === page.older}
-      onRefresh={page.handleRetry}
-      onPublished={() => {
-        void navigate({ search: revisionSearch(search), replace: true });
+    <ReviewScope
+      key={params.documentId}
+      available={!hidden}
+      pending={{
+        search,
+        error: page.document.error,
+        handleRetry: page.handleRetry,
       }}
-      title={page.snapshot?.title ?? document.title}
-      description={projectDocumentDescription(
-        page.project?.name ?? key,
-        document,
-      )}
     >
-      <CatalogueReturn search={search} />
-      <ProjectDocumentContent
-        projectKey={key}
-        page={page}
-        document={document}
-      />
-    </EditableDocument>
+      {document === undefined ? null : (
+        <EditableDocument
+          key={JSON.stringify([key, document.id, search.revision])}
+          kind="project"
+          hidden={hidden}
+          startEditing={created && document.revisionNumber === 1}
+          documentId={document.id}
+          project={page.project}
+          latest={document}
+          reviewDocument={document}
+          revision={document.revisionNumber}
+          older={page.snapshot}
+          archived={document.archivedAt !== null}
+          available={page.requested.kind !== "invalid"}
+          ready={page.older === null || page.snapshot?.number === page.older}
+          action={<DocumentActions document={document} />}
+          sidebar
+          renderEditor={(editor) => (
+            <BesideDraft document={document} hidden={hidden}>
+              {editor}
+            </BesideDraft>
+          )}
+          onRefresh={page.handleRetry}
+          onPublished={() => {
+            void navigate({ search: revisionSearch(search), replace: true });
+          }}
+          title={page.snapshot?.title ?? document.title}
+          description={projectDocumentDescription(
+            page.project?.name ?? key,
+            document,
+          )}
+        >
+          <ProjectDocumentContent
+            projectKey={key}
+            page={page}
+            document={document}
+            search={search}
+          />
+        </EditableDocument>
+      )}
+    </ReviewScope>
   );
 }

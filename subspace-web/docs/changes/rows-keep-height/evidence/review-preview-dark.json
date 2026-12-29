@@ -1,0 +1,12 @@
+{
+  "title": "An issue preview in a short window, 900 × 320 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "preview-dark-before.png"
+    },
+    {
+      "image": "preview-dark-after.png"
+    }
+  ]
+}

@@ -13,52 +13,57 @@ import type { Me } from "@/integrations/identity/types.ts";
 const endpoint = "*/api/v1/projects/:reference/evidence";
 
 describe("Project evidence availability", () => {
-  it("rejects the route before reading projects and hides links when the capability is absent", async () => {
-    const { body: me } = await call<Me>("/me");
+  it.each(["/project-evidence?project=PLAT", "/projects/PLAT/evidence"])(
+    "rejects %s before reading projects and hides links when the capability is absent",
+    async (path) => {
+      const { body: me } = await call<Me>("/me");
 
-    const readEvidence = vi.fn<() => Response>(() =>
-      problem(404, "No evidence endpoint."),
-    );
+      const readEvidence = vi.fn<() => Response>(() =>
+        problem(404, "No evidence endpoint."),
+      );
 
-    const readProjects = vi.fn<() => undefined>();
+      const readProjects = vi.fn<() => undefined>();
 
-    server.use(
-      http.get("*/api/v1/me", () =>
-        HttpResponse.json({
-          ...me,
-          features: me.features.filter(
-            (feature) => feature !== "projectEvidence",
-          ),
+      server.use(
+        http.get("*/api/v1/me", () =>
+          HttpResponse.json({
+            ...me,
+            features: me.features.filter(
+              (feature) => feature !== "projectEvidence",
+            ),
+          }),
+        ),
+        http.get(endpoint, readEvidence),
+        http.get("*/api/v1/projects", readProjects),
+      );
+
+      const { container, router } = await renderApp(path);
+
+      await screen.findByRole("heading", { name: "Page not found" });
+      expect(router.state.matches.at(-1)?.status).toBe("notFound");
+      expect(document.title).toBe("Page not found · Subspace");
+      expect([
+        ...readProjects.mock.calls,
+        ...readEvidence.mock.calls,
+      ]).toHaveLength(0);
+      await expect(axe(container)).resolves.toHaveNoViolations();
+
+      await act(async () =>
+        router.navigate({
+          to: "/projects/$projectKey",
+          params: { projectKey: "PLAT" },
         }),
-      ),
-      http.get(endpoint, readEvidence),
-      http.get("*/api/v1/projects", readProjects),
-    );
+      );
 
-    const { container, router } = await renderApp(
-      "/project-evidence?project=PLAT",
-    );
+      const tabs = within(
+        await screen.findByRole("navigation", { name: "Platform API pages" }),
+      );
 
-    await screen.findByRole("heading", { name: "Page not found" });
-    expect(router.state.matches.at(-1)?.status).toBe("notFound");
-    expect(document.title).toBe("Page not found · Subspace");
-    expect([
-      ...readProjects.mock.calls,
-      ...readEvidence.mock.calls,
-    ]).toHaveLength(0);
-    await expect(axe(container)).resolves.toHaveNoViolations();
-
-    await act(async () =>
-      router.navigate({
-        to: "/projects/$projectKey",
-        params: { projectKey: "PLAT" },
-      }),
-    );
-    await screen.findByRole("link", { name: "View issues" });
-    expect(
-      screen.queryByRole("link", { name: "Project evidence" }),
-    ).not.toBeInTheDocument();
-  });
+      expect(
+        tabs.queryByRole("link", { name: "Evidence" }),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   it.each([
     [403, "Project not found"],

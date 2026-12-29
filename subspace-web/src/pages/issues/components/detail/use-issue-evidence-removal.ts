@@ -7,9 +7,17 @@ import { writeProblem } from "@/lib/api/messages.ts";
 
 import { evidenceNeighbours } from "./use-evidence-item-focus.ts";
 
+/** Long enough to read the reason once more after its question has closed. */
+const reasonTime = 10_000;
+
 interface RemovalFocus {
   readonly opener: HTMLButtonElement;
   readonly neighbours: readonly string[];
+}
+
+interface RemovalProblem {
+  readonly message: string;
+  readonly toastId: number | string;
 }
 
 interface RemovalOptions<T> {
@@ -26,16 +34,19 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 }: RemovalOptions<T>) {
   const { sessionResets } = useServices();
   const [selection, setSelection] = useState<T | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<RemovalProblem | null>(null);
   const [busy, setBusy] = useState(false);
   const focus = useRef<RemovalFocus>(null);
   const pending = useRef<{ dismissed: boolean }>(null);
+  /** The toast of the last failure for each target, which outlives its question. */
+  const reasons = useRef(new Map<string, RemovalProblem["toastId"]>());
 
   // Retire the selection before children render if a read or access change closes it.
   if (selection !== null && !canRemove(selection)) setSelection(null);
 
   function open(target: T, opener: HTMLButtonElement, ids: readonly string[]) {
     focus.current = { opener, neighbours: evidenceNeighbours(ids, target.id) };
+    setProblem(null);
     setSelection(target);
   }
 
@@ -44,6 +55,11 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
     const scope = sessionResets.scope();
     const attempt = { dismissed: false };
+
+    const earlier = reasons.current.get(selection.id);
+
+    // Without an id it would dismiss every toast.
+    if (earlier !== undefined) toast.dismiss(earlier);
 
     pending.current = attempt;
     setProblem(null);
@@ -71,19 +87,33 @@ export function useIssueEvidenceRemoval<T extends { readonly id: string }>({
 
     if (!scope.current) return;
 
-    setProblem(message);
+    if (message !== null) {
+      // Reads it out, and stays if the failure takes the entry and its section.
+      const toastId = toast.error(message, { duration: reasonTime });
 
-    if (message === null && attempt.dismissed) toast.success(successMessage);
+      reasons.current.set(selection.id, toastId);
+
+      // Another question may be open by the time a dismissed try fails.
+      if (!attempt.dismissed) setProblem({ message, toastId });
+    } else if (attempt.dismissed) toast.success(successMessage);
   }
 
   return {
     selection,
     open,
     busy,
-    problem,
+    /** Why the last try failed, for as long as the question is open. */
+    problem: problem?.message ?? null,
     remove,
     handleDismiss: () => {
       if (pending.current !== null) pending.current.dismissed = true;
+
+      // Starts the time of the same toast again, or shows it again.
+      if (problem !== null)
+        toast.error(problem.message, {
+          id: problem.toastId,
+          duration: reasonTime,
+        });
 
       setSelection(null);
     },

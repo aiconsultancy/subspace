@@ -6,14 +6,14 @@ mod live_fixtures;
 mod live_harness;
 mod perf;
 mod refusal_and_switch;
+mod session_renewal;
 mod thread_fixtures;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    Context, Entity, Focusable as _, IntoElement as _, Render as _, TestAppContext,
-    VisualTestContext, Window,
+    AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement as _, Render,
+    Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px,
 };
-use subspace_framework::dashboard::test_support::ToolbarTestAppContext as _;
 use subspace_framework::dashboard::workspace::SpaceDock;
 use subspace_framework::dashboard::{Dashboard as _, bind_keys, prefs};
 
@@ -35,13 +35,49 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.render_frame(cx));
 }
 
+struct SessionHarness {
+    board: Entity<SessionFlow>,
+    _subscription: Subscription,
+}
+
+impl Render for SessionHarness {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self
+            .board
+            .update(cx, |board, board_cx| root(board, window, board_cx));
+        div()
+            .w(px(1280.))
+            .flex()
+            .child(div().flex_1().min_w_0().max_w_full().child(content))
+    }
+}
+
+/// The board in a toolbar harness window, its reads settled but its first
+/// frame not yet drawn.
+pub(super) fn mount_toolbar(
+    cx: &mut TestAppContext,
+) -> (Entity<SessionFlow>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let board = cx.new(|board_cx| SessionFlow::new(window, board_cx));
+        let subscription = cx.observe(&board, |_, _, cx| cx.notify());
+        SessionHarness {
+            board,
+            _subscription: subscription,
+        }
+    });
+    let board = root.read_with(cx, |root, _| root.board.clone());
+    cx.run_until_parked();
+    (board, cx)
+}
+
 fn mounted(cx: &mut TestAppContext) -> (Entity<SessionFlow>, &mut VisualTestContext) {
     cx.update(|cx| {
         prefs::init_file(None, cx);
         bind_keys(cx);
         SessionFlow::bind_keys(cx);
     });
-    let (board, cx) = cx.mount_toolbar(1280.0, root);
+    let (board, cx) = mount_toolbar(cx);
     board.update(cx, |this, cx| {
         this.toggle_stream(cx);
     });

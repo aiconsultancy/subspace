@@ -1,0 +1,11 @@
+{
+  "title": "A ship's messages in the public demo · dark theme",
+  "panels": [
+    {
+      "image": "anvil-messages-dark-before.png"
+    },
+    {
+      "image": "anvil-messages-dark-after.png"
+    }
+  ]
+}

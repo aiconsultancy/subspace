@@ -47,6 +47,25 @@ pub struct FleetSnapshot {
     pub activity: VecDeque<ActivityEvent>,
 }
 
+impl FleetSnapshot {
+    /// Check the capability against the same snapshot as the selected checkout.
+    pub fn supports_crew_diffs(&self) -> bool {
+        self.has_gateway_feature("api.crewDiffs")
+    }
+
+    fn has_gateway_feature(&self, key: &str) -> bool {
+        self.overview
+            .as_ref()
+            .and_then(|fleet| fleet.gateway.as_ref())
+            .is_some_and(|gateway| {
+                gateway
+                    .features
+                    .iter()
+                    .any(|feature| feature.key == key && feature.enabled)
+            })
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     state: Mutex<FleetSnapshot>,
@@ -69,7 +88,29 @@ impl Feed {
     }
 
     pub(crate) fn start_with(client: FleetClient, pace: Pace) -> Self {
-        let shared = Arc::new(Shared::default());
+        Self::start_shared(client, pace, Shared::default())
+    }
+
+    /// Reconnect within the same account and origin, keeping the latest data.
+    pub(crate) fn renew(&self, client: FleetClient) -> Self {
+        let state = self.snapshot();
+        let agents = std::mem::take(&mut *lock(&self.0.agents));
+        let (state, mut agents) = retained_on_renewal(state, agents);
+        agents.disconnected();
+        Self::start_shared(
+            client,
+            Pace::default(),
+            Shared {
+                state: Mutex::new(state),
+                revision: AtomicU64::new(self.revision().wrapping_add(1)),
+                agents: Mutex::new(agents),
+                ..Shared::default()
+            },
+        )
+    }
+
+    fn start_shared(client: FleetClient, pace: Pace, shared: Shared) -> Self {
+        let shared = Arc::new(shared);
         let thread = Arc::clone(&shared);
         let started = std::thread::Builder::new()
             .name("fleet-feed".into())
@@ -90,25 +131,11 @@ impl Feed {
     }
 
     pub(crate) fn supports_crew_diffs(&self) -> bool {
-        self.has_gateway_feature("api.crewDiffs")
+        lock(&self.0.state).supports_crew_diffs()
     }
 
     pub(crate) fn supports_session_flow(&self) -> bool {
-        self.has_gateway_feature("api.sessionFlow")
-    }
-
-    fn has_gateway_feature(&self, key: &str) -> bool {
-        let snapshot = lock(&self.0.state);
-        snapshot
-            .overview
-            .as_ref()
-            .and_then(|fleet| fleet.gateway.as_ref())
-            .is_some_and(|gateway| {
-                gateway
-                    .features
-                    .iter()
-                    .any(|feature| feature.key == key && feature.enabled)
-            })
+        lock(&self.0.state).has_gateway_feature("api.sessionFlow")
     }
 
     pub(crate) fn crew_fingerprint(
@@ -148,6 +175,14 @@ impl Feed {
     /// events, while the feed watches `agent`.
     pub(crate) fn activity_news(&self, agent: &str, after: u64) -> Option<ActivityNews> {
         lock(&self.0.agents).news(agent, after)
+    }
+}
+
+fn retained_on_renewal(state: FleetSnapshot, agents: Agents) -> (FleetSnapshot, Agents) {
+    if matches!(state.link, Link::TokenRefused | Link::Forbidden) {
+        (FleetSnapshot::default(), Agents::default())
+    } else {
+        (state, agents)
     }
 }
 

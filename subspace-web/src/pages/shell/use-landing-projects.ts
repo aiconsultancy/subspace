@@ -15,6 +15,7 @@ import {
   rememberProject,
 } from "@/integrations/projects/selection.ts";
 
+import type { Identity } from "@/integrations/identity/identity.ts";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export const projectRoute = "/projects/$projectKey";
@@ -33,9 +34,37 @@ function landingProjects(data: readonly Project[]) {
     : [];
 }
 
+/** Whether the root depends on the person's projects, as for a direct contributor. */
+function projectsDecide(
+  { me, initiatives, waiting }: Identity,
+  saved: string | null,
+) {
+  // All projects leads to Needs you, whatever the projects are.
+  return (
+    saved !== allProjects &&
+    !waiting &&
+    me.kind === "human" &&
+    !me.isAdmin &&
+    me.initiativeAccessMode === "scoped" &&
+    me.features.includes("projectMembershipRoles") &&
+    initiatives.length === 0
+  );
+}
+
+/** Whether the root shows Needs you. False while the projects it needs are unread. */
+export function opensNeedsYou(
+  identity: Identity,
+  projects: readonly Project[] | undefined,
+) {
+  return projectsDecide(identity, readLastProject())
+    ? projects !== undefined && landingProjects(projects).length === 0
+    : identity.me.kind === "human";
+}
+
 /** Resolves the signed-in root against refreshed access and the saved scope. */
 export function useLandingProjects() {
-  const { me, initiatives, waiting } = useIdentity();
+  const identity = useIdentity();
+  const { me, waiting } = identity;
   const { api, accessResets } = useServices();
   const router = useRouter();
 
@@ -47,16 +76,7 @@ export function useLandingProjects() {
   }));
 
   const { saved, hasConfirmed } = arrival;
-
-  // All projects leads to Needs you, whatever the projects are.
-  const enabled =
-    saved !== allProjects &&
-    !waiting &&
-    me.kind === "human" &&
-    !me.isAdmin &&
-    me.initiativeAccessMode === "scoped" &&
-    me.features.includes("projectMembershipRoles") &&
-    initiatives.length === 0;
+  const enabled = projectsDecide(identity, saved);
 
   const directory = useQuery({
     ...projectDirectoryQuery(api),

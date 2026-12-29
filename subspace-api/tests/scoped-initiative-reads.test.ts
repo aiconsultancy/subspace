@@ -201,6 +201,19 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
     expect(await adminLookup.json()).toMatchObject({ items: [] });
   });
 
+  test("only managers can list eligible human reviewers in the selected initiative", async () => {
+    const path = `/api/v1/users?reviewInitiative=${child}`;
+    const reply = await api.call(path, admin.token);
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toMatchObject({
+      items: [{ id: admin.id }, { id: contributor.id }],
+      nextCursor: null,
+    });
+    expect((await api.call(path, contributor.token)).status).toBe(404);
+    expect((await api.call(path, viewer.token)).status).toBe(404);
+    expect((await api.call(`${path}&view=initiativeAccess`, admin.token)).status).toBe(400);
+  });
+
   test("directory cursors cannot resume a decision assignee lookup", async () => {
     const path = "/api/v1/users?kind=human&project=EXA&limit=1";
     const first = await api.call(path, admin.token);

@@ -140,7 +140,7 @@ mise run e2e        # when routes, the shell or the theme change
   their role line. `useProjectDirectory()` lists every project they can read.
 - **Page header.** Every shell page renders one `PageHeader` with its title
   (the top bar's `h1`), an optional description, actions (top right) and
-  width (`wide` for lists, `narrow` for detail and forms).
+  width (`full` by default, `narrow` for short forms and notices).
 - **Live updates.** Call `useLiveRefresh(projectKeys, refresh)` with the
   project keys the page shows; `refresh` gets the change, or null after a
   reconnection. `useOnAccessChange` runs after the person's access changed.

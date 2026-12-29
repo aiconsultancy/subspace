@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { modalOpen } from "@/lib/modal-open.ts";
+import { returnFocus } from "@/lib/return-focus.ts";
 import { clearRecentSearches } from "@/lib/search-recents.ts";
-
-const modal =
-  'dialog[open], [role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
 
 const editor =
   'input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])';
@@ -54,8 +53,7 @@ export function useSearchModal(supported: boolean) {
       const slash =
         event.key === "/" && !event.metaKey && !event.ctrlKey && !inEditor;
 
-      if ((!command && !slash) || (!open && document.querySelector(modal)))
-        return;
+      if ((!command && !slash) || (!open && modalOpen())) return;
 
       event.preventDefault();
 
@@ -80,9 +78,7 @@ export function useSearchModal(supported: boolean) {
       else setOpen(false);
     },
     restoreFocus: (event: Event) => {
-      event.preventDefault();
-
-      if (opener.current?.isConnected) opener.current.focus();
+      returnFocus(event, opener.current);
     },
   };
 }

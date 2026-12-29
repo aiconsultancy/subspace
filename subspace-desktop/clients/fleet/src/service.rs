@@ -21,6 +21,7 @@
 mod follow;
 mod queue;
 mod retry;
+mod sessions;
 mod tokens;
 mod watch;
 
@@ -30,12 +31,12 @@ pub use watch::ActivityWatch;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use subspace_api_client::initiatives::Catalog;
 
-use crate::directory::{self, FleetRecord, FleetState, SharedFleet, TokenLoad};
+use crate::directory::{self, FleetRecord, FleetState, TokenLoad};
 use crate::feed::FleetSnapshot;
 use crate::tokens::TokenStore;
 use crate::{FleetAddress, FleetClient};
@@ -43,6 +44,11 @@ use follow::{Followed, Interest};
 
 struct Session(Entity<FleetApi>);
 impl Global for Session {}
+
+struct Catalogue {
+    _changes: Subscription,
+    _account: Option<Task<()>>,
+}
 
 /// The least time between two reads of one fleet's token after the secret
 /// store could not read it, whoever asks: a locked macOS keychain may ask
@@ -58,15 +64,31 @@ pub struct FleetInfo {
     pub record: FleetRecord,
     /// The recorded address, checked, when it is usable.
     pub address: Option<FleetAddress>,
+    /// Access provided through the signed-in account instead of a saved token.
+    pub managed: bool,
     pub state: FleetState,
 }
 
-/// The address and applied credential revision of a ready Fleet connection.
+/// A ready Fleet connection's access scope and credential generation.
 /// Views can compare this without retaining a copy of the token.
-#[derive(PartialEq, Eq)]
+#[derive(Eq)]
 pub struct FleetAccess {
     address: crate::FleetAddress,
     revision: u64,
+    session_expiry: Option<SystemTime>,
+}
+
+impl PartialEq for FleetAccess {
+    fn eq(&self, other: &Self) -> bool {
+        self.address == other.address && self.revision == other.revision
+    }
+}
+
+impl FleetAccess {
+    /// Also compare the specific bearer used by a read.
+    pub fn same_credential(&self, other: &Self) -> bool {
+        self == other && self.session_expiry == other.session_expiry
+    }
 }
 
 /// A Retry waiting for its fleet's interval: the generation it was asked
@@ -78,9 +100,11 @@ struct Deferred {
     asked: Instant,
 }
 
-/// What the service keeps of its token reads.
+/// What the service keeps of its credential reads.
 #[derive(Default)]
 struct Reads {
+    sessions: BTreeMap<String, sessions::Read>,
+    assigned_endpoints: std::collections::BTreeSet<String>,
     /// When each fleet's unreadable token was last read again, or allowed
     /// to be: the interval runs from here.
     last: BTreeMap<String, Instant>,
@@ -121,8 +145,7 @@ pub struct FleetApi {
     store: Arc<TokenStore>,
     fleets: Vec<FleetRecord>,
     tokens: BTreeMap<String, TokenLoad>,
-    /// The token reads: when each was last read again and which are
-    /// current.
+    /// The managed session and saved-token reads.
     reads: Reads,
     interest: Interest,
     feeds: BTreeMap<String, Followed>,
@@ -131,7 +154,7 @@ pub struct FleetApi {
     connection_revisions: BTreeMap<String, u64>,
     /// Whether the timer that checks followed fleets runs.
     ticking: bool,
-    _catalog: Option<Subscription>,
+    catalogue: Option<Catalogue>,
 }
 
 impl FleetApi {
@@ -145,9 +168,16 @@ impl FleetApi {
         load_initiatives(&catalog, cx);
         let service = cx.new(|cx| {
             let mut service = Self::new(Arc::new(TokenStore::system()));
-            service._catalog = Some(cx.observe(&catalog, |this: &mut Self, catalog, cx| {
+            let changes = cx.observe(&catalog, |this: &mut Self, catalog, cx| {
                 this.set_fleets(directory::fleets_of(catalog.read(cx).memberships()), cx);
-            }));
+            });
+            let account = (subspace_api_client::backend()
+                == subspace_api_client::Backend::Subspace)
+                .then(|| sessions::track_account(catalog.clone(), cx));
+            service.catalogue = Some(Catalogue {
+                _changes: changes,
+                _account: account,
+            });
             service.set_fleets(directory::fleets_of(catalog.read(cx).memberships()), cx);
             service
         });
@@ -198,7 +228,7 @@ impl FleetApi {
             directory_revision: 0,
             connection_revisions: BTreeMap::new(),
             ticking: false,
-            _catalog: None,
+            catalogue: None,
         }
     }
 
@@ -213,9 +243,15 @@ impl FleetApi {
             self.supersede(&gone);
         }
         let new = directory::retain_tokens(&mut self.tokens, &fleets);
+        self.sync_sessions(&fleets, cx);
         self.fleets = fleets;
         for fleet in new {
-            self.load_token(fleet, cx);
+            if self
+                .record(&fleet)
+                .is_some_and(|record| self.permits_saved_access(record))
+            {
+                self.load_token(fleet, cx);
+            }
         }
         self.changed(cx);
     }
@@ -265,14 +301,6 @@ impl FleetApi {
             .map_or(FleetState::NotConfigured, |info| info.state)
     }
 
-    /// A ready client for one-shot reads, with the token saved for the
-    /// fleet's recorded address, or the state that explains why there is
-    /// none. Run its calls in the background.
-    pub fn client(&self, fleet: &str) -> Result<FleetClient, FleetState> {
-        let record = self.record(fleet).ok_or(FleetState::NotConfigured)?;
-        directory::ready_client(record, self.token_load(fleet))
-    }
-
     /// A ready client and the access scope it was created for.
     pub fn client_with_access(
         &self,
@@ -282,6 +310,7 @@ impl FleetApi {
         let access = FleetAccess {
             address: client.address().clone(),
             revision: self.connection_revision(fleet),
+            session_expiry: client.session_expiry(),
         };
         Ok((client, access))
     }
@@ -326,15 +355,6 @@ impl FleetApi {
             .crew_fingerprint(ship, member, project)
     }
 
-    /// The fleets the built-in Fleet Console may use, each with its token
-    /// only for the address it was saved for.
-    pub fn shared_fleets(&self) -> Vec<SharedFleet> {
-        self.fleets
-            .iter()
-            .map(|record| directory::shared_fleet(record, self.token_load(&record.id)))
-            .collect()
-    }
-
     fn record(&self, fleet: &str) -> Option<&FleetRecord> {
         self.fleets.iter().find(|record| record.id == fleet)
     }
@@ -342,15 +362,6 @@ impl FleetApi {
     fn token_load(&self, fleet: &str) -> &TokenLoad {
         static LOADING: TokenLoad = TokenLoad::Loading;
         self.tokens.get(fleet).unwrap_or(&LOADING)
-    }
-
-    fn info(&self, record: &FleetRecord) -> FleetInfo {
-        let link = self.feeds.get(&record.id).map(|followed| followed.link);
-        FleetInfo {
-            address: directory::address_of(record).ok(),
-            state: directory::state_of(record, self.token_load(&record.id), link),
-            record: record.clone(),
-        }
     }
 
     /// Reads again every saved token the secret store could not read, as

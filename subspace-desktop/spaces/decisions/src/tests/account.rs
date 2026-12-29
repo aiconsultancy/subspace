@@ -12,7 +12,7 @@ use subspace_framework::dashboard::{Dashboard as _, ReturnLocation};
 
 use crate::fixtures::{Accounts, OTHER_DECISION, OTHER_NAME, Who, reader_for};
 use crate::load::{Leased, Plan, Reader};
-use crate::tests::{has, label, mount_with, press, render, rows, select, selected};
+use crate::tests::{has, label, mount_with_no_frame, press, render, rows, select, selected};
 use crate::{Decisions, menus, page, search};
 
 /// Lets the Space's account watch run.
@@ -28,7 +28,7 @@ fn return_to(
 ) -> bool {
     let returned = cx
         .update(|window, cx| board.update(cx, |board, cx| board.return_to(&place.key, window, cx)));
-    render(cx);
+    cx.run_until_parked();
     returned
 }
 
@@ -59,7 +59,7 @@ fn shows_the_other_account(board: &Entity<Decisions>, cx: &mut VisualTestContext
 #[gpui_kit::test]
 fn switching_account_drops_everything_read_for_the_previous_one(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     board.update(cx, |board, cx| board.choose_tag(Some("nav".to_owned()), cx));
     cx.update(|window, cx| {
         board.update(cx, |board, cx| {
@@ -69,7 +69,7 @@ fn switching_account_drops_everything_read_for_the_previous_one(cx: &mut TestApp
             search::commit(board, cx);
         });
     });
-    render(cx);
+    cx.run_until_parked();
     select(&board, "d2", cx);
     press(cx, "enter");
     assert!(has(cx, "decisions-page"));
@@ -78,7 +78,7 @@ fn switching_account_drops_everything_read_for_the_previous_one(cx: &mut TestApp
         .unwrap();
     // The list's tab again: the decision stays selected and its tab open.
     board.update(cx, |board, cx| board.show_tab(0, cx));
-    render(cx);
+    cx.run_until_parked();
     let row_place = cx
         .update(|_, cx| page::issue_origin(board.read(cx)))
         .unwrap();
@@ -116,7 +116,7 @@ fn switching_account_drops_everything_read_for_the_previous_one(cx: &mut TestApp
 #[gpui_kit::test]
 fn an_answer_read_for_the_previous_account_is_dropped(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     board.update(cx, |board, cx| board.open_decision("d2", cx));
     render(cx);
     assert!(has(cx, "decisions-page"));
@@ -140,7 +140,7 @@ fn an_answer_read_for_the_previous_account_is_dropped(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_read_that_can_make_no_client_keeps_watching_the_shown_account(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     let shown = rows(&board, cx);
     assert!(!shown.is_empty());
     // The next list read can make no client, so it reads nothing for any
@@ -173,7 +173,7 @@ fn the_frame_that_finds_the_account_changed_draws_no_previous_search_or_menu(
     cx: &mut TestAppContext,
 ) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     cx.update(|window, cx| {
         board.update(cx, |board, cx| {
             board
@@ -206,7 +206,7 @@ fn the_frame_that_finds_the_account_changed_draws_no_previous_search_or_menu(
 #[gpui_kit::test]
 fn signing_out_drops_everything_read_for_the_account(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     select(&board, "d2", cx);
     press(cx, "enter");
     assert!(has(cx, "decisions-page"));
@@ -231,7 +231,7 @@ fn signing_out_drops_everything_read_for_the_account(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_hidden_space_drops_the_previous_account_and_reads_when_shown(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     cx.update(|window, cx| board.update(cx, |board, cx| board.deactivate(window, cx)));
     let earlier = cx.update(|_, cx| board.read(cx).stop.clone());
 
@@ -253,7 +253,7 @@ fn a_hidden_space_drops_the_previous_account_and_reads_when_shown(cx: &mut TestA
 #[gpui_kit::test]
 fn a_newer_read_stops_the_one_it_supersedes(cx: &mut TestAppContext) {
     let accounts = Accounts::default();
-    let (board, cx) = mount_with(reader_for(&accounts), cx);
+    let (board, cx) = mount_with_no_frame(reader_for(&accounts), cx);
     let older = board.update(cx, |board, cx| {
         board.read(false, cx);
         let older = board.stop.clone();
@@ -265,6 +265,6 @@ fn a_newer_read_stops_the_one_it_supersedes(cx: &mut TestAppContext) {
         "the superseded read asks for no more pages"
     );
     assert!(cx.update(|_, cx| !board.read(cx).stop.stopped()));
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(rows(&board, cx).len(), 5);
 }

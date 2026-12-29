@@ -2,10 +2,12 @@ import { cn } from "cn";
 
 import { MatchedText } from "@/components/patterns/MatchedText.tsx";
 
+import { rowKey } from "./groups.ts";
+
 import type { ResultGroup, SearchRow } from "./groups.ts";
 
 function rowTitle(row: SearchRow) {
-  return row.type === "page" ? row.title : row.record.title;
+  return "record" in row ? row.record.title : row.title;
 }
 
 interface SearchRowsProps {
@@ -45,14 +47,9 @@ export function SearchRows({
           {groupRows.map((row) => {
             const position = rows.indexOf(row);
 
-            const key =
-              row.type === "page"
-                ? row.to
-                : `${row.record.kind}:${row.record.key}`;
-
             return (
               <button
-                key={key}
+                key={rowKey(row)}
                 id={`${id}-${String(position)}`}
                 type="button"
                 // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- The button activates a custom listbox option.
@@ -74,8 +71,8 @@ export function SearchRows({
                   <span className="block truncate">
                     <MatchedText text={rowTitle(row)} term={text} />
                   </span>
-                  {row.type === "record" && row.context ? (
-                    <span className="block text-xs text-foreground">
+                  {row.type !== "open" && row.context ? (
+                    <span className="block text-xs wrap-anywhere text-foreground">
                       {row.context}
                     </span>
                   ) : null}

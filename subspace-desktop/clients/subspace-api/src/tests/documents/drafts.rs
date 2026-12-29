@@ -11,11 +11,14 @@ use crate::{
     },
 };
 
+mod archived;
 mod conflicts;
 mod device;
+mod discard;
 mod rebase;
 mod recovery;
 mod refresh;
+mod set_aside;
 
 const FIRST: &str = "00000000-0000-4000-8000-000000000008";
 const THIRD: &str = "00000000-0000-4000-8000-000000000010";
@@ -32,7 +35,6 @@ impl DraftDirectory {
         client
             .open_document_draft_at(published, None, self.0.clone())
             .unwrap()
-            .without_retry()
     }
 }
 
@@ -66,6 +68,13 @@ fn read_document(current: Value) -> Exchange {
 fn remote_error(status: u16) -> Exchange {
     let mut read = remote_read(4, Value::Null);
     read.reply = (status, json!({"detail":"Draft unavailable."}));
+    read
+}
+
+/// What a router says of a route it does not have.
+fn missing_route() -> Exchange {
+    let mut read = remote_read(4, Value::Null);
+    read.reply = (404, json!({}));
     read
 }
 
@@ -180,6 +189,26 @@ fn remote_publish_keeps_the_draft_and_returns_the_newer_published_document() {
 }
 
 #[test]
+fn a_refused_publication_leaves_no_doubt_about_the_text() {
+    let saved = || remote_read(4, server_draft(FIRST, "Saved here"));
+    let refusal = json!({"detail":"The project is locked."});
+    let publication = [
+        read_document(document(7, 4, "Published")),
+        saved(),
+        finish("publish", FIRST, (403, refusal)),
+    ];
+    let exchanges = std::iter::once(saved()).chain(publication).collect();
+    run(Service::Subspace, exchanges, |client| {
+        let directory = DraftDirectory::new();
+        let session = directory.open(&client, &published());
+        let mut draft = session.read().unwrap().unwrap();
+        let error = session.publish(&mut draft).unwrap_err();
+        assert_eq!(error.to_string(), "The project is locked.");
+        assert!(!session.retained_draft().unwrap().unwrap().maybe_published());
+    });
+}
+
+#[test]
 fn a_draft_write_refusal_keeps_local_text_and_server_words() {
     run(
         Service::Subspace,
@@ -209,6 +238,22 @@ fn a_draft_write_refusal_keeps_local_text_and_server_words() {
 }
 
 #[test]
+fn a_document_opened_from_another_project_keeps_its_draft_in_its_home() {
+    run(
+        Service::Subspace,
+        vec![remote_read(4, server_draft(FIRST, "Linked"))],
+        |client| {
+            let directory = DraftDirectory::new();
+            let other = Some("00000000-0000-4000-8000-000000000011");
+            let session = client
+                .open_document_draft_at(&published(), other, directory.0.clone())
+                .unwrap();
+            assert_eq!(session.read().unwrap().unwrap().content, "Linked");
+        },
+    );
+}
+
+#[test]
 fn the_opening_project_can_host_an_initiative_document() {
     let mut basis = published();
     let home = basis.home.as_mut().unwrap();
@@ -221,8 +266,7 @@ fn the_opening_project_can_host_an_initiative_document() {
             let directory = DraftDirectory::new();
             let session = client
                 .open_document_draft_at(&basis, Some(PROJECT), directory.0.clone())
-                .unwrap()
-                .without_retry();
+                .unwrap();
             assert_eq!(session.read().unwrap().unwrap().content, "Linked");
         },
     );
@@ -255,7 +299,10 @@ fn publish_uses_the_supplied_normalised_text_and_recovers_a_lost_reply() {
                 session.publish(&mut edit),
                 Err(DocumentWriteError::Unconfirmed)
             ));
-            assert_eq!(session.retained_draft().unwrap().unwrap().content, content);
+            assert_eq!(edit.location(), DocumentDraftLocation::Server);
+            assert!(edit.maybe_published());
+            assert_eq!(session.retained_draft().unwrap(), Some(edit.clone()));
+            assert_eq!(edit.content, content);
             assert_eq!(session.publish(&mut edit).unwrap(), 5);
             assert_eq!(session.retained_draft().unwrap(), None);
         },

@@ -1,0 +1,10 @@
+{
+  "title": "An older revision and what changed since",
+  "description": "Changes are marked in one column: struck through for the older text, underlined for the newer. The switch shows either revision whole.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "revision.png"
+    }
+  ]
+}

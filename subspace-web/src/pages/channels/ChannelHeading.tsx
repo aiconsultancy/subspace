@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { buttonVariants } from "@/components/ui/button.tsx";
 
+import { channelBackId } from "./channel-focus.ts";
 import { readableText } from "./messages/readable-text.ts";
 
 import type { ReactNode } from "react";
@@ -20,14 +21,15 @@ export function ChannelHeading({ name, topic, children }: ChannelHeadingProps) {
   const shownTopic = readableText(topic ?? "");
 
   return (
-    <div className="flex min-h-12 shrink-0 items-center gap-2 px-2 md:px-5">
+    <div className="flex min-h-12 shrink-0 items-center gap-2 px-2 split:px-5">
       <Link
+        id={channelBackId}
         to="/channels"
         aria-label="Back to channels"
         className={buttonVariants({
           variant: "ghost",
           size: "icon",
-          className: "size-11 text-muted-foreground md:hidden",
+          className: "size-11 text-muted-foreground split:hidden",
         })}
       >
         <Icon name="chevronLeft" />

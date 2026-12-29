@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { usePhone } from "@/lib/hooks/use-phone.ts";
 import { canMoveTo } from "@/pages/issues/board.ts";
 import { usePreviewHold } from "@/pages/issues/components/preview/use-preview-hold.ts";
 
@@ -23,10 +24,25 @@ export interface BoardColumnsProps {
   readonly onCreate: ((state: StateSummary) => void) | null;
 }
 
+const wrapped = {
+  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 11.5rem), 1fr))",
+};
+
+/** One row, out to the window's edges, that stops at each column. */
+const swiped = {
+  gridAutoFlow: "column",
+  gridAutoColumns: "86%",
+  overflowX: "auto",
+  scrollSnapType: "x mandatory",
+  scrollPaddingInline: "1rem",
+  marginInline: "-1rem",
+  padding: "0 1rem 0.5rem",
+} as const;
+
 /**
  * The columns, sharing the width: as many to a row as fit at 11.5rem or
- * more, wrapping onto more rows in a narrower window and one to a row on
- * a phone, so the board never scrolls sideways. Holds the drag: which
+ * more, wrapping onto more rows in a narrower window. On a phone they are
+ * one row to swipe, the next column's edge in view. Holds the drag: which
  * card is dragged and which column it is over.
  */
 export function BoardColumns({
@@ -36,6 +52,7 @@ export function BoardColumns({
   onMove,
   onCreate,
 }: BoardColumnsProps) {
+  const phone = usePhone();
   const [dragged, setDragged] = useState<IssueSummary | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [menuHost, setMenuHost] = useState<HTMLDivElement | null>(null);
@@ -52,13 +69,10 @@ export function BoardColumns({
   return (
     <div
       ref={setMenuHost}
-      // As many columns to a row as fit at 11.5rem or more. Below 640px the
-      // minimum becomes huge, so a phone shows one column to a row.
-      style={{
-        gridTemplateColumns:
-          "repeat(auto-fit, minmax(min(100%, max(11.5rem, (640px - 100vw) * 1000)), 1fr))",
-      }}
-      className="grid items-start gap-3"
+      // Inline, as only the board has these. `relative` keeps text for screen
+      // readers inside what scrolls.
+      style={phone ? swiped : wrapped}
+      className="relative grid items-start gap-3"
     >
       {columns.map((column) => {
         const { state } = column;

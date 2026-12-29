@@ -13,7 +13,7 @@ import {
   useThreads,
 } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
-import { writeProblem } from "@/lib/api/messages.ts";
+import { commentProblem } from "@/lib/comment-problem.ts";
 
 import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 
@@ -22,9 +22,6 @@ import type {
   IssueDetail,
   WorkflowState,
 } from "@/integrations/issues/types.ts";
-
-const conflictText =
-  "Someone else changed this comment while you were working. It has been reloaded with your text kept; save it again.";
 
 /**
  * The comment being edited: the version the person started from (sent with
@@ -79,7 +76,7 @@ export function useConversation(
     const problem = toApiError(error);
     const conflict = problem.kind === "versionConflict";
 
-    setNotice(conflict ? conflictText : writeProblem(problem, "comment"));
+    setNotice(commentProblem(problem));
 
     if (conflict || problem.kind === "forbidden") {
       void queryClient.invalidateQueries({ queryKey: issueKeys.detail(key) });
@@ -155,8 +152,13 @@ export function useConversation(
     projectKey: issue.projectKey,
     newComment,
     handleNewCommentChange: setNewComment,
+    sendingNewComment: writes.postingTo === null,
     /** The text of the reply or edit being written. */
     draft: draft?.target === target ? draft.text : "",
+    sendingDraft:
+      editing === null
+        ? replyTo !== null && writes.postingTo === replyTo
+        : writes.saving === editing.id,
     handleDraftChange: (text: string) => {
       if (target !== null) setDraft({ target, text });
     },
@@ -183,13 +185,11 @@ export function useConversation(
       );
     },
     /**
-     * Posts the new comment's text. Once posted it clears the box, unless
-     * the person has since written something else there; a refused post
-     * keeps the text.
+     * Posts the new comment's text. Once posted it clears the box; a refused
+     * post keeps the text.
      */
     comment: async () => {
-      const sent = newComment;
-      const body = sent.trim();
+      const body = newComment.trim();
 
       if (body === "") {
         setNotice("Write a comment first.");
@@ -201,7 +201,7 @@ export function useConversation(
         onPosted(await writes.post(body, null));
       });
 
-      if (posted) setNewComment((current) => (current === sent ? "" : current));
+      if (posted) setNewComment("");
     },
     // A reply joins a thread the comment filter shows, which stays shown.
     reply: async (root: Comment, body: string) => {

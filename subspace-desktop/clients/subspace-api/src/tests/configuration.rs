@@ -6,11 +6,8 @@ struct AssertionFile(std::path::PathBuf);
 
 impl AssertionFile {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "subspace-assertion-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("subspace-assertion-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }

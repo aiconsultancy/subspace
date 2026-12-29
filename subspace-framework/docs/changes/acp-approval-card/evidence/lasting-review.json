@@ -1,0 +1,20 @@
+{
+  "title": "Approval card: lasting approval only",
+  "description": "The card says when the agent offers no one-time approval.",
+  "background": "#191817",
+  "layout": "side-by-side",
+  "crop": [
+    760,
+    890,
+    1600,
+    1260
+  ],
+  "panels": [
+    {
+      "image": "lasting-before.png"
+    },
+    {
+      "image": "lasting-after.png"
+    }
+  ]
+}

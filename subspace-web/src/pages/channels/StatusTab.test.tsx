@@ -12,6 +12,13 @@ import {
   openChannels,
   refreshStatuses,
 } from "@/test/channels-page.ts";
+import {
+  forgetStatus,
+  generateStatus,
+  omitCheckTime,
+  receiveRequest,
+  withdrawStatus,
+} from "@/test/harbour-status.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -23,6 +30,94 @@ const starbaseOf = (fleet: string) =>
   });
 
 describe("Status", () => {
+  it("shows separate publication and unchanged check times", async () => {
+    await openChannels(channelPath(ships.beacon));
+    await findHeadline("Rotate agent API tokens every 30 days");
+    expect(
+      within(main().getByText(/^Updated/u)).getByRole("time"),
+    ).toHaveAttribute("datetime", "2026-12-03T17:20:00Z");
+    expect(
+      within(main().getByText(/^Last checked.*Briefing unchanged/u)).getByRole(
+        "time",
+      ),
+    ).toHaveAttribute("datetime", "2026-12-03T17:21:00.000Z");
+  });
+
+  it("refreshes requests and the check time without republishing the briefing", async () => {
+    const { services } = await openChannels(channelPath(ships.harbour));
+
+    await findHeadline("The comment limit is holding under load");
+    await receiveRequest();
+    await refreshStatuses(services);
+    await expect(
+      main().findByText("Keep the new comment limit?"),
+    ).resolves.toBeVisible();
+    expect(main().getByRole("link", { name: "Revision 24" })).toBeVisible();
+    expect(
+      main().getByText("The comment limit is holding under load"),
+    ).toBeVisible();
+    expect(
+      within(main().getByText(/^Updated/u)).getByRole("time"),
+    ).toHaveAttribute("datetime", "2026-12-02T09:22:00Z");
+    expect(
+      within(main().getByText(/^Last checked.*Briefing unchanged/u)).getByRole(
+        "time",
+      ),
+    ).toHaveAttribute("datetime", "2026-12-02T09:30:00Z");
+  });
+
+  it("keeps the briefing and its issue links when a request takes the lead", async () => {
+    const { services } = await openChannels(channelPath(ships.harbour));
+
+    await findHeadline("The comment limit is holding under load");
+    await receiveRequest();
+    await refreshStatuses(services);
+    await main().findByText("Keep the new comment limit?");
+
+    const body = main().getByText(/^The trial limit/u);
+    const next = main().getByText(/^Next: write the guide/u);
+
+    await expect(
+      within(body).findByRole("link", { name: /PLAT-14/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-14");
+    await expect(
+      within(next).findByRole("link", { name: /PLAT-24/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-24");
+    expect(body).toHaveTextContent(
+      "The trial limit has run for a day without refusing a person. TriagePLAT-14 asks to keep it for good.",
+    );
+    expect(next).toHaveTextContent("Next: write the guide in TodoPLAT-24.");
+  });
+
+  it("identifies a renewed generated briefing without implying officer confirmation", async () => {
+    await generateStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("The comment limit is holding under load");
+    expect(
+      main().getByRole("link", { name: "Revision 24 · Generated" }),
+    ).toBeVisible();
+    expect(
+      main().getByText(/^Last checked.*Briefing unchanged/u),
+    ).toBeVisible();
+    expect(main().queryByText("Nothing needed from you")).toBeNull();
+  });
+
+  it("does not substitute publication time for an unknown check", async () => {
+    await omitCheckTime();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("The comment limit is holding under load");
+    expect(main().getByText(/^Updated/u)).toBeVisible();
+    expect(main().queryByText(/^Last checked/u)).toBeNull();
+  });
+
+  it("distinguishes a withdrawn briefing from a first report", async () => {
+    await withdrawStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("No briefing available");
+    expect(main().queryByText("Waiting for the first briefing")).toBeNull();
+    expect(main().getByText("Status unverified")).toBeVisible();
+  });
+
   it("leads with the request, then the officer's words", async () => {
     await openChannels(channelPath(ships.beacon));
     await findHeadline("Rotate agent API tokens every 30 days");
@@ -108,9 +203,14 @@ describe("Status", () => {
   });
 
   it("says when an officer has not written", async () => {
-    await openChannels(channelPath(ships.anvil));
-    await findHeadline("No status yet");
-    expect(main().getByText("Moss has not posted a status.")).toBeVisible();
+    await forgetStatus();
+    await openChannels(channelPath(ships.harbour));
+    await findHeadline("Waiting for the first briefing");
+    expect(
+      main().getByText(
+        "No report has arrived from Sable. Check messages for recent activity.",
+      ),
+    ).toBeVisible();
   });
 
   it("keeps the last status unverified while refreshes fail, then drops it", async () => {

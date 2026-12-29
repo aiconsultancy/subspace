@@ -1,0 +1,12 @@
+{
+  "title": "The collapsed menu in a short window · light theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "menu-light-before.png"
+    },
+    {
+      "image": "menu-light-after.png"
+    }
+  ]
+}

@@ -542,6 +542,53 @@ class SiteTests(unittest.TestCase):
     site = {"name": "sessions", "hosts": ["sessions.fleet.example.com"], "address": "10.20.0.6",
             "upstream": "agentsview", "certificate": "fleet.crt", "key": "fleet.key", "allow": ["10.20.1.5/32"]}
 
+    def test_existing_stargate_site_is_exported_to_the_service_catalogue(self):
+        import fleetctl
+
+        config = example_config()
+        officer = OfficerCodeTests.options
+        config.update(stargate={"api": {}}, officerCode=officer,
+                      api={"url": officer["apiOrigin"], "enrolment": True})
+        stargate = {**self.site, "name": "stargate", "upstream": "stargate", "hosts": ["stargate.fleet.example.com"],
+                    "readGateway": {"sources": self.site["allow"], "credential": "stargate-token"}}
+        config["sites"] = [self.site, stargate]
+        fleet = validate(config, officer_secrets(), check_files=False)
+        services = fleetctl.service_metadata(fleet, officer["fleetId"])
+        self.assertEqual(services, {"officerCode": True, "providers": False, "openCodeRoster": [],
+                                    "stargate": "https://stargate.fleet.example.com"})
+        with self.assertRaisesRegex(Invalid, "configured for a different fleet UUID"):
+            fleetctl.service_metadata(fleet, officer["fleetId"][:-1] + "2")
+        config["sites"] = [self.site]
+        fleet = validate(config, officer_secrets(), check_files=False)
+        self.assertNotIn("stargate", fleetctl.service_metadata(fleet, officer["fleetId"]))
+
+    def test_prepare_persists_the_stargate_cutover_after_removing_the_authority_source(self):
+        config, private = example_config(), officer_secrets()
+        officer = OfficerCodeTests.options
+        stargate = {**self.site, "name": "stargate", "upstream": "stargate", "hosts": ["stargate.fleet.example.com"],
+                    "paths": ["/api/"], "methods": ["GET"],
+                    "readGateway": {"sources": self.site["allow"], "credential": "stargate-token"}}
+        config.update(stargate={"api": {}}, officerCode=officer, sites=[self.site, stargate],
+                      api={"url": officer["apiOrigin"], "enrolment": True}, screenshots=False)
+        fleet = validate(config, private, check_files=False)
+        with tempfile.TemporaryDirectory() as work:
+            stage = Path(work)
+            runtime.write_prepare_stage(stage, fleet, config, private, runtime.InstallInputs({}, {}, {}, {}))
+            installed = runtime.read_json(stage / "fleet.json", private=True)
+        del installed["officerCode"]
+        original, migrated = installed["sites"]
+        self.assertEqual(original, self.site)
+        self.assertNotIn("readGateway", migrated)
+        self.assertEqual(migrated["paths"], ["/api/v1/"])
+        self.assertEqual(migrated["methods"], ["GET", "HEAD", "OPTIONS"])
+        self.assertEqual(migrated["fleetRead"], fleet["sites"][1]["fleetRead"])
+        self.assertEqual(validate(installed, private, check_files=False)["sites"][1], fleet["sites"][1])
+        changed_api = {**installed, "api": {**installed["api"], "url": "https://new-api.example.com"}}
+        self.assertEqual(validate(changed_api, private, check_files=False)["sites"][1]["fleetRead"], migrated["fleetRead"])
+        installed["officerCode"] = {**officer, "fleetId": "00000000-0000-4000-8000-000000000022"}
+        with self.assertRaisesRegex(Invalid, "same fleet UUID and HTTPS API origin"):
+            validate(installed, private, check_files=False)
+
     def test_sites_are_checked_against_the_fleet(self):
         config = example_config()
         config["sites"] = [self.site]
@@ -2162,16 +2209,12 @@ class FleetPolicyTests(unittest.TestCase):
         result = rules({"dashboard": 8070, "agentsview": 8080, "proxy": 8317, "stargate-api": 8484}, [1700], [701], 703)
         self.assertIn('oifname "lo" tcp dport 8484 meta skuid != { 0, 1700 } reject', result)
 
-    def test_stargate_is_pinned_to_a_release_with_agent_dispatch(self):
-        # A commit, labelled with its release. scripts/stargate-pin.py checks the label names that commit
-        # and moves both to Stargate's latest release; the installer fetches the tag so the Fleet API
-        # reports the version.
-        self.assertRegex(runtime.STARGATE_REF, r"\A[0-9a-f]{40}\Z")
-        release = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", runtime.STARGATE_RELEASE)
-        self.assertIsNotNone(release, runtime.STARGATE_RELEASE)
-        self.assertGreaterEqual(tuple(int(part) for part in release.groups()), (0, 43, 0))
-        cfg = validate(example_config(), officer_secrets())
-        self.assertEqual(cfg["stargate"]["ref"], runtime.STARGATE_REF)
+    def test_stargate_offline_validation_preserves_the_resolved_release_and_explicit_override(self):
+        config = example_config()
+        config["stargate"] = {"resolvedRef": "b" * 40}
+        self.assertEqual(validate(config, officer_secrets())["stargate"]["ref"], "b" * 40)
+        config["stargate"]["ref"] = "a" * 40
+        self.assertEqual(validate(config, officer_secrets())["stargate"]["ref"], "a" * 40)
 
     def test_toolchain_versions_are_data(self):
         # More in toolchains_test.py.
@@ -3028,6 +3071,8 @@ class AgentDispatchTests(unittest.TestCase):
 
     def test_channel_status_requires_signed_officers_and_explicit_configuration(self):
         api = self.config["api"]
+        api["channelStatus"] = False
+        self.assertIs(validate(self.config, self.secrets)["api"]["channelStatus"], False)
         api["channelStatus"] = {}
         with self.assertRaisesRegex(Invalid, "requires signed officer access"):
             validate(self.config, self.secrets)
@@ -3054,7 +3099,11 @@ class AgentDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(Invalid, "shared OpenCode gateway"):
             validate(mixed, self.secrets)
         _, marker, _, also, _ = runtime.STARGATE_FEATURES["channel_status"]
-        also += (runtime.STARGATE_FEATURES["independent_status_fleet"][:2],)
+        # Mirror Stargate's signed-assignment path independently of the detection catalogue.
+        also += (("src/subspace/start.ts", "fleet: section.channelStatus.fleet,"),
+                 ("src/subspace/briefing.ts", """(this.options.fleet !== undefined &&
+        actor.fleet !== this.options.fleet)
+    const root = `/api/v1/fleets/${actor.fleetId}/channel-status`;"""))
         self.assertIn('briefing --socket "$socket" "$@"', runtime.subspace_request_script(cfg, stargate_features(cfg)))
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory)

@@ -18,8 +18,12 @@ onMockReset(() => {
   types = [...documentTypes];
 });
 
+export function documentTypeById(id: string) {
+  return types.find((type) => type.id === id);
+}
+
 export function activeDocumentType(id: string) {
-  return types.some((type) => type.id === id && type.isActive);
+  return documentTypeById(id)?.isActive === true;
 }
 
 function canManage() {

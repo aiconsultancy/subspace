@@ -14,6 +14,10 @@ export function useCommentWrites(issue: EvidenceIssue) {
 
   return {
     busy: post.isPending || edit.isPending || resolve.isPending,
+    /** The thread that a comment is being posted to; null for a new one. */
+    postingTo: post.isPending ? post.variables.parentCommentId : undefined,
+    /** The comment whose edit is being saved. */
+    saving: edit.isPending ? edit.variables.comment.id : undefined,
     post: async (body: string, parentCommentId: string | null) =>
       post.mutateAsync({ body, parentCommentId }),
     edit: async (comment: Pick<Comment, "id" | "version">, body: string) =>

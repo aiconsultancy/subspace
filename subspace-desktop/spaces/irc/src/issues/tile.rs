@@ -10,12 +10,11 @@ pub(super) use label::label;
 #[cfg(test)]
 mod tests;
 
-use super::tooltip::state_glyph;
 use chrono::{DateTime, Utc};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{AnyElement, App, Div, IntoElement as _, ParentElement as _, Styled as _, div};
 use subspace_framework::contracts::issues::IssueSummary;
-use subspace_framework::dashboard::{Tokens, reference_card};
+use subspace_framework::dashboard::{Tokens, issue_state, reference_card};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Variant {
@@ -64,7 +63,7 @@ fn key(label: String, tokens: &Tokens, cx: &App) -> Div {
         .child(label)
 }
 fn state(summary: &IssueSummary, tokens: &Tokens) -> Div {
-    let (glyph, tone) = state_glyph(summary.state.kind);
+    let (glyph, tone) = issue_state::glyph(Some(summary.state.kind));
     reference_card::pill(summary.state.name.clone(), glyph, tone, tokens)
 }
 fn summary_text(summary: &IssueSummary, tokens: &Tokens) -> Option<Div> {

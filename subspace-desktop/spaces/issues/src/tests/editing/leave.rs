@@ -1,6 +1,5 @@
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_framework::dashboard::Dashboard as _;
@@ -13,8 +12,8 @@ use crate::Issues;
 fn edit_due_date(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     super::open_page(board, cx);
     cx.update(|w, cx| {
-        w.click("issue-property-edit:Due date", cx);
-        w.input("2026-12-04", cx);
+        crate::tests::click_id(w, "issue-property-edit:Due date", cx);
+        crate::tests::commit_text(w, "2026-12-04", cx);
     });
     render(cx);
     assert!(board.read_with(cx, |b, cx| b.issue_editor_dirty(cx)));
@@ -93,9 +92,9 @@ fn project_move_from_dirty_editor(cx: &mut TestAppContext, answer: &str) -> Vec<
     let fixture = offline_with(issue_edit_route);
     let (board, cx) = super::open_editor(&fixture, cx);
     cx.update(|w, cx| {
-        w.press(subspace_framework::dashboard::secondary!("a"), cx);
-        w.input("Title before the move", cx);
-        w.click("issue-edit-project", cx);
+        crate::tests::press_key(w, subspace_framework::dashboard::secondary!("a"), cx);
+        crate::tests::commit_text(w, "Title before the move", cx);
+        crate::tests::click_id(w, "issue-edit-project", cx);
     });
     cx.simulate_prompt_answer(answer);
     settle_board(&board, cx, |board| board.project_move.is_some());

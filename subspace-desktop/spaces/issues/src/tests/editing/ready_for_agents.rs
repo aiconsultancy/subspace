@@ -15,11 +15,11 @@ fn ready_for_agents_is_editable_in_properties_on_an_unassigned_issue(cx: &mut Te
     let (board, cx) = board_with_hub(&fixture, cx);
     super::open_page(&board, cx);
     assert!(has(cx, "issue-property-edit:Ready for agents"));
-    cx.update(|w, cx| w.click("issue-property-edit:Ready for agents", cx));
+    cx.update(|w, cx| crate::tests::click_id(w, "issue-property-edit:Ready for agents", cx));
     super::properties::wait_for_option(cx, 1);
     cx.update(|w, cx| {
         w.input("Yes", cx);
-        w.press("enter", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     settle_board(&board, cx, |b| b.editor.is_none() && b.can_edit_issue());
@@ -48,25 +48,25 @@ fn edit_issue_can_unassign_and_mark_ready_in_the_same_save(cx: &mut TestAppConte
     let (board, cx) = board_with_hub(&fixture, cx);
     super::open_page(&board, cx);
     assert!(!has(cx, "issue-property-edit:Ready for agents"));
-    cx.update(|w, cx| w.press("e", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "e", cx));
     render(cx);
     assert!(has(cx, "issue-edit-ready-for-agents"));
-    cx.update(|w, cx| w.click("issue-edit-ready-for-agents", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-edit-ready-for-agents", cx));
     render(cx);
     assert!(!has(cx, "menu"));
-    cx.update(|w, cx| w.click("issue-edit-assignee", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-edit-assignee", cx));
     super::properties::wait_for_option(cx, 0);
-    cx.update(|w, cx| w.press("enter", cx));
+    cx.update(|w, cx| crate::tests::press_key(w, "enter", cx));
     render(cx);
-    cx.update(|w, cx| w.click("issue-edit-ready-for-agents", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-edit-ready-for-agents", cx));
     super::properties::wait_for_option(cx, 1);
     cx.update(|w, cx| {
         w.input("Yes", cx);
-        w.press("enter", cx);
+        crate::tests::press_key(w, "enter", cx);
     });
     render(cx);
     assert!(patch_bodies(&fixture).is_empty());
-    cx.update(|w, cx| w.click("issue-editor-save", cx));
+    cx.update(|w, cx| crate::tests::click_id_current(w, "issue-editor-save", cx));
     settle_board(&board, cx, |b| b.editor.is_none());
     assert_eq!(
         patch_bodies(&fixture),

@@ -142,13 +142,17 @@ fn stale_writes_return_current_text_and_other_refusals_keep_the_server_words() {
     }
 }
 
-fn archive(action: &str, reply: (u16, Value)) -> Exchange {
-    Exchange::write(
+fn archive(service: Service, version: &'static str, action: &str, reply: (u16, Value)) -> Exchange {
+    let mut action = Exchange::write(
         "POST",
         format!("/documents/{DOCUMENT}/{action}"),
         Value::Null,
         reply,
-    )
+    );
+    if service == Service::Subspace {
+        action.query.insert("version", version);
+    }
+    action
 }
 
 #[test]
@@ -156,23 +160,19 @@ fn archive_and_unarchive_have_no_body_and_reject_a_known_stale_version() {
     for service in SHARED {
         let mut archived = document(8, 4, "Published");
         archived["archivedAt"] = json!(SAVED_AT);
+        let restored = document(9, 4, "Published");
+        let reason = "Unarchive the project before changing documents.";
         run(
             service,
             vec![
                 get_document(7),
-                archive("archive", (200, archived)),
+                archive(service, "7", "archive", (200, archived)),
                 get_document(8),
-                archive("unarchive", (200, document(9, 4, "Published"))),
+                archive(service, "8", "unarchive", (200, restored)),
                 get_document(9),
                 get_document(9),
                 get_document(9),
-                archive(
-                    "archive",
-                    (
-                        409,
-                        json!({"detail":"Unarchive the project before changing documents."}),
-                    ),
-                ),
+                archive(service, "9", "archive", (409, json!({"detail":reason}))),
                 get_document(9),
             ],
             |client| {
@@ -199,10 +199,7 @@ fn archive_and_unarchive_have_no_body_and_reject_a_known_stale_version() {
                     );
                 }
                 let error = client.archive_document(DOCUMENT, 9, None).unwrap_err();
-                assert_eq!(
-                    error.to_string(),
-                    "Unarchive the project before changing documents."
-                );
+                assert_eq!(error.to_string(), reason);
             },
         );
     }
@@ -214,6 +211,8 @@ fn nesting_refusal_is_typed_and_both_choices_are_sent_as_query_parameters() {
         let mut exchanges = vec![
             get_document(7),
             archive(
+                service,
+                "7",
                 "archive",
                 (
                     409,
@@ -230,7 +229,7 @@ fn nesting_refusal_is_typed_and_both_choices_are_sent_as_query_parameters() {
             ));
         }
         for choice in ["moveUp", "archive"] {
-            let mut action = archive("archive", (200, document(8, 4, "Published")));
+            let mut action = archive(service, "7", "archive", (200, document(8, 4, "Published")));
             action.query.insert("children", choice);
             exchanges.extend([get_document(7), action]);
         }

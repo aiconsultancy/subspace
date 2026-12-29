@@ -1,10 +1,14 @@
 //! Projects and their milestones, served by the active API account.
 
+mod confirm;
+mod docks;
 mod documents;
 mod editor;
 mod evidence;
+mod favourites;
 mod initiative;
 mod members;
+mod menus;
 mod milestone_page;
 mod navigation;
 mod project_editor;
@@ -17,7 +21,10 @@ mod state;
 mod test_workspace;
 mod view;
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui_kit::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Subscription, Task,
@@ -36,23 +43,15 @@ use subspace_framework::dashboard::{
     full_text::{Hit, ReadPermit},
     menu::{Menu, MenuAnchors},
     overflow_toolbar::OverflowToolbar,
-    prefs,
     settings::BoardSettings,
-    workspace::{SpaceDock, SpaceDocks},
+    workspace::{Docks, SpaceDock, SpaceDocks},
 };
 use subspace_framework::lucide::IconName;
 
-const INSPECTOR_KEY: &str = "projects.inspector";
-const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
+use navigation::ProjectSection;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Tab {
-    #[default]
-    Overview,
-    Milestones,
-    Documents,
-    Evidence,
-}
+const ACCOUNT_WATCH: Duration = Duration::from_millis(250);
+const PAGES_WATCH: Duration = Duration::from_secs(60);
 
 enum Write {
     Project(ProjectFields),
@@ -68,7 +67,11 @@ pub struct Projects {
     initiatives: Entity<Catalog>,
     initiative_id: Option<String>,
     initiative_hidden: bool,
-    initiative_menu: Option<Entity<Menu>>,
+    /// The initiative picker, the view menu or the open documents' menu.
+    menu: Option<Entity<Menu>>,
+    /// Whether the account or its access changed under that menu. Its popup
+    /// needs the window to close, so the next render closes it.
+    menu_expired: bool,
     menu_anchors: MenuAnchors,
     /// The toolbar's leading controls, which overflow into a menu.
     leading: Option<Entity<OverflowToolbar>>,
@@ -77,14 +80,28 @@ pub struct Projects {
     projects: Option<Result<Vec<PlanningProject>, Error>>,
     retained_directory: Vec<Restored<PlanningProject>>,
     selected: Option<String>,
-    inspector_open: bool,
+    /// Whether the navigator hides the sections of the open project.
+    folded: bool,
+    /// What each project left opens at again, by project ID, until the account
+    /// or its access changes.
+    resumes: HashMap<String, state::Resume>,
+    docks: Docks,
+    /// The window's width at the last render, or zero before the first.
+    width: f32,
+    /// The width of what the shell drew beside the Space then, such as Chat.
+    beside: f32,
     record: Option<Result<Record, Error>>,
     retained: Option<Restored<Record>>,
     milestones_stale: bool,
     search_destination: Option<search::Destination>,
-    tab: Tab,
+    document_link: Option<Task<()>>,
+    section: ProjectSection,
     milestone_pages: milestone_page::Pages,
     documents: documents::Documents,
+    favourites: favourites::Favourites,
+    /// The pages that show the ones below them, in every project.
+    open_pages: HashSet<String>,
+    unkept_drafts: documents::draft::UnkeptDrafts,
     evidence: evidence::Evidence,
     editor: Option<editor::Editor>,
     membership_admin: Option<subspace_api_client::model::Me>,
@@ -98,7 +115,10 @@ pub struct Projects {
     pending_directory_cache: ProjectCacheUpdate,
     pending_record_cache: ProjectCacheUpdate,
     _account_task: Task<()>,
+    _pages_task: Task<()>,
     _initiative_changes: Subscription,
+    /// The app and the window can close with typed text on its way to disk.
+    _closing: [Subscription; 2],
 }
 
 impl EventEmitter<DashboardEvent> for Projects {}
@@ -117,6 +137,16 @@ impl Dashboard for Projects {
     const HELP_MARKDOWN: &'static str = include_str!("../help.md");
 
     const SEARCHABLE: bool = true;
+
+    fn quit_warnings(&self, cx: &App) -> Vec<SharedString> {
+        let unkept = self.has_unkept_text(cx);
+        let warning = "Document text that could not be saved on this computer will be discarded.";
+        let unkept = unkept.then(|| warning.into());
+        unkept
+            .into_iter()
+            .chain(documents::comments::quit_warning(cx))
+            .collect()
+    }
 
     fn agent_tools(
         environment: &subspace_framework::agent_tools::ToolEnvironment,
@@ -155,7 +185,7 @@ impl Dashboard for Projects {
         Some(settings::factory)
     }
 
-    fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initiatives = Catalog::shared(cx);
         let (initiative_id, initiative_hidden) = initiative::scope(initiatives.read(cx));
         let changes = cx.observe(&initiatives, |this, _, cx| this.follow_initiative(cx));
@@ -167,21 +197,30 @@ impl Dashboard for Projects {
             initiatives,
             initiative_id,
             initiative_hidden,
-            initiative_menu: None,
+            menu: None,
+            menu_expired: false,
             menu_anchors: MenuAnchors::default(),
             leading: None,
             trailing: None,
             projects: None,
             retained_directory: Vec::new(),
             selected: None,
-            inspector_open: prefs::get(cx, INSPECTOR_KEY).as_deref() != Some("hidden"),
+            folded: false,
+            resumes: HashMap::new(),
+            docks: Docks::saved(Self::ID, cx),
+            width: f32::default(),
+            beside: f32::default(),
             record: None,
             retained: None,
             milestones_stale: false,
             search_destination: None,
-            tab: Tab::Overview,
+            document_link: None,
+            section: ProjectSection::Overview,
             milestone_pages: milestone_page::Pages::default(),
             documents: documents::Documents::default(),
+            favourites: Default::default(),
+            open_pages: HashSet::new(),
+            unkept_drafts: documents::draft::UnkeptDrafts::default(),
             evidence: evidence::Evidence::default(),
             editor: None,
             membership_admin: None,
@@ -194,15 +233,10 @@ impl Dashboard for Projects {
             cache_task: None,
             pending_directory_cache: ProjectCacheUpdate::default(),
             pending_record_cache: ProjectCacheUpdate::default(),
-            _account_task: cx.spawn(async |this, cx| {
-                loop {
-                    cx.background_executor().timer(ACCOUNT_WATCH).await;
-                    if this.update(cx, |this, cx| this.follow_account(cx)).is_err() {
-                        break;
-                    }
-                }
-            }),
+            _account_task: watch_account(cx),
+            _pages_task: Self::watch_pages(window, cx),
             _initiative_changes: changes,
+            _closing: documents::draft::keep_on_closing(cx),
         }
     }
 
@@ -212,10 +246,12 @@ impl Dashboard for Projects {
         if !self.busy(cx) {
             self.refresh(cx);
         }
+        self.read_open_document(cx);
     }
 
     fn deactivate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.active = false;
+        self.cancel_document_link();
         self.milestone_pages.preview = None;
         self.close_menus(window, cx);
         members::close(self, window, cx);
@@ -241,29 +277,51 @@ impl Dashboard for Projects {
         milestone_page::CONTRACTS
     }
 
+    fn open_link(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
+        let Some((id, comment)) = subspace_framework::contracts::documents::from_link(url) else {
+            return false;
+        };
+        self.follow_account(cx);
+        if self.editing_held() {
+            cx.emit(subspace_framework::dashboard::DashboardEvent::Toast(
+                subspace_framework::dashboard::Toast::info(
+                    "Finish the change in Projects before opening this document.",
+                ),
+            ));
+            return false;
+        }
+        self.read_document_link(id.to_owned(), comment.map(str::to_owned), cx);
+        true
+    }
+
     fn return_location(&self, _: &App) -> Option<ReturnLocation> {
-        self.milestone_place()
-            .or_else(|| self.evidence_place(None))
-            .or_else(|| self.catalogue_place())
+        self.place(None)
     }
 
     fn return_to(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match key.split_once(':') {
             Some(("catalogue", _)) => self.return_to_catalogue(key, window, cx),
+            Some(("document", _)) => self.return_to_document(key, cx),
             Some(("evidence", _)) => self.return_to_evidence(key, cx),
             _ => self.return_to_milestone(key, cx),
         }
     }
 
     fn busy(&self, _: &App) -> bool {
-        self.directory_task.is_some()
+        self.document_link.is_some()
+            || self.directory_task.is_some()
             || self.record_task.is_some()
             || self.write_task.is_some()
-            || self.documents.busy()
+            || self.documents.reading()
     }
 
-    fn status(&self, _: &App) -> Option<SharedString> {
+    fn status(&self, cx: &App) -> Option<SharedString> {
         let service = subspace_api_client::service_name();
+        if let navigation::Shown::Document(document) = self.shown()
+            && let Some(draft) = document.draft_status(cx)
+        {
+            return Some(format!("{service} · {draft}").into());
+        }
         if let Some(summary) = self.evidence_summary()
             && let Some(record) = self.visible_record()
         {
@@ -290,28 +348,18 @@ impl Dashboard for Projects {
         Some(status.into())
     }
 
-    fn docks(&self, _: &App) -> SpaceDocks {
-        SpaceDocks {
-            inspector: Some(self.inspector_open),
-            ..SpaceDocks::NONE
-        }
+    fn docks(&self, cx: &App) -> SpaceDocks {
+        let shown = self.shown_docks(cx);
+        SpaceDocks::both(shown.navigator, shown.inspector)
     }
 
     fn toggle_dock(&mut self, dock: SpaceDock, _: &mut Window, cx: &mut Context<Self>) {
-        if dock == SpaceDock::Inspector {
-            self.inspector_open = !self.inspector_open;
-            let visibility = if self.inspector_open {
-                "shown"
-            } else {
-                "hidden"
-            };
-            prefs::set(cx, INSPECTOR_KEY, visibility);
-            cx.notify();
-        }
+        self.switch_dock(dock, cx);
     }
 
     fn reload(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tab == Tab::Documents && !self.documents.stays_open() {
+        self.read_open_document(cx);
+        if self.section == ProjectSection::Documents && !self.documents.stays_open() {
             self.show_documents(cx);
         }
         if self.write_task.is_none() {
@@ -325,7 +373,7 @@ impl Dashboard for Projects {
         if self.editor.is_some() || self.member_editor.is_some() {
             Some(Modal::Dialog)
         } else {
-            self.initiative_menu.as_ref().map(|_| Modal::Menu)
+            self.menu.as_ref().map(|_| Modal::Menu)
         }
     }
 
@@ -338,4 +386,15 @@ impl Dashboard for Projects {
         self.dismiss_editor(window, cx);
         members::close(self, window, cx);
     }
+}
+
+fn watch_account(cx: &Context<Projects>) -> Task<()> {
+    cx.spawn(async |this, cx| {
+        loop {
+            cx.background_executor().timer(ACCOUNT_WATCH).await;
+            if this.update(cx, |this, cx| this.follow_account(cx)).is_err() {
+                break;
+            }
+        }
+    })
 }

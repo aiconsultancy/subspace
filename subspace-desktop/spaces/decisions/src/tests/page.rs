@@ -5,11 +5,13 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use subspace_framework::dashboard::Dashboard as _;
 
-use crate::tests::{click, double_click_row, has, label, mount, press, rows, select, selected};
+use crate::tests::{
+    click, double_click_row, has, label, mount, mount_no_frame, press, rows, select, selected,
+};
 
 #[gpui_kit::test]
 fn enter_opens_the_decision_as_a_page_and_escape_closes_it(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     select(&board, "d2", cx);
     press(cx, "enter");
     assert!(has(cx, "decisions-page"));
@@ -62,7 +64,7 @@ fn a_double_click_opens_the_page_in_its_own_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_superseded_decision_says_so_and_opens_the_one_that_superseded_it(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d6", cx));
     crate::tests::render(cx);
     assert_eq!(
@@ -79,7 +81,7 @@ fn a_superseded_decision_says_so_and_opens_the_one_that_superseded_it(cx: &mut T
 
 #[gpui_kit::test]
 fn a_decision_that_is_gone_says_so(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("missing", cx));
     crate::tests::render(cx);
     assert!(has(cx, "decisions-page-gone"));
@@ -87,11 +89,11 @@ fn a_decision_that_is_gone_says_so(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn header_menu_copies_the_decision_number_and_preserves_the_page(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d2", cx));
     crate::tests::render(cx);
     cx.update(|window, cx| window.right_click("decisions-page-reference", cx));
-    crate::tests::render(cx);
+    cx.run_until_parked();
     cx.update(|window, cx| {
         let mut menu = window.within("popup-menu");
         assert_eq!(menu.find(0usize).label(), Some("Copy decision number"));
@@ -109,7 +111,7 @@ fn a_link_reads_by_reference_and_back_restores_its_source(cx: &mut TestAppContex
     use std::{cell::RefCell, rc::Rc};
     use subspace_framework::dashboard::{DashboardEvent, ReturnPoint};
 
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     select(&board, "d3", cx);
     let origin = ReturnPoint {
         board: "irc",

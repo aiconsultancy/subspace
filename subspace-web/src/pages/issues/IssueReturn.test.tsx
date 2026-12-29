@@ -65,6 +65,24 @@ describe("the issue return trail", () => {
     });
   });
 
+  it("returns from a detail to the same project tab with its filters", async () => {
+    const { user, router } = await openTracker(
+      "/projects/PLAT/issues?layout=list&q=live",
+    );
+
+    expect(crumb("Issues")).toHaveAttribute(
+      "href",
+      expect.stringContaining("/projects/PLAT/issues?"),
+    );
+    await user.click(crumb("Issues"));
+    await screen.findByRole("navigation", { name: "Platform API pages" });
+    expect(router.state.location.search).toMatchObject({
+      layout: "list",
+      q: "live",
+    });
+    expect(router.state.location.search.project).toBeUndefined();
+  });
+
   it("forgets the trail on access change while the issue is open", async () => {
     const { services } = await openTracker("/trackers?project=PLAT&q=live");
 
@@ -190,7 +208,25 @@ describe("the issue return trail", () => {
     });
   });
 
-  it("uses project issues for a direct link", async () => {
+  it("keeps a direct link global after visiting a filtered project board", async () => {
+    const { router } = await renderApp(
+      "/projects/PLAT/issues?layout=board&q=live",
+    );
+
+    await screen.findByText("Live updates for the web app");
+    act(() => {
+      router.history.push("/issues/mine");
+    });
+    await screen.findByRole("heading", { name: "My issues" });
+    act(() => {
+      router.history.push("/issues/PLAT-1");
+    });
+    await screen.findByText("A tracker’s state follows its sub-issues.");
+
+    expect(crumb("Issues")).toHaveAttribute("href", "/issues?project=PLAT");
+  });
+
+  it("scopes the global Issues list to the project of a direct link", async () => {
     await renderApp("/issues/PLAT-1");
     await screen.findByText("A tracker’s state follows its sub-issues.");
 

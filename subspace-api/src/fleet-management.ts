@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
+import { changes, checkouts, crewCheckouts, crewDiff, crewPatch, filePatch } from "./crew-changes";
 import { FleetReadService, hasAdmiralAccess } from "./fleet-access-schema";
 import { CurrentMember, effectiveRole, type RoleSource, usesTokenRoles } from "./identity";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
@@ -104,8 +105,10 @@ function sessionGrant(
 }
 
 const session = Schema.Struct({ session: Schema.String, expiresIn: Schema.Int });
+const readSession = Schema.Struct({ ...session.fields, origin: Schema.String });
 
 export const managementGroup = HttpApiGroup.make("fleetManagement")
+  .add(crewCheckouts, crewDiff, crewPatch)
   .add(
     HttpApiEndpoint.post("managementSession", paths.issue, {
       params: { fleetId: Uuid },
@@ -130,7 +133,7 @@ export const managementGroup = HttpApiGroup.make("fleetManagement")
     HttpApiEndpoint.post("fleetReadSession", paths.read, {
       params: { fleetId: Uuid },
       payload: Schema.Struct({ service: FleetReadService }),
-      success: session,
+      success: readSession,
       error: endpointErrors,
     }).annotate(
       OpenApi.Description,
@@ -160,7 +163,7 @@ export const managementHandlers =
   (
     handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof managementGroup>,
   ) => {
-    const issue = (rawFleetId: string, purpose: Purpose) =>
+    const authorise = (rawFleetId: string, purpose: Purpose) =>
       handleDb(
         Effect.gen(function* () {
           if (!config) return yield* Effect.fail(problem(404, "Fleet sessions are unavailable."));
@@ -195,23 +198,50 @@ export const managementHandlers =
               problem(403, "This account cannot access the fleet service."),
             );
           const origin = read ? (authority.services[purpose] ?? undefined) : undefined;
-          return HttpServerResponse.jsonUnsafe(
-            issueManagementSession(config.secret, fleetId, time(), purpose, {
-              user: member.id,
-              device: device?.id,
-              revision: authority.version,
-              adminSource: inheritedRead ? member.roleSource : undefined,
-              origin,
-            }),
-            { headers: { "Cache-Control": "private, no-store" } },
-          );
+          const issued = issueManagementSession(config.secret, fleetId, time(), purpose, {
+            user: member.id,
+            device: device?.id,
+            revision: authority.version,
+            adminSource: inheritedRead ? member.roleSource : undefined,
+            origin,
+          });
+          return { issued, origin };
         }),
       );
+    const privateResponse = (body: unknown) =>
+      HttpServerResponse.jsonUnsafe(body, { headers: { "Cache-Control": "private, no-store" } });
+    const issue = (fleetId: string, purpose: Purpose) =>
+      Effect.map(authorise(fleetId, purpose), ({ issued }) => privateResponse(issued));
+    const readAccess = (fleetId: string, service: FleetReadService) =>
+      Effect.gen(function* () {
+        const { issued, origin } = yield* authorise(fleetId, service);
+        if (!origin) return yield* Effect.fail(problem(403, "Fleet service unavailable."));
+        return { ...issued, origin };
+      });
+    const gateway = (fleetId: string) => readAccess(fleetId, "stargate");
     return handlers
+      .handle("crewCheckouts", ({ params }) =>
+        gateway(params.fleetId).pipe(
+          Effect.flatMap((access) => checkouts(access, params.captain)),
+          Effect.map(privateResponse),
+        ),
+      )
+      .handle("crewDiff", ({ params, query }) =>
+        gateway(params.fleetId).pipe(
+          Effect.flatMap((access) => changes(access, params, query)),
+          Effect.map(privateResponse),
+        ),
+      )
+      .handle("crewPatch", ({ params, query }) =>
+        gateway(params.fleetId).pipe(
+          Effect.flatMap((access) => filePatch(access, params, query)),
+          Effect.map(privateResponse),
+        ),
+      )
       .handle("managementSession", ({ params: { fleetId } }) => issue(fleetId, "management"))
       .handle("officerCodeSession", ({ params: { fleetId } }) => issue(fleetId, "officerCode"))
       .handle("fleetReadSession", ({ params: { fleetId }, payload: { service } }) =>
-        issue(fleetId, service),
+        readAccess(fleetId, service).pipe(Effect.map(privateResponse)),
       );
   };
 

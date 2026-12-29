@@ -36,6 +36,7 @@ const PANE_SOURCE: &str = "board-kit/dashboard/src/workspace/pane.rs";
 const DOCKS_SOURCE: &str = "board-kit/dashboard/src/workspace/docks.rs";
 const VIEWS_BOX: (f32, f32) = (240., 320.);
 const NETWORKS_BOX: (f32, f32) = (240., 300.);
+const PROJECTS_BOX: (f32, f32) = (240., 200.);
 const HIDDEN_TITLE_BOX: (f32, f32) = (240., 200.);
 const TOOLBAR_WIDTH: f32 = 640.;
 const NARROW_TOOLBAR_WIDTH: f32 = 360.;
@@ -55,7 +56,7 @@ pub(super) const NAVIGATOR: Item = Item {
 pub(super) const TOOLBAR: Item = Item {
     name: "workspace::Toolbar",
     source: PANE_SOURCE,
-    used_in: "Every Space's pane toolbar: search and filters on the leading side, actions on the trailing side. Toolbar::strip makes it the pane's strip where there is no tab strip, as in Projects and Channels.",
+    used_in: "Every Space's pane toolbar: search and filters on the leading side, actions on the trailing side. Toolbar::one_line keeps it to one line, as in Projects, and Toolbar::strip makes it the pane's strip where there is no tab strip, as in Channels.",
     samples: toolbars,
     kit: None,
 };
@@ -105,6 +106,7 @@ pub(in crate::samples) fn navigators(
     // app's default or the person's choice.
     let views = navigator_title::preview(views_navigator(cx), true);
     let networks = navigator_title::preview(networks_navigator(tokens, cx), true);
+    let projects = navigator_title::preview(projects_navigator(), true);
     vec![
         sample(
             "A badge, a header action and two sections: selected, plain, counted and quiet rows",
@@ -117,6 +119,15 @@ pub(in crate::samples) fn navigators(
                 NETWORKS_BOX,
                 tokens,
                 networks,
+            ),
+        ),
+        sample(
+            "Parent rows that expand: the open one shows its views, the other is folded",
+            scoped(
+                "gallery-sample:navigator-projects",
+                PROJECTS_BOX,
+                tokens,
+                projects,
             ),
         ),
         sample(
@@ -233,6 +244,33 @@ fn views_navigator(_: &App) -> Navigator {
         )
 }
 
+/// An expanded parent row above its views, then a folded one.
+fn projects_navigator() -> Navigator {
+    Navigator::new("Projects")
+        .section("Projects")
+        .row(
+            row("gallery-sample:navrow-expanded", "Harbour")
+                .icon(IconName::Folder)
+                .expanded(true),
+        )
+        .row(
+            row("gallery-sample:navrow-overview", "Overview")
+                .icon(IconName::PanelTop)
+                .indent(1),
+        )
+        .row(
+            row("gallery-sample:navrow-documents", "Documents")
+                .icon(IconName::FileText)
+                .indent(1)
+                .selected(true),
+        )
+        .row(
+            row("gallery-sample:navrow-folded", "Lighthouse")
+                .icon(IconName::Folder)
+                .expanded(false),
+        )
+}
+
 fn networks_navigator(tokens: &Tokens, _: &App) -> Navigator {
     let unread = tabs::unread_dot(tokens);
     let person = avatar::member("Ada Example", tokens);
@@ -276,6 +314,10 @@ pub(in crate::samples) fn toolbars(
         sample(
             "Toolbar::strip: heads a pane with no tab strip, exactly the strip height",
             sized(TOOLBAR_WIDTH, strip_toolbar()),
+        ),
+        sample(
+            "One line under a tab strip: a fixed view menu, then both sides yield",
+            sized(NARROW_TOOLBAR_WIDTH, one_line_toolbar()),
         ),
     ]
 }
@@ -343,6 +385,15 @@ fn navigator_hidden_toolbar() -> Toolbar {
 fn strip_toolbar() -> Toolbar {
     Toolbar::new("gallery-sample:toolbar-strip")
         .strip()
+        .leading(filter("gallery-sample:toolbar-status", "Status"))
+        .trailing(new_issue())
+}
+
+/// A toolbar whose actions may not fit, under a tab strip, as in Projects.
+fn one_line_toolbar() -> Toolbar {
+    Toolbar::new("gallery-sample:toolbar-one-line")
+        .one_line()
+        .fixed(view_menu())
         .leading(filter("gallery-sample:toolbar-status", "Status"))
         .trailing(new_issue())
 }

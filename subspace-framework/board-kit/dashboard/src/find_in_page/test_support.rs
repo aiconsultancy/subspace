@@ -34,7 +34,7 @@ pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<FindInPage>, &mut Visual
         focus: cx.focus_handle(),
     })
 }
-pub(super) fn mount_with<D: Render + gpui_kit::Focusable + 'static>(
+pub(crate) fn mount_with<D: Render + gpui_kit::Focusable + 'static>(
     cx: &mut TestAppContext,
     create: impl FnOnce(&mut Context<D>) -> D,
 ) -> (Entity<FindInPage>, &mut VisualTestContext) {

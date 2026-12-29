@@ -12,6 +12,8 @@ use crate::tokens::Tokens;
 use subspace_lucide::IconName;
 
 mod banner;
+mod notice;
+pub use notice::{NoticeKind, notice};
 
 const RETRY_MARGIN_PX: f32 = 8.;
 const STATE_TOP_PADDING_PX: f32 = 120.;

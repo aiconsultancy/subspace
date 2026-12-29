@@ -9,7 +9,10 @@ import { personOf } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
 import { readableProject } from "@/mocks/scope.ts";
 
+import { subscriptionTo } from "./document-comments-store.ts";
 import {
+  activeChildren,
+  ancestorsOf,
   issueDocuments,
   readableSavedDocument,
   revisionId,
@@ -121,6 +124,31 @@ function savedMetadata(revision: ProjectRevisionDetail): ProjectRevision {
   };
 }
 
+/** A project's or an initiative's document as the API answers with it. */
+export function savedDocumentDetail(
+  documentId: string,
+): ProjectDocument | undefined {
+  const found = readableSavedDocument(documentId);
+
+  if (!found) return;
+
+  const {
+    projectKey: _key,
+    initiativeId: _initiative,
+    linkedProjectKeys: _linked,
+    earlier: _earlier,
+    ...body
+  } = found.document;
+
+  return {
+    ...body,
+    home: found.home,
+    subscription: subscriptionTo(documentId),
+    childCount: activeChildren(documentId).length,
+    path: ancestorsOf(body).map(({ id, title }) => ({ id, title })),
+  };
+}
+
 function includesSearch(search: string, values: readonly (string | null)[]) {
   return values.some((value) => value?.toLowerCase().includes(search));
 }
@@ -198,22 +226,11 @@ export const handlers = [
 
       if (document) return HttpResponse.json(detail(document));
 
-      const found = readableSavedDocument(params.reference);
+      const found = savedDocumentDetail(params.reference);
 
-      if (!found) return problem(404, "Document not found.");
-
-      const {
-        projectKey: _key,
-        initiativeId: _initiative,
-        linkedProjectKeys: _linked,
-        earlier: _earlier,
-        ...body
-      } = found.document;
-
-      return HttpResponse.json({
-        ...body,
-        home: found.home,
-      } satisfies ProjectDocument);
+      return found
+        ? HttpResponse.json(found)
+        : problem(404, "Document not found.");
     }),
   ),
 
@@ -253,9 +270,12 @@ export const handlers = [
 
       const found = readableSavedDocument(params.reference);
 
+      // As in the API, a saved document's revision goes by its number or its ID.
       const saved =
         found &&
-        savedRevisions(found.document).find(({ number }) => number === asked);
+        savedRevisions(found.document).find(
+          ({ number, id }) => number === asked || id === params.number,
+        );
 
       return saved
         ? HttpResponse.json(saved)

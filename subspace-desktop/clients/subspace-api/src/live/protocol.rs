@@ -84,6 +84,7 @@ pub enum DecisionAction {
 #[non_exhaustive]
 pub struct DocumentChanged {
     pub document_id: String,
+    pub comment_id: Option<String>,
     action: DocumentAction,
 }
 
@@ -95,7 +96,6 @@ impl DocumentChanged {
 
     /// Reload the open document, if this is its ID, and the visible page
     /// tree. An event does not carry the document's parent or home.
-    // qual:api — for the Projects Space document views.
     pub fn touches_document_and_pages(&self) -> bool {
         self.action != DocumentAction::CommentChanged
     }
@@ -103,8 +103,7 @@ impl DocumentChanged {
 
 /// Which part of the document changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[non_exhaustive]
-pub enum DocumentAction {
+enum DocumentAction {
     #[serde(
         rename = "comment.created",
         alias = "comment.edited",

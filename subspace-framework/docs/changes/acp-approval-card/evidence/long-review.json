@@ -1,0 +1,20 @@
+{
+  "title": "Approval card: a long request",
+  "description": "The card shows the whole edit. Only the text scrolls, so Deny and Allow stay in view.",
+  "background": "#191817",
+  "layout": "side-by-side",
+  "crop": [
+    760,
+    600,
+    1600,
+    1260
+  ],
+  "panels": [
+    {
+      "image": "long-before.png"
+    },
+    {
+      "image": "long-after.png"
+    }
+  ]
+}

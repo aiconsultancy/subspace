@@ -26,3 +26,15 @@ export const webDocumentIds = {
   billing: webId("document", 102),
   supportGuide: webId("document", 103),
 } as const;
+
+/** The pages below the guide for support. */
+export const supportPageIds = {
+  partMonth: webId("document", 104),
+  sum: webId("document", 105),
+  twoChanges: webId("document", 106),
+  portuguese: webId("document", 107),
+  refunds: webId("document", 108),
+  creditNotes: webId("document", 109),
+  approval: webId("document", 110),
+  receipts: webId("document", 111),
+} as const;

@@ -27,7 +27,7 @@ async function row(name: string) {
 
 const adminTabs = [
   ["People", "/admin/people"],
-  ["Initiatives", "/admin/access"],
+  ["Access", "/admin/access"],
   ["Fleets", "/admin/fleet-access"],
   ["Organisation", "/admin/document-types"],
 ];
@@ -35,7 +35,7 @@ const adminTabs = [
 describe("the administration tabs", () => {
   it.each([
     ["/admin/people", "People"],
-    ["/admin/access", "Initiatives"],
+    ["/admin/access", "Access"],
     ["/admin/document-types", "Organisation"],
   ])("on %s marks %s, without the fleet row", async (path, current) => {
     const { container } = await renderApp(path);

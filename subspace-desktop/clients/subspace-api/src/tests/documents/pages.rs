@@ -36,7 +36,7 @@ fn create(reply: (u16, Value)) -> Exchange {
     Exchange::write(
         "POST",
         "/documents",
-        json!({"parentId":PARENT, "title":TITLE, "content":"Text", "documentTypeId":TYPE}),
+        json!({"home":{"kind":"project","projectId":PROJECT},"parentId":PARENT, "title":TITLE, "content":"Text", "documentTypeId":TYPE}),
         reply,
     )
 }
@@ -101,6 +101,37 @@ fn pages_take_the_server_order_and_cursor() {
 }
 
 #[test]
+fn the_move_picker_counts_archived_descendants_in_the_whole_home() {
+    for service in SHARED {
+        let mut exchanges = capability(service, &[FEATURE]);
+        let mut query = page_query("none");
+        query.retain(|(key, _)| *key != "parentId");
+        query.push(("includeArchived", "true"));
+        let mut archived = page();
+        archived["version"] = json!(7);
+        archived["archivedAt"] = json!(SAVED_AT);
+        archived["parentId"] = json!(PARENT);
+        exchanges.push(Exchange::get(
+            "/documents",
+            &query,
+            json!({"items":[], "nextCursor":"continued"}),
+        ));
+        query.push(("cursor", "continued"));
+        exchanges.push(Exchange::get(
+            "/documents",
+            &query,
+            json!({"items":[archived]}),
+        ));
+        run(service, exchanges, |client| {
+            let pages = client.document_tree(HOME).unwrap();
+            assert_eq!(pages.len(), 1);
+            assert!(pages[0].archived_at.is_some());
+            assert_eq!(pages[0].parent_id.as_deref(), Some(PARENT));
+        });
+    }
+}
+
+#[test]
 fn creates_a_child_and_moves_it_before_and_after_a_sibling() {
     for service in SHARED {
         let mut exchanges = capability(service, &[FEATURE]);
@@ -117,7 +148,7 @@ fn creates_a_child_and_moves_it_before_and_after_a_sibling() {
         ]);
         run(service, exchanges, |client| {
             let child = client
-                .create_document_page(PARENT, TITLE, "Text", Some(TYPE))
+                .create_document_page(HOME, PARENT, TITLE, "Text", Some(TYPE))
                 .unwrap();
             assert_eq!(child.parent_id.as_deref(), Some(PARENT));
             assert_eq!(child.path[0].title, "Parent page");
@@ -159,11 +190,11 @@ fn parent_and_create_refusals_keep_the_server_errors() {
                 ));
             }
             assert!(
-                matches!(client.create_document_page(PARENT, TITLE, "Text", Some(TYPE)),
+                matches!(client.create_document_page(HOME, PARENT, TITLE, "Text", Some(TYPE)),
                 Err(DocumentWriteError::Refused(refusal)) if refusal.status.as_u16() == 403)
             );
             assert!(matches!(
-                client.create_document_page(PARENT, TITLE, "Text", Some(TYPE)),
+                client.create_document_page(HOME, PARENT, TITLE, "Text", Some(TYPE)),
                 Err(DocumentWriteError::Unconfirmed)
             ));
         });
@@ -208,7 +239,7 @@ fn missing_nesting_never_calls_the_page_routes() {
                 Err(Error::Unsupported)
             ));
             assert!(matches!(
-                client.create_document_page(PARENT, TITLE, "Text", None),
+                client.create_document_page(HOME, PARENT, TITLE, "Text", None),
                 Err(DocumentWriteError::Read(Error::Unsupported))
             ));
             assert!(matches!(

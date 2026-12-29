@@ -68,7 +68,7 @@ describe("RequestLine", () => {
     await show(opened);
 
     const link = screen.getByRole("link", {
-      name: "Perseus · Done in 4 min 2 s · 1 reply, open the thread",
+      name: /^1 reply\s*Last reply \d\d:\d\d\s*Perseus · Done in 4 min 2 s\s*Open the thread$/u,
     });
 
     expect(link).toHaveAttribute(
@@ -92,19 +92,17 @@ describe("RequestLine", () => {
       });
     });
 
-    await expect(
-      screen.findByRole("link", { name: /Perseus · Using a tool 3:0\d/u }),
-    ).resolves.toBeVisible();
+    const note = await screen.findByRole("note", { name: "Request status" });
+    expect(note).toHaveTextContent(/Perseus · Using a tool 3:0\d/u);
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
 
     act(() => {
       opened.cut();
     });
 
-    await expect(
-      screen.findByRole("link", {
-        name: /Perseus · Using a tool, last update \d\d:\d\d/u,
-      }),
-    ).resolves.toBeVisible();
+    expect(note).toHaveTextContent(
+      /Perseus · Using a tool, last update \d\d:\d\d/u,
+    );
     opened.chat.close();
   });
 
@@ -120,10 +118,8 @@ describe("RequestLine", () => {
     await show(opened);
 
     expect(
-      screen.getByRole("link", {
-        name: /Perseus · No output after 1 s, Moss · Done in 1 min/u,
-      }),
-    ).toBeVisible();
+      screen.getByRole("note", { name: "Request status" }),
+    ).toHaveTextContent(/Perseus · No output after 1 s, Moss · Done in 1 min/u);
     opened.chat.close();
   });
 
@@ -141,18 +137,15 @@ describe("RequestLine", () => {
       });
 
     await reply({ status: "unconfirmed" });
-    expect(
-      screen.getByRole("link", {
-        name: "1 reply not confirmed, open the thread",
-      }),
-    ).toBeVisible();
 
+    const link = screen.getByRole("link", { name: /Review unsent replies/u });
+    expect(link).toHaveTextContent("1 reply not confirmed");
     await reply({ status: "refused", reason: "Too long." });
-    expect(
-      screen.getByRole("link", {
-        name: "1 reply not sent · 1 reply not confirmed, open the thread",
-      }),
-    ).toBeVisible();
+    expect(link).toHaveTextContent("1 reply not sent · 1 reply not confirmed");
+    expect(link).toHaveAttribute(
+      "href",
+      expect.stringContaining("thread=message-1"),
+    );
     opened.chat.close();
   });
 

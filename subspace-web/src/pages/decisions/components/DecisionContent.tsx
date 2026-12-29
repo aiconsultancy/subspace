@@ -1,12 +1,12 @@
-import { AnswerChanges } from "./AnswerChanges.tsx";
+import { OutsideInitiative } from "@/pages/projects/OutsideInitiative.tsx";
+import { RecordLayout } from "@/components/patterns/RecordLayout.tsx";
+
 import { AnswerSection } from "./AnswerSection.tsx";
-import { DecisionBody } from "./DecisionBody.tsx";
+import { DecisionProperties } from "./DecisionProperties.tsx";
 import { DecisionNotices } from "./DecisionNotices.tsx";
-import { DecisionDiscussion } from "./discussion/DecisionDiscussion.tsx";
+import { DecisionText } from "./DecisionText.tsx";
 import { DecisionTitle } from "./DecisionTitle.tsx";
-import { HistorySection } from "./HistorySection.tsx";
 import { OutcomeSection } from "./OutcomeSection.tsx";
-import { PropertiesAside } from "./PropertiesAside.tsx";
 
 import type { DecisionPage } from "@/pages/decisions/use-decision-page.ts";
 
@@ -34,58 +34,57 @@ export function DecisionContent({
 
   return (
     <>
+      <OutsideInitiative initiativeId={page.project?.initiativeId} />
       <DecisionNotices
         decision={decision}
         viewOnly={page.viewOnly}
         projectName={projectName}
       />
-      <div className="grid grid-cols-1 items-start gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="flex min-w-0 flex-col gap-4">
-          <DecisionTitle decision={decision} logged={logged} />
-          {decision.status === "proposed" ? null : (
-            <OutcomeSection
+      <RecordLayout
+        top={
+          <div className="flex min-w-0 flex-col gap-4">
+            <DecisionTitle decision={decision} logged={logged} />
+            {decision.status === "proposed" ? null : (
+              <OutcomeSection
+                decision={decision}
+                revisions={page.revisions.data}
+                ownHeading={page.ownHeading}
+                focus={page.focusOutcome}
+              />
+            )}
+            <AnswerSection
+              key={decision.status === "proposed" ? "proposal" : "outcome"}
               decision={decision}
-              revisions={page.revisions.data}
-              ownHeading={page.ownHeading}
-              focus={page.focusOutcome}
+              reference={reference}
+              meId={page.identity.me.userId}
+              project={page.project}
+              projectsLoaded={page.projectsLoaded}
+              viewOnly={page.viewOnly}
+              announce={page.announce}
+              outcome={{
+                onAnswered: page.finish,
+                reread: page.reread,
+                onAnsweredMeanwhile: page.answeredMeanwhile,
+                onGone: page.reload,
+              }}
             />
-          )}
-          <AnswerSection
-            key={decision.status === "proposed" ? "proposal" : "outcome"}
+          </div>
+        }
+        text={<DecisionText decision={decision} revisions={page.revisions} />}
+        properties={
+          <DecisionProperties
             decision={decision}
             reference={reference}
-            meId={page.identity.me.userId}
-            project={page.project}
-            projectsLoaded={page.projectsLoaded}
-            viewOnly={page.viewOnly}
+            projectName={projectName}
             announce={page.announce}
-            outcome={{
-              onAnswered: page.finish,
-              reread: page.reread,
-              onAnsweredMeanwhile: page.answeredMeanwhile,
-              onGone: page.reload,
+            reread={page.reread}
+            reload={page.reload}
+            onWithdrawn={(saved) => {
+              page.finish(saved);
             }}
           />
-          <AnswerChanges changes={decision.answerChanges} />
-          <DecisionBody decision={decision} />
-          <DecisionDiscussion key={decision.id} decision={decision} />
-          <HistorySection
-            revisions={page.revisions.data}
-            failed={page.revisions.isError}
-          />
-        </div>
-        <PropertiesAside
-          decision={decision}
-          reference={reference}
-          projectName={projectName}
-          announce={page.announce}
-          reread={page.reread}
-          reload={page.reload}
-          onWithdrawn={(saved) => {
-            page.finish(saved);
-          }}
-        />
-      </div>
+        }
+      />
     </>
   );
 }

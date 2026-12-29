@@ -1,3 +1,5 @@
+mod words;
+
 use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,62 @@ impl std::fmt::Debug for DocumentPassage {
     }
 }
 
+/// Why selected text cannot be quoted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PassageError {
+    #[error("This can't be quoted.")]
+    Unplaced,
+    #[error("This is too long to quote.")]
+    TooLong,
+    #[error("This can't be told apart from the same text elsewhere.")]
+    Repeated,
+}
+
+/// The most that the service takes, in UTF-16 code units.
+const MAX_QUOTE: usize = 10_000;
+/// As [`MAX_QUOTE`], for the text on each side.
+const MAX_CONTEXT: usize = 200;
+
+fn selected_parts(
+    content: &str,
+    range: Range<usize>,
+) -> Result<(String, String, String), PassageError> {
+    let selected = content.get(range.clone()).unwrap_or_default();
+    let quote = selected.trim();
+    if quote.is_empty() {
+        return Err(PassageError::Unplaced);
+    }
+    let start = range.start + (selected.len() - selected.trim_start().len());
+    let after = normalized(&content[start + quote.len()..]);
+    let before = normalized(&content[..start]);
+    let quote = normalized(quote);
+    if quote.encode_utf16().count() > MAX_QUOTE {
+        return Err(PassageError::TooLong);
+    }
+    Ok((before, quote, after))
+}
+
+fn preceding(before: &str) -> &str {
+    let len = context(before.chars().rev());
+    &before[before.len() - len..]
+}
+
 impl DocumentPassage {
+    /// The passage in `range` of a revision's Markdown, without the space at
+    /// its ends, and with the text around it that tells it apart.
+    pub fn select(
+        revision_number: u32,
+        content: &str,
+        range: Range<usize>,
+    ) -> Result<Self, PassageError> {
+        let (before, quote, after) = selected_parts(content, range)?;
+        let near = preceding(&before);
+        let next = &after[..context(after.chars())];
+        let text = [&before, &quote, &after].map(String::as_str).concat();
+        unique_match(&text, &[near, &quote, next].concat()).ok_or(PassageError::Repeated)?;
+        Ok(Self::new(revision_number, &quote, near, next))
+    }
+
     pub fn new(revision_number: u32, quote: &str, before: &str, after: &str) -> Self {
         Self {
             revision_number,
@@ -46,6 +103,17 @@ impl DocumentPassage {
         let end = start + self.quote.len();
         Some(original_offset(content, start)..original_offset(content, end))
     }
+}
+
+/// How many bytes of `text` the service takes as context.
+fn context(text: impl Iterator<Item = char>) -> usize {
+    let mut units = 0;
+    text.take_while(|character| {
+        units += character.len_utf16();
+        units <= MAX_CONTEXT
+    })
+    .map(char::len_utf8)
+    .sum()
 }
 
 fn unique_match(text: &str, pattern: &str) -> Option<usize> {

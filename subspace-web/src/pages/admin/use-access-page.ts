@@ -13,23 +13,23 @@ import { compareNames } from "@/integrations/identity/identity.ts";
 import type { GrantPerson, GrantResult } from "./GrantDrawer.tsx";
 import type { InheritedMember } from "./roster.ts";
 
-/** The Initiatives and access page: the selection, its roster and the writes. */
+/** The Access page: the selection, its roster and the writes. */
 export function useAccessPage() {
   const search = useSearch({ from: "/_shell/admin/access" });
   const navigate = useNavigate();
   const refreshRoster = useRosterRefresh();
   const { identity, people, initiatives } = useAdminLists();
   const projects = useProjectDirectory();
-  const writes = useAccessWrite(identity.me.userId);
+  const writes = useAccessWrite(identity.me.userId, search.initiative);
   const grant = useDrawer<GrantPerson | null>();
 
   const list = initiatives.data ?? [];
   const tree = initiativeTree(list);
 
   const selected =
-    list.find((item) => item.id === search.initiative) ??
-    treeOrder(tree)[0] ??
-    null;
+    search.initiative === undefined
+      ? (treeOrder(tree)[0] ?? null)
+      : (list.find((item) => item.id === search.initiative) ?? null);
 
   const rosters = useAccessRosters(selected, list);
   const { roster, ancestors, rows } = rosters;
@@ -60,6 +60,8 @@ export function useAccessPage() {
     initiatives,
     tree,
     selected,
+    missingInitiative: search.initiative !== undefined && selected === null,
+    canCreateInitiative: identity.me.kind === "human" && identity.me.isAdmin,
     parent: rosters.chain[1] ?? null,
     rosters,
     nameOf,
@@ -73,7 +75,10 @@ export function useAccessPage() {
         .toSorted(compareNames)
         .join(", "),
     handleSelect: (id: string) => {
-      writes.setNotice(null);
+      // It is open, though the address need not say so.
+      if (id === selected?.id) return;
+
+      writes.clearNotice();
       void navigate({
         to: "/admin/access",
         search: { initiative: id },
@@ -89,13 +94,14 @@ export function useAccessPage() {
               displayName: member.displayName,
             });
 
+      writes.clearNotice();
       grant.show(person);
     },
     handleCloseGrant: () => {
       grant.hide();
     },
     handleGranted: (result: GrantResult) => {
-      writes.setNotice({ tone: "success", text: result.message });
+      writes.say("success", result.message);
       grant.hide(writes.noticeRef);
 
       if (!result.changed) return;

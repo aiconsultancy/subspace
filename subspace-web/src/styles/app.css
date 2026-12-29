@@ -1,7 +1,12 @@
 @import "tailwindcss" source("../");
 @import "tw-animate-css";
 @import "./theme.css";
-@import "./content.css";
+
+/*
+ * Plain words in the code that are also Tailwind classes. Nothing uses the
+ * classes, and their rules would load with the app.
+ */
+@source not inline("{blur,container,filter,transform}");
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -39,6 +44,16 @@
     }
   }
 }
+
+/* A phone turned sideways: little height, and room for labels beside icons. */
+@custom-variant short (@media (max-height: 480px) and (min-width: 560px));
+
+/*
+ * A list beside what is open in it. A phone turned sideways can be wide enough
+ * and yet lose that room to its camera, which no media query knows, so a low
+ * window has to be wider under a finger. `useSingleColumn` asks the opposite.
+ */
+@custom-variant split (@media (((min-width: 768px) and ((min-height: 481px) or (pointer: fine))) or (min-width: 900px)));
 
 /* Maps the theme tokens to Tailwind utilities (bg-pane, text-strong…). */
 @theme inline {
@@ -96,9 +111,13 @@
   --color-tone-cyan: var(--tone-cyan);
   --color-tone-magenta: var(--tone-magenta);
 
-  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* The first of each is in `fonts.css`, the second in `all-fonts.css`. */
+  --font-sans:
+    "Inter Latin", "Inter Variable", "Inter", ui-sans-serif, system-ui,
+    sans-serif;
   --font-mono:
-    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+    "JetBrains Mono Latin", "JetBrains Mono Variable", "JetBrains Mono",
+    ui-monospace, monospace;
 
   --text-body: 14px;
   --text-heading: 16px;
@@ -113,6 +132,10 @@
   /* Below this, an issue's row leaves its date out, so that its details stay
      on one line beside the title (`@max-issue-date:`). */
   --container-issue-date: 720px;
+
+  /* The room a decision's row needs to put its ID and status beside the title.
+     With less, they go above it (`@min-decision-row:`). */
+  --container-decision-row: 480px;
 
   /* The room a page needs to show its filters. With less, they fold behind a
      button (`@max-filters:`). */
@@ -136,14 +159,32 @@
   }
 }
 
-/* Twilight Two density and the page widths. */
+/* The page widths. */
 :root {
-  --row-h: 32px;
-  --nav-w: 240px;
-  --chrome-h: 38px;
-  --toolbar-h: 36px;
-  --page-wide: 1180px;
   --page-narrow: 960px;
+  --bottom-bar: 0px;
+}
+
+/*
+ * The phone's bottom bar (`BottomBar`, at the width in `use-phone.ts`).
+ * Toasts stay above it, and moving focus down the page stops short of it. That
+ * is a margin on what has focus: as padding on the page, it would also scroll
+ * the page whenever focus returned to the bar itself.
+ */
+@media (max-width: 640px) {
+  :root {
+    --bottom-bar: calc(57px + env(safe-area-inset-bottom));
+  }
+
+  @media (max-height: 480px) and (min-width: 560px) {
+    :root {
+      --bottom-bar: calc(45px + env(safe-area-inset-bottom));
+    }
+  }
+}
+
+main :focus {
+  scroll-margin-bottom: var(--bottom-bar);
 }
 
 @layer base {
@@ -158,6 +199,48 @@
     font-size: var(--text-body);
   }
 
+  /*
+   * `viewport-fit=cover` (index.html) lets the bottom bar reach the screen's
+   * edge. The page keeps clear of the sides a phone keeps for itself when it
+   * is turned sideways. What is fixed to an edge adds its own room.
+   */
+  #root {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+  }
+
+  /*
+   * Under a finger, small text is at least 12 px and a control at least 44 px
+   * high, except in a low window, such as a phone turned sideways, where the
+   * page needs the room. As base rules, a utility on the control still wins.
+   */
+  @media (pointer: coarse) {
+    :root {
+      --text-xs: 0.858rem;
+    }
+  }
+
+  @media (pointer: coarse) and (min-height: 481px) {
+    :where(
+      button,
+      select,
+      summary,
+      nav li > a,
+      [data-slot="button"],
+      input:not([type="checkbox"], [type="radio"], [type="file"])
+    ) {
+      min-height: 44px;
+    }
+
+    :where([data-slot="button"][data-size^="icon"]) {
+      min-width: 44px;
+    }
+
+    :where(input:is([type="checkbox"], [type="radio"])) {
+      min-width: 24px;
+      min-height: 24px;
+    }
+  }
+
   code,
   kbd,
   pre,
@@ -168,6 +251,13 @@
 
   ::selection {
     background-color: var(--select);
+  }
+}
+
+@layer components {
+  /* A reference tile with the punctuation touching it: never split. */
+  .ref-group {
+    white-space: nowrap;
   }
 }
 

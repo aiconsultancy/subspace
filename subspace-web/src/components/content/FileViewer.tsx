@@ -92,7 +92,7 @@ export function FileViewer({ items, index }: FileViewerProps) {
         event.preventDefault();
         closeFileViewer();
       }}
-      className="m-auto h-[calc(100dvh-48px)] max-h-none w-[min(1240px,100vw-48px)] max-w-none overflow-hidden rounded-2xl border border-line bg-background p-0 text-foreground shadow-2xl outline-none animate-in duration-150 fade-in backdrop:bg-overlay backdrop:backdrop-blur-[4px] motion-reduce:animate-none max-sm:h-dvh max-sm:w-screen max-sm:rounded-none max-sm:border-0"
+      className="m-auto h-[calc(100dvh-48px)] max-h-none w-[min(1240px,100vw-2*max(24px,env(safe-area-inset-left),env(safe-area-inset-right)))] max-w-none overflow-hidden rounded-2xl border border-line bg-background p-0 text-foreground shadow-2xl outline-none animate-in duration-150 fade-in backdrop:bg-overlay backdrop:backdrop-blur-[4px] motion-reduce:animate-none max-sm:h-dvh max-sm:w-screen max-sm:rounded-none max-sm:border-0 max-sm:pt-[env(safe-area-inset-top)] max-sm:pb-[env(safe-area-inset-bottom)]"
     >
       <div className="flex size-full flex-col">
         <ViewerHeader

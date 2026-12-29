@@ -1,0 +1,12 @@
+{
+  "title": "The fleets assigned to an initiative, 390 px · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "assigned-dark-before.png"
+    },
+    {
+      "image": "assigned-dark-after.png"
+    }
+  ]
+}

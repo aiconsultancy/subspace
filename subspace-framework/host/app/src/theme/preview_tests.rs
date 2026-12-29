@@ -1,7 +1,8 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 
+mod app;
 mod bundled;
+pub(crate) mod cache;
 mod defaults;
 mod font_overrides;
 mod new_install;
@@ -13,16 +14,16 @@ use gpui_kit::{App, BorrowAppContext as _, TestAppContext};
 use serde_json::json;
 use subspace_core::state::State;
 use subspace_dashboard::density::{self, Density, DensityPreview};
+use subspace_dashboard::prefs;
 use subspace_dashboard::tokens::{ThemeId, ThemeTones};
 use subspace_dashboard::typography::Typography;
-use subspace_dashboard::{CurrentProduct, prefs};
 use subspace_product::{OsKind, PlatformEnv, ProductContext, fixture};
 
 use super::{
     AppearanceSnapshot, BODY_PREF, FONT_PREF, FontChoices, GroupHeadingChoices, HEADING_PREF,
     MONO_PREF, THEME_PREF, apply_document, document, font_names, initialize, preview_selection,
 };
-use crate::product::ProductFiles;
+pub(crate) use app::{init_app, init_app_full};
 
 fn product_context(root: &Path) -> ProductContext {
     let known = fixture::products().unwrap();
@@ -47,17 +48,6 @@ pub(crate) fn nominal_controls(cx: &mut App) {
             density.remove(control.token);
         }
     });
-}
-
-pub(crate) fn init_app(cx: &mut App, root: &Path, state_file: PathBuf) {
-    gpui_kit::init(cx);
-    let context = Arc::new(product_context(root));
-    cx.set_global(CurrentProduct(context.clone()));
-    cx.set_global(ProductFiles {
-        config: root.join("config.json"),
-        state: state_file.clone(),
-    });
-    prefs::init_file(Some(state_file), cx);
 }
 
 pub(crate) const GROUP_HEADING_LIST: &str = "Missing Group Display, Example Sans";

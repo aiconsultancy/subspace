@@ -2,7 +2,9 @@
 //! a change of account retires the first read, even for the same comment.
 
 use gpui_kit::{AppContext as _, Context, Task};
-use subspace_api_client::{Backend, Client, Error, model::Notification};
+use subspace_api_client::{
+    Backend, Client, Error, documents::DocumentHomeKind, model::Notification,
+};
 
 use super::{Record, Target};
 use crate::Issues;
@@ -22,8 +24,19 @@ impl Source {
         })
     }
 
-    fn read(&self, client: &Client) -> Result<Comment, Error> {
-        let (body, root, resolved) = match &self.target {
+    fn decision(&self, client: &Client, id: &str) -> Result<(String, String, bool), Error> {
+        let item = client.decision_comment(id, &self.id)?;
+        if item.id != self.id
+            || item.decision_id.as_ref().is_some_and(|d| d != id)
+            || item.deleted()
+        {
+            return Err(Error::NotFound);
+        }
+        Ok((item.body, item.parent_comment_id.unwrap_or(item.id), false))
+    }
+
+    fn details(&self, client: &Client) -> Result<(String, String, bool), Error> {
+        Ok(match &self.target {
             Target::Issue(id) => {
                 let item = client.issue_comment(id, &self.id)?;
                 if item.id != self.id || item.issue_id != *id || item.deleted_at.is_some() {
@@ -36,17 +49,26 @@ impl Source {
                     fields.resolved,
                 )
             }
-            Target::Decision(id) => {
-                let item = client.decision_comment(id, &self.id)?;
-                if item.id != self.id
-                    || item.decision_id.as_ref().is_some_and(|d| d != id)
-                    || item.deleted()
-                {
+            Target::Decision(id) => return self.decision(client, id),
+            Target::Document(id) => {
+                let item = client.document_comment(id, &self.id)?;
+                if item.id != self.id || item.deleted_at.is_some() {
                     return Err(Error::NotFound);
                 }
-                (item.body, item.parent_comment_id.unwrap_or(item.id), false)
+                let fields = item.fields;
+                let Some(root) = fields.parent_comment_id else {
+                    return Ok((fields.body, fields.id, fields.resolved));
+                };
+                // A notification quotes a reply, but the thread's root decides
+                // whether the person can answer it.
+                let closed = !document_root_open(client, id, &root).unwrap_or(false);
+                (fields.body, root, closed)
             }
-        };
+        })
+    }
+
+    fn read(&self, client: &Client) -> Result<Comment, Error> {
+        let (body, root, resolved) = self.details(client)?;
         let body = comment_excerpt(&body);
         let body = if body.is_empty() {
             "Open the discussion to see this comment.".into()
@@ -129,6 +151,22 @@ impl Issues {
             Record::Issue(issue) if issue.fields.archived_at.is_none() => &issue.fields.project_id,
             Record::Issue(_) => return None,
             Record::Decision(decision) => &decision.item.project_id,
+            Record::Document(document) if document.archived_at.is_none() => {
+                let home = document.home.as_ref()?;
+                match home.kind {
+                    DocumentHomeKind::Project => &home.id,
+                    DocumentHomeKind::Initiative => {
+                        let access = home.initiative_access.as_ref()?;
+                        return (access.can_edit_work
+                            && !access.archived
+                            && !comment.resolved
+                            && self.is_ready())
+                        .then_some(&comment.root);
+                    }
+                    _ => return None,
+                }
+            }
+            Record::Document(_) => return None,
         };
         let writable = self
             .projects
@@ -136,4 +174,17 @@ impl Issues {
             .any(|p| p.id == *project_id && p.can_edit_work());
         (writable && !comment.resolved && self.is_ready()).then_some(&comment.root)
     }
+}
+
+/// The notification can point at a reply. Only the root can accept another.
+pub(super) fn document_root_open(
+    client: &Client,
+    document: &str,
+    root: &str,
+) -> Result<bool, Error> {
+    let comment = client.document_comment(document, root)?;
+    Ok(comment.id == root
+        && comment.parent_comment_id.is_none()
+        && comment.deleted_at.is_none()
+        && !comment.resolved)
 }

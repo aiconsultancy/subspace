@@ -24,6 +24,7 @@ use crate::{Irc, dock};
 
 pub(crate) mod activity;
 pub(crate) mod crew;
+pub(crate) mod diffs;
 mod panel;
 mod play;
 mod reason;

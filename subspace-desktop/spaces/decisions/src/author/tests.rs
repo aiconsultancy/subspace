@@ -11,12 +11,12 @@ use subspace_api_client::model::DecisionStatus;
 use super::{Job, Mode, Problem};
 use crate::load::Leased;
 use crate::model::ProjectChoice;
-use crate::tests::{click, has, label, mount, render};
+use crate::tests::{click, has, label, mount_no_frame, render};
 use crate::{Decisions, fixtures};
 
 #[gpui_kit::test]
 fn a_proposal_opens_its_own_page_after_saving(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, _| {
         board.choice.project = ProjectChoice::Project("WARP".into());
         board.test_writer = Some(Arc::new(|job| {
@@ -43,7 +43,6 @@ fn a_proposal_opens_its_own_page_after_saving(cx: &mut TestAppContext) {
             Ok(detail)
         }));
     });
-    render(cx);
     click(cx, "decisions-new");
     assert!(has(cx, "decision-author-dialog"));
     cx.update(|window, cx| {
@@ -69,7 +68,7 @@ fn a_proposal_opens_its_own_page_after_saving(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_conflict_keeps_the_draft_and_uses_a_version_only_after_review(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
     render(cx);
     let versions = Arc::new(Mutex::new(Vec::new()));
@@ -93,7 +92,7 @@ fn a_conflict_keeps_the_draft_and_uses_a_version_only_after_review(cx: &mut Test
     assert_eq!(*versions.lock().unwrap(), [1]);
     assert!(has(cx, "decision-author-dialog"));
     cx.update(|window, cx| board.update(cx, |board, cx| board.use_current(window, cx)));
-    render(cx);
+    cx.run_until_parked();
     assert_eq!(
         *versions.lock().unwrap(),
         [1],
@@ -147,7 +146,7 @@ fn conflict_fixture(board: &mut Decisions, versions: Arc<Mutex<Vec<u32>>>) {
 }
 #[gpui_kit::test]
 fn selecting_a_proposal_moves_accept_into_the_toolbar(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     assert!(has(cx, "decisions-new"));
     assert!(!has(cx, "decisions-accept"));
     crate::tests::select(&board, "d1", cx);
@@ -165,7 +164,7 @@ fn selecting_a_proposal_moves_accept_into_the_toolbar(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn dismissing_a_list_review_conflict_refreshes_the_selected_decision(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     crate::tests::select(&board, "d1", cx);
     board.update(cx, |board, _| {
         board.test_writer = Some(Arc::new(|_| {
@@ -194,7 +193,7 @@ fn dismissing_a_list_review_conflict_refreshes_the_selected_decision(cx: &mut Te
 
 #[gpui_kit::test]
 fn an_open_proposal_uses_the_record_toolbar(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
     render(cx);
     cx.update(|window, _| {
@@ -216,7 +215,7 @@ fn an_open_proposal_uses_the_record_toolbar(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn reviewing_a_proposal_requires_confirmation_and_removes_write_actions(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     crate::tests::select(&board, "d1", cx);
     board.update(cx, |board, _| {
         board.test_writer = Some(Arc::new(|job| {
@@ -233,7 +232,6 @@ fn reviewing_a_proposal_requires_confirmation_and_removes_write_actions(cx: &mut
             Ok(detail)
         }));
     });
-    render(cx);
     click(cx, "decisions-accept");
     assert_eq!(
         label(cx, "decision-author-dialog").as_deref(),
@@ -250,7 +248,7 @@ fn reviewing_a_proposal_requires_confirmation_and_removes_write_actions(cx: &mut
 
 #[gpui_kit::test]
 fn only_a_person_can_review_the_displayed_version_of_an_option(cx: &mut TestAppContext) {
-    let (board, cx) = mount(cx);
+    let (board, cx) = mount_no_frame(cx);
     board.update(cx, |board, cx| board.open_decision("d1", cx));
     render(cx);
     cx.update(|window, cx| {

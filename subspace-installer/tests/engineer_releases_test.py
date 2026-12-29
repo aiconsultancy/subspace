@@ -243,6 +243,17 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(FetchError, "does not name"):
             recommended_stargate(self.cache, release, stargate.as_uri())
 
+    def test_latest_policy_uses_published_release_instead_of_legacy_pin(self):
+        subspace, stargate = self.repo("subspace"), self.repo("stargate")
+        commit = self.commit(stargate, {"README": "Published"})
+        git("tag", "v1.0.0", cwd=stargate)
+        sha = self.commit(subspace, {RUNTIME: 'STARGATE_DEFAULT = "latest"\n'})
+        tag = "subspace-desktop-v1.0.0"
+        git("tag", tag, cwd=subspace)
+        with patch.object(GitHubReleases, "latest", return_value="v1.0.0"):
+            selected = recommended_stargate(self.cache, Release(subspace.as_uri(), tag, sha), stargate.as_uri())
+        self.assertEqual(selected, Release(stargate.as_uri(), "v1.0.0", commit))
+
     def test_an_inventory_fetch_without_blobs_does_not_hide_the_recommendation(self):
         subspace, stargate = self.repo("subspace"), self.repo("stargate")
         for repo in (subspace, stargate):

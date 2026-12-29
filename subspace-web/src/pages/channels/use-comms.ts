@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useReadRecord } from "@/integrations/chat/read-record.ts";
-import { useAllChats } from "@/integrations/chat/use-chats.ts";
+import { useAllChats, useFleetChats } from "@/integrations/chat/use-chats.ts";
 
 import { channelsOf } from "./channels.ts";
 import { commsMessages } from "./messages/comms.ts";
@@ -44,10 +44,18 @@ export function useCommsMessages(
 }
 
 /**
- * Starts the record of what was seen in each channel, once its first history
- * is in: where the person has read to on any device, else the newest message.
+ * Keep the authorised chats open across scope changes. Record the initial read
+ * marker once the first history arrives, using the latest message if absent.
  */
-export function useReadStart(fleets: readonly FleetChannels[]) {
+export function useChannelChats(
+  fleets: readonly FleetChannels[],
+  readAt: number,
+) {
+  useFleetChats(
+    fleets.flatMap(({ chat }) => chat ?? []),
+    readAt,
+  );
+
   const chats = useAllChats();
   const record = useReadRecord();
 

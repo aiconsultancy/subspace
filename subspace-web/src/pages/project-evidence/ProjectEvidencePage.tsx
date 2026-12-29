@@ -1,4 +1,4 @@
-import { PageHeader } from "@/components/patterns/PageHeader.tsx";
+import { ProjectPageHeader } from "@/pages/projects/ProjectPageHeader.tsx";
 
 import { ProjectEvidenceContent } from "./ProjectEvidenceContent.tsx";
 import { ProjectEvidenceFilters } from "./ProjectEvidenceFilters.tsx";
@@ -11,8 +11,10 @@ export function ProjectEvidencePage() {
 
   return (
     <>
-      <PageHeader
+      <ProjectPageHeader
+        current="Evidence"
         title="Project evidence"
+        linkedInitiativeId={page.directory.linkedInitiativeId}
         description="Screenshots and notes that show each issue was solved, project by project."
         width="full"
       />
@@ -22,7 +24,7 @@ export function ProjectEvidencePage() {
             selection={selection}
             filters={page.filters}
             search={page.search}
-            onProject={page.handleProjectChange}
+            onProject={page.inProject ? undefined : page.handleProjectChange}
             onChange={page.handleFiltersChange}
             onClear={page.handleClearFilters}
           />

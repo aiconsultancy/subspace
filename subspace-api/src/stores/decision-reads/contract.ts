@@ -78,6 +78,7 @@ export type DecisionSummaryRow = {
 export type DecisionFilters = {
   readonly issue?: string;
   readonly project?: string;
+  readonly projectIds?: readonly string[];
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
   readonly tag?: string;
@@ -97,6 +98,7 @@ export type SearchPlan =
 
 export type DecisionFilterPlan = {
   readonly project?: { readonly id: string } | { readonly key: string };
+  readonly projectIds?: readonly string[];
   readonly issue?: { readonly id: string } | { readonly identifier: string };
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
@@ -195,6 +197,21 @@ export function decisionMember(actor: Omit<DecisionActor, "agentIrcNick">) {
   };
 }
 
+/** What tells a proposal from a decision logged once already decided. SQLite's flags are 0 or 1. */
+export type ProposalSigns = Readonly<
+  Record<"hasChoices" | "humanResponseRequired" | "hasAnswerProvenance", boolean | number>
+>;
+
+/**
+ * When a proposal got its current answer, or null while it has none. Only a proposal has options
+ * or asks a person to respond, and only an answer has a provenance. A decision logged once it was
+ * already decided has none of these: it returns null, and its `decidedOn` is the day it was made.
+ */
+export function answeredAt(signs: ProposalSigns, outcomeAt: Date | null) {
+  const proposal = signs.hasChoices || signs.humanResponseRequired || signs.hasAnswerProvenance;
+  return proposal ? dateTimeOrNull(outcomeAt) : null;
+}
+
 export function decisionDto(
   row: DecisionJoin,
   links: readonly DecisionIssueLink[],
@@ -223,6 +240,14 @@ export function decisionDto(
     identifier: record.identifier,
     title: record.title,
     decidedOn: record.decidedOn,
+    answeredAt: answeredAt(
+      {
+        hasChoices: record.choices !== null,
+        humanResponseRequired: record.humanResponseRequired,
+        hasAnswerProvenance: record.answerProvenance !== null,
+      },
+      record.acceptedAt ?? record.rejectedAt,
+    ),
     status: record.status,
     hasChoices: record.choices !== null,
     requiredApprover,
@@ -432,6 +457,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
     return Effect.fail(validationProblem("issue", "Use an issue ID or identifier such as BIO-42."));
   const search = q?.trim();
   const plan: DecisionFilterPlan = {
+    projectIds: filters.projectIds?.map((id) => id.toLowerCase()),
     project:
       project === undefined
         ? undefined

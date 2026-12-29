@@ -9,11 +9,34 @@ shadcn/ui, bundled by Vite.
 
 ## Documents
 
-In the main menu, choose **Documents** to search a project's project
-documents and issue documents. Open a result to read it, then use Back to
+In the main menu, choose **Documents** to read a project's own documents and
+the documents on its issues. The project's documents are
+[a tree of pages](docs/changes/nested-documents/README.md), up to five levels
+deep. Use the arrow beside a page to show its child pages. A search lists the
+matches from every level.
+
+Project leads and administrators choose **New document**, or **New child page**
+in a page's menu or under its text. It can start blank or from a
+[template](docs/changes/document-templates/README.md) of the project or the
+organisation, and opens ready to write. Anyone
+who can edit the project's work can put a page under another one with
+**Move under…**, or change its order with **Move up** and **Move down**. The
+pages below it move too. **Archive…** asks what should happen to them. Archived
+documents are listed under **Other documents**, with those that belong to
+another project or initiative. To bring one back, choose **Unarchive** at the
+end of its row, or at the top when you read it. Pages below it stay archived
+until you unarchive them too.
+
+The star on a document's row, or at the top of the document, keeps it under
+[**Favourites**](docs/changes/document-templates/README.md#favourites) in the
+main menu. Only you see your favourites. Drag one to move it, or use
+**Move up** and **Move down** in its menu.
+
+Open a document to read it, then use Back to
 return to the same project, tab, search and page. Document links open the
 revision listed in the result. Use **Revisions** to compare earlier versions
-and return to the latest. Human approval history belongs to the revision
+and return to the latest. For a project's document they are under
+**Details**. Human approval history belongs to the revision
 you are reading. Check the [current approval rule](docs/changes/approval-status/README.md)
 separately from the history. See the [revision reader](docs/changes/document-revision-reader/README.md)
 for examples.
@@ -28,6 +51,17 @@ document linked to the project that you can read, including one that belongs
 to another project or to an initiative. **Details**, beside the document,
 names its home project or initiative and lists the projects and issues that
 [link to it](docs/changes/linked-documents/README.md).
+
+When a project or initiative requires [document review](docs/changes/document-reviews/README.md),
+choose **New shared draft** or share a copy from your private editor.
+**Compare draft** shows proposed changes above the published revision.
+Home managers can set the review policy in **Details**.
+
+Select text in a project's or an initiative's document and choose **Comment**
+to [comment on that passage](docs/changes/document-comments/README.md), or use
+**Add a comment** for the whole document. Threads are in **Comments**, beside
+the text. **Follow** in **Details** sends new comments and revisions to your
+inbox.
 
 Use [**Previous page**](docs/changes/catalogue-navigation/README.md) to
 step back through pages you visited in this tab for the same project,
@@ -46,10 +80,24 @@ Under **Project documents**, use **Files** to preview the project's files
 or add them if you can edit the project.
 See the [document catalogue change record](docs/changes/document-catalogue/README.md).
 
+## On a phone
+
+The bar at the bottom of the screen has **My issues**, **Inbox**,
+**Decisions**, **Search** and **Menu**, which opens the main menu. Inbox shows
+how many notifications are unread, and Decisions how many proposed decisions
+are assigned to you, with a button on the page that shows just those. See
+[the bottom bar on phones](docs/changes/bottom-bar/README.md).
+
+The properties of an issue or a decision are one line near the top there: tap
+**Properties** to see and change them. Swipe the board from column to column.
+See [easier pages on a phone](docs/changes/phone-comfort/README.md).
+
 ## Inbox
 
 **Inbox** in the main menu shows the total unread count. **Unread** is the
-default view. Switch to **All** to see read notifications as well. Filter by
+default view. Switch to **All** to see read notifications as well. Several about
+one issue, decision or document share a row: **2 earlier** shows the others, and
+**Mark 3 read** marks them all. Filter by
 people, agents, important notifications or one or more notification types.
 The address keeps these filters so you can return to the same view.
 Shared links can mix individual types and groups. For example,
@@ -154,6 +202,10 @@ or an entry and all of its screenshots. See the
 
 ## Issue attachments
 
+An issue without files has no Attachments panel. **Add files** is then in the
+[Add row](docs/changes/issue-add-row/README.md), above Activity. Files dropped
+where nothing takes them are [refused](docs/changes/dropped-files/README.md).
+
 If [attachments fail to load](docs/changes/attachment-retry/README.md), choose
 **Retry** in the Attachments panel. The files you last saw stay visible if
 a refresh fails. You can retry even if you have read-only access.
@@ -177,13 +229,15 @@ and [approval warning](docs/changes/design-context/README.md) examples.
 
 ## Initiative settings
 
-Open an initiative from the main menu and choose **Initiative settings**.
+Use [**Manage initiatives**](docs/changes/initiatives/README.md) to browse the
+hierarchy. Administrators can use **New initiative** to choose a name, owner
+and optional parent. Open an initiative and choose **Initiative settings**.
 Administrators can edit its details, parent and channels, and can open its
 fleet and repository settings. In organisation access mode, the initiative
 owner can also edit its details and parent, archive it and restore it. Find archived initiatives under
 **Projects** to restore them. See the [initiative settings change record](docs/changes/initiative-settings/README.md).
 
-In **Initiatives and access**, [repository usage](docs/changes/repository-usage/README.md)
+In **Initiative settings**, [repository usage](docs/changes/repository-usage/README.md)
 checks each visible project, including archived projects, for links.
 The server also blocks removal if a project outside your view uses the repository.
 Unlink it from those projects before confirming removal from the catalogue.
@@ -197,7 +251,8 @@ they are back. See the [change record](docs/changes/account-menu/README.md).
 ## Administration
 
 **Admin** in the main menu opens four tabs: **People**, **Initiatives**,
-**Fleets** and **Organisation**, which holds the document types. Without
+**Fleets** and **Organisation**, which holds the document types and the
+organisation's [document templates](docs/changes/document-templates/README.md). Without
 being an administrator you see only **Fleets**. See the
 [change record](docs/changes/admin-entry/README.md).
 
@@ -207,6 +262,10 @@ In **Admin → Fleets**, choose **Change** to edit or remove a grant in its
 row, or **Add** someone who has none. Admirals and fleet administrators can
 also be allowed [OfficerCode](docs/changes/officer-code-grant/README.md),
 pairing and provider management. See the [change record](docs/changes/fleet-grants-table/README.md).
+
+To set one person's initiative, project and fleet roles together, choose
+**Change** beside them in **Admin → People**. See the
+[change record](docs/changes/person-fleet-access/README.md).
 
 Choose **All members** explicitly for an organisation-wide Observer grant.
 If another administrator changes access while you edit, [review your draft](docs/changes/fleet-grant-review/README.md)
@@ -225,13 +284,21 @@ move focus to the first event on the next page.
 In **People**, administrators can filter by project to see direct and inherited roles.
 Choose **Change** to edit a direct role or check what will remain after removal.
 See [Inspect project access in People](docs/changes/project-access/README.md).
+A role you choose there or in **Initiatives** is [confirmed in its row](docs/changes/role-changes-confirmed/README.md)
+before it is saved.
 
 [Shared administration links](docs/changes/admin-links/README.md) open initiative
 settings, document types or a project’s member list.
 
+## Projects
+
+A project's pages share one row of [tabs](docs/changes/project-hub/README.md):
+**Overview**, **Issues**, **Decisions**, **Documents**, **Evidence** and
+**Settings**. The overview also lists the project's open decisions.
+
 ## Project settings
 
-Open a project and choose **Project settings** for its details, issue
+Open a project and choose **Settings** for its details, issue
 workflow and estimates. Use the
 [section links and access summary](docs/changes/settings-context/README.md)
 to share a panel or open the project roster.
@@ -256,11 +323,17 @@ Administrators manage the organisation’s document types in
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
+Use **Document templates** to add, edit and archive what a new document in the
+project can start from. Project leads and administrators can change them. See
+[Document templates](docs/changes/document-templates/README.md).
+
 ## Project evidence
 
-In the main menu, **Work** lists **My issues**, **Issues**, **Decisions**,
-**Projects** and **Project evidence**. You can also open **Project evidence**
-from the project overview beside **View issues**.
+In the main menu, **Work** lists **Inbox**, **Channels** if you command or
+administer a fleet, **My issues**, **Issues**, **Trackers**, **Decisions**,
+**Projects**, **Documents** and **Project evidence**. Your favourite documents
+and your initiatives follow it. You can also open
+**Project evidence** from the **Evidence** tab on a project.
 
 The Issues and Project evidence pickers remember the same project in this
 browser. Filter evidence by state, author or search, and group by tracker
@@ -344,10 +417,13 @@ SUBSPACE_DEMO_BASE=/subspace/demo/ node scripts/serve-demo.ts --port 4173
 - **API.** The app's requests for `/api/`, `/config.json` and `/health` are
   answered in the page by the mock handlers, without a service worker. They
   never reach the host.
+- **Chat.** The fleets' IRC servers are played in the page too, with the sample
+  messages: `src/mocks/in-page-chat.ts` answers the app's WebSockets.
 - **Read-only.** Every request that is not a read is refused with one
   sentence, which the page shows where it shows any refusal.
   `src/mocks/read-only.ts` decides, before any handler, and lists the few
-  reads that use `POST`. A new endpoint is refused without a change there.
+  reads that use `POST`. A new endpoint is refused without a change there. The
+  chat refuses messages and reactions with the same sentence.
 - **Visitors.** Any address signs in as Ada Kim, an administrator. The account
   menu can switch to a contributor or a viewer. The mock parameters above do
   nothing, except `?now=real`.
@@ -374,7 +450,10 @@ API is. The desktop's `make capture` starts this server for
 `CAPTURE_SAMPLE_DATA=1`.
 
 The self-hosted fonts are Inter and JetBrains Mono under the SIL Open Font
-License; the licences are in `public/licenses/`.
+License; the licences are in `public/licenses/`. Basic Latin loads
+with the app (`src/styles/fonts.css`), and extended Latin, Vietnamese, Greek
+and Cyrillic once the app has started (`src/styles/all-fonts.css`). Other
+scripts show in the device's own fonts.
 
 ## Signing in
 
@@ -460,19 +539,28 @@ separate from Safari's.
 
 ## Global search
 
-Select **Search** in the top bar, press Cmd+K or Ctrl+K, or press `/` when
-focus is outside an editor. The palette searches issues, documents,
-decisions and projects you can read. Filter by type or project, or type the
-full key to open an issue or decision. Use the arrow keys to select a
-result, Enter to open it, and Escape to return to the page.
+Select **Search** in the top bar (on a phone, in the bottom bar), press Cmd+K
+or Ctrl+K, or press `/` when focus is outside an editor. The palette searches
+issues, documents, decisions and projects you can read. Filter by type or
+project, or type the full key to open an issue, document or decision. Use the
+arrow keys to select a result, Enter to open it, and Escape to return to the
+page.
 
 Issue results show the issue type and workflow state. Decisions show their
 status and date. Documents match by title or by their latest published text,
 and show the text around the match. Older servers return just the title and
-key, and no documents. Type **Inbox** in the **All** tab to jump to your
+key, and no documents. **Go to** lists **Needs you** and the pages under
+**Work** and **Admin**: type **Inbox** in the **All** tab to jump to your
 notifications.
 
-With no search text, the palette offers page shortcuts and up to five recent
+**Actions**, below the pages, has **New issue**, which opens over the page you
+are on, and **Give access** for administrators. Start typing an action's name
+and it comes first, so that Enter runs it. New issue starts in the project you
+chose in search, else in that of a full key you typed, else in that of the
+page you are on, else in the first project you can edit. See
+[actions in search](docs/changes/search-reach/README.md).
+
+With no search text, the palette offers pages, actions and up to five recent
 records from the current signed-in page session. Access changes, sign-out and
 reloading the app clear recent records. The palette appears when the signed-in
 API supports global search.
@@ -511,7 +599,7 @@ If you sign in with direct Contributor access and no initiative membership,
 Subspace opens your last accessible project or your only active project.
 If you can choose between several projects, select one to save it as your
 default. **All projects** opens [Needs you](docs/changes/needs-you/README.md),
-the page other people see at sign-in: what waits for you, newest first. See the
+the page other people see at sign-in: what waits for you. See the
 [contributor landing change record](docs/changes/contributor-landing/README.md).
 
 Open **Filters** to select several assignees or owners. Assignee includes
@@ -535,9 +623,9 @@ Use **New tracker** to create a tracker in a project where you can edit.
 Project, view and filter choices in the address are restored when you
 return with the browser's Back button.
 
-If the timeline or trackers fail to load on a project overview, choose
-**Retry milestones** or **Retry trackers**. Only that section reloads.
-Unsaved repository choices stay in place. See the [overview example](docs/changes/overview-retry/README.md).
+If the timeline, decisions or trackers fail to load on a project overview,
+choose **Retry milestones**, **Retry decisions** or **Retry trackers**. Only
+that section reloads. See the [overview example](docs/changes/overview-retry/README.md).
 
 ## Issue relations
 

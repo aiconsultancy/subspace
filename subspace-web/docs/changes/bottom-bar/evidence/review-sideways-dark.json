@@ -1,0 +1,12 @@
+{
+  "title": "Decisions on a small phone turned sideways · dark theme",
+  "layout": "side-by-side",
+  "panels": [
+    {
+      "image": "sideways-dark-before.png"
+    },
+    {
+      "image": "sideways-dark-after.png"
+    }
+  ]
+}

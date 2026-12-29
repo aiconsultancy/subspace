@@ -9,6 +9,8 @@ import { RowMeta } from "./RowMeta.tsx";
 import { RowPeople } from "./RowPeople.tsx";
 import { TrackerChip } from "./TrackerChip.tsx";
 
+import { useIssueReturnSearch } from "@/pages/issues/issue-return-search-context.ts";
+
 import type { IssueRowModel } from "@/pages/issues/tree.ts";
 
 export interface IssueRowProps {
@@ -34,12 +36,14 @@ export function IssueRow({
   indentForExpansion = false,
 }: IssueRowProps) {
   const { issue, depth } = row;
+  const search = useIssueReturnSearch();
 
   return (
     <div className="@container">
       <Link
         to="/issues/$issueKey"
         params={{ issueKey: issue.identifier }}
+        search={search}
         aria-describedby={describedBy}
         style={{ "--row-depth": depth }}
         className={cn(

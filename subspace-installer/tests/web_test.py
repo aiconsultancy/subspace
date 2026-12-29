@@ -137,8 +137,11 @@ class ConfigTests(unittest.TestCase):
             ({"fleetRead": fleet_read(origin="https://other.example.com")}, "single host"),
             ({"fleetRead": fleet_read(apiOrigin="http://api.example.com")}, "needs an HTTPS DNS origin"),
             ({"upstream": "dashboard"}, "needs the stargate or agentsview upstream"),
-            ({"paths": ["/api/"]}, "serves Stargate paths under /api/v1/ only"),
-            ({"readGateway": {"sources": ["10.20.1.5/32"], "credential": "token"}}, "combine with readGateway"),
+            ({"paths": ["/api/"]}, "needs the /api/v1/ path prefix"),
+            ({"paths": ["/api/v1/fleet", "/api/v1/ships/"]}, "needs the /api/v1/ path prefix"),
+            ({"methods": ["POST"]}, "needs GET access to /api/v1/"),
+            ({"upstream": "agentsview", "readGateway": {"sources": ["10.20.1.5/32"], "credential": "token"}},
+             "cannot combine with readGateway"),
         ):
             with self.subTest(changes=changes), self.assertRaisesRegex(Invalid, message):
                 self.check(site(**{"fleetRead": fleet_read(), **changes}))
@@ -151,8 +154,69 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(origin=origin), self.assertRaisesRegex(Invalid, "canonical HTTPS origin"):
                 self.check(site(fleetRead=fleet_read(origin=origin), **overlay))
 
+    def test_legacy_stargate_requires_fleet_grants_after_migration(self):
+        legacy = site(readGateway={"sources": ["10.20.1.5/32"], "credential": "token"}, paths=["/api/"])
+        provider = site(name="providers", hosts=["providers.example.com"], upstream="cliproxy",
+                        management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})
+        authority = {"fleetId": FLEET, "apiOrigin": "https://api.example.com"}
+        fleet_api = {"origin": authority["apiOrigin"]}
+
+        def check(entries=None, **options):
+            return web.config(entries or [legacy], UPSTREAMS, RESERVED, **options)[0]
+
+        for entries, officer in (([legacy], authority), ([legacy, provider], None)):
+            for origin in (fleet_api["origin"], fleet_api["origin"] + ":443"):
+                checked = check(entries, fleet_api={"origin": origin}, officer=officer)
+                self.assertEqual(checked["fleetRead"], fleet_read())
+                self.assertNotIn("readGateway", checked)
+                self.assertEqual(checked["paths"], ["/api/v1/"])
+                self.assertEqual(checked["allow"], legacy["allow"])
+        checked = check([{**legacy, "methods": ["GET"]}], fleet_api=fleet_api, officer=authority)
+        self.assertEqual(checked["methods"], ["GET", "HEAD", "OPTIONS"])
+
+        for entries, options in (([legacy], {"fleet_api": fleet_api}), ([legacy], {"officer": authority}),
+                                 ([legacy], {"fleet_api": {"origin": "https://other.example.com"},
+                                             "officer": authority}),
+                                 ([legacy, provider], {"fleet_api": fleet_api,
+                                                       "officer": {**authority, "fleetId": FLEET[:-1] + "2"}})):
+            with self.assertRaisesRegex(Invalid, "Configure fleetRead on this site"):
+                check(entries, **options)
+        later = site(name="legacy-alt", hosts=["other.example.com"])
+        with self.assertRaisesRegex(Invalid, "one Stargate site"):
+            check([legacy, later], fleet_api=fleet_api, officer=authority)
+        overlay = {"address": "127.0.0.1", "port": 18444, "overlayUser": "fixture-router"}
+        for changes, message in (({"fleetRead": False}, "Remove the site to disable remote reads"),
+                                 ({"hosts": [HOSTS[0], "other.example.com"]}, "needs one HTTPS name"),
+                                 ({"methods": ["POST"]}, "needs GET access"), ({"paths": ["/old/"]}, "needs GET access"),
+                                 ({"paths": ["/api/v1/fleet", "/api/v1/ships/"]}, "needs GET access"),
+                                 (overlay, "needs its published HTTPS origin")):
+            with self.subTest(changes=changes), self.assertRaisesRegex(Invalid, message):
+                check([{**legacy, **changes}], fleet_api=fleet_api, officer=authority)
+        origin = "https://stargate.fleet.example.com:8443"
+        overlay_site = check([{**legacy, **overlay}], fleet_api={**fleet_api, "fleetApiUrl": origin}, officer=authority)
+        self.assertEqual(overlay_site["fleetRead"]["origin"], origin)
+        with self.assertRaisesRegex(Invalid, "api.fleetApiUrl to match its HTTPS listener origin"):
+            check(fleet_api={**fleet_api, "fleetApiUrl": origin}, officer=authority)
+        direct = check(fleet_api={**fleet_api, "fleetApiUrl": fleet_read()["origin"]}, officer=authority)
+        self.assertEqual(direct["fleetRead"], fleet_read())
+        self.assertEqual(check([{**legacy, "fleetRead": fleet_read()}])["fleetRead"], fleet_read())
+        self.assertNotIn("fleetRead", check([site()], fleet_api=fleet_api, officer=authority))
+
+    def test_explicit_stargate_checks_managed_peers_and_accepts_their_api_alias(self):
+        provider = site(name="providers", hosts=["providers.example.com"], upstream="cliproxy",
+                        management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"})
+        managed = site(fleetRead=fleet_read())
+        signing = {"origin": "https://signing.example.com"}
+        [checked, _] = web.config([managed, provider], UPSTREAMS, RESERVED, fleet_api=signing)
+        self.assertEqual(checked["fleetRead"], fleet_read())
+        for options in (fleet_read(fleetId=FLEET[:-1] + "2"), fleet_read(apiOrigin=signing["origin"])):
+            with self.subTest(options=options), self.assertRaisesRegex(Invalid, "same fleet UUID and HTTPS API origin"):
+                web.config([site(fleetRead=options), provider], UPSTREAMS, RESERVED, fleet_api=signing)
+        [without_peer] = web.config([managed], UPSTREAMS, RESERVED, fleet_api=signing)
+        self.assertEqual(without_peer["fleetRead"], checked["fleetRead"])
+
     def test_a_site_is_normalised_and_get_allows_head(self):
-        [checked] = self.check(site(methods=["GET"], paths=["/api/"],
+        [checked] = self.check(site(upstream="agentsview", methods=["GET"], paths=["/api/"],
                                     readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
                                     allow=["10.20.1.5/32", "10.20.0.6/32"]))
         self.assertEqual(checked["port"], 443)
@@ -199,7 +263,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_an_overlay_site_listens_on_loopback_for_its_forwarding_account(self):
         [checked] = self.check(site(address="127.0.0.1", port=18444, overlayUser="subspace-headscale-router",
-                                    allow=["127.0.0.1/32"],
+                                    allow=["127.0.0.1/32"], upstream="agentsview",
                                     readGateway={"sources": ["127.0.0.1/32"], "credential": "stargate-token"}))
         self.assertEqual((checked["address"], checked["overlayUser"]), ("127.0.0.1", "subspace-headscale-router"))
         overlay = {"address": "127.0.0.1", "port": 18444, "allow": ["127.0.0.1/32"]}
@@ -238,7 +302,8 @@ class FileTests(unittest.TestCase):
         token = self.secrets / "sites" / "stargate-token"
         token.write_text("fixture-service-token-0001\n")
         token.chmod(0o600)
-        self.sites = web.config([site(readGateway={"sources": ["10.20.1.5/32"], "credential": "stargate-token"})],
+        self.sites = web.config([site(upstream="agentsview",
+                                     readGateway={"sources": ["10.20.1.5/32"], "credential": "stargate-token"})],
                                 UPSTREAMS, RESERVED)
 
     def test_files_come_from_the_secrets_directory_or_the_installed_copies(self):
@@ -367,7 +432,8 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("Authorization", block)
 
     def test_a_read_gateway_reads_its_credential_from_a_file_and_refuses_writes_and_upgrades(self):
-        block = self.render(site(readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
+        block = self.render(site(upstream="agentsview",
+                                 readGateway={"sources": ["10.20.0.6/32"], "credential": "stargate-token"},
                                  allow=["10.20.1.5/32", "10.20.0.6/32"]))
         # Caddy reads the token file on each request: neither the Caddyfile nor its JSON holds the token, and a
         # replaced file is the only one sent.
@@ -415,7 +481,7 @@ class RenderTests(unittest.TestCase):
             folder = Path(work)
             crt, key = certificate(folder, list(HOSTS))
             blocks = [mockups.block(folder, 8090)]
-            for entry in (site(readGateway={"sources": ["10.20.0.6/32"], "credential": "token"},
+            for entry in (site(upstream="agentsview", readGateway={"sources": ["10.20.0.6/32"], "credential": "token"},
                                allow=["10.20.1.5/32", "10.20.0.6/32"]),
                           site(name="previews", hosts=["previews.fleet.example.com"], upstream="previews"),
                           site(name="cpa", hosts=["cpa.fleet.example.com"], upstream="cliproxy",
@@ -923,9 +989,10 @@ def fixture_server(reply):
                 self.send_header(name, value)
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(payload)
+            if self.command != "HEAD":
+                self.wfile.write(payload)
 
-        do_GET = do_POST = do_HEAD = do_PUT = handle_any
+        do_GET = do_POST = do_HEAD = do_PUT = do_OPTIONS = handle_any
 
         def log_message(self, *_):
             pass
@@ -991,6 +1058,7 @@ class LiveSiteTests(unittest.TestCase):
         session = "subspace_management_session=fixture-session"
         managed_host = "managed.fleet.example.com"
         managed_origin = f"https://{managed_host}"
+        browser_origin = "https://subspace.fleet-console"
 
         def api(method, path, headers, body):
             if path == f"/api/v1/fleets/{FLEET}/service-read-session/check/stargate":
@@ -1006,7 +1074,15 @@ class LiveSiteTests(unittest.TestCase):
         def upstream(method, path, headers, body):
             if path == "/management.html":
                 return 200, {"Content-Type": "text/html"}, b"<!doctype html><html><head><title>Panel</title></head></html>"
-            return 200, {"Set-Cookie": "upstream=1"}, f"{method} {path}".encode()
+            response = {"Set-Cookie": "upstream=1"}
+            if headers.get("Origin") == browser_origin:
+                response["Access-Control-Allow-Origin"] = browser_origin
+            if method == "OPTIONS":
+                if "Access-Control-Allow-Origin" not in response:
+                    return 403, {}, b""
+                return 204, {**response, "Access-Control-Allow-Methods": "GET",
+                             "Access-Control-Allow-Headers": "Authorization, Last-Event-ID"}, b""
+            return 200, response, f"{method} {path}".encode()
 
         with tempfile.TemporaryDirectory() as work, fixture_server(api) as (api_port, api_seen), \
                 fixture_server(upstream) as (service, seen):
@@ -1026,7 +1102,7 @@ class LiveSiteTests(unittest.TestCase):
                      allow=["127.0.0.1/32"], upstream="agentsview",
                      readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
                 site(name="managed", hosts=[managed_host], allow=["127.0.0.1/32"],
-                     fleetRead=fleet_read(origin=managed_origin)),
+                     readGateway={"sources": ["127.0.0.1/32"], "credential": "token"}),
                 site(name="previews", hosts=["previews.fleet.example.com"], port=port, address="127.0.0.1",
                      allow=["127.0.0.1/32"], upstream="previews", paths=["/p/"], methods=["GET"]),
                 site(name="api", hosts=["api.fleet.example.com"], port=port, address="127.0.0.1",
@@ -1040,7 +1116,8 @@ class LiveSiteTests(unittest.TestCase):
                      address="127.0.0.1", allow=["127.0.0.1/32"], upstream="cliproxy",
                      management={"fleetId": FLEET, "apiOrigin": "https://api.example.com"}),
             ]
-            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), {})
+            sites = web.config([{**entry, **loopback} for entry in entries], dict.fromkeys(UPSTREAMS, service), {},
+                               fleet_api={"origin": "https://api.example.com", "fleetApiUrl": managed_origin})
             # The session check goes to a local fixture rather than an HTTPS API.
             [panel] = [checked for checked in sites if "management" in checked]
             panel["management"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
@@ -1048,7 +1125,8 @@ class LiveSiteTests(unittest.TestCase):
             managed["fleetRead"]["apiOrigin"] = f"http://127.0.0.1:{api_port}"
             files = {"fleet.crt": crt.read_bytes(), "fleet.key": key.read_bytes(),
                      "token": b"fixture-service-token-0001\n"}
-            cfg = {"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": sites}
+            cfg = {"mockupPreviews": {"enabled": False}, "officerCode": None, "sites": sites,
+                   "stargate": {"api": {"corsOrigins": [browser_origin, "https://*.browser.example.com"]}}}
             layout = web.Layout(folder / "settings", folder / "caddy", preview)
             # The files and JSON Caddy runs, as render_web writes them.
             plan = web.render(cfg, layout, None, files, web.tokens(sites, files), "fixture-management-key", CADDY)
@@ -1069,6 +1147,8 @@ class LiveSiteTests(unittest.TestCase):
                 try:
                     connection.request(method, path, body=body, headers={"Host": host, **(headers or {})})
                     response = connection.getresponse()
+                    # A browser rejects duplicate allow-origin fields, even when the values agree.
+                    self.assertLessEqual(len(response.headers.get_all("Access-Control-Allow-Origin", [])), 1)
                     return response.status, dict(response.getheaders()), response.read()
                 finally:
                     connection.close()
@@ -1167,6 +1247,37 @@ class LiveSiteTests(unittest.TestCase):
                     # The managed route needs a fresh API approval even from a permitted network source.
                     path = "/api/v1/ships?limit=1"
                     count, checks = len(seen), len(api_seen)
+                    self.assertEqual(request(managed_host, path, "OPTIONS")[0], 403)
+                    status, headers, body = request(managed_host, path, "OPTIONS", headers={
+                        "Origin": browser_origin, "Access-Control-Request-Method": "GET",
+                        "Access-Control-Request-Headers": "authorization",
+                    })
+                    self.assertEqual((status, body), (204, b""))
+                    self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                    self.assertIn("GET", headers["Access-Control-Allow-Methods"].split(", "))
+                    self.assertIn("authorization", headers["Access-Control-Allow-Headers"].lower().split(", "))
+                    self.assertEqual(seen[-1][2]["Access-Control-Request-Headers"], "authorization")
+                    self.assertEqual(len(api_seen), checks)
+                    status, headers, body = request(managed_host, path, headers={
+                        "Origin": browser_origin, "Authorization": "Bearer fixture-read-session",
+                    })
+                    self.assertEqual((status, body), (200, f"GET {path}".encode()))
+                    self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                    self.assertEqual(len(api_seen), checks + 1)
+                    count += 2
+                    checks += 1
+                    for method in ("GET", "HEAD"):
+                        status, headers, body = request(managed_host, path, "OPTIONS", headers={
+                            "Origin": browser_origin, "Access-Control-Request-Method": method,
+                            "Authorization": "Bearer client", "Cookie": "client=a", "X-API-Key": "client-key",
+                        })
+                        self.assertEqual((status, body), (204, b""))
+                        self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                        self.assertNotIn("Set-Cookie", headers)
+                        self.assertTrue({"authorization", "cookie", "x-api-key"}.isdisjoint(
+                            name.lower() for name in seen[-1][2]))
+                        count += 1
+                        self.assertEqual(len(seen), count)
                     self.assertEqual(request(managed_host, "/other")[0], 404)
                     self.assertEqual(request(managed_host, path, "POST", body=b"")[0], 403)
                     self.assertEqual(request(managed_host, path, headers={"Upgrade": "websocket"})[0], 403)
@@ -1174,7 +1285,18 @@ class LiveSiteTests(unittest.TestCase):
                     for authorization, denied in (("", 401), ("Bearer fixture-service-token-0001", 401),
                                                   ("Bearer revoked", 403), ("Bearer old-api", 503),
                                                   ("Bearer unavailable", 503), ("Bearer disconnected", 502)):
-                        self.assertEqual(request(managed_host, path, headers={"Authorization": authorization})[0], denied)
+                        status, headers, _ = request(managed_host, path, headers={
+                            "Origin": browser_origin, "Authorization": authorization})
+                        self.assertEqual(status, denied)
+                        if denied != 502:
+                            self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
+                    for origin, expected in (("https://client.browser.example.com", "https://client.browser.example.com"),
+                                             ("https://other.example.com", None),
+                                             ("https://two.labels.browser.example.com", None),
+                                             (f"{browser_origin}.example.com", None), ("null", None)):
+                        status, headers, _ = request(managed_host, path, headers={"Origin": origin})
+                        self.assertEqual(status, 401)
+                        self.assertEqual(headers.get("Access-Control-Allow-Origin"), expected)
                     self.assertEqual(len(seen), count)
                     status, headers, body = request(managed_host, path, headers={
                         "Authorization": "Bearer fixture-read-session", "Cookie": "client=a", "X-API-Key": "client-key",
@@ -1189,6 +1311,16 @@ class LiveSiteTests(unittest.TestCase):
                     self.assertTrue(secrets.isdisjoint(name.lower() for name in api_seen[-1][2]))
                     self.assertTrue((secrets | {"x-subspace-service-origin"}).isdisjoint(
                         name.lower() for name in seen[-1][2]))
+                    status, _, body = request(managed_host, path, "HEAD", headers={
+                        "Authorization": "Bearer fixture-read-session"})
+                    self.assertEqual((status, body), (200, b""))
+                    self.assertEqual(api_seen[-1][0], "GET")
+                    self.assertEqual(seen[-1][:2], ("HEAD", path))
+                    self.assertEqual(seen[-1][2]["Authorization"], "Bearer fixture-service-token-0001")
+                    status, headers, body = request(managed_host, "/api/v1/events", headers={
+                        "Authorization": "Bearer fixture-read-session", "Origin": browser_origin})
+                    self.assertEqual((status, body), (200, b"GET /api/v1/events"))
+                    self.assertEqual(headers["Access-Control-Allow-Origin"], browser_origin)
                     # A15: the paired CLIProxyAPI panel.
                     status, headers, _ = request("cpa.fleet.example.com", "/paired-management.html")
                     self.assertEqual((status, headers["Location"]), (302, "/subspace-management/sign-in-required"))

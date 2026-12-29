@@ -131,6 +131,16 @@ test.describe("keyboard paths", () => {
     const expand = page.getByRole("button", { name: "Expand menu" });
 
     await expect(expand).toHaveAttribute("aria-expanded", "false");
+
+    // The lines between its parts stay when the rail has to scroll.
+    await page.setViewportSize({ width: 1280, height: 320 });
+
+    const line = page
+      .getByRole("navigation", { name: "Main menu" })
+      .getByText("Work", { exact: true });
+
+    expect((await line.boundingBox())?.height).toBe(1);
+
     await expect(
       page
         .getByRole("navigation", { name: "Main menu" })
@@ -176,25 +186,42 @@ async function scrollUnderTopBar(control: Locator) {
 }
 
 /* At 1000 px the bar has one row. At 800 px it has two and a description. */
-for (const [width, path, ready, role, last, name] of [
-  [1000, "/admin/people", /^Dismiss Mei/u, "button", /^Account:/u, "People"],
-  [800, "/projects/PLAT", "Add files", "link", "Project settings", /PLAT-12/u],
+for (const [width, path, ready, role, before, name] of [
+  [
+    1000,
+    "/admin/people?as=admin&latency=0",
+    /^Dismiss Mei/u,
+    "button",
+    /^Account:/u,
+    "People",
+  ],
+  [
+    800,
+    "/projects?as=contributor&latency=0",
+    "Archived projects",
+    "region",
+    "Projects",
+    "Platform API",
+  ],
 ] as const)
-  test(`the top bar does not cover a control of ${path} reached by keyboard`, async ({
+  test(`the top bar does not cover the link “${name}” reached by keyboard`, async ({
     page,
   }) => {
-    await page.setViewportSize({ width, height: 500 });
-    await page.goto(`${path}${asAdmin}`);
+    await page.setViewportSize({ width, height: 400 });
+    await page.goto(path);
     await expect(page.getByRole("button", { name: ready })).toBeVisible({
       timeout: 15_000,
     });
 
-    const bar = page.getByRole("banner");
     const control = page.getByRole("link", { name }).first();
 
-    // Down until the bar covers the control, then on from the bar's last one.
+    // Down until the bar covers the link, then on from what comes before it.
     await scrollUnderTopBar(control);
-    await bar.getByRole(role, { name: last }).focus();
+    await page
+      .getByRole(role, { name: before, exact: true })
+      .evaluate((element) => {
+        element.focus({ preventScroll: true });
+      });
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     await expectBelowTopBar(control);
@@ -205,6 +232,7 @@ test("the top bar does not cover an issue's labels reached by keyboard", async (
 }) => {
   await page.setViewportSize({ width: 800, height: 400 });
   await page.goto(`/issues/PLAT-12${asAdmin}`);
+  await page.getByRole("button", { name: /^Properties/u }).press("Enter");
   await page.getByRole("button", { name: "Edit labels" }).press("Enter");
 
   const label = page
@@ -294,6 +322,22 @@ test.describe("on a phone", () => {
 });
 
 test.describe("opening Subspace", () => {
+  test("loads the fonts beyond basic Latin after the app", async ({ page }) => {
+    await page.goto(`/issues/mine${asAdmin}`);
+
+    await expect
+      .poll(async () =>
+        page
+          .locator("html")
+          .evaluate((root) =>
+            [...root.ownerDocument.fonts].map(({ family }) =>
+              family.replaceAll('"', ""),
+            ),
+          ),
+      )
+      .toContain("Inter Variable");
+  });
+
   test("shows the opening page while the account loads slowly", async ({
     page,
   }) => {

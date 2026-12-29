@@ -91,7 +91,7 @@ certificate each, whose fingerprints the installer prints for you to bind to
 the accounts ([IRC sign-in](#irc-sign-in)); with `"auth": "password"` under
 `irc`, supply their passwords in `ircPasswords` instead. Crew have no IRC accounts. For standalone
 IRC permissions, add trusted human SASL accounts to `irc.allowedAccounts`.
-Use this mode with the bundled API and the default Stargate pin. See
+Use this mode with the bundled API and the public Stargate release. See
 [Managed IRC permissions](#managed-irc-permissions) for external deployments.
 The officers create the fleet's
 [standard channels](#channels) (`--dry-run` lists them) by joining them, so
@@ -2408,7 +2408,7 @@ calling the tools through the bridge have not run against one.
 Signed enrolment authenticates officers. It does not grant anyone permission
 to send them IRC requests. The installer requires a compatible external API for
 [managed IRC grants](../subspace-api/docs/fleet-access.md#managed-irc)
-and the default Stargate pin requires account lists. Although the API source
+and requires account lists for Stargate versions without managed grants. Although the API source
 includes the grant endpoint, installer policy still excludes the bundled API.
 The installer refuses `irc.permissionSource: "subspace"` on loopback port 3000
 or with a gateway checkout without `fleetPolicy.permissionSource`. It never switches
@@ -3132,8 +3132,8 @@ supply both of the new app's tokens, or the run stops.
 
 **One session on Slack and IRC.** The installer adds the bot to the gateway
 that serves the officer's IRC registration, with the same backend: engine,
-agent, directory, permissions and pinned root (`backend.sessionID`). The
-pinned Stargate, v0.43.0, lets one Slack bot and one IRC registration pin the
+agent, directory, permissions and pinned root (`backend.sessionID`). Since
+v0.43.0, Stargate lets one Slack bot and one IRC registration pin the
 same OpenCode root
 ([Stargate's notes](https://github.com/aiconsultancy/stargate/blob/fcf6ac75d9c780878c06c8b49fb160e4a27832ff/docs/irc.md#one-captain-on-slack-and-irc)),
 so a request on either reaches that session. Each transport keeps its own
@@ -3268,9 +3268,8 @@ release catalogue and verifies the selected tags with Git. Private and
 non-GitHub catalogues are not supported by this discovery path; a Git
 credential alone does not grant catalogue access. If the catalogue is
 unavailable or rate limited, the planner does not fall back to Git tags.
-It proves the selected installer pin without evaluating Stargate release
-holds. The release tool (`scripts/stargate-pin.py`) evaluates holds against
-GitHub’s published latest release.
+It honours older installers’ explicit Stargate pins and resolves the latest
+stable release for installers that follow it.
 Each full Git transfer has a ten-minute cap. The per-command caps can add
 up to more than the update unit’s twenty-minute limit. A shared deadline
 that reserves time for cleanup is required before enabling the gate.
@@ -3931,8 +3930,8 @@ taken out of `sites` stops being served.
 | `allow` | Client CIDRs, at least one. Any other source gets 403 and nothing reaches the service. |
 | `paths` | Optional path prefixes, such as `/p/`. Other paths get 404. |
 | `methods` | Optional methods. Others get 403. `GET` allows `HEAD` too. |
-| `readGateway` | Legacy network-only access. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The router supplies a source address shared by its clients, so a person's fleet grant does not control this route. Available for proxied upstreams without `management` or `fleetRead`. |
-| `fleetRead` | To require a person's fleet grant for `stargate` or `agentsview`, set `fleetId`, `apiOrigin`, `origin` and `credential`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. Register these origins on the API using the [fleet service migration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). The private network and an API-approved bearer session are both required. |
+| `readGateway` | Network-only access for proxied upstreams without `management`. Set `sources` (each also in `allow`) and `credential`, a bearer token file in `sites/`. Requests from those sources may use GET, HEAD and OPTIONS. The gateway replaces `Authorization` with the stored bearer token and strips cookies and `X-API-Key`. Other allowed sources use their own credentials. The installer migrates Stargate sites with this setting to [fleet read sessions](../docs/headscale.md#stargate-web-reads). |
+| `fleetRead` | Set `fleetId`, `apiOrigin`, `origin` and `credential` to validate fleet read sessions for `stargate` or `agentsview`. Use one site and one HTTPS name per managed service. Set `origin` to the HTTPS origin clients use, including any port the overlay publishes other than 443. Keep the upstream bearer token in `sites/`. See the [fleet service registration procedure](../docs/headscale.md#register-services-and-migrate-a-fleet). |
 | `management` | `cliproxy` only. Set `fleetId` and `apiOrigin` to turn on the [paired CLIProxyAPI panel](../docs/headscale.md#cliproxyapi-management). Set `pairedOnly` to `true` to serve only the paired panel and its management requests on this site. |
 
 Sites accept TLS 1.2 and 1.3 over HTTP/1.1 or HTTP/2; HTTP/3 is not offered.
@@ -4099,7 +4098,7 @@ page and tools. Revoke the sessions in WorkOS if the fleet should lose access.
 | `irc.advertise` | Optional `host`, `port`, `tls` and `websocketUrl` that the API publishes. Defaults to the IRC endpoint used by the gateway. For a desktop on another machine, advertise an endpoint it can actually reach. |
 | `irc.compose` | Local mode only. Defaults to the Subspace repository. Requires a full `ref` and an `operator` account. Optional `repo`, `serverName`, `tlsBind`, `tlsPort` (6697), `tlsCert`, `tlsKey`, `channels` (additional channel names to seed) and `history`: `{"database": "sqlite"}` (the default) or `{"database": "postgresql", "host": …, "port": 5432, "user": "ergo", "name": "ergo_history", "sslMode": "disable", "network": <Docker network that reaches it>}` with `ircHistoryPassword` in the secrets file. `subspace-setup` uses the API's PostgreSQL this way on a single-host fleet. |
 | `usageGuard` | On by default. Configure `enabled` and the `claude` and `codex` warning and cutoff percentages. See [Usage guard](#usage-guard). |
-| `stargate` | Optional `repo` and `ref`. Defaults to the [Stargate pin](#stargate-pin): Stargate's latest release when this installer was released. Keep v0.46.0 or newer when the usage guard is enabled. On a fresh public install, `subspace-setup` (see [INSTALL.md](../INSTALL.md)) instead pins the newest `vX.Y.Z` release. Reruns keep the installed repository and pin unless you change them. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway; the default pin has it. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
+| `stargate` | Optional `repo` and `ref`. By default, each upgrade selects the [latest published Stargate release](#stargate-pin) and records its SHA in `resolvedRef`. An explicit `ref` takes precedence. Keep v0.46.0 or newer when the usage guard is enabled. Changes must preserve the OpenCode V2 and IRC configuration contract. Optional `api` (`{"port": 8484}` by default) turns on Stargate's private Fleet API on loopback for the primary gateway. Only root and `operatorUsers` can connect to it. `sudo subspace-fleetctl api-token` prints its bearer token. Its `corsOrigins` default to `subspace://*` and `https://subspace.fleet-console`, the built-in Fleet Console's origin on Windows; list your own instead if you installed the Fleet Console under another Board ID. |
 | `dashboard` | `bind` defaults to `127.0.0.1`. `port` defaults to 8070. The listener proxies only the Stargate read-only dashboard socket. |
 | `proxy` | Loopback only. `port` defaults to 8317 and `requestRetries` to 2. |
 | `agentsview` | Loopback only. `enabled` defaults to `true` and `port` to 8080. See [AgentsView session history](#agentsview-session-history) for PostgreSQL, officer access and the embedding option. With `enabled: false`, the installer skips the download and removes the services from an existing install. Existing session history is kept. Use `subspace-setup --agentsview` or `--no-agentsview` to set the same option in guided setup. |
@@ -4641,20 +4640,34 @@ The settings are whatever `--config` and `--secrets` pass, as in any upgrade.
 
 ## Stargate pin
 
-On a fresh install, guided setup defaults to the latest public release. A
-rerun keeps the repository and commit from the installed `fleet.json`. If a
-hand-written `fleet.json` selects public Stargate but omits `stargate.ref`,
-guided setup selects and pins the newest public release on the rerun.
+Guided setup and direct installs follow the latest stable public Stargate
+release on each install and upgrade. The VM needs HTTPS access to
+`api.github.com` and `github.com`. It reads GitHub’s latest published release,
+requires a stable `vX.Y.Z` tag and resolves it to a full commit SHA. Setup
+checks that the fetched tag still points to that commit, checks the selected
+checkout for the capabilities the fleet needs and installs that checkout.
+If discovery or validation fails, setup stops before switching the gateway.
+A separate dry run can select a different release if one appears before
+the real run.
+
+Guided setup saves `latest` in its answers and the chosen SHA in
+`stargate.resolvedRef` in `fleet.json`. Direct installs without `stargate.ref`
+also write `resolvedRef` to the installed configuration. Repairs and restores
+reuse that commit. To freeze a version, pass `--stargate-ref <full commit SHA>`
+or set `stargate.ref` in a hand-written configuration. Older guided installs
+saved a fixed `ref` even for automatic choices. To start following releases
+on those fleets, pass `--stargate-ref latest` once.
+
 To install or switch to a private fork, pass
 `--stargate-repo https://git.example.com/team/stargate.git` and
 `--stargate-ref <full commit SHA>` to `subspace-setup`. Configure Git access
-for the installer on the VM; do not put credentials in the URL. To refresh
-the public pin, pass `--stargate-ref latest`. This works only with the public
-repository: setup does not guess which release a fork should run, or fall
-back to the public repository when a private fetch fails.
-For an existing repository-only fork configuration, add `stargate.ref` with
-the full commit SHA before running `install.sh`, or rerun guided setup with
-`--stargate-ref <full commit SHA>` to pin the existing repository. The
+for the installer on the VM and keep credentials out of the URL. Only the
+public repository supports `latest`. A private fetch failure stops setup.
+For a legacy direct install that named only a fork, the installer records
+the verified running commit as an explicit pin on upgrade or repair. If it
+cannot verify the running commit, set `stargate.ref` explicitly. A restore
+uses the verified commit in the restore record.
+Guided setup requires `--stargate-ref <full commit SHA>` to pin a fork. The
 installer verifies a changed repository even when the commit is already cached.
 It publishes each repository and commit in its own checkout. A same-commit
 switch leaves the previous checkout, release tag and source receipt untouched.
@@ -4664,90 +4677,12 @@ only the local API's new values; the dry run uses `--stargate-checkout DIR`.
 A built generation's receipt, which lists its dependency files, may be at
 most 16 MiB (about three times a current one): prepare refuses a revision
 whose receipt would be larger, as later checks of the generation would.
-Direct installs without `stargate.ref` keep following the installer's default
-pin on upgrades; the checkout's source receipt records what was installed.
-
-The installer pins Stargate by commit: `STARGATE_REF` in
-[lib/runtime.py](lib/runtime.py), with the release whose tag names that
-commit beside it in `STARGATE_RELEASE`. Every fleet installed with the
-default `stargate` settings gets exactly that commit. The installer generates
-Stargate's configuration, units and plugin options, which must match the
-pinned version, so the pin only moves deliberately and after testing; it
-never follows Stargate's releases on its own.
 
 The Chief Engineer's source inventory requests Git filters when checking
 upstream ancestry. GitHub supports them, but filtering is best effort:
 another HTTPS server may send an unfiltered pack. Each fetch has a
 120-second deadline, not a byte limit. `--no-fetch` leaves upstream ancestry
 unknown and reports local evidence only.
-
-Each Subspace release carries Stargate's latest release. Three things keep it
-so:
-
-- **The check.** From the repository root,
-  `python3 scripts/stargate-pin.py` reports the pin and Stargate's latest
-  release, `--check` also fails when the pin is behind, and `--update` moves
-  `STARGATE_RELEASE` and `STARGATE_REF` to the latest release and changes
-  nothing else. It asks only GitHub's API, about `aiconsultancy/stargate`,
-  with `GH_TOKEN` or `GITHUB_TOKEN` when set. It exits 0 when the pin is
-  current or held, 1 when it is behind, 2 when the pin, the hold or GitHub's
-  answer is malformed, 3 when GitHub cannot be reached and 4 when GitHub
-  answers with an error. It never passes a pin it could not check.
-- **The bump pull request.** The daily `stargate-bump` workflow
-  (`.github/workflows/stargate-bump.yml`) finds a newer release, moves the
-  pin, runs the installer's offline tests and opens a pull request from
-  `automation/stargate-pin`, or updates the open one. Its description gives
-  the releases from and to, the release notes of each release in between,
-  the test results and a checklist. The workflow never merges, and leaves
-  the branch alone once someone else has pushed to it.
-- **The release gate.** The app's release pull request gets a
-  `stargate-pin` check, started by the release workflow beside its
-  `lockfiles` check, which fails while the pin is behind; see
-  [Releases](../subspace-desktop/docs/ways-of-working.md#releases).
-
-### Merge a bump
-
-Before merging the bump pull request, check the new release against what
-broke the installer before, using its release notes and Stargate's source at
-the new commit:
-
-- the configuration keys the installer generates for Stargate;
-- the service, unit and path names it refers to, such as the `src/main.ts`
-  and `src/fleet` entrypoints;
-- the options it passes to Stargate's crew plugin;
-- the Fleet API's CORS origins (`FLEET_API_ORIGINS`, `stargate.api.corsOrigins`);
-- the Mesij version Stargate expects, against the `mesij` rows in
-  [releases.tsv](lib/releases.tsv);
-- the documentation links that name the old commit, which the pull request
-  lists.
-
-Fix anything that needs it on the same branch. Then run the
-[verification](#verification) checks and install a test fleet on a VM from
-the branch before merging. The workflow's token starts no `pull_request`
-checks on the pull request it opens: push a commit to the branch, or close
-and reopen the pull request, to start them.
-
-### Hold a release back
-
-When Stargate's latest release cannot be adopted yet, add
-`subspace-installer/stargate-hold.json` in a reviewed pull request:
-
-```json
-{
-  "pinned": "v0.43.0",
-  "holding": "v0.44.0",
-  "reason": "v0.44.0 renames the crew plugin's options; adopting it is tracked in #123.",
-  "until": "2026-12-31"
-}
-```
-
-`pinned` is the pin's release, `holding` the release not adopted yet, and
-`until` the last day the hold applies. While all three match, the check and
-the release gate pass with the reason as a warning, and no bump pull request
-is opened. A newer Stargate release than `holding`, or the day after
-`until`, ends the hold, and the check fails again until the pin moves or the
-hold is renewed in another reviewed change. A hold that no longer describes
-the pin is reported and ignored. Remove the file when the pin moves.
 
 ## Initiative repository checkouts
 
@@ -4766,9 +4701,7 @@ can add a `fleetCheckout` block to its fleet definition:
 Set `defaultRepository` to the first repository in the operator's
 `repositories` list. Choose a maintenance time when the fleet is normally
 idle. Upgrade the Stargate gateway on each fleet before sharing an initiative that
-uses automatic offers. The installer uses a compatible commit for fleets with
-dispatch enabled while the newest Stargate release lacks shared-initiative
-dispatch. On fleets with an explicit old pin, run setup with
+uses automatic offers. On fleets with an explicit old pin, run setup with
 `--stargate-ref latest` to select the compatible source.
 An organisation administrator can assign fleets and enable repository
 checkout in Subspace Web under **Admin → Initiatives**. The fleet
@@ -4952,17 +4885,25 @@ rooms too. Each fleet retains its own dispatch, repository permissions and revie
 
 ### Channel status
 
-For a fleet with every officer on the shared OpenCode gateway, set
-`api.enrolment` to `true` and
-add `"channelStatus": {"intervalMinutes": 240}` inside `api` in the fleet
-configuration. Omit the field to leave publication off. The installer
-checks the pinned gateway for support and supplies the existing officer
-sockets. If the fleet's registered slug differs from its local slug, set
-`api.channelStatus.fleet` to the registered slug or UUID. Channel status
-uses the dispatch fleet when its own fleet is omitted. Dispatch uses the
-channel-status fleet when its own fleet is omitted. With neither set, both
-use the local slug. Channel status also works with dispatch disabled.
-Setup retains an existing opt-in when it regenerates fleet configuration.
+Guided setup enables channel status for new and existing hosted fleets
+when signed officer access is on, every officer shares the OpenCode
+gateway, and the pinned Stargate and hosted API support channel briefings.
+Setup rechecks automatic publication on each run and keeps an existing interval
+and fleet selection. Pass
+`--no-channel-status` to opt out or `--channel-status` to enable it again.
+For fleet configuration written by hand, set `api.enrolment` to `true` and
+set `api.channelStatus` to `{"intervalMinutes": 240}` to enable publication,
+or to `false` to keep it disabled on later setup runs. Use `enabled: false`
+in the settings object to keep an interval and fleet override while disabled.
+The installer checks the pin and supplies the existing officer sockets. Set
+`api.channelStatus.fleet` to a registered slug or UUID to select the fleet
+explicitly. With no override, channel status uses the configured dispatch
+fleet. If neither is set, automatic publication uses the fleet verified by
+the officer's signing socket. Setup preserves that choice as `fleet: null`
+when you opt out or re-enable publication. A hand-written enabled block with
+no fleet field uses the local slug in that case. Dispatch keeps using a
+briefing's explicit fleet override when it has no override of its own,
+including while publication is disabled.
 
 The captain maintains the ship briefing. The rear admiral maintains
 Starbase. Both read `subspace-request briefing` on ordinary work turns

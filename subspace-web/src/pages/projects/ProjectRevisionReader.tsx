@@ -14,9 +14,13 @@ import { DocumentColumns } from "./DocumentColumns.tsx";
 import { ProjectRevisionLine } from "./ProjectRevisionLine.tsx";
 import { ProjectRevisionList } from "./ProjectRevisionList.tsx";
 
+import type { DocumentColumnsProps } from "./DocumentColumns.tsx";
 import type { ProjectDocumentState } from "./use-project-document-page.ts";
 
-interface ProjectRevisionReaderProps {
+interface ProjectRevisionReaderProps extends Pick<
+  DocumentColumnsProps,
+  "below"
+> {
   readonly projectKey: string;
   readonly document: NonNullable<ProjectDocumentState["record"]>;
   readonly page: ProjectDocumentState;
@@ -27,6 +31,7 @@ export function ProjectRevisionReader({
   projectKey,
   document,
   page,
+  below,
 }: ProjectRevisionReaderProps) {
   const { requested } = page;
   const latest = document.revisionNumber;
@@ -61,7 +66,7 @@ export function ProjectRevisionReader({
   if (missing !== null)
     return (
       <section className={panelClass}>
-        <h2 className={panelHeadingClass}>
+        <h2 className={`${panelHeadingClass} wrap-anywhere`}>
           Revision {missing} isn’t available
         </h2>
         <p className="mt-2">{latestLink}</p>
@@ -83,6 +88,8 @@ export function ProjectRevisionReader({
     <DocumentColumns
       document={document}
       shown={record}
+      latest={shown === latest}
+      below={below}
       revisions={
         <ProjectRevisionList
           params={params}

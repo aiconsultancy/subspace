@@ -21,12 +21,8 @@ export const fleetDirectoryQuery = (api: ApiClient) =>
     },
   });
 
-/**
- * The fleets the person commands or administers, by their effective role,
- * and whether the officers take messages from them: what Channels shows. An
- * access change reads them again.
- */
-export const operatedFleetsQuery = (api: ApiClient) =>
+/** Every effective fleet role, including observers who can read crew changes. */
+export const fleetRolesQuery = (api: ApiClient) =>
   queryOptions({
     queryKey: ["fleets", "mine"],
     queryFn: async () => {
@@ -34,6 +30,12 @@ export const operatedFleetsQuery = (api: ApiClient) =>
 
       return items;
     },
+  });
+
+/** The fleets the person commands or administers, with permission to send messages. */
+export const operatedFleetsQuery = (api: ApiClient) =>
+  queryOptions({
+    ...fleetRolesQuery(api),
     select: (items) =>
       items.flatMap(({ id, role, canMessage }) =>
         role === "observer" ? [] : [{ id, canMessage }],

@@ -1,0 +1,10 @@
+{
+  "title": "Move a page",
+  "description": "Choose a new parent or the top level for the whole branch.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "move.png"
+    }
+  ]
+}

@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 
 import { Icon } from "@/components/patterns/Icon.tsx";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
-import { projectLabel } from "@/pages/documents/document-home.ts";
+import { projectLabel } from "@/pages/documents/use-document-home.ts";
 
 import type { DocumentUse } from "@/integrations/documents/types.ts";
 

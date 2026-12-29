@@ -1,6 +1,7 @@
 import { linkOptions } from "@tanstack/react-router";
 
 import { formatDate, readDate } from "@/lib/format/dates.ts";
+import { requestKicker } from "@/pages/channels/requests.ts";
 import { proposerOf } from "@/pages/decisions/wording.ts";
 import { notificationLink } from "@/pages/inbox/notification-link.ts";
 
@@ -8,6 +9,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { Decision } from "@/integrations/decisions/types.ts";
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 import type { UserChoice } from "@/integrations/people/types.ts";
+import type { FleetRequest } from "@/pages/channels/use-channels.ts";
 
 /** How each kind is shown, and the page that lists them all. */
 export const needKinds = {
@@ -31,6 +33,12 @@ export const needKinds = {
       },
     }),
   },
+  request: {
+    icon: "channels",
+    label: "Fleet request",
+    many: "fleet requests",
+    all: linkOptions({ to: "/channels/comms", search: {} }),
+  },
   access: {
     icon: "access",
     label: "Awaiting access",
@@ -41,33 +49,44 @@ export const needKinds = {
 
 export type NeedKind = keyof typeof needKinds;
 
+function requestLink({ fleet, channel }: FleetRequest) {
+  return linkOptions({
+    to: "/channels/$fleet/$channel",
+    params: { fleet: fleet.id, channel: channel.id },
+  });
+}
+
 type NeedLink =
   | (typeof needKinds)[NeedKind]["all"]
-  | NonNullable<ReturnType<typeof notificationLink>>;
+  | ReturnType<typeof requestLink>
+  | ReturnType<typeof notificationLink>;
 
 /** One thing that waits for the person, as a row shows it. */
 export interface Need {
   readonly key: string;
   readonly kind: NeedKind;
-  /** After the kind: the record's key. */
+  /** After the kind: what is asked, or the record's key. */
   readonly about?: string | undefined;
   readonly title: string;
   readonly detail: string;
   /** When it was asked; for a person awaiting access, when they were last active. */
   readonly at: string | null;
+  readonly urgent?: boolean;
   /** Where it is dealt with. */
   readonly link: NeedLink;
   /** What a mention came in; opening the row marks it as read. */
   readonly notification?: NotificationItem;
 }
 
-export function decisionNeed(decision: Decision): Need {
+/** A decision assigned to the person. A fleet may also ask for it, and call it urgent. */
+export function decisionNeed(decision: Decision, urgent: boolean): Need {
   const { id: key, identifier: about, title, createdAt: at } = decision;
 
   return {
     key,
     kind: "decision",
-    about,
+    about: urgent ? `Urgent · ${about}` : about,
+    urgent,
     title,
     detail: proposerOf(decision),
     at,
@@ -79,7 +98,6 @@ export function decisionNeed(decision: Decision): Need {
   };
 }
 
-/** A document's mention leads to the Inbox, because the app has no page for its comments. */
 export function mentionNeed(item: NotificationItem, key?: string): Need {
   return {
     key: item.id,
@@ -88,8 +106,25 @@ export function mentionNeed(item: NotificationItem, key?: string): Need {
     title: item.title,
     detail: item.body,
     at: item.createdAt,
-    link: notificationLink(item, key) ?? needKinds.mention.all,
+    link: notificationLink(item, key),
     notification: item,
+  };
+}
+
+/** Opens the channel that asks, as in Comms. */
+export function requestNeed(asked: FleetRequest): Need {
+  const { fleet, request } = asked;
+  const { name, officer } = asked.channel;
+
+  return {
+    key: `${fleet.id}:${request.id}`,
+    kind: "request",
+    about: requestKicker(request),
+    urgent: request.urgent,
+    title: request.title,
+    detail: officer === null ? name : `${name} · ${officer}`,
+    at: request.createdAt,
+    link: requestLink(asked),
   };
 }
 
@@ -109,11 +144,15 @@ export function accessNeed(person: UserChoice): Need {
   };
 }
 
-/** Newest first. */
+/** Urgent first, then the newest. */
 function compareNeeds(left: Need, right: Need) {
   const time = ({ at }: Need) => readDate(at)?.getTime() ?? 0;
 
-  return time(right) - time(left) || left.key.localeCompare(right.key);
+  return (
+    Number(right.urgent ?? false) - Number(left.urgent ?? false) ||
+    time(right) - time(left) ||
+    left.key.localeCompare(right.key)
+  );
 }
 
 /** One kind of need, and the read it comes from. */
@@ -124,8 +163,8 @@ export interface NeedSource {
   readonly more: boolean;
   readonly read: Pick<
     UseQueryResult,
-    "data" | "isFetched" | "isRefetchError" | "refetch"
-  >;
+    "data" | "isFetched" | "isRefetchError"
+  > & { readonly refetch: () => unknown };
 }
 
 /** More of one kind than this are left to the page that lists them all. */

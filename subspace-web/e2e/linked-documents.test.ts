@@ -53,6 +53,7 @@ test("links documents found by their text to an issue, and unlinks one", async (
   await expect(documents.getByRole("link")).toHaveText(["Release checklist"]);
 
   await documents.getByRole("link", { name: "Release checklist" }).click();
+  await page.getByRole("button", { name: "Details" }).click();
   await expect(
     page
       .getByRole("list", { name: "Issues" })
@@ -84,6 +85,7 @@ test("fits the documents of an issue on the narrowest phone", async ({
   await picker.getByRole("button", { name: "Close" }).click();
 
   await guide.click();
+  await page.getByRole("button", { name: "Details" }).click();
   await expect(page.getByRole("heading", { name: "Used in" })).toBeVisible();
   await expectNoSidewaysScroll(page);
 });

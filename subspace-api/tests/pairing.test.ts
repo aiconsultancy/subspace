@@ -12,6 +12,7 @@ import { reconcileHeadscale } from "../src/headscale";
 import { problemTypes } from "../src/problems";
 import { mintPairingInvite, pairingInvitePrefix, readPairingInvite } from "../src/pairing-invites";
 import { bootstrapOwner, BootstrapRefused, deviceChoice } from "../src/pairing-owner";
+import { registerStargateRead } from "../src/stores/fleet-access";
 import fixture from "../docs/changes/workstation-pairing/device-token-fixture.json";
 import { agentKey, agentToken, deviceToken, type AgentKey } from "./certificates";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
@@ -1202,12 +1203,16 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       service: "stargate",
     });
     expect(readIssued.status).toBe(200);
-    const { session: readSession } = (await readIssued.json()) as { session: string };
+    const { session: readSession, origin } = (await readIssued.json()) as {
+      session: string;
+      origin: string;
+    };
+    expect(origin).toBe("https://stargate.example.com");
     const readCheck = (service: string, origin: string) =>
       api.call(`${readPath}/check/${service}`, readSession, "GET", undefined, {
         "X-Subspace-Service-Origin": origin,
       });
-    expect((await readCheck("stargate", "https://stargate.example.com")).status).toBe(204);
+    expect((await readCheck("stargate", origin)).status).toBe(204);
     expect((await readCheck("stargate", "https://other.example.com")).status).toBe(403);
     expect((await readCheck("agentsview", "https://agentsview.example.com")).status).toBe(401);
 
@@ -1260,6 +1265,15 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
     const path = `/api/v1/fleets/${fleetId}/service-read-session`;
     const issue = () => unpairing.call(path, browser, "POST", { service: "stargate" });
     expect((await issue()).status).toBe(403);
+    const shipPath = `/api/v1/fleets/${fleetId}/ships/example-ship`;
+    const diffPath = `${shipPath}/crew/worker/diff`;
+    for (const route of [
+      `${shipPath}/checkouts`,
+      `${diffPath}?mode=branch`,
+      `${diffPath}/file?mode=branch&path=file.txt&at=${"a".repeat(32)}`,
+    ]) {
+      expect((await unpairing.call(route, browser)).status).toBe(403);
+    }
     await database.client.query(
       "INSERT INTO fleet_access (fleet_id, all_members_observer) VALUES ($1, true)",
       [fleetId],
@@ -1322,6 +1336,24 @@ describe.skipIf(!testDatabase)("workstation pairing on the main listener", () =>
       api.call(`${route}/check/${id}`, undefined, "GET", undefined, {
         Authorization: `Basic ${Buffer.from(`opencode:${value}`).toString("base64")}`,
       });
+    for (const { id, password } of paired.servers)
+      expect((await check(id, password)).status).toBe(204);
+    const management = `/api/v1/fleets/${managedFleet}/management-session`;
+    const grantIssued = await api.call(management, await signed(), "POST");
+    expect(grantIssued.status).toBe(200);
+    const { session } = (await grantIssued.json()) as { session: string };
+    await database.client.query(
+      "UPDATE fleet_service_catalogue SET stargate_origin = NULL WHERE fleet_id = $1",
+      [managedFleet],
+    );
+    expect(
+      await Effect.runPromise(
+        registerStargateRead(managedFleet, "https://stargate.example.com").pipe(
+          Effect.provide(databaseLayer(database.url)),
+        ),
+      ),
+    ).toMatchObject({ registered: true });
+    expect((await api.call(`${management}/check`, session)).status).toBe(204);
     for (const { id, password } of paired.servers)
       expect((await check(id, password)).status).toBe(204);
     const [first, second] = paired.servers;

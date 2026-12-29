@@ -25,8 +25,10 @@ Kim, an administrator, who still has to sign off a release.
 
 The Example fleet does much of the work: rear admiral Rowan, and captains
 Perseus, Moss, Juno and Sable. Perseus has the ship Beacon, and builds most of
-`WEB` with Lynx. The fleet's chat, in `fixtures/chat.ts`, is only in mock mode:
-the public demo has no chat server, and unit tests start with empty channels.
+`WEB` with Lynx. Moss has Anvil, which releases it. The Training fleet, with
+Hazel and Finch, works on `MOB`. Every ship has a status from its captain, in
+`fixtures/channels.ts`, and messages, in `fixtures/chat.ts` and
+`fixtures/chat-ships.ts`. Unit tests start with empty channels.
 
 ## Which record to show
 
@@ -45,9 +47,21 @@ the public demo has no chat server, and unit tests start with empty channels.
 | Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |
 | Failures that Stargate filed from production                  | `WEB-25`, with `WEB-26`, `WEB-27`                 |
 | A document that an initiative holds, in no project            | `/documents/00000000-0000-4000-8000-000000000905` |
+| Documents nested to the deepest level                         | "Billing questions" in `WEB`                      |
+| Comments on a document: on passages, resolved, on lost text   | **Customer portal brief** in `WEB`                |
+| A shared draft awaiting the administrator’s review            | **Mobile release plan** in `MOB`                  |
+| Templates of a project and the organisation, one archived     | New document and the settings of `WEB`            |
+| A template whose document type is retired                     | **Handover to another team**, of the organisation |
+| Favourite documents in the main menu                          | Signed in as an administrator                     |
+| A favourite that the person can no longer read                | Signed in as a viewer                             |
+| A deleted comment with a reply                                | "How billing fits together" in `WEB`              |
 | Chat with a request that is done, reactions and issue tiles   | `#example-starbase`                               |
 | Chat with a request in progress, a thread, code and old pages | `#example-beacon`                                 |
 | Chat that is read to the end                                  | `#example-command`                                |
+| A captain who says that everything on a tracker is completed  | `#example-anvil`, and the status of Anvil         |
+| A tracker with everything on it done, and evidence            | `WEB-28`                                          |
+| Chat that links a project update                              | `#example-starbase`, `#training-starbase`         |
+| A status that is overdue                                      | Compass                                           |
 
 ## Adding to it
 
@@ -76,9 +90,11 @@ for one picture.
   It uses Playwright's Chromium; `CHROMIUM_PATH` names another one. It also
   writes `sizes.json`, which the fixtures declare to the app.
 
-`dataset-decisions.test.ts`, `dataset-issues.test.ts` and
-`dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
-table above is lost, when a decision is not dated on the day it was logged,
+`dataset-chat.test.ts`, `dataset-decisions.test.ts`, `dataset-issues.test.ts`
+and `dataset-projects.test.ts` in `src/mocks/fixtures/` fail when a state in the
+table above is lost, when a ship has no messages or status, when one names an
+issue or a decision before it was created, or says that a tracker is completed
+and it is not, when a decision is not dated on the day it was logged,
 when the API would refuse an answer from the person who gave it, or when a text
 names an issue, decision, document, revision or pull request that does not
 exist.

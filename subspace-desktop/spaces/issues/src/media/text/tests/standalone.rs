@@ -6,7 +6,6 @@ use crate::tests::{
     offline::{self, Offline, Switches, board_with_hub, settle_board},
     render,
 };
-use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use std::sync::{
@@ -143,7 +142,7 @@ fn subspace_adds_and_removes_files_but_only_saves_linked_or_legacy_files(cx: &mu
     assert_eq!(posts.load(Ordering::SeqCst), 1, "sent once");
     assert!(board.read_with(cx, |board, _| board.attachment_error.is_none()));
     assert!(has(cx, "attachment-save:added") && has(cx, "attachment-remove:added"));
-    cx.update(|window, cx| window.click("attachment-remove:added", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-remove:added", cx));
     settle_board(&board, cx, |board| {
         board
             .issue_view
@@ -161,7 +160,7 @@ fn subspace_adds_and_removes_files_but_only_saves_linked_or_legacy_files(cx: &mu
 #[gpui_kit::test]
 fn a_linked_subspace_file_can_be_saved_to_a_chosen_path(cx: &mut TestAppContext) {
     let (_fixture, board, cx, _) = opened(cx);
-    cx.update(|window, cx| window.click("attachment-save:linked", cx));
+    cx.update(|window, cx| crate::tests::click_id(window, "attachment-save:linked", cx));
     assert!(cx.did_prompt_for_new_path());
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("saved.pdf");
@@ -223,7 +222,7 @@ fn a_file_chosen_for_one_issue_is_not_added_to_another(cx: &mut TestAppContext) 
         attachment_error(&board, cx).as_deref(),
         Some("Choose a supported file of up to 10 MB.")
     );
-    std::thread::sleep(std::time::Duration::from_millis(200));
+    Hub::drain_attachment_uploads_for_test().expect("upload pool did not drain");
     assert_eq!(posts.load(Ordering::SeqCst), 0, "nothing was sent");
     serve_standalone_for_test(None);
 }
@@ -257,7 +256,7 @@ fn another_hubs_attachment_target(fixture: &Offline) -> (Hub, AttachmentTarget) 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let other_target = loop {
         _ = other.open_issue("SUB-2", subspace_api_client::PROFILE_ID);
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         if let Some(target) = other.attachment_target() {
             break target;
         }

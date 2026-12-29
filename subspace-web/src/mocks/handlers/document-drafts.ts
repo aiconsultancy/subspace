@@ -4,7 +4,14 @@ import { documentContentLimit } from "@/integrations/documents/types.ts";
 import { isRecord } from "@/lib/is-record.ts";
 import { mockRoute, problem } from "@/mocks/http.ts";
 
-import { appendRevision, drafts, resolveTarget } from "./documents-store.ts";
+import {
+  appendRevision,
+  drafts,
+  resolveTarget,
+  savedTitle,
+} from "./documents-store.ts";
+
+import { needsReview } from "./document-reviews-store.ts";
 
 import type { Draft, Params, Target } from "./documents-store.ts";
 
@@ -25,13 +32,11 @@ function save(
   draft: Draft | undefined,
   input: Record<string, unknown>,
 ) {
-  const { title, content, baseRevision } = input;
+  const { content, baseRevision } = input;
+  const title = savedTitle(input["title"]);
 
   if (
-    typeof title !== "string" ||
-    !title.trim() ||
-    title.trim().length > 200 ||
-    /\p{Cc}/u.test(title.trim()) ||
+    title === null ||
     typeof content !== "string" ||
     content.length > documentContentLimit ||
     content.includes("\0")
@@ -42,7 +47,7 @@ function save(
     return stale(latestRevision);
 
   const saved = {
-    title: title.trim(),
+    title,
     content,
     baseRevision,
     token: crypto.randomUUID(),
@@ -59,9 +64,25 @@ function discard(key: string, latestRevision: number) {
   return HttpResponse.json({ latestRevision, draft: null });
 }
 
-function publish(target: Target, draft: Draft | undefined) {
+function publish(
+  target: Target,
+  draft: Draft | undefined,
+  documentVersion: unknown,
+) {
+  if (
+    !target.record &&
+    documentVersion !== undefined &&
+    documentVersion !== target.current.version
+  )
+    return problem(409, "The document version is stale.", {
+      currentVersion: target.current.version,
+    });
+
   if (draft?.baseRevision !== target.latestRevision)
     return stale(target.latestRevision);
+
+  if (!target.record && needsReview(target.current.id))
+    return problem(409, "Save a shared draft for review before publishing.");
 
   return discard(target.key, appendRevision(target, draft));
 }
@@ -90,7 +111,8 @@ function route(action: "read" | "save" | "publish" | "discard") {
 
     if (action === "save") return save(target, draft, input);
 
-    if (action === "publish") return publish(target, draft);
+    if (action === "publish")
+      return publish(target, draft, input["documentVersion"]);
 
     return discard(target.key, target.latestRevision);
   });

@@ -23,6 +23,8 @@ import type { Place } from "../sibling-ranks";
 import type { ScopedIssue } from "../issue-scope/contract";
 import type { ProjectLookup } from "../project-lookup/lookup";
 import type { homeKinds } from "./access";
+import type { ReviewEdits } from "./review-queries";
+import type { TransferReads, TransferEdits } from "./transfer-queries";
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type DocumentRow = typeof documents.$inferSelect;
@@ -128,6 +130,7 @@ export type DocumentDiscussionReads = {
 
 /** One change to a document, for the people and the open clients who hear of it. */
 export type DocumentActivity = Omit<typeof DocumentChangeEvent.Type, "actorType"> & {
+  readonly reviewed?: boolean;
   readonly title: string;
   readonly mentionUserIds?: readonly string[];
 };
@@ -150,7 +153,7 @@ export type DocumentDiscussionWrites = {
   readonly audit: (fields: AuditFields) => Query<void>;
 };
 
-type StoredDocumentReads = DocumentRevisionReads & DocumentDiscussionReads;
+type StoredDocumentReads = DocumentRevisionReads & DocumentDiscussionReads & TransferReads;
 
 /** The reads of one request, as one caller and over one snapshot. */
 export type ProjectDocumentReads = StoredDocumentReads & {
@@ -202,7 +205,7 @@ export type DocumentStorage = {
   readonly insertRevision: (
     values: Pick<
       typeof documentRevisions.$inferInsert,
-      "documentId" | "number" | "title" | "content" | "note" | "restoredFromNumber"
+      "documentId" | "number" | "title" | "content" | "note" | "restoredFromNumber" | "authorId"
     >,
   ) => Query<void>;
   readonly updateDocument: (
@@ -231,6 +234,8 @@ export type SubtreePage = Pick<DocumentRow, "id" | "version" | "revisionNumber">
 
 /** The reads and writes of one change, inside the transaction that holds the write lock. */
 export type ProjectDocumentEdits = ProjectDocumentReads &
+  TransferEdits &
+  ReviewEdits &
   DocumentStorage &
   DocumentDiscussionWrites & {
     /** An issue document that the caller can read, which has no place in a tree. */

@@ -8,6 +8,7 @@
 import { channelKeys } from "@/integrations/channels/keys.ts";
 import { decisionReads } from "@/integrations/decisions/read-keys.ts";
 import { documentReads } from "@/integrations/documents/read-keys.ts";
+import { crewReads } from "@/integrations/fleets/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { issueReads } from "@/integrations/issues/read-keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
@@ -22,6 +23,7 @@ const recordReads = [
   refKeys.all,
   issueReads,
   channelKeys.all,
+  crewReads,
   decisionReads,
   documentReads,
   // A project's own reads, its documents among them.
@@ -37,9 +39,10 @@ export function forgetRecordReads(queryClient: QueryClient) {
   clearMermaidCache();
 }
 
-/** Keep the last 100 catalogue steps across visits to the document reader. */
+/** Keep the last 100 catalogue steps, and the pages whose child pages show, across visits to the document reader. */
 export function createCatalogueTrail() {
   const pages = new Map<string, string | null>();
+  const open = new Set<string>();
   const listeners = new Set<() => void>();
 
   function notify() {
@@ -61,8 +64,17 @@ export function createCatalogueTrail() {
 
       notify();
     },
+    /** Whether a document's child pages show in the tree. */
+    isOpen: (documentId: string) => open.has(documentId),
+    setOpen(documentId: string, next: boolean) {
+      if (next) open.add(documentId);
+      else open.delete(documentId);
+
+      notify();
+    },
     clear: () => {
       pages.clear();
+      open.clear();
       notify();
     },
     subscribe: (listener: () => void) => {

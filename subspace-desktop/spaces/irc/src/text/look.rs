@@ -15,7 +15,7 @@ use gpui_kit::{
 use subspace_framework::contracts::github::PullRequestStatus;
 use subspace_framework::contracts::issues::{IssueState, StateType};
 use subspace_framework::dashboard::panel::IconName;
-use subspace_framework::dashboard::{Tokens, Tone};
+use subspace_framework::dashboard::{Tokens, Tone, issue_state};
 
 use super::Opens;
 use crate::markup::{self, Ref};
@@ -52,7 +52,7 @@ pub(crate) enum Look {
 pub(crate) type RefLook = Arc<dyn Fn(&Ref, &App) -> Option<Look> + Send + Sync>;
 
 /// An issue state's dot, in the tone of the state's glyph on the issue's
-/// hover card and tile (`issues::tooltip::state_glyph`): started yellow,
+/// hover card and tile (`issue_state::glyph`): started yellow,
 /// done the accent, cancelled or duplicate muted, and a hollow ring before
 /// work starts (triage orange, unstarted the text colour, backlog muted).
 /// One exception: the tracker's started states share one category, so a
@@ -61,7 +61,7 @@ pub(crate) type RefLook = Arc<dyn Fn(&Ref, &App) -> Option<Look> + Send + Sync>;
 pub(crate) fn issue(state: &IssueState) -> Look {
     let name = SharedString::from(state.name.clone());
     let review = state.kind == StateType::Started && state.name.to_lowercase().contains("review");
-    let (_, tone) = crate::issues::tooltip::state_glyph(state.kind);
+    let (_, tone) = issue_state::glyph(Some(state.kind));
     let tone = if review { Tone::Blue } else { tone };
     match state.kind {
         StateType::Triage | StateType::Backlog | StateType::Unstarted => Look::Ring(tone, name),
@@ -172,7 +172,7 @@ fn tint(look: Option<Look>) -> Option<Tone> {
 mod tests {
     use subspace_framework::contracts::github::PullRequestStatus;
     use subspace_framework::contracts::issues::{IssueState, StateType};
-    use subspace_framework::dashboard::{Tokens, Tone};
+    use subspace_framework::dashboard::{Tokens, Tone, issue_state};
 
     use super::{Look, dot, glyph, issue, name, pull_request, state, tint};
     use crate::markup::{PrRef, Ref};
@@ -192,7 +192,7 @@ mod tests {
             StateType::Canceled,
             StateType::Duplicate,
         ] {
-            let card = crate::issues::tooltip::state_glyph(kind).1;
+            let card = issue_state::glyph(Some(kind)).1;
             let (Look::Dot(tone, _) | Look::Ring(tone, _)) = look("State", kind) else {
                 panic!("an issue state has a dot or a ring");
             };

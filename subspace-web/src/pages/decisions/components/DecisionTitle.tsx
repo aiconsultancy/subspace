@@ -1,8 +1,8 @@
 import { RefText } from "@/components/content";
 import { Callout } from "@/components/patterns/Callout.tsx";
-import { DateText } from "@/components/patterns/DateText.tsx";
 import { DesignScreenshots } from "@/components/patterns/DesignScreenshots.tsx";
 
+import { DecisionDate } from "@/pages/decisions/components/DecisionDate.tsx";
 import { designIssueId } from "@/pages/decisions/lifecycle.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -31,7 +31,7 @@ export function DecisionTitle({ decision, logged }: DecisionTitleProps) {
             ·
           </span>
           {proposed ? "Proposed " : "Decided "}
-          <DateText value={decision.decidedOn} />
+          <DecisionDate decision={decision} />
         </p>
       </div>
       {logged ? (

@@ -16,7 +16,6 @@ import type {
 import type { ShownRevision } from "@/pages/documents/document-view.ts";
 
 export interface DocumentTitleProps {
-  readonly reference: string;
   readonly document: IssueDocument;
   readonly shown: ShownRevision;
   /** The document's issue, when this reader can open it. */
@@ -24,14 +23,9 @@ export interface DocumentTitleProps {
 }
 
 /** The revision's title with the document's kind, and who wrote it when. */
-export function DocumentTitle({
-  reference,
-  document,
-  shown,
-  issue,
-}: DocumentTitleProps) {
+export function DocumentTitle({ document, shown, issue }: DocumentTitleProps) {
   const byline = [
-    revisionLine(reference, shown.number, document.revision),
+    revisionLine(document.reference, shown.number, document.revision),
     `by ${authorName(shown.author)}, ${formatDate(shown.createdAt)}`,
   ].join(" · ");
 
@@ -39,7 +33,7 @@ export function DocumentTitle({
     <div>
       <h2 className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[26px] leading-tight font-semibold text-strong">
         <span>{shown.title}</span>{" "}
-        <span className="rounded-md border border-line bg-accent px-1.5 py-0.5 text-[11px] font-medium text-accent-foreground">
+        <span className="rounded-md border border-line bg-accent px-1.5 py-0.5 text-[11px] pointer-coarse:text-xs font-medium text-accent-foreground">
           {documentKindLabel(document.type, document.subtype)}
         </span>
       </h2>

@@ -146,7 +146,6 @@ impl Client {
     }
 
     /// Whether this account can use the shared project and initiative document routes.
-    // qual:api — the Projects Space uses this to offer the document editor.
     pub fn supports_core_documents(&self) -> Result<bool, Error> {
         self.shared_document_routes("documents")
     }
@@ -178,7 +177,21 @@ impl Client {
         request: Request<'_>,
     ) -> Result<T, Error> {
         let request = self.document_request(request)?;
-        let result = self.get(&request.path, &request.query)?;
+        self.read_supported_page(request)
+    }
+
+    /// The caller has checked the feature for this operation. Each page
+    /// still belongs to the current account.
+    pub(super) fn read_supported_page<T: DeserializeOwned>(
+        &self,
+        request: Request<'_>,
+    ) -> Result<T, Error> {
+        self.current()?;
+        // A refresh after a write must not join a read started before it.
+        let result = match self.service() {
+            Backend::Nett => self.nett_get_afresh(&request.path, &request.query)?,
+            Backend::Subspace => self.get(&request.path, &request.query)?,
+        };
         self.current()?;
         Ok(result)
     }
@@ -191,7 +204,8 @@ impl Client {
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
         let request = self.document_request(request)?;
-        self.send_document_write(request, success, method)
+        let response = self.send_write(&request, method)?;
+        self.confirmed(response, success)
             .map_err(unconfirmed_status)
     }
 
@@ -201,33 +215,54 @@ impl Client {
         method: WriteMethod,
     ) -> Result<(), DocumentWriteError> {
         let request = self.document_request(request)?;
-        let result = self
-            .confirmed_write(&request, StatusCode::NO_CONTENT, method)
+        let response = self.send_write(&request, method)?;
+        let result = confirm_response(response, StatusCode::NO_CONTENT)
             .map(drop)
             .map_err(unconfirmed_status);
         self.current()?;
         result
     }
 
-    pub(super) fn send_document_write<T: DeserializeOwned>(
+    /// Reads from a route that a service with documents may still lack.
+    pub(super) fn read_optional<T: DeserializeOwned>(
         &self,
-        request: Request<'_>,
-        success: StatusCode,
+        path: &[&str],
+    ) -> Result<T, DocumentWriteError> {
+        self.current()?;
+        let url = self.endpoint(path, &[])?;
+        let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
+        self.current()?;
+        let result = transport::read_json(confirm_response(served(response)?, StatusCode::OK)?);
+        self.current()?;
+        Ok(result?)
+    }
+
+    /// Writes to a route that a service with documents may still lack.
+    pub(super) fn write_optional<T: DeserializeOwned>(
+        &self,
+        request: &Request<'_>,
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
-        let result = self
-            .confirmed_write(&request, success, method)
-            .and_then(|response| {
-                transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
-            });
+        let response = served(self.send_write(request, method)?)?;
+        self.confirmed(response, StatusCode::OK)
+    }
+
+    /// The record that a confirmed write answers with.
+    fn confirmed<T: DeserializeOwned>(
+        &self,
+        response: ureq::http::Response<ureq::Body>,
+        success: StatusCode,
+    ) -> Result<T, DocumentWriteError> {
+        let result = confirm_response(response, success).and_then(|response| {
+            transport::read_json(response).map_err(|_| DocumentWriteError::Unconfirmed)
+        });
         self.current()?;
         result
     }
 
-    fn confirmed_write(
+    fn send_write(
         &self,
         request: &Request<'_>,
-        success: StatusCode,
         method: WriteMethod,
     ) -> Result<ureq::http::Response<ureq::Body>, DocumentWriteError> {
         self.current()?;
@@ -246,7 +281,7 @@ impl Client {
         }
         .map_err(|_| DocumentWriteError::Unconfirmed)?;
         self.current()?;
-        confirm_response(response, success)
+        Ok(response)
     }
 }
 
@@ -259,6 +294,17 @@ fn confirm_response(
     } else {
         Err(refusal(response))
     }
+}
+
+/// The response of a route that the service has. A 404 without a problem
+/// body, as a router or a proxy sends it, means that it has no such route.
+fn served(
+    response: ureq::http::Response<ureq::Body>,
+) -> Result<ureq::http::Response<ureq::Body>, Error> {
+    if transport::unmarked_not_found(&response) || matches!(response.status().as_u16(), 405 | 501) {
+        return Err(Error::Unsupported);
+    }
+    Ok(response)
 }
 
 fn unconfirmed_status(error: DocumentWriteError) -> DocumentWriteError {

@@ -8,7 +8,7 @@ use crate::{
     live::{Record, Updates, follow_updates},
 };
 
-pub use crate::live::{DocumentAction, DocumentChanged};
+pub use crate::live::DocumentChanged;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentUpdate {
@@ -26,7 +26,6 @@ pub type DocumentUpdates = Updates<DocumentUpdate>;
 impl Client {
     /// Follows visible document changes. Any readable project, by key or ID,
     /// opens the stream. Document hints can be for documents outside that project.
-    // qual:api — for the Projects Space document views.
     pub fn follow_document_updates(&self, project: &str) -> Result<Option<DocumentUpdates>, Error> {
         if !self.live || !self.document_stream_available()? {
             return Ok(None);

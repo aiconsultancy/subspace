@@ -18,6 +18,7 @@ import {
   fetchRevisions,
 } from "./api.ts";
 import { documentKeys } from "./keys.ts";
+import { treeRefreshMs } from "./tree.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { DraftTarget, ProjectDocument } from "./types.ts";
@@ -51,7 +52,10 @@ export function documentQuery(api: ApiClient, reference: string) {
 export function useProjectDocuments(projectKey: string) {
   const { api } = useServices();
 
-  return useQuery(projectDocumentsQuery(api, projectKey));
+  return useQuery({
+    ...projectDocumentsQuery(api, projectKey),
+    refetchInterval: treeRefreshMs,
+  });
 }
 
 /** One project document; pass `enabled: false` to wait (the viewer opens it on demand). */
@@ -64,6 +68,7 @@ export function useProjectDocument(
 
   return useQuery({
     ...projectDocumentQuery(api, projectKey, documentId),
+    refetchInterval: treeRefreshMs,
     enabled,
   });
 }
@@ -75,14 +80,11 @@ export function useDocument(reference: string) {
 }
 
 /**
- * Where to read the document with this ID; pass `byId: false` for a key. An
- * issue's document is handed to its own page's read, which refreshes it from
+ * Where to read the document with this ID. An issue's document is handed to its own page's read, which refreshes it from
  * then on, so that it is not read twice.
  */
-export function useDocumentPlace(id: string, byId: boolean) {
-  const { api } = useServices();
-
-  return useQuery({
+export function documentPlaceQuery(api: ApiClient, id: string) {
+  return queryOptions({
     queryKey: documentKeys.place(id),
     queryFn: async ({ client, signal }) => {
       const place = await fetchDocumentPlace(api, id);
@@ -93,6 +95,16 @@ export function useDocumentPlace(id: string, byId: boolean) {
 
       return place;
     },
+  });
+}
+
+/** Where to read this document; pass `byId: false` for a key. */
+export function useDocumentPlace(id: string, byId: boolean) {
+  const { api } = useServices();
+
+  return useQuery({
+    ...documentPlaceQuery(api, id),
+    refetchInterval: treeRefreshMs,
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });
 }

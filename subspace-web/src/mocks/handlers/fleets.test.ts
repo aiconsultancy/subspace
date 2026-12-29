@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { people } from "@/mocks/fixtures/people.ts";
-import { setPersona } from "@/mocks/state.ts";
+import { onLive, setPersona } from "@/mocks/state.ts";
 import { call, get, send } from "@/test/mock-requests.ts";
 
 import type { FleetAccess } from "@/integrations/fleets/types.ts";
 
 const base = `/fleets/${exampleFleet.id}/access`;
+const none = { role: null, pairing: false, providers: false };
 const direct = { version: 1, role: "admiral", pairing: false, providers: true };
 
 describe("mock fleet access", () => {
@@ -48,6 +49,19 @@ describe("mock fleet access", () => {
 
     const { body } = await call<{ items: { role: string }[] }>("/me/fleets");
     expect(body.items.map(({ role }) => role)).toStrictEqual(roles);
+  });
+
+  it("tells the reader of a change to their own access only, as the API", async () => {
+    const events: string[] = [];
+
+    onLive((event) => {
+      events.push(event.event);
+    });
+
+    await send("PUT", `${base}/${people.noor.id}`, direct);
+    expect(events).toStrictEqual([]);
+    await send("PUT", `${base}/all`, { ...none, version: 2 });
+    expect(events).toStrictEqual(["accessChanged"]);
   });
 
   it("returns only effective access to an observer and refuses their writes", async () => {

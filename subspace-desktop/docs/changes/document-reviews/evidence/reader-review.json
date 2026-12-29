@@ -1,0 +1,10 @@
+{
+  "title": "A request on a published page",
+  "description": "Choose Compare to read the changes and decide on this draft.",
+  "background": "#141413",
+  "panels": [
+    {
+      "image": "reader.png"
+    }
+  ]
+}

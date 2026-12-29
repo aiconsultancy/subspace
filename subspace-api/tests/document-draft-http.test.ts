@@ -206,6 +206,29 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ).toBe(413);
     });
 
+    test("a home move blocks a versioned publish and keeps the private draft for retry", async () => {
+      const { source, doc } = await createDocument("MOVE");
+      const path = `/projects/${source.id}/document-drafts/project/${doc.id}`;
+      const saved = await call<State>(200, path, admin, "PUT", next);
+      const token = saved.draft!.token;
+      const moved = await call<{ document: Item }>(200, `/documents/${doc.id}/home`, admin, "PUT", {
+        version: doc.version,
+        home: { kind: "initiative", initiativeId },
+      });
+      expect(moved.document).toMatchObject({ version: doc.version + 1, revisionNumber: 1 });
+      const publish = (status: number, documentVersion: number) =>
+        call(status, `${path}/publish`, admin, "POST", { token, documentVersion });
+      await publish(400, 0);
+      expect(await publish(409, doc.version)).toMatchObject({
+        currentVersion: moved.document.version,
+      });
+      expect(await call(200, path)).toEqual(saved);
+      expect(await publish(200, moved.document.version)).toEqual({
+        latestRevision: 2,
+        draft: null,
+      });
+    });
+
     test("isolates authors and tabs, checks bases and retains project revision authors", async () => {
       const { source, doc, path } = await createDocument("DRAFT");
       await grant(source.id, "contributor");

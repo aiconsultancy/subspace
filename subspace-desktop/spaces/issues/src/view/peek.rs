@@ -13,20 +13,19 @@ use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::dashboard::dates::relative_time;
 use subspace_framework::dashboard::rich::plain_text_with;
 use subspace_framework::dashboard::row_menu::MenuChat;
-use subspace_framework::dashboard::workspace::{self, Inspector};
+use subspace_framework::dashboard::workspace::{self, Inspector, SpaceDock};
 use subspace_framework::dashboard::{Tokens, feedback, heading_font};
 use subspace_framework::lucide::IconName;
 
 use super::issue::{properties, record, relations};
 use crate::Issues;
-use crate::docks::Dock;
 
 /// The inspector's title before an issue is selected.
 const NO_SELECTION_TITLE: &str = "Issue";
 const NO_SELECTION: &str = "Select an issue to see it here.";
 
 pub(super) fn inspector(issues: &Issues, cx: &mut Context<Issues>) -> Inspector {
-    let close = cx.listener(|this, _, _, cx| this.toggle_dock(Dock::Inspector, cx));
+    let close = cx.listener(|this, _, _, cx| this.toggle_dock(SpaceDock::Inspector, cx));
     let selected = issues
         .list
         .selected()

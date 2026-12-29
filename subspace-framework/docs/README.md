@@ -81,6 +81,8 @@ If you want to build a Space or know what the Framework offers one, read
 
 ## Change records
 
+- [Faster test fixtures](changes/faster-test-fixtures/README.md): shared
+  immutable test inputs and lighter shell fixtures.
 - [Linked screenshots and wider docks](changes/linked-screenshots-and-docks/README.md)
   covers service-rendered screenshot links and the workspace dock width limits.
 - [Reveal focused controls](changes/reveal-focus/README.md): shared keyboard
@@ -102,6 +104,8 @@ If you want to build a Space or know what the Framework offers one, read
   family wins.
 - [An app's default chat engine](changes/default-chat-engine/README.md):
   `core::config::configure_default_chat_engine` for configs that name none.
+- [The whole request on an ACP approval card](changes/acp-approval-card/README.md):
+  every part of a permission request, with Deny and Allow in view.
 - [Selectable text in find in page](changes/gpui-text-patch/README.md): native
   range highlights, reveal and Markdown link context actions.
 - [App-owned Copilot task subjects](changes/copilot-task-subjects/README.md):
@@ -147,6 +151,8 @@ If you want to build a Space or know what the Framework offers one, read
   view before it shows a result.
 - [Text skeleton](changes/text-skeleton/README.md):
   `feedback::text_skeleton`, placeholder lines for prose that is still loading.
+- [Links in prepared Markdown](changes/prepared-links/README.md):
+  handling links in text with marked passages.
 - [Copilot task queue](changes/copilot-task-queue/README.md):
   `core::copilot_task_queue` and the Copilot Agents Queue view.
 - [Navigator at the top](changes/navigator-position-top/README.md):

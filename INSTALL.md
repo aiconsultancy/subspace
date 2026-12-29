@@ -754,6 +754,12 @@ that the token is valid (without using it) and that the Stargate commit has
 `subspaceAgents`. Later runs need no token unless an officer is added or a key
 replaced; then ask the API's administrator for a fresh one.
 
+For hosted Stargate web reads, configure the [private Stargate HTTPS
+site](docs/headscale.md#stargate-web-reads) and pass its canonical origin
+with `--fleet-api-url`. Use the same origin for trusted API-host
+registration. Allow the API's source addresses on the private site and
+check a live crew diff through the signed-in web app after setup.
+
 For an existing PostgreSQL (question 16), add `--database-url-file FILE`
 (`--database-ca-file FILE` for a private CA, `--migrate` to apply missing
 migrations), and the `--organisation` and `--admin-email` of an
@@ -1280,11 +1286,13 @@ subnets in the user's virtual network. Run it only when the user asks.
      API's main port, PostgreSQL and the cloud metadata service (agent
      isolation, which never blocks your own login and is never rolled back),
      and lets only the officers' users reach the API's agent listener;
-   - runs the [fleet installer](subspace-installer/README.md): Stargate
-     (its newest public `vX.Y.Z` release on a fresh install, pinned in
-     `fleet.json` and kept on reruns; pass `--stargate-ref latest` to
-     refresh the public pin, or `--stargate-repo <URL> --stargate-ref <SHA>`
-     to use a fork),
+   - runs the [fleet installer](subspace-installer/README.md), which selects
+     [Stargate’s latest stable release](subspace-installer/README.md#stargate-pin)
+     on each install and upgrade by default. Older guided installations keep
+     their saved commit until you pass `--stargate-ref latest` once. Use
+     `--stargate-ref <SHA>` to pin a commit or
+     `--stargate-repo <URL> --stargate-ref <SHA>` to use a fork.
+     The installer also sets up
      CLIProxyAPI, OpenCode, optional AgentsView, the dashboard, a Linux user and tmux
      session for the rear admiral and each captain, the crew's worktrees and
      each captain's pinned session, and Ergo IRC;

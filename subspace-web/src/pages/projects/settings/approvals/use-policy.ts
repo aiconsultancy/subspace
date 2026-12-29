@@ -6,6 +6,7 @@ import { useProject } from "@/integrations/projects/queries.ts";
 import { useSettingsChange } from "@/integrations/projects/settings.ts";
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
+import { typeLabel } from "@/pages/projects/document-types/type-label.ts";
 
 import {
   builtIn,
@@ -33,8 +34,7 @@ function policyTypes(
 
   const labels = new Map(Object.entries(kinds));
 
-  for (const item of items)
-    labels.set(item.id, item.isActive ? item.name : `${item.name} (retired)`);
+  for (const item of items) labels.set(item.id, typeLabel(item));
 
   for (const key of [...project.requiredHumanApprovalTypes, id]) {
     if (!labels.has(key))
