@@ -260,9 +260,33 @@ fn a_refresh_hides_withdrawn_templates_and_keeps_the_title(cx: &mut TestAppConte
     let (board, view) = form(cx);
     name(&board, "Notes", view);
     service.record().features = vec!["documentNesting"];
-    board.update(view, |board, cx| board.read_start(cx));
+    board.update(view, |board, cx| {
+        board.check_templates(cx);
+        assert!(!board.documents.busy());
+    });
     settle(view);
     assert!(!shows("project-document-start", view));
     click("project-document-save", view);
     assert_eq!(service.record().created[0]["title"], "Notes");
+}
+
+#[gpui_kit::test]
+fn losing_a_selected_template_requires_a_new_choice(cx: &mut TestAppContext) {
+    let service = templates(Kind::Subspace);
+    let (board, view) = form(cx);
+    start_from("trial", view);
+    name(&board, "Example", view);
+    service.record().features = vec!["documentNesting"];
+    board.update(view, |board, cx| board.check_templates(cx));
+    settle(view);
+    assert!(!shows("project-document-start", view));
+    scroll_down(&board, view);
+    click("project-document-save", view);
+    assert!(service.record().created.is_empty());
+    assert!(board.read_with(view, |board, _| {
+        !board.documents.form.as_ref().unwrap().withdrawn
+    }));
+    scroll_down(&board, view);
+    click("project-document-save", view);
+    assert_eq!(service.record().created[0]["title"], "Example");
 }

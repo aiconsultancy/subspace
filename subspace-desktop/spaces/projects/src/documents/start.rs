@@ -123,6 +123,45 @@ impl Start {
 
 // qual:allow(coupling, oi) reason: "The Space binds the read of the templates to its account and to the form on show."
 impl Projects {
+    /// A background capability check belongs to this form. It must not
+    /// lock the editor or replace the type and text the person has chosen.
+    pub(super) fn check_templates(&mut self, cx: &mut Context<Self>) {
+        let Some(scope) = ProjectScope::selected(self) else {
+            return;
+        };
+        let Some(form) = self.documents.form.as_mut() else {
+            return;
+        };
+        if form.start.is_none() || form.checking.is_some() {
+            return;
+        }
+        form.checking = Some(scope.spawn(
+            |client, _| client.supports_document_templates(),
+            |this, result, cx| {
+                if let Some(form) = this.documents.form.as_mut() {
+                    form.checking = None;
+                    if matches!(result, Ok(false)) {
+                        this.withdraw_templates();
+                        cx.notify();
+                    }
+                }
+            },
+            cx,
+        ));
+    }
+
+    fn withdraw_templates(&mut self) {
+        if let Some(form) = self.documents.form.as_mut()
+            && form
+                .start
+                .take()
+                .is_some_and(|start| start.chosen.is_some())
+        {
+            form.withdrawn = true;
+            self.documents.error = Some("The template is no longer available. Review the text before creating a blank document.".into());
+        }
+    }
+
     /// Reads the templates and their types again, for the form that is open.
     pub(super) fn read_start(&mut self, cx: &mut Context<Self>) {
         let start = self.documents.form.as_ref();
@@ -139,7 +178,7 @@ impl Projects {
                 let form = this.documents.form.as_mut();
                 if let (Some(form), Ok(offered)) = (form, offered) {
                     if offered.templates.is_none() {
-                        form.start = None;
+                        this.withdraw_templates();
                     } else if let Some(start) = form.start.as_mut() {
                         start.follow(offered);
                     }

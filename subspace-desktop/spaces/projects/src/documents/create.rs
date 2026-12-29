@@ -156,10 +156,17 @@ impl Projects {
         if self.documents.uncertain || self.documents.busy() {
             return;
         }
-        let form = self.documents.form.as_ref();
+        let form = self.documents.form.as_mut();
         let Some(form) = form.filter(|form| !form.waits()) else {
             return;
         };
+        form.checking = None;
+        if form.withdrawn {
+            form.withdrawn = false;
+            self.documents.error = None;
+            cx.notify();
+            return;
+        }
         let text = match form.text(cx) {
             Ok(text) => text,
             Err(error) => {

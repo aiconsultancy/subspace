@@ -7,7 +7,6 @@ use subspace_api_client::{
 };
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
-use super::published::Published;
 use crate::{Projects, requests::ProjectScope};
 
 /// A document as the person saw it when they chose to change it. The write is
@@ -113,7 +112,7 @@ impl Projects {
     fn document_written(&mut self, id: &str, document: CoreDocument, cx: &mut Context<Self>) {
         if let Some(tab) = self.documents.open.get_mut(id) {
             tab.older = None;
-            tab.publish(Published::from_record(Box::new(document)));
+            tab.show_write(Box::new(document));
         }
         self.follow_text(id, cx);
         self.reread_section(cx);
@@ -150,7 +149,7 @@ impl Projects {
                 message = reason.to_owned();
             }
             if let Some(tab) = self.documents.open.get_mut(id) {
-                tab.publish(Published::from_record(current));
+                tab.show_write(current);
             }
             self.follow_text(id, cx);
         }

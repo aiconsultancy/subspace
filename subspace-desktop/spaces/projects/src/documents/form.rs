@@ -78,6 +78,8 @@ pub(super) struct Text {
 
 pub(super) struct Form {
     pub(super) start: Option<Start>,
+    pub(super) checking: Option<gpui_kit::Task<()>>,
+    pub(super) withdrawn: bool,
     pub(super) place: Place,
     pub(super) title: Entity<InputState>,
     content: Entity<TextareaState>,
@@ -120,6 +122,8 @@ impl Form {
         title.read(cx).focus_handle(cx).focus(window, cx);
         Self {
             start: None,
+            checking: None,
+            withdrawn: false,
             place,
             title,
             content,
@@ -196,11 +200,9 @@ pub(super) fn render(
     cx: &Context<Projects>,
 ) -> impl gpui_kit::IntoElement {
     let busy = projects.documents.busy();
-    let waits = form.waits();
     let under = form.parent();
     let start = form.start.as_ref();
     let blank = start.is_none_or(|s| matches!(s.template(), Ok(None)));
-    let gone = start.is_some_and(|s| s.template().is_err());
     v_flex()
         .gap_3()
         .children(under.map(|parent| {
@@ -224,33 +226,42 @@ pub(super) fn render(
                 fields::textarea(&form.content, "Markdown").disabled(busy),
             )
         }))
+        .child(actions(form, projects, cx))
+}
+
+fn actions(form: &Form, projects: &Projects, cx: &Context<Projects>) -> impl gpui_kit::IntoElement {
+    let busy = projects.documents.busy();
+    let waits = form.waits();
+    let gone = form.start.as_ref().is_some_and(|s| s.template().is_err());
+    h_flex()
+        .gap_2()
         .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    action_button(
-                        "project-document-save",
-                        Intent::Primary,
-                        None,
-                        "Create document",
-                    )
-                    .disabled(busy || projects.documents.uncertain || waits || gone)
-                    .on_click(cx.listener(|this, _, _, cx| this.create_document(cx))),
-                )
-                .children(waits.then(|| {
-                    action_button(
-                        "project-document-reload",
-                        Intent::Quiet,
-                        None,
-                        "Reload project",
-                    )
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)))
-                }))
-                .child(
-                    action_button("project-document-cancel", Intent::Quiet, None, "Cancel")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
-                ),
+            action_button(
+                "project-document-save",
+                Intent::Primary,
+                None,
+                if form.withdrawn {
+                    "Use blank document"
+                } else {
+                    "Create document"
+                },
+            )
+            .disabled(busy || projects.documents.uncertain || waits || gone)
+            .on_click(cx.listener(|this, _, _, cx| this.create_document(cx))),
+        )
+        .children(waits.then(|| {
+            action_button(
+                "project-document-reload",
+                Intent::Quiet,
+                None,
+                "Reload project",
+            )
+            .disabled(busy)
+            .on_click(cx.listener(|this, _, _, cx| this.read_documents(false, false, cx)))
+        }))
+        .child(
+            action_button("project-document-cancel", Intent::Quiet, None, "Cancel")
+                .disabled(busy)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel_form(cx))),
         )
 }
