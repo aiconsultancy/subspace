@@ -200,21 +200,42 @@ with open(sys.argv[1], "rb") as lock:
 PY
 }
 
-check_daemon_lock() (
-    local version="$1" target=aarch64-apple-darwin pid_file="$fixture/daemon.pid" cache pid
-    trap 'if [[ -s "$pid_file" ]]; then kill "$(cat "$pid_file")" 2>/dev/null || true; fi' EXIT
-    FIXTURE_DAEMON_PID="$pid_file" bash "$fixture/scripts/package-release.sh" "$target" "$version"
-    pid="$(cat "$pid_file")"
-    kill -0 "$pid"
-    cache="$(tail -n 1 "$fixture/release-cache.log")"
-    python3 - "$cache/.package.lock" <<'PY'
+check_daemon_lock() {
+    local version="$1" target=aarch64-apple-darwin
+    python3 - "$fixture" "$version" "$target" <<'PY'
 import fcntl
+import subprocess
 import sys
+from pathlib import Path
 
-with open(sys.argv[1], "rb") as lock:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-PY
+fixture, version, target = sys.argv[1:]
+daemon = subprocess.Popen(
+    ["sleep", "60"], stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
 )
+try:
+    subprocess.run(
+        ["bash", f"{fixture}/scripts/package-release.sh", target, version],
+        check=True,
+    )
+    if daemon.poll() is not None:
+        sys.exit("the fixture daemon stopped before the lock check")
+    cache = Path(f"{fixture}/release-cache.log").read_text().splitlines()[-1]
+    with open(f"{cache}/.package.lock", "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("package-release left its lock held")
+finally:
+    if daemon.poll() is None:
+        daemon.terminate()
+    try:
+        daemon.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        daemon.kill()
+        daemon.wait(timeout=5)
+PY
+}
 
 check_concurrent_archives() {
     local version="$1" binary="$2" gate="$fixture/concurrent" target=aarch64-apple-darwin

@@ -7,30 +7,6 @@
 mise_session_variables='^(__MISE_(DIFF|SESSION|ORIG_PATH|WATCH)|MISE_(SHELL|ENV|ORIGINAL_CWD|CONFIG_ROOT|PROJECT_ROOT|TASK_.*))$'
 
 cleanup_product_fixture() {
-    local pid_file="${fixture:-}/daemon.pid" pid pgid owner waited=0
-    if [[ -n "${fixture:-}" && -r "$pid_file" ]]; then
-        IFS= read -r pid < "$pid_file" || true
-        case "$pid" in
-        "" | *[!0-9]*) ;;
-        *)
-            owner="$(ps -ww -p "$pid" -o command= 2>/dev/null || true)"
-            if [[ "$owner" == *"sleep 60"* ]]; then
-                pgid="$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d ' ' || true)"
-                if [[ "$pgid" = "$pid" ]]; then
-                    kill -TERM -- "-$pid" 2>/dev/null || true
-                else
-                    kill -TERM "$pid" 2>/dev/null || true
-                fi
-                while { kill -0 "$pid" 2>/dev/null || kill -0 -- "-$pid" 2>/dev/null; } && (( waited < 50 )); do
-                    sleep 0.1
-                    waited=$((waited + 1))
-                done
-                kill -KILL "$pid" 2>/dev/null || true
-                kill -KILL -- "-$pid" 2>/dev/null || true
-            fi
-            ;;
-        esac
-    fi
     rm -rf "${fixture_repo:?}"
 }
 
@@ -320,25 +296,6 @@ BINARY
             fi
             jq -nc --arg package "$package" --arg executable "$directory/$package$exe" \
                 '{reason:"compiler-artifact",target:{name:$package,kind:["bin"]},executable:$executable,fresh:true}'
-        fi
-        if [[ -n "${FIXTURE_DAEMON_PID:-}" ]]; then
-            python3 -c 'import os, sys
-pid_file = sys.argv[1]
-marker = "sleep 60"
-read_fd, write_fd = os.pipe()
-child = os.fork()
-if child == 0:
-    os.close(read_fd)
-    with open(pid_file, "w") as file:
-        file.write(f"{os.getpid()}\n")
-    os.setsid()
-    os.write(write_fd, b"1")
-    os.close(write_fd)
-    os.execv("/bin/sleep", ["sleep", "60"])
-os.close(write_fd)
-os.read(read_fd, 1)
-os.close(read_fd)
-os._exit(0)' "$FIXTURE_DAEMON_PID" < /dev/null
         fi
         if [[ -n "${FIXTURE_BUILD_GATE:-}" ]]; then
             touch "$FIXTURE_BUILD_GATE/built"

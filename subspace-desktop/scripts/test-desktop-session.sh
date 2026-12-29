@@ -5,9 +5,10 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 fixture="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/subspace-desktop-session-test.XXXXXX")" && pwd -P)"
 mkdir -p "$fixture/bin" "$fixture/plists" "$fixture/work" "$fixture/tmp"
+# Stay well inside test-scripts.sh's two-second outer termination grace.
 wait_jobs_gone() {
 	local pid waited=0 alive
-	while (( waited < 50 )); do
+	while (( waited < 5 )); do
 		alive=0
 		for pid in "$@"; do
 			if kill -0 "$pid" 2>/dev/null || kill -0 -- "-$pid" 2>/dev/null; then

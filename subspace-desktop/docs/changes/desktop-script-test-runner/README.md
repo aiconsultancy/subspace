@@ -29,10 +29,12 @@ checks even though most fixtures are independent.
   so a Windows Python skips the fixture without touching missing attributes.
 - `test-desktop-session.sh` owns its fake launchd jobs: each mock records its
   PID and program before detaching, and the fixture stops and waits for owned
-  jobs before removing its folder. Other detached fixtures use the same
-  ownership rule where needed (`product-fixture.sh` stops its detached daemon
-  before removing its root; `release-files.py` already stops its process
-  groups on interruption).
+  jobs before removing its folder. Its cleanup grace stays below the runner's
+  two-second grace so a stopped job cannot outlive an outer interruption.
+- `product-fixture.sh` does not detach a daemon or trust a stale PID file:
+  `check_daemon_lock` runs a Python supervisor with a live child handle for
+  the lock check and stops that child directly. `release-files.py` already
+  stops its process groups on interruption.
 
 ## Delivery
 
@@ -42,16 +44,17 @@ checks even though most fixtures are independent.
   Linux 24, Darwin 30, Windows 15, other platforms 23.
 - The same harness checked that a failed fixture exits 1, reports its group and
   still lets the other groups finish and print their logs.
-- `test-script-runner.py` passes six bounded tests: runner-only `SIGTERM`
+- `test-script-runner.py` passes seven bounded tests: runner-only `SIGTERM`
   stops nested fixtures without harming the caller; stopped and
   `TERM`-ignoring group leaders do not hang cleanup; outer interruption stops
   a detached startup caller and a running detached runner with all recorded
-  descendants; interrupting the real `test-desktop-session.sh` fixture with a
-  Darwin `uname` stub stops its fake launchd job without signalling an
-  unrelated process listed in a stale job file. The tests check exit 143,
-  process death and log removal with bounded waits.
+  descendants; the outer runner stops a stopped fake launchd job from the real
+  `test-desktop-session.sh` fixture with a Darwin `uname` stub; and product
+  fixture cleanup leaves an unrelated `sleep 60` alive when a stale
+  `daemon.pid` names it. The tests check exit 143, process death and log
+  removal with bounded waits.
 - Importing the fixture with `signal.SIGHUP` removed and with simulated
-  Windows attributes skips all five tests without an import error.
+  Windows attributes skips all seven tests without an import error.
 - The real script fixtures and `mise run check` pass.
 
 ## Tasks

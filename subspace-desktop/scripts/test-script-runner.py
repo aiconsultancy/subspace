@@ -475,12 +475,21 @@ class ScriptRunnerSignalTests(unittest.TestCase):
                 self.assertFalse(group_alive(caller_pid))
 
 
-    def test_interrupted_desktop_session_mock_stops(self):
+    def test_outer_runner_interruption_stops_stopped_desktop_session_mock(self):
         base = Path(tempfile.mkdtemp(prefix="subspace-desktop-session-runner.", dir=os.environ.get("TMPDIR") or None))
         project = base / "project" / "subspace-desktop" / "scripts"
         project.mkdir(parents=True)
+        runner = project / RUNNER.name
+        shutil.copy2(RUNNER, runner)
         for script in (DESKTOP_SESSION_FIXTURE, DESKTOP_SESSION_HELPER):
             shutil.copy2(script, project / script.name)
+        quick_python = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
+        quick_shell = "#!/usr/bin/env bash\nexit 0\n"
+        for name in sorted(set(FIXTURE.findall(runner.read_text()))):
+            if name == DESKTOP_SESSION_FIXTURE.name:
+                continue
+            stub = project / name
+            stub.write_text(quick_python if stub.suffix == ".py" else quick_shell)
         wrappers = base / "bin"
         wrappers.mkdir()
         tmp = base / "tmp"
@@ -491,6 +500,9 @@ class ScriptRunnerSignalTests(unittest.TestCase):
         uname = wrappers / "uname"
         uname.write_text("#!/bin/sh\necho Darwin\n")
         uname.chmod(0o755)
+        rustup = wrappers / "rustup"
+        rustup.write_text("#!/bin/sh\nexit 1\n")
+        rustup.chmod(0o755)
         grep = wrappers / "grep"
         grep.write_text(
             "#!/bin/sh\n"
@@ -535,7 +547,7 @@ class ScriptRunnerSignalTests(unittest.TestCase):
                 stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=CHILD_PREEXEC,
             )
             child = subprocess.Popen(
-                ["bash", str(project / DESKTOP_SESSION_FIXTURE.name)], cwd=base, env=env,
+                ["bash", str(runner)], cwd=base, env=env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 start_new_session=True, preexec_fn=CHILD_PREEXEC,
             )
@@ -557,13 +569,15 @@ class ScriptRunnerSignalTests(unittest.TestCase):
             job_pids.add(job_pid)
             (fixture_dir / "job-unrelated").write_text(
                 f"{unrelated.pid}\n/nonexistent/unrelated-run.sh\n")
-            os.killpg(child.pid, signal.SIGTERM)
+            os.killpg(job_pid, signal.SIGSTOP)
+            os.kill(child.pid, signal.SIGTERM)
             self.assertEqual(child.wait(timeout=10), 143)
             self.assertTrue(wait_until(lambda: not process_alive(job_pid) and not group_alive(job_pid), 8),
-                            "desktop-session mock survived fixture interruption")
+                            "stopped desktop-session mock survived outer runner interruption")
             self.assertTrue(process_alive(unrelated.pid), "fixture signalled an unrelated process")
             self.assertTrue(group_alive(unrelated.pid))
             self.assertFalse(fixture_dir.exists(), "fixture folder was not removed")
+            self.assertEqual(list(tmp.glob("subspace-script-tests.*")), [], "runner left logs behind")
         finally:
             unregister_cleanup(cleanup)
             cleanup()
@@ -573,6 +587,50 @@ class ScriptRunnerSignalTests(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     pass
             shutil.rmtree(base, ignore_errors=True)
+
+    def test_product_fixture_cleanup_ignores_stale_daemon_pid(self):
+        base = Path(tempfile.mkdtemp(prefix="subspace-product-fixture.", dir=os.environ.get("TMPDIR") or None))
+        unrelated = None
+
+        def cleanup():
+            if unrelated is not None:
+                kill_tree({unrelated.pid})
+                try:
+                    unrelated.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            shutil.rmtree(base, ignore_errors=True)
+
+        previous = block_signals()
+        try:
+            unrelated = subprocess.Popen(
+                ["sleep", "60"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=CHILD_PREEXEC,
+            )
+            register_cleanup(cleanup)
+        finally:
+            restore_signals(previous)
+        try:
+            fixture_repo = base / "subspace-products.fixture"
+            fixture = fixture_repo / "subspace-desktop"
+            fixture.mkdir(parents=True)
+            (fixture / "daemon.pid").write_text(f"{unrelated.pid}\n")
+            script = Path(__file__).resolve().with_name("product-fixture.sh")
+            code = (
+                "set -euo pipefail\n"
+                f"source {shlex.quote(str(script))}\n"
+                f"fixture_repo={shlex.quote(str(fixture_repo))}\n"
+                f"fixture={shlex.quote(str(fixture))}\n"
+                "cleanup_product_fixture\n"
+            )
+            result = subprocess.run(["bash", "-c", code], timeout=10, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(fixture_repo.exists(), "cleanup did not remove the fixture root")
+            self.assertTrue(process_alive(unrelated.pid), "stale daemon PID killed an unrelated sleep 60")
+            self.assertTrue(group_alive(unrelated.pid))
+        finally:
+            unregister_cleanup(cleanup)
+            cleanup()
 
 def main():
     install_signal_handlers()
