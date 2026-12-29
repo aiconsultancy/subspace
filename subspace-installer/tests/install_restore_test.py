@@ -468,6 +468,42 @@ class UsageGuardStateFile(unittest.TestCase):
             fleet.assert_not_called()
 
 
+    def test_a_restore_finishes_with_one_warning_and_the_same_fleet_s_upgrade_is_refused(self):
+        self.path.symlink_to(self.state / "missing.json")
+        cfg = {"stargate": {"repo": "https://example.com/stargate.git", "ref": "a" * 40}}
+        warning = (f"subspace-fleet: warning: the usage guard's state file {self.path} is not a regular file with one "
+                   "link, which Stargate's quota snapshots refuse; the usage guard cannot change its policy until it "
+                   "is replaced with a regular file that has the same contents.\n")
+        error = StringIO()
+        with patch.object(runtime, "collects_usage", return_value=True), \
+                patch.object(runtime, "stargate_features"), patch.object(runtime, "require_stargate_capabilities"), \
+                patch.object(runtime.stargate_source_tools, "StagedStargate"), \
+                patch.object(runtime.stargate_source_tools, "stage_pin"), \
+                patch("install_restore.build_path"), patch.object(runtime, "before_engineer_render"), \
+                patch.object(runtime, "after_engineer_render"), patch.object(runtime, "resolve_hosts"), \
+                patch.object(runtime, "render_fleet") as fleet, patch.object(sys, "stderr", error):
+            # A restore's prepare and render, as install.sh upgrade --restore runs them.
+            runtime.stage_and_check(cfg, None, stage=self.state, restore={"fixture": "restore"})
+            runtime.render(cfg, {}, Mock(), restore=True)
+            fleet.assert_called_once()
+            self.assertEqual(error.getvalue(), warning)
+            # The same fleet's normal upgrade is refused, in prepare and in render.
+            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
+                runtime.stage_and_check(cfg, None, stage=self.state)
+            with self.assertRaisesRegex(Invalid, "usage guard's state file"):
+                runtime.render(cfg, {}, Mock())
+        self.assertTrue(self.path.is_symlink(), "nothing changed")
+
+    def test_a_state_file_that_cannot_be_looked_at_is_left_to_the_real_run(self):
+        # A plan's account that cannot look into the state directory: nothing to refuse here.
+        guarded = Mock()
+        guarded.lstat.side_effect = PermissionError(13, "Permission denied")
+        with patch.object(runtime, "collects_usage", return_value=True), \
+                patch.object(runtime, "usage_guard_file", return_value=guarded):
+            runtime.require_usage_guard_state({}, None)
+            runtime.require_usage_guard_state({}, None, restore=True)
+        guarded.lstat.assert_called()
+
 class RestoreRun(unittest.TestCase):
     """A restore against the normal upgrade fixture, with its extra checks and options."""
 

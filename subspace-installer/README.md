@@ -2410,11 +2410,10 @@ to send them IRC requests. The installer requires a compatible external API for
 [managed IRC grants](../subspace-api/docs/fleet-access.md#managed-irc).
 Stargate reads them from v0.58.0, the default pin; a gateway checkout
 without `fleetPolicy.permissionSource` requires account lists. Although the API
-source
-includes the grant endpoint, installer policy still excludes the bundled API.
-The installer refuses `irc.permissionSource: "subspace"` on loopback port 3000
-or with a gateway checkout without `fleetPolicy.permissionSource`. It never switches
-a managed fleet to a local list on failure.
+source includes the grant endpoint, installer policy still excludes the bundled
+API. The installer refuses `irc.permissionSource: "subspace"` on loopback port
+3000 or with a gateway checkout without `fleetPolicy.permissionSource`. It never
+switches a managed fleet to a local list on failure.
 
 Use this option only with an external API that serves signed fleet IRC grants
 and a compatible shared OpenCode gateway. The installer checks the gateway
