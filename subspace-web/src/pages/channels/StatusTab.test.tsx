@@ -53,9 +53,9 @@ describe("Status", () => {
       main().findByText("Keep the new comment limit?"),
     ).resolves.toBeVisible();
     expect(main().getByRole("link", { name: "Revision 24" })).toBeVisible();
-    expect(main().getByRole("article")).toHaveTextContent(
-      /The comment limit is holding under load.*The trial limit has run for a day.*Next: write the guide in .*PLAT-24/u,
-    );
+    expect(
+      main().getByText("The comment limit is holding under load"),
+    ).toBeVisible();
     expect(
       within(main().getByText(/^Updated/u)).getByRole("time"),
     ).toHaveAttribute("datetime", "2026-12-02T09:22:00Z");
@@ -64,6 +64,29 @@ describe("Status", () => {
         "time",
       ),
     ).toHaveAttribute("datetime", "2026-12-02T09:30:00Z");
+  });
+
+  it("keeps the briefing and its issue links when a request takes the lead", async () => {
+    const { services } = await openChannels(channelPath(ships.harbour));
+
+    await findHeadline("The comment limit is holding under load");
+    await receiveRequest();
+    await refreshStatuses(services);
+    await main().findByText("Keep the new comment limit?");
+
+    const body = main().getByText(/^The trial limit/u);
+    const next = main().getByText(/^Next: write the guide/u);
+
+    await expect(
+      within(body).findByRole("link", { name: /PLAT-14/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-14");
+    await expect(
+      within(next).findByRole("link", { name: /PLAT-24/u }),
+    ).resolves.toHaveAttribute("href", "/issues/PLAT-24");
+    expect(body).toHaveTextContent(
+      "The trial limit has run for a day without refusing a person. TriagePLAT-14 asks to keep it for good.",
+    );
+    expect(next).toHaveTextContent("Next: write the guide in TodoPLAT-24.");
   });
 
   it("identifies a renewed generated briefing without implying officer confirmation", async () => {
