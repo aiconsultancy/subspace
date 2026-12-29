@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { parser } from "@lezer/markdown";
+import { parser, Table } from "@lezer/markdown";
 import { posix } from "node:path";
 import type { DocumentSource } from "../../core-documents/transfer";
 import { isUuid } from "../../validation";
@@ -8,6 +8,7 @@ import type { TransferReads } from "./transfer-queries";
 
 type Destination = { start: number; end: number; key: string };
 const route = "/documents/";
+const markdown = parser.configure(Table);
 
 /** Patch only parsed Markdown destinations. Keep formatting, code, image tags, titles and fragments. */
 function destinations(content: string, resolve: (href: string) => string | undefined) {
@@ -16,8 +17,14 @@ function destinations(content: string, resolve: (href: string) => string | undef
   const labelKey = (label: string) => label.trim().replace(/\s+/gu, " ").toLowerCase();
   // Token text can recur verbatim in fenced examples and nested blockquotes.
   // Work in source offsets throughout so only the URL of a live link changes.
-  parser.parse(content).iterate({
-    enter({ name, node, from, to }) {
+  markdown.parse(content).iterate({
+    enter({ name, node, from, to }): false | void {
+      // The web renderer ends a table before an indented code example.
+      // Lezer includes it as a row, with the indentation outside the node.
+      if (name === "TableRow") {
+        const indent = content.slice(content.lastIndexOf("\n", from - 1) + 1, from);
+        if (/^(?: {4}| {0,3}\t)/u.test(indent)) return false;
+      }
       if (name === "Image" && !node.getChild("URL")) {
         const label = node.getChild("LinkLabel");
         const alt = content.slice(from + 2, to).split("]")[0]!;
