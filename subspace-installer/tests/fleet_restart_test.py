@@ -1,10 +1,12 @@
 """Planned restarts and reboots, against a systemd that honours the gateways' restart record condition."""
 
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import re
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -467,6 +469,34 @@ class PlannedRestartTests(unittest.TestCase):
             with self.subTest(command=command), self.assertRaisesRegex(Invalid, "installer"):
                 fleet_restart.run(command)
         self.assert_untouched()
+
+
+class CommandLineTests(unittest.TestCase):
+    """fleetctl's own part: what it passes on, and how it exits."""
+
+    def fleetctl(self, *arguments, **outcome):
+        """(exit status, what the command printed, the call it made)."""
+        printed = io.StringIO()
+        with (patch.object(sys, "argv", ["subspace-fleetctl", *arguments]), patch.object(os, "geteuid", return_value=0),
+              patch.object(os, "umask"), patch.object(fleet_restart, "run", **outcome) as run,
+              redirect_stdout(printed), redirect_stderr(printed)):
+            try:
+                runpy.run_path(str(Path(fleet_restart.__file__).with_name("fleetctl.py")), run_name="__main__")
+                status = 0
+            except SystemExit as stopped:
+                status = stopped.code
+        return status, printed.getvalue(), run.call_args.args
+
+    def test_units_and_the_wait_reach_the_restart(self):
+        self.assertEqual(self.fleetctl("restart", ENGINE, "--wait", "60", return_value="Restarted."),
+                         (0, "Restarted.\n", ("restart", [ENGINE], 60)))
+        self.assertEqual(self.fleetctl("reboot", return_value="Rebooting."), (0, "Rebooting.\n", ("reboot", (), 0)))
+
+    def test_only_a_busy_fleet_exits_75(self):
+        self.assertEqual(self.fleetctl("reboot", side_effect=Busy("Nothing was restarted.")),
+                         (75, "subspace-fleet: Nothing was restarted.\n", ("reboot", (), 0)))
+        self.assertEqual(self.fleetctl("resume", side_effect=Invalid("A check failed.")),
+                         ("subspace-fleet: A check failed.", "", ("resume", (), 0)))
 
 
 class InstallerTests(unittest.TestCase):
