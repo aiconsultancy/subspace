@@ -57,7 +57,13 @@ interface Places {
 
 interface BlockPlaces extends Places {
   readonly includeText: boolean;
-  readonly codeStarts: Map<Token, number>;
+  readonly codeSources: Map<Token, CodeSource>;
+}
+
+/** Where a code token's first line starts and where its container leaves off an ending. */
+export interface CodeSource {
+  readonly start: number;
+  readonly lineEnd: number | undefined;
 }
 
 /** The attribute that carries a leaf's number in the HTML until `readPositions` takes it out. */
@@ -236,7 +242,8 @@ function placeInline(
 function placeCode(token: Tokens.Code, raw: Cut, places: BlockPlaces): Token {
   const start = raw.at.find((at) => at !== -1);
 
-  if (start !== undefined) places.codeStarts.set(token, start);
+  if (start !== undefined)
+    places.codeSources.set(token, { start, lineEnd: raw.lineEnd });
 
   if (
     !places.includeText ||
@@ -309,6 +316,7 @@ function placeContents(
   tokens: readonly Token[],
   raw: Cut,
   places: BlockPlaces,
+  quoteText?: string,
 ): Token[] {
   let text = "";
 
@@ -327,7 +335,11 @@ function placeContents(
     text += next;
   }
 
-  return placeBlocks(tokens, alignLines(raw, text), places);
+  const contents =
+    alignLines(raw, text) ??
+    (quoteText === undefined ? null : alignLines(raw, quoteText));
+
+  return placeBlocks(tokens, contents, places);
 }
 
 function placeBlocks(
@@ -348,7 +360,10 @@ function placeBlocks(
 
     switch (token.type) {
       case "blockquote": {
-        return { ...token, tokens: placeContents(token.tokens, raw, places) };
+        return {
+          ...token,
+          tokens: placeContents(token.tokens, raw, places, token.text),
+        };
       }
 
       case "code": {
@@ -399,7 +414,7 @@ export function placeTokens(
   const places: BlockPlaces = {
     leaves: [],
     inline: [],
-    codeStarts: new Map(),
+    codeSources: new Map(),
     includeText,
   };
 

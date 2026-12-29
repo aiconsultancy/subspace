@@ -19,7 +19,7 @@ import { sanitiseMarkdownHtml } from "./sanitise.ts";
 import { placeTokens, readPositions } from "./source-positions.ts";
 
 import type { MarkdownParserOptions } from "./markdown-parser.ts";
-import type { SourcePositions } from "./source-positions.ts";
+import type { CodeSource, SourcePositions } from "./source-positions.ts";
 import type { Ref, RefMatch, RefPattern } from "@/lib/refs/ref-pattern.ts";
 import type { Token } from "marked";
 
@@ -222,17 +222,49 @@ function originalEndings(source: string): ReadonlyMap<number, string> {
   return endings;
 }
 
+/** Recover tabs the list lexer expanded, keeping any partial tab at the indent as spaces. */
+function restoreLeadingTabs(line: string, written: string): string {
+  if (!written.includes("\t")) return line;
+
+  const spaces = /^ +/u.exec(line)?.[0] ?? "";
+  const suffix = line.slice(spaces.length);
+
+  if (spaces === "" || suffix.startsWith("\t") || !written.endsWith(suffix))
+    return line;
+
+  const prefix = written.slice(0, written.length - suffix.length);
+  const [, indent] = /(?:^|> ?)([ \t]*)$/u.exec(prefix) ?? [];
+
+  if (indent === undefined || !indent.includes("\t")) return line;
+
+  const columns = [0];
+  let column = 0;
+
+  for (const char of indent) {
+    column += char === "\t" ? 4 - (column % 4) : 1;
+    columns.push(column);
+  }
+
+  const start = column - spaces.length;
+
+  if (start < 0) return line;
+
+  const first = columns.findIndex((place) => place >= start);
+
+  return `${" ".repeat((columns[first] ?? start) - start)}${indent.slice(first)}${suffix}`;
+}
+
 /** Code text with the line endings of its original source lines. */
 function codeCopies(
   parser: ReturnType<typeof parserFor>,
   tokens: Token[],
   source: string,
   normal: string,
-  placedStarts?: ReadonlyMap<Token, number>,
+  placedSources?: ReadonlyMap<Token, CodeSource>,
 ) {
   const copies: string[] = [];
   const endings = originalEndings(source);
-  let codeStarts = placedStarts;
+  let codeSources = placedSources;
 
   void parser.walkTokens(tokens, (token) => {
     if (token.type !== "code" || typeof token.text !== "string") return;
@@ -240,42 +272,56 @@ function codeCopies(
     const { raw } = token;
     const text = token.text;
 
-    if (text === "") {
-      copies.push(text);
-
-      return;
-    }
-
     const fenced = token.codeBlockStyle !== "indented";
-    codeStarts ??= placeTokens(tokens, normal, {
+    codeSources ??= placeTokens(tokens, normal, {
       includeText: false,
-    }).codeStarts;
-    const start = codeStarts.get(token);
+    }).codeSources;
+    const written = codeSources.get(token);
 
-    if (start === undefined) {
+    if (written === undefined) {
       const terminated =
         raw.endsWith("\n") ||
         (fenced && raw.split("\n").length > text.split("\n").length + 1);
 
-      copies.push(terminated && !text.endsWith("\n") ? `${text}\n` : text);
+      copies.push(
+        text !== "" && terminated && !text.endsWith("\n") ? `${text}\n` : text,
+      );
 
       return;
     }
 
-    // Container markers are removed by the lexer, but each code line still
-    // occupies a physical line. This also finds a final ending the lexer left out.
-    const firstLine = fenced ? normal.indexOf("\n", start) + 1 : start;
-    let end = normal.indexOf("\n", firstLine);
+    // Container markers are removed by the lexer, but each code line still occupies a physical line.
+    const lines = text.split("\n");
 
-    let payload = text.replaceAll("\n", () => {
-      const ending = endings.get(end) ?? "\n";
+    if (lines.at(-1) === "") lines.pop();
 
-      if (end !== -1) end = normal.indexOf("\n", end + 1);
+    let start = fenced
+      ? normal.indexOf("\n", written.start) + 1
+      : written.start;
 
-      return ending;
-    });
+    let payload = "";
 
-    if (!text.endsWith("\n") && end !== -1) payload += endings.get(end) ?? "\n";
+    for (const line of lines) {
+      const end = normal.indexOf("\n", start);
+      const physicalLine = normal.slice(start, end === -1 ? undefined : end);
+
+      payload += restoreLeadingTabs(line, physicalLine);
+
+      if (end !== -1) payload += endings.get(end) ?? "\n";
+
+      start = end === -1 ? normal.length : end + 1;
+    }
+
+    // An unclosed fence can end with an empty quoted line whose ending was removed.
+    const finalEnd = normal.indexOf("\n", start);
+
+    if (
+      fenced &&
+      raw.endsWith("\n") &&
+      finalEnd !== -1 &&
+      finalEnd === written.lineEnd
+    )
+      payload += endings.get(finalEnd) ?? "\n";
 
     copies.push(payload);
   });
@@ -357,6 +403,6 @@ export function renderPlacedMarkdown(
   return {
     ...finishMarkdown(fragment, options),
     positions,
-    codeCopies: codeCopies(parser, tokens, source, text, placed.codeStarts),
+    codeCopies: codeCopies(parser, tokens, source, text, placed.codeSources),
   };
 }

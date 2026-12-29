@@ -102,4 +102,15 @@ describe("renderPlacedMarkdown", () => {
         .map(([shown, written]) => ({ shown, written })),
     );
   });
+
+  it("places a fence after a lazily continued nested quote", () => {
+    const source = "> > a\nb\n>\n> ~~~ts\r\n> first\r\n> second\r> ~~~";
+    const { positions } = renderPlacedMarkdown(source);
+    const first = positions.text.indexOf("first\nsecond");
+
+    expect(positions.from[first]).toBe(positions.source.indexOf("first"));
+    expect(positions.to[first + "first\nsecond".length - 1]).toBe(
+      positions.source.indexOf("second") + "second".length,
+    );
+  });
 });

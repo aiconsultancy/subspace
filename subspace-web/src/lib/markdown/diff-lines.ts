@@ -49,7 +49,7 @@ export function diffLines(source: string, limit: number) {
         start,
         text,
         kind,
-        ...(remaining > 0 && number <= 99_999 && { number }),
+        ...(remaining > 0 && Number.isSafeInteger(number) && { number }),
       });
 
       if (kind !== "added") old++;

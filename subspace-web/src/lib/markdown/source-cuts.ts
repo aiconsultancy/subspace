@@ -9,6 +9,8 @@
 export interface Cut {
   readonly text: string;
   readonly at: readonly number[];
+  /** The source line ending excluded from the final line, if any. */
+  readonly lineEnd?: number | undefined;
 }
 
 /** The text a token shows, with where the source of each character starts and ends. */
@@ -27,7 +29,11 @@ export function cut(
   start: number,
   end: number = piece.text.length,
 ): Cut {
-  return { text: piece.text.slice(start, end), at: piece.at.slice(start, end) };
+  return {
+    text: piece.text.slice(start, end),
+    at: piece.at.slice(start, end),
+    lineEnd: end >= piece.text.length ? piece.lineEnd : undefined,
+  };
 }
 
 /** Where all of `piece` starts and ends in the source. */
@@ -133,6 +139,7 @@ function alignLine(outer: Cut, inner: string): number[] | null {
 export function alignLines(outer: Cut, inner: string, skipped = 0): Cut | null {
   const lines = linesOf(outer).slice(skipped);
   const at: number[] = [];
+  let lineEnd: number | undefined;
 
   for (const [index, text] of inner.split("\n").entries()) {
     const line = lines[index];
@@ -143,9 +150,11 @@ export function alignLines(outer: Cut, inner: string, skipped = 0): Cut | null {
     if (index > 0) at.push(lines[index - 1]?.at.at(-1) ?? -1);
 
     for (const place of places) at.push(place);
+
+    lineEnd = line?.text.endsWith("\n") ? line.at.at(-1) : line?.lineEnd;
   }
 
-  return { text: inner, at };
+  return { text: inner, at, lineEnd };
 }
 
 /** Places `inner`, the text of `outer` without some of its backslashes. */

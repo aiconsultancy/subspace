@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { codeSpans } from "@/lib/markdown/code-syntax.ts";
 import { diffLines } from "@/lib/markdown/diff-lines.ts";
 
-import type { ReactElement } from "react";
+import type { CSSProperties, ReactElement, ReactNode } from "react";
 
 import "./content.css";
 
@@ -50,33 +50,48 @@ export function CodeBlock({
   const name = language.toLowerCase();
   const diff = name === "diff" || name === "patch";
 
-  const content = useMemo(() => {
+  const { content, style } = useMemo<{
+    readonly content: ReactNode;
+    readonly style?: CSSProperties & { readonly "--diff-gutter-width": string };
+  }>(() => {
     if (diff) {
       const rows = diffLines(source, MAX_PARTS);
 
-      if (!rows) return renderText(source, 0);
+      if (!rows) return { content: renderText(source, 0) };
 
-      return rows.map(({ start, text, kind, number }) => (
-        <span
-          key={start}
-          className="diff-row"
-          data-kind={kind}
-          data-line={number}
-        >
-          {renderText(text, start)}
-        </span>
-      ));
+      let digits = 5;
+
+      for (const { number } of rows)
+        if (number !== undefined)
+          digits = Math.max(digits, String(number).length);
+
+      return {
+        style: { "--diff-gutter-width": `${String(digits)}ch` },
+        content: rows.map(({ start, text, kind, number }) => (
+          <span
+            key={start}
+            className="diff-row"
+            data-kind={kind}
+            data-line={number}
+          >
+            {renderText(text, start)}
+          </span>
+        )),
+      };
     }
 
     const spans = codeSpans(source, name);
 
-    if (!spans || spans.length > MAX_PARTS) return renderText(source, 0);
+    if (!spans || spans.length > MAX_PARTS)
+      return { content: renderText(source, 0) };
 
-    return spans.map(({ start, text, style }) => (
-      <span key={start} className={style}>
-        {renderText(text, start)}
-      </span>
-    ));
+    return {
+      content: spans.map(({ start, text, style: className }) => (
+        <span key={start} className={className}>
+          {renderText(text, start)}
+        </span>
+      )),
+    };
   }, [diff, name, renderText, source]);
 
   return (
@@ -128,6 +143,7 @@ export function CodeBlock({
               : "block w-max min-w-full whitespace-pre"
           }
           data-diff={diff}
+          style={style}
         >
           {content}
         </code>

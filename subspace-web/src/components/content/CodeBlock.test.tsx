@@ -60,6 +60,19 @@ describe("CodeBlock", () => {
     ["- ~~~ts\r\n  foo\n  bar\r  ~~~", "foo\nbar\r"],
     ["> ~~~ts\r\n> foo\n> bar\r\n", "foo\nbar\r\n"],
     ["> ~~~ts\r\n> foo\n> bar", "foo\nbar"],
+    ["> ~~~ts\r\n> foo\n>\r\n", "foo\n\r\n"],
+    ["> ~~~ts\r\n> foo\n>\r\n>\r", "foo\n\r\n\r"],
+    ["> ~~~ts\r\n>\r\n", "\r\n"],
+    ["> ~~~ts\n> foo\r\n> ~~~\n>\n", "foo\r\n"],
+    ["> > a\nb\n>\n> ~~~ts\r\n> first\r\n> second\r> ~~~", "first\r\nsecond\r"],
+    [
+      "- ~~~diff\n  @@ -1 +1,2 @@\n   \tbuild  \t\r\n  +next\n  ~~~",
+      "@@ -1 +1,2 @@\n \tbuild  \t\r\n+next\n",
+    ],
+    [
+      "> - ~~~diff\n>   @@ -1 +1,2 @@\n>    \tbuild  \t\r\n>   +next\n>   ~~~",
+      "@@ -1 +1,2 @@\n \tbuild  \t\r\n+next\n",
+    ],
   ])(
     "copies the original Markdown payload from %j",
     async (source, original) => {
@@ -100,6 +113,15 @@ describe("CodeBlock", () => {
     await renderContent(<CodeBlock source={source} language="diff" />);
     expect(block().textContent).toBe(source);
     expect(block().querySelectorAll("[data-line]")).toHaveLength(700);
+  });
+
+  it("widens the diff gutter when a hunk reaches six-digit line numbers", async () => {
+    const source = "@@ -99999,2 +99999,2 @@\n one\n-two\n+three\n";
+    await renderContent(<CodeBlock source={source} language="diff" />);
+
+    expect(block().querySelectorAll('[data-line="100000"]')).toHaveLength(2);
+    expect(block().firstElementChild).toHaveStyle("--diff-gutter-width: 6ch");
+    expect(block().textContent).toBe(source);
   });
 
   it("shows a very large patch in full without a DOM node for every row", async () => {
