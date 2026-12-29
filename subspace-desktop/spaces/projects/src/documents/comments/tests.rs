@@ -85,7 +85,8 @@ fn press(board: &Board, id: impl Into<SharedString>, view: &mut VisualTestContex
     settle(view);
 }
 
-/// Types `text` in the form of `slot`, after what it holds.
+/// Types `text` in the form of `slot`, at the cursor: the start of the text an
+/// edit form opens with.
 fn write(board: &Board, slot: &Slot, text: &str, view: &mut VisualTestContext) {
     let pane = pane(board, view);
     view.update(|window, cx| pane.update(cx, |pane, cx| pane.write_in(slot, window, cx)));
