@@ -41538,6 +41538,7 @@ export interface operations {
                     "application/json": {
                         session: string;
                         expiresIn: number;
+                        origin: string;
                     };
                 };
             };

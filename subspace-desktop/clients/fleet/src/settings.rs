@@ -266,15 +266,17 @@ impl FleetSettings {
         };
         let account_only = subspace_api_client::account_connections_only();
         let recover = account_only
+            && !fleet.managed
             && fleet
                 .address
                 .as_ref()
                 .is_some_and(|address| !crate::directory::headscale_managed(address));
-        let manual = !account_only || row.recovering;
+        let manual = !fleet.managed && (!account_only || row.recovering);
         let address = fleet
-            .record
             .address
-            .clone()
+            .as_ref()
+            .map(|address| address.as_str().to_owned())
+            .or_else(|| fleet.record.address.clone())
             .unwrap_or_else(|| "No Fleet API address recorded".into());
         v_flex()
             .gap_2()

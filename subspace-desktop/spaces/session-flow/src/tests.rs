@@ -6,6 +6,7 @@ mod live_fixtures;
 mod live_harness;
 mod perf;
 mod refusal_and_switch;
+mod session_renewal;
 mod thread_fixtures;
 
 use gpui_kit::test::TestWindowExt as _;

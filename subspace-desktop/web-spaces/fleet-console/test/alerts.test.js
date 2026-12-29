@@ -112,3 +112,46 @@ test("watchers are kept per fleet and address, and pruned with the fleets", () =
   watchers.retain([]);
   assert.equal(watchers.size, 0);
 });
+
+test("switching accounts on the same fleet and endpoint starts a silent baseline", async () => {
+  const state = await loadedState();
+  const watchers = createWatcherSet(() => createAlertWatcher({ push: () => assert.fail("unexpected alert") }));
+  const fleet = (scopeRevision) => ({ id: "lab", entry: { endpoint: "https://lab.example.com", scopeRevision } });
+  const first = watchers.for(fleet(1));
+  assert.equal(first, watchers.for(fleet(1)));
+  first.observe(state.fleet, state.ships);
+  watchers.retain([fleet(2)]);
+  assert.equal(watchers.size, 0);
+  const next = watchers.for(fleet(2));
+  assert.notEqual(first, next);
+  const ships = withMember(state, "galactica", "gaeta", (member) => (member.activity = "uncertain"));
+  assert.deepEqual(next.observe(state.fleet, ships), []);
+});
+
+test("pending notifications drop retired watchers and keep current fleets", async () => {
+  const timers = [];
+  const sent = [];
+  const notifier = createNotifier({ send: (message) => sent.push(message.title), setTimer: (fn) => timers.push(fn) });
+  const watchers = createWatcherSet((fleet, current) => ({
+    queue: (title) => notifier.push([{ title, body: fleet.id }], current),
+  }));
+  const first = { id: "lab", entry: { scopeRevision: "a" } };
+  const next = { id: "lab", entry: { scopeRevision: "b" } };
+  const other = { id: "other", entry: { scopeRevision: "c" } };
+  watchers.for(first).queue("old");
+  watchers.for(other).queue("unaffected");
+  let finish;
+  const refresh = notifier.holdUntil(new Promise((resolve) => { finish = resolve; }));
+  timers.shift()();
+  assert.deepEqual(sent, []);
+  watchers.retain([next, other]);
+  finish();
+  await refresh;
+  timers.shift()();
+  assert.deepEqual(sent, ["unaffected"]);
+  watchers.for(next).queue("before logout");
+  watchers.clear();
+  watchers.for(next);
+  timers.shift()();
+  assert.deepEqual(sent, ["unaffected"]);
+});

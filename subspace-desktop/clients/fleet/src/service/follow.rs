@@ -7,11 +7,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::Context;
-use subspace_framework::core::Secret;
 
 use super::FleetApi;
+use crate::FleetClient;
 use crate::feed::{Feed, Link};
-use crate::{FleetAddress, FleetClient};
 
 /// How often followed fleets are checked for news.
 pub(super) const TICK: Duration = Duration::from_millis(250);
@@ -43,8 +42,7 @@ pub(super) struct Followed {
     pub(super) feed: Feed,
     /// The client the feed was started with: a new token or address
     /// starts a new feed.
-    address: FleetAddress,
-    token: Option<Secret>,
+    client: FleetClient,
     revision: u64,
     /// The feed's link as of the last check, so the service shows only a
     /// change it has told its observers about, never one the feed's
@@ -55,16 +53,24 @@ pub(super) struct Followed {
 impl Followed {
     fn start(client: FleetClient) -> Self {
         Self {
-            address: client.address().clone(),
-            token: client.token().cloned(),
+            client: client.clone(),
             feed: Feed::start(client),
             revision: u64::MAX,
             link: Link::Connecting,
         }
     }
 
-    fn serves(&self, client: &FleetClient) -> bool {
-        client.address() == &self.address && client.token() == self.token.as_ref()
+    fn keep_for(&mut self, client: &FleetClient) -> bool {
+        if client.address() == self.client.address() && client.token() == self.client.token() {
+            return true;
+        }
+        if !self.client.same_session_scope(client) {
+            return false;
+        }
+        self.feed = self.feed.renew(client.clone());
+        self.client = client.clone();
+        self.link = self.feed.link();
+        true
     }
 }
 
@@ -101,7 +107,7 @@ impl FleetApi {
         self.feeds.retain(|fleet, followed| {
             wanted
                 .get(fleet)
-                .is_some_and(|client| followed.serves(client))
+                .is_some_and(|client| followed.keep_for(client))
         });
         for (fleet, client) in wanted {
             self.feeds

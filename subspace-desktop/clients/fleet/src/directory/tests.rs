@@ -3,16 +3,21 @@ use std::collections::BTreeMap;
 use subspace_api_client::model::MemberInitiative;
 use subspace_framework::core::Secret;
 
-use super::{
-    FleetRecord, FleetState, TokenLoad, fleets_of, ready_client, retain_tokens, shared_fleet,
-    state_of,
-};
+use super::{FleetRecord, FleetState, TokenLoad, fleets_of, ready_client, retain_tokens};
 use crate::FleetAddress;
 use crate::feed::Link;
 use crate::tokens::SavedToken;
 
 fn record(address: Option<&str>) -> FleetRecord {
     FleetRecord::new("aurora", "Aurora", address.map(str::to_owned))
+}
+
+fn state_of(record: &FleetRecord, token: &TokenLoad, link: Option<Link>) -> FleetState {
+    super::state_of(ready_client(record, token), link)
+}
+
+fn shared_fleet(record: &FleetRecord, token: &TokenLoad) -> super::SharedFleet {
+    super::shared_fleet(record, ready_client(record, token), false, None, 0)
 }
 
 fn saved_for(address: &str) -> TokenLoad {

@@ -104,6 +104,8 @@ pub enum FleetState {
     /// A token is saved for the recorded address; nothing follows the
     /// fleet now.
     Ready,
+    /// A managed connection has no currently usable read session.
+    ManagedUnavailable,
     /// Something follows the fleet: how its stream is doing, from
     /// [`Link::Connecting`] and [`Link::Live`] to [`Link::TokenRefused`] and
     /// [`Link::Unreachable`].
@@ -122,6 +124,7 @@ impl FleetState {
             Self::StoreUnavailable => "Keychain locked",
             Self::ClearFailed => "Token not removed",
             Self::Ready => "Token saved",
+            Self::ManagedUnavailable => "Fleet access unavailable",
             Self::Followed(link) => link.label(),
         }
     }
@@ -150,6 +153,9 @@ impl FleetState {
             Self::ClearFailed => Some(
                 "Subspace could not remove this token from your keychain, so it is not being used. Clear it again, or save a new token. Until then your keychain may still hold it the next time Subspace starts.",
             ),
+            Self::ManagedUnavailable => {
+                Some("Sign in to Subspace and check your fleet access and private connection.")
+            }
             Self::Followed(link) => link.help(),
             Self::Checking | Self::Ready => None,
         }
@@ -197,25 +203,32 @@ pub(crate) fn ready_client(
 }
 
 /// The state of `record`, with `link` the state of its feed if one runs.
-pub(crate) fn state_of(record: &FleetRecord, token: &TokenLoad, link: Option<Link>) -> FleetState {
-    match ready_client(record, token) {
+pub(crate) fn state_of(client: Result<FleetClient, FleetState>, link: Option<Link>) -> FleetState {
+    match client {
         Ok(_) => link.map_or(FleetState::Ready, FleetState::Followed),
         Err(state) => state,
     }
 }
 
-/// A fleet as the built-in Fleet Console receives it: its address and,
-/// only for that address, its token.
+/// A fleet as the built-in Fleet Console receives it, with a credential
+/// scoped to the endpoint.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct SharedFleet {
     pub id: String,
     pub name: String,
-    /// The normalised address, when the API records a usable one.
+    /// The registered service origin or the normalised direct address.
     pub endpoint: Option<String>,
-    /// The token, only when saved for `endpoint`.
+    /// A read session or saved token for `endpoint`.
     pub token: Option<Secret>,
+    /// The managed bearer deadline, in Unix milliseconds.
+    pub session_expires_at: Option<u64>,
     pub headscale: bool,
+    pub managed: bool,
+    /// The desktop address to suppress when the managed route supersedes it.
+    pub recorded_endpoint: Option<String>,
+    /// Changes when a managed fleet's access scope changes.
+    pub scope_revision: u64,
     /// Why there is no token or endpoint, in the Fleet Console's words:
     /// `no-endpoint`, `bad-endpoint`, `no-token`, `token-address`,
     /// `token-checking` (still being read) or `token-store` (the keychain
@@ -223,11 +236,28 @@ pub struct SharedFleet {
     pub problem: Option<&'static str>,
 }
 
-pub(crate) fn shared_fleet(record: &FleetRecord, token: &TokenLoad) -> SharedFleet {
-    let endpoint = address_of(record)
+pub(crate) fn shared_fleet(
+    record: &FleetRecord,
+    client: Result<FleetClient, FleetState>,
+    managed: bool,
+    registered: Option<&FleetAddress>,
+    scope_revision: u64,
+) -> SharedFleet {
+    let recorded = address_of(record).ok();
+    let endpoint = client
+        .as_ref()
+        .map(|client| client.address())
         .ok()
+        .or(registered)
+        .or(recorded.as_ref())
         .map(|address| address.as_str().to_owned());
-    let (token, headscale, problem) = match ready_client(record, token) {
+    let session_expires_at = client
+        .as_ref()
+        .ok()
+        .and_then(FleetClient::session_expiry)
+        .and_then(|expiry| expiry.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+    let (token, headscale, problem) = match client {
         Ok(client) => (client.token().cloned(), client.token().is_none(), None),
         Err(state) => (None, false, Some(problem_code(&state))),
     };
@@ -236,7 +266,11 @@ pub(crate) fn shared_fleet(record: &FleetRecord, token: &TokenLoad) -> SharedFle
         name: record.name.clone(),
         endpoint,
         token,
+        session_expires_at,
         headscale,
+        managed,
+        recorded_endpoint: recorded.map(|address| address.as_str().to_owned()),
+        scope_revision,
         problem,
     }
 }
@@ -248,6 +282,7 @@ fn problem_code(state: &FleetState) -> &'static str {
         FleetState::AddressChanged { .. } => "token-address",
         FleetState::Checking => "token-checking",
         FleetState::StoreUnavailable => "token-store",
+        FleetState::ManagedUnavailable => "managed-access-unavailable",
         _ => "no-token",
     }
 }

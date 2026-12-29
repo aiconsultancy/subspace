@@ -49,6 +49,16 @@ fn reads_the_fleet_and_a_ship_with_its_crew() {
 }
 
 #[test]
+fn renewing_the_feed_keeps_its_snapshot_while_the_stream_reconnects() {
+    let fixture = FleetFixture::start(&[]);
+    let feed = Feed::start_with(fixture.client(TOKEN), quick());
+    assert!(eventually(|| feed.snapshot().overview.is_some()));
+    let overview = feed.snapshot().overview;
+    let renewed = feed.renew(FleetClient::new(closed_address(), Secret::new(TOKEN)));
+    assert_eq!(renewed.snapshot().overview, overview);
+}
+
+#[test]
 fn reads_the_selected_member_and_its_projects() {
     let (address, server) = answer_once(concat!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
