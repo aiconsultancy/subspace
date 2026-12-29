@@ -19,6 +19,20 @@ const documentSide =
 const revisionSide =
   "min-[981px]:sticky min-[981px]:top-18.5 min-[981px]:-m-1.5 min-[981px]:h-[calc(100dvh-10rem)] min-[981px]:overflow-y-auto min-[981px]:p-1.5 min-[981px]:**:scroll-my-1.5";
 
+function retainDividerFocus(element: HTMLDivElement | null) {
+  if (!element) return;
+
+  return () => {
+    if (!element.contains(document.activeElement)) return;
+
+    document
+      .querySelector<HTMLButtonElement>(
+        'button[aria-controls="document-sidebar"]',
+      )
+      ?.focus({ preventScroll: true });
+  };
+}
+
 /** A document with an independently scrolling side column that stacks below on narrow screens. */
 export function BesideText({
   children,
@@ -50,6 +64,7 @@ export function BesideText({
         <div className="flex min-w-0 flex-col gap-4">{children}</div>
         {sidebar && fits && !sideHidden ? (
           <PaneDivider
+            ref={retainDividerFocus}
             divider={divider}
             label="Resize document sidebar"
             controls="document-sidebar"

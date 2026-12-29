@@ -374,8 +374,13 @@ test.describe("document sidebar", () => {
     await page.reload();
     await expect(handle).toHaveAttribute("aria-valuenow", adjusted);
 
+    await handle.focus();
+    await expect(handle).toBeFocused();
     await page.setViewportSize({ width: 800, height: 720 });
     await expect(handle).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Hide sidebar" }),
+    ).toBeFocused();
     const text = page.getByRole("article", { name: "Customer portal brief" });
     const textBox = await text.boundingBox();
     const commentBox = await sidebar(page).boundingBox();
@@ -389,6 +394,12 @@ test.describe("document sidebar", () => {
     await expect(handle).toHaveAttribute("aria-valuenow", adjusted);
     await handle.press("Enter");
     await expect(handle).toHaveAttribute("aria-valuenow", String(width));
+
+    const comment = page.getByRole("textbox", { name: "Add a comment" });
+    await comment.focus();
+    await page.setViewportSize({ width: 800, height: 720 });
+    await expect(handle).toHaveCount(0);
+    await expect(comment).toBeFocused();
   });
 
   test("keeps drafts when the sidebar is hidden and opens it from a passage or a comment link", async ({
