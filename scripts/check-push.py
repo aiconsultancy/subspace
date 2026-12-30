@@ -10,11 +10,13 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 RUST_PROJECTS = ("subspace-framework", "subspace-desktop")
 # Used only when a branch brings in main: what each project's checks read
-# outside it, as path prefixes, where a path is an input when it is a prefix or
-# lies below one. The Cargo map holds Cargo path dependencies, whose code counts but not
-# their documentation; the other map the folders the checks read, every path
-# of them. project_checks routes two reads itself: the API's openapi.json to
-# the web app, and the web app's sample data to the desktop's comparison.
+# outside it, as path prefixes, where a path is an input when it is a prefix
+# or lies below one. The Cargo map holds Cargo path dependencies, whose code
+# counts but not their documentation; the other map the folders the checks
+# read, every path of them. project_checks routes two reads itself: the API's
+# openapi.json to the web app, and the web app's sample data to the desktop's
+# comparison. iOS lint-checks also reads this file and the desktop's Cargo
+# manifests, which the check-push-cargo-inputs hook in prek.toml covers.
 CARGO_DEPENDENCIES = {
     "subspace-desktop": {"subspace-framework"},
     # What the mobile core builds, as subspace-ios/scripts/ci-paths.py reads it
@@ -31,7 +33,6 @@ PROJECT_DEPENDENCIES = {
     "subspace-api": {"agent-skills"},
     "subspace-ios": {".github/workflows"},
 }
-LINT = ("make", "lint-checks")
 PATH_DIFF = ("--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z")
 
 
@@ -123,8 +124,12 @@ def project_checks(paths):
     if any(file.parts[0] == "agent-skills" and file.suffix.lower() != ".md" for file in files):
         yield "agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/*.test.mjs")
 
-    if any(file.parts[0] == "subspace-ios" and file != PurePosixPath("subspace-ios", "prek.toml") for file in files):
-        yield "subspace-ios", LINT
+    if any(
+        file.parts[0] == "subspace-ios"
+        and file != PurePosixPath("subspace-ios", "prek.toml")
+        for file in files
+    ):
+        yield "subspace-ios", ("make", "lint-checks")
     if any(file.parts[:2] == ("subspace-ios", "core") and is_code(file) for file in files):
         yield "subspace-ios", ("make", "core-tear")
 
@@ -138,8 +143,12 @@ def project_checks(paths):
         if code:
             fully_checked.add(project)
             yield project, ("mise", "run", "check")
-            quality = {PurePosixPath(project, "rustqual.toml"), PurePosixPath(project, "rustqual-baseline.json")}
-            if any(file.suffix == ".rs" or file in quality for file in code):
+            if any(
+                file.suffix == ".rs"
+                or file in {PurePosixPath(project, "rustqual.toml"),
+                            PurePosixPath(project, "rustqual-baseline.json")}
+                for file in code
+            ):
                 yield project, ("mise", "run", "quality")
             if project == "subspace-desktop":
                 # The Tear models drive the hub's paging and the IRC login
@@ -150,24 +159,34 @@ def project_checks(paths):
 
     if any(file.parts[0] == "subspace-api" and file.suffix.lower() != ".md" for file in files):
         package = json.loads((ROOT / "subspace-api" / "package.json").read_text(encoding="utf-8"))
-        for args in (("install", "--frozen-lockfile"), ("run", "typecheck"), ("run", "lint"), ("test",),
-                     ("run", "test:tear")):
+        for args in (
+            ("install", "--frozen-lockfile"),
+            ("run", "typecheck"),
+            ("run", "lint"),
+            ("test",),
+            ("run", "test:tear"),
+        ):
             yield "subspace-api", ("mise", "exec", package["packageManager"], "--", "bun", *args)
 
     # The web app's API types are generated from the API's OpenAPI document, so a change to it
     # checks the web app for drift.
-    web = [file for file in files if file == PurePosixPath("subspace-api", "openapi.json")
-           or file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
-           and file != PurePosixPath("subspace-web", "prek.toml")]
+    web = [
+        file for file in files
+        if (file.parts[0] == "subspace-web" and file.suffix.lower() != ".md"
+            and file != PurePosixPath("subspace-web", "prek.toml"))
+        or file == PurePosixPath("subspace-api", "openapi.json")
+    ]
     if web:
         yield "subspace-web", ("mise", "run", "deps")
         # The desktop's captures retell the web app's sample data, so a change to the data
         # compares the two, unless this push runs the desktop's full check, which includes the
         # comparison. Both skip it while the web app's packages are missing, so it follows deps
         # here; the full check has already run by now and relies on an earlier install.
-        mock_api = PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
         if "subspace-desktop" not in fully_checked and any(
-                file.parts[:3] == ("subspace-web", "src", "mocks") or file == mock_api for file in web):
+            file.parts[:3] == ("subspace-web", "src", "mocks")
+            or file == PurePosixPath("subspace-web", "scripts", "serve-mock-api.ts")
+            for file in web
+        ):
             yield "subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py")
         yield "subspace-web", ("mise", "run", "check")
 
@@ -177,7 +196,8 @@ def routed_checks(paths):
     working tree, which every check reads: of the documentation checks, only
     that one follows links into other projects."""
     checks = list(project_checks(paths))
-    if not all(os.path.lexists(ROOT / path) for path in paths) and ("subspace-ios", LINT) not in checks:
+    gone = not all(os.path.lexists(ROOT / path) for path in paths)
+    if gone and ("subspace-ios", ("make", "lint-checks")) not in checks:
         checks.append(("subspace-ios", ("python3", "scripts/check-doc-links.py")))
     return checks
 

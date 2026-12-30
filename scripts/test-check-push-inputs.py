@@ -1,10 +1,11 @@
-"""Check that the Cargo map in scripts/check-push.py names what the Cargo
-manifests build outside each project. It reads the manifests through
-subspace-ios/scripts/ci-paths.py, so it needs Python 3.11 (tomllib)."""
+"""Check the Cargo map in scripts/check-push.py against the Cargo manifests:
+for iOS, what the mobile core builds outside the project; for the desktop,
+the paths outside the project that its manifests point to. It reads the
+manifests through subspace-ios/scripts/ci-paths.py, so it needs Python 3.11
+(tomllib)."""
 
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path, PurePosixPath
-import os
 import subprocess
 import tempfile
 import unittest
@@ -23,17 +24,10 @@ HOOK = load("check_push", ROOT / "scripts" / "check-push.py")
 CI_PATHS = load("ci_paths", ROOT / "subspace-ios" / "scripts" / "ci-paths.py")
 
 
-def outside_paths(root, project, env=None):
-    """The path dependencies and [patch] paths of a project's manifests that lie outside it."""
-    listed = subprocess.run(["git", "ls-files", "--", project], cwd=root, env=env, capture_output=True,
-                            text=True, check=True).stdout.split()
-    paths = set()
-    for manifest in (PurePosixPath(path) for path in listed if path.endswith("Cargo.toml")):
-        toml = CI_PATHS.read_toml(root, manifest)
-        if "package" in toml:
-            paths |= set(CI_PATHS.path_dependencies(root, manifest.parent, True))
-        paths |= {CI_PATHS.normal(manifest.parent / spec["path"]) for table in toml.get("patch", {}).values()
-                  for spec in table.values() if isinstance(spec, dict) and "path" in spec}
+def outside_paths(root, project, manifests):
+    """The path dependencies and [patch] paths of these manifests that lie outside the project. A
+    workspace root without [package] has no dependency tables of its own, so only its patches count."""
+    paths = {path for manifest in manifests for path in CI_PATHS.path_dependencies(root, manifest.parent, True)}
     return sorted(str(path) for path in paths if path.parts[0] != project)
 
 
@@ -50,8 +44,12 @@ class CargoInputs(unittest.TestCase):
                                             if path.parts[0] != "subspace-ios"])
 
     def test_the_desktop_inputs_are_its_path_dependencies_and_patches_outside_the_project(self):
-        self.assertTrue(outside_paths(ROOT, "subspace-desktop"))
-        self.assert_covers("subspace-desktop", outside_paths(ROOT, "subspace-desktop"))
+        listed = subprocess.run(["git", "ls-files", "-z", "--", "subspace-desktop"], cwd=ROOT,
+                                capture_output=True, check=True).stdout.decode().split("\0")
+        manifests = [PurePosixPath(path) for path in listed if PurePosixPath(path).name == "Cargo.toml"]
+        outside = outside_paths(ROOT, "subspace-desktop", manifests)
+        self.assertTrue(outside)
+        self.assert_covers("subspace-desktop", outside)
 
     def test_path_dependencies_and_a_workspace_patch_outside_the_project_count(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -60,11 +58,9 @@ class CargoInputs(unittest.TestCase):
             (root / "desktop/Cargo.toml").write_text('[workspace]\n[patch.crates-io]\nx = { path = "../vendor/x" }\n')
             (root / "desktop/app/Cargo.toml").write_text('[package]\nname = "app"\n[dependencies]\n'
                                                        'lib = { path = "../../lib" }\nown = { path = "../own" }\n')
-            # A commit hook's Git variables must not reach this repository.
-            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-            subprocess.run(["git", "init", "-q"], cwd=root, env=env, check=True)
-            subprocess.run(["git", "add", "-A"], cwd=root, env=env, check=True)
-            self.assertEqual(outside_paths(root, "desktop", env), ["lib", "vendor/x"])
+            manifests = [PurePosixPath("desktop/Cargo.toml"), PurePosixPath("desktop/app/Cargo.toml")]
+            self.assertEqual(outside_paths(root, "desktop", manifests[:1]), ["vendor/x"])
+            self.assertEqual(outside_paths(root, "desktop", manifests), ["lib", "vendor/x"])
 
 
 if __name__ == "__main__":

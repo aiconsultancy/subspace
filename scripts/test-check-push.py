@@ -159,6 +159,7 @@ class CheckPush(unittest.TestCase):
                 self.assertEqual(routed(["subspace-web/kept.ts"]), self.checks("subspace-web/kept.ts"))
                 self.assertEqual(routed(["subspace-web/gone.ts"]), [*self.checks("subspace-web/gone.ts"), LINK_CHECK])
                 self.assertIn(LINK_CHECK, routed(["subspace-web/kept.ts", "subspace-web/gone.ts"]))
+                self.assertTrue((HOOK["ROOT"] / LINK_CHECK[0] / LINK_CHECK[1][-1]).is_file())
                 # lint-checks runs the link check already.
                 self.assertEqual(routed(["subspace-ios/gone.md"]), [("subspace-ios", ("make", "lint-checks"))])
 
@@ -360,16 +361,18 @@ class PushHistory(unittest.TestCase):
         self.assertEqual(checks, list(HOOK["project_checks"]([api])))
         self.assertIn(("subspace-api", ("bun", "test")), [(project, cmd[-2:]) for project, cmd in checks])
 
-    def test_api_change_checks_the_web_app_through_openapi_only(self):
-        # The web app reads only openapi.json of the API, which project_checks routes to it.
-        for api, web_checked in (("subspace-api/openapi.json", True), ("subspace-api/src/main.ts", False)):
-            with self.subTest(api=api):
-                self.setUp()
-                before, _ = self.merge_main(api, main_path="subspace-web/src/lib/api/generated/schema.d.ts")
-                paths = self.paths(before)
-                self.assertEqual(paths, [api])
-                checks = list(HOOK["project_checks"](paths))
-                self.assertEqual(("subspace-web", ("mise", "run", "check")) in checks, web_checked)
+    # The web app reads only openapi.json of the API, which project_checks routes to it.
+    def assert_api_branch_checks_the_web_app(self, api, web_checked):
+        before, _ = self.merge_main(api, main_path="subspace-web/src/lib/api/generated/schema.d.ts")
+        paths = self.paths(before)
+        self.assertEqual(paths, [api])
+        self.assertEqual(("subspace-web", ("mise", "run", "check")) in HOOK["project_checks"](paths), web_checked)
+
+    def test_openapi_branch_checks_the_web_app(self):
+        self.assert_api_branch_checks_the_web_app("subspace-api/openapi.json", True)
+
+    def test_other_api_branch_inherits_no_web_changes(self):
+        self.assert_api_branch_checks_the_web_app("subspace-api/src/main.ts", False)
 
     def test_main_merge_keeps_pushed_edits_that_cancel_out(self):
         web = "subspace-web/fixture.ts"
