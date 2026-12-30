@@ -170,9 +170,27 @@ private network, on a workstation already connected to it:
      printf '%s\n' "$out" | tail -n 1 > "$dir/device-invite")
    ```
 
-   This needs `sudo` without a password prompt on the VM. Otherwise run the
-   command on the VM as root with the same `| tail -n 1` into a root-only
-   file, and copy that file to the workstation over the same route.
+   This needs `sudo` without a password prompt on the VM. Otherwise log in
+   to the VM as yourself and run the quoted `sudo docker compose …
+   auth:owner …` command from above there, where `sudo` can ask for its
+   password. Your own shell writes the code to a file only you can read, and
+   only if the command succeeded:
+
+   ```sh
+   (umask 077 && rm -f ~/owner-invite &&
+     out=$(sudo docker compose … auth:owner …) &&
+     printf '%s\n' "$out" | tail -n 1 > ~/owner-invite)
+   ```
+
+   Then, on the workstation, with `dir` set as above, copy it into place and
+   delete it on the VM:
+
+   ```sh
+   mkdir -p "$dir" &&
+     scp -p azureuser@fleet-ssh.example.com:owner-invite "$dir/device-invite.new" &&
+     mv -f "$dir/device-invite.new" "$dir/device-invite" &&
+     ssh azureuser@fleet-ssh.example.com rm owner-invite
+   ```
 
 3. Open Subspace, quitting it first if it is running, before the invite
    expires, 60 minutes later by default. It redeems the invite, keeps the
