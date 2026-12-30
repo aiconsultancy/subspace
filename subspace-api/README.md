@@ -1426,7 +1426,8 @@ links.
 | `WEB_WORKOS_API_HOSTNAME`                                                              | Custom AuthKit domain for the [web app](#sign-in-settings-for-the-web-app). Needs `workos`.                     |
 | `WEB_ENTRA_SCOPE`                                                                      | Web app's Entra scope, by default `api://<ENTRA_AUDIENCE>/<ENTRA_SCOPE>`. Needs `entra`.                        |
 
-Compose passes every setting above through from the environment or `.env`. A
+Compose passes on only the settings that `compose.yaml` lists, from the
+environment or `.env`; give any other setting above to the API in an override. A
 `_FILE` setting names a path inside the container, so mount the file there with a
 `compose.override.yaml` beside `compose.yaml`, which Compose reads automatically.
 For example, to reserve the IRC server's existing accounts before the username

@@ -2138,7 +2138,9 @@ uses for the API: `http://127.0.0.1:3000/` through the SSH tunnel, or
 `https://<private name>/` with [direct private access](../docs/private-access.md#an-existing-private-network).
 It is the API's own origin, so it needs no port, proxy or firewall rule of its
 own, and it signs in with the API's own providers: development sign-in through
-the loopback tunnel, WorkOS or Entra on the private network.
+the loopback tunnel, and WorkOS, Entra or
+[workstation pairing](../subspace-api/README.md#workstation-pairing) on the
+private network.
 
 The host installers send `subspace-web/` with the payload. Setup copies it to
 `/opt/subspace/subspace-web`, beside the API's Compose files in
