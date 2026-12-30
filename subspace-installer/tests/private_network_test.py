@@ -41,8 +41,14 @@ OWN = "https://fleet.example.com"  # CHOICE's own HTTPS origin
 # found.
 GENERAL = (r"^Private ingress requires WorkOS, Entra or pairing in production, with development sign-in and the "
            r"header-only agent listener off\. Configure the API before enabling it\.$")
-AUDIENCE = (r"^With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be https://fleet\.example\.com\. "
+
+
+def audience_refusal(name):
+    return (rf"^With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be https://{re.escape(name)}\. "
             r"Configure the API before enabling it\.$")
+
+
+AUDIENCE = audience_refusal("fleet.example.com")
 # (changes to PRODUCTION, the refusal expected, or None to serve that API), for CHOICE's network.
 SIGN_IN = (
     ({}, None), ({"AUTH_PROVIDERS": "entra"}, None), ({"AUTH_PROVIDERS": "workos,entra"}, None),
@@ -79,14 +85,6 @@ SIGN_IN = (
 
 def sign_in_settings(changes):
     return {key: value for key, value in {**PRODUCTION, **changes}.items() if value is not None}
-
-
-# Two networks for the running-API check, which must pass the one it serves: an API paired for CHOICE's name is
-# served there and refused for another name. (The plan's caller is covered by the api.env test.)
-PAIRED = {"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}
-DEVELOPMENT = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
-NETWORKS = ((CHOICE, None), ("other.example.com,eth0,10.20.1.4,10.21.0.0/24",
-                             AUDIENCE.replace(r"fleet\.example\.com", r"other\.example\.com")))
 
 
 # api.env as an operator may write it: (DEVICE_TOKEN_AUDIENCE lines, the refusal expected or None). Compose gives the
@@ -161,9 +159,15 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                         private_network.require_production_sign_in(sign_in_settings(changes), Network.parse(CHOICE))
 
     def test_startup_checks_the_actual_running_api_not_the_desired_env_file(self):
-        # An old development API still running after a failed update is refused, whatever api.env now says.
-        running = (*((PAIRED, choice, refusal) for choice, refusal in NETWORKS), (DEVELOPMENT, CHOICE, GENERAL))
-        for settings, choice, refusal in running:
+        paired = {"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}
+        development = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
+        other = "other.example.com,eth0,10.20.1.4,10.21.0.0/24"
+        for settings, choice, refusal in (
+                (paired, CHOICE, None),
+                # verify passes the network it serves: the same API is refused for another name.
+                (paired, other, audience_refusal("other.example.com")),
+                # An old development API still running after a failed update is refused, whatever api.env says.
+                (development, CHOICE, GENERAL)):
             with self.subTest(settings=settings, choice=choice), ExitStack() as stack:
                 stack.enter_context(patch("private_network.command", side_effect=[
                     "mock-id", json.dumps([f"{key}={value}" for key, value in sign_in_settings(settings).items()]),

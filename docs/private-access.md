@@ -153,19 +153,21 @@ private network, on a workstation already connected to it:
    reaches only that file, never the screen or the shell's history. In a
    POSIX shell, set `dir` to the settings folder from step 1, quoted: on
    macOS, `dir="$HOME/Library/Application Support/subspace"`. The command
-   makes the folder first and removes any earlier invite, since `umask`
-   does not tighten an existing file and Desktop refuses one others can
-   read:
+   makes the folder first and keeps the output until `auth:owner` has
+   succeeded. Only then does it replace any earlier invite, removing it
+   first, since `umask` does not tighten an existing file and Desktop
+   refuses one others can read:
 
    ```sh
    dir="$HOME/.config/subspace"
-   mkdir -p "$dir" && rm -f "$dir/device-invite" && (umask 077 &&
-     ssh azureuser@fleet-ssh.example.com "sudo docker compose \
+   mkdir -p "$dir" && (umask 077 &&
+     out=$(ssh azureuser@fleet-ssh.example.com "sudo docker compose \
      --project-name subspace-api --project-directory /opt/subspace/api \
      --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
      -f /root/fleet/api.override.yaml exec -u 0 -T api bun run auth:owner \
-     example --name 'Tamsin Pryor' --email tamsin@example.com" \
-     | tail -n 1 > "$dir/device-invite")
+     example --name 'Tamsin Pryor' --email tamsin@example.com") &&
+     rm -f "$dir/device-invite" &&
+     printf '%s\n' "$out" | tail -n 1 > "$dir/device-invite")
    ```
 
    This needs `sudo` without a password prompt on the VM. Otherwise run the
