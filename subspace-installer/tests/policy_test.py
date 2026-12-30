@@ -3115,6 +3115,23 @@ class AgentDispatchTests(unittest.TestCase):
             self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", [op]), "ask")
         self.assertEqual(fixture.opencode_decision(rules, "stargate_crew", ["roster"]), "allow")
 
+    def test_liaison_protects_credentials_after_inherited_read_prompts(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"})
+        cfg = validate(self.config, self.secrets)
+        starter = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(starter, "read", [".env.example"]), "allow")
+        self.config["harness"] = {"captain": {"extraPermissions": [
+            {"action": "read", "resource": "*", "effect": "ask"}]}}
+        for policy in ({}, {"permissions": [{"action": "read", "resource": "*", "effect": "allow"}]}):
+            captain["harness"] = policy
+            cfg = validate(self.config, self.secrets)
+            rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+            self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "ask")
+            for path in (".env", "docs/.env.local", "cert.pem", "sign.key"):
+                self.assertEqual(fixture.opencode_decision(rules, "read", [path]), "deny", path)
+
     def test_liaison_retains_only_scoped_reads_from_a_replacement_policy(self):
         captain = self.config["captains"][0]
         captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},

@@ -1714,6 +1714,7 @@ def liaison_policy(person):
     reads = {"read", "glob", "grep", "skill", "external_directory"}
     deny = base[0]
     protected = [r for r in base if r["action"] == "read" and r["effect"] == "deny"]
+
     def restricted(rule):
         # A request for approval must never turn a forbidden write into an option.
         if rule["effect"] == "ask" and rule["action"] not in reads | {"stargate_mail"}:
@@ -1731,10 +1732,13 @@ def liaison_policy(person):
                 restrictions.extend(defaults)
             elif rule["effect"] != "allow" or rule["action"] in reads:
                 restrictions.append(restricted(rule))
-        restrictions.extend(protected)
     base.extend({"action": "shell", "resource": command, "effect": "allow"}
                 for command in ("git status", "git status --short", "git log -1", "git diff --stat"))
     restrictions.extend(restricted(rule) for rule in harness["extraPermissions"] if rule["effect"] != "allow")
+    # Inherited read prompts must not override a credential denial. Keep
+    # the standard .env.example exception only on the unmodified read policy.
+    if explicit or any(r["action"] == "read" and r["effect"] == "ask" for r in restrictions):
+        restrictions.extend(protected)
     harness.update(operatorRulesFrom=len(base), permissions=[*base, *restrictions], extraPermissions=[])
 
 
