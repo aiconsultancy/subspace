@@ -1560,14 +1560,19 @@ function verifyIdleShip(
     expect(yield* batch()).toEqual({ ...caughtUp, changed: false });
     const automatic = yield* view();
     expect(automatic).toMatchObject({
-      freshness: "pending",
+      freshness: "current",
       confirmed: false,
       current: before.current,
     });
     const listed = (yield* channelStatuses(owner, fleet)).items.find(
       (item) => item.shipId === shipId,
     );
-    expect(listed).toMatchObject({ current: before.current, freshness: "pending", enabled: true });
+    expect(listed).toMatchObject({
+      current: before.current,
+      freshness: "current",
+      confirmed: false,
+      enabled: true,
+    });
     expect(automatic.issueReferences).toEqual(draft.issueReferences);
     expect(automatic.actions).toEqual(before.actions);
     expect(automatic.history).not.toContainEqual(before.current!);
@@ -1602,7 +1607,7 @@ function verifyIdleShip(
     const changed = { ...JSON.parse(tracker!.maintenance), dependencies: ["departed"] };
     yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(changed)}
       where channel_key=${shipId} and revision=${tracker!.revision} returning revision`);
-    expect((yield* view()).current).toEqual(before.current);
+    expect(yield* view()).toMatchObject({ current: before.current, freshness: "pending" });
     yield* renew();
     expect((yield* view()).current).toEqual(before.current);
 

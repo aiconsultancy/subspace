@@ -4144,8 +4144,10 @@ binding change withdraws the affected text, including any Starbase excerpt.
 If two consecutive renewals observe the same changed tracker outcome
 after a captain confirmed a ship briefing, the API records the new outcome
 for Starbase. Ship readers keep the last valid captain briefing, its
-revision and its timestamp for up to 30 days. Pending indicates that work
-has changed since the briefing. A private write or turn start prevents that
+revision and its timestamp for up to 30 days. Coverage stays `pending`
+until the tracker catches up. It then returns to `current` with
+`confirmed: false` until the captain reconfirms the briefing during
+ordinary work. A private write or turn start prevents that
 update until the captain confirms again. The new outcome can feed
 Starbase, but it never confirms that a reader has nothing to do. Existing
 requests keep their IDs. An unchanged outcome creates no new revision.

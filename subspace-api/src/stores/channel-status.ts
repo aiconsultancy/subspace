@@ -571,7 +571,8 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         issueReferences: (note ? meta(note) : info)?.issueReferences ?? [],
         enabled: !!display && !!current && now - Number(current.checkedAt) < 10 * minute,
         current: display ? briefing(display, facts, fleet, member.id === officer) : null,
-        freshness: note && coverage === "current" ? "pending" : coverage,
+        // A retained captain note does not undo a verified tracker observation.
+        freshness: coverage,
         actions: [
           ...facts.actions,
           ...actions.filter((a) => a.shipId === shipId || shipId === null),
