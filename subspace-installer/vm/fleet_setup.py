@@ -4199,13 +4199,15 @@ def provision_paired(answers, saved, checked, api_block, adopt):
     return {**api_block, "initiatives": [initiative]}, grant
 
 
-def first_owner_invite(answers, interactive):
+def first_owner_invite(answers, args):
     """A paired fleet's owner's first invite (auth:owner's, only its code), made on its first successful run and only
-    for an interactive one; or else, None and the closing line saying how to get one."""
+    for an interactive one, as gather has it, with a terminal for the code too: never an unattended run
+    (--non-interactive, which ./install.sh --yes passes even with a terminal), a coding agent's transcript or a log.
+    Otherwise, None and the closing line saying how to get one."""
     command = owner_invite_command(answers)
     if answers["provisioned"]["inviteSettled"]:
         return None, pairing_setup.no_invite("settled", command)
-    if not interactive:
+    if args.non_interactive or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return None, pairing_setup.no_invite("unattended", command)
     try:
         return pairing_setup.invite(compose(*api_script_as_root("auth:owner", answers["organisation"]),
@@ -5459,10 +5461,7 @@ def finish_setup(applied):
     except SetupError as error:
         say(f"WARNING: {error}")
     # Made before the lockdown's rollback timer starts, and printed at the very end.
-    # Interactive as gather has it, with a terminal for the code too: never an unattended run (--non-interactive,
-    # which ./install.sh --yes passes even with a terminal), a coding agent's transcript or a log.
-    interactive = not applied.args.non_interactive and sys.stdin.isatty() and sys.stdout.isatty()
-    invite, closing = first_owner_invite(answers, interactive) if root else (None, None)
+    invite, closing = first_owner_invite(answers, applied.args) if root else (None, None)
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
