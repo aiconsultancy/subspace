@@ -111,9 +111,10 @@ symlink). It has no HTTP route. A request looks like this:
   officers keep their member IDs and key credentials. A captain takes the ship
   of the name the specification gives. When no ship has that name, the captain's
   current ship is renamed, so a renamed ship keeps its record, unless a listed
-  captain names that ship or an earlier captain took it; then a new ship is
-  created. Captains who swap ship names swap ships, which keep their names.
-  Omission does not delete a ship or deactivate an officer, unless
+  captain names that ship, an earlier captain took it, or an active officer the
+  specification leaves out also holds it (without `deactivateMissing`); then a
+  new ship is created. Captains who swap ship names swap ships, which keep their
+  names. Omission does not delete a ship or deactivate an officer, unless
   `deactivateMissing` asks for it. The command does not create Ergo accounts or
   keys.
 - Without an `initiative` field, setup picks a non-archived initiative: one of
@@ -129,8 +130,11 @@ symlink). It has no HTTP route. A request looks like this:
 - `deactivateMissing` is optional and `false` by default. With `true`, the
   command deactivates this fleet's active rear admiral and captains that the
   specification leaves out, in the same transaction, and clears the channel of
-  every ship one of the fleet's active officers had before the run and no listed
-  captain has after it. It is the same deactivation as
+  every ship of the fleet that no listed captain takes and that one of the
+  fleet's active officers had before the run, or whose channel is a listed
+  captain's, such as a duplicate an earlier rename left. Other ships without a
+  captain keep their channels, including those of officers an administrator
+  deactivated before. It is the same deactivation as
   `POST /api/v1/agents/{agentId}/deactivate`: the officer's key credentials are
   kept but refused while it is inactive, and each change is audited. Agents of
   other fleets, and this fleet's crew and service identities, are never changed.
@@ -194,7 +198,9 @@ The command runs in one transaction that takes the organisation's row
 that lock while holding fleet, ship or officer rows. Ordinary fleet and ship
 creation take the same row before inserting, as other writes to an
 organisation's members and agents do. A request that overlaps a run waits for
-it and then commits or gets the usual 409; neither deadlocks.
+it and then commits or gets the usual 409. An officer that publishes a briefing
+while a run changes its record can meet the run in a deadlock on PostgreSQL:
+one of the two is rolled back, and running the command again works.
 
 ## Decisions
 
