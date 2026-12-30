@@ -80,10 +80,6 @@ export const activityFields = (active: boolean, byId: string) => ({
   deactivatedById: active ? null : byId,
 });
 
-/** Deactivate an agent as the deactivate route does: its key credentials stay, refused while inactive. */
-export const deactivateAgent = (edits: AgentCatalogueEdits, agent: AgentRow, byId: string) =>
-  updateRegistration(edits, agent, activityFields(false, byId));
-
 export const updateRegistration = (
   edits: AgentCatalogueEdits,
   old: AgentRow,

@@ -92,8 +92,8 @@ export function agentEditsSqlite(tx: SqliteTransaction): AgentCatalogueEdits {
         .from(sqlite.users)
         .where(
           and(
-            eq(sqlite.users.organisationId, organisationId.toLowerCase()),
-            eq(sqlite.users.agentFleetId, fleetId.toLowerCase()),
+            eq(sqlite.users.organisationId, organisationId),
+            eq(sqlite.users.agentFleetId, fleetId),
             inArray(sqlite.users.agentRank, ["rearAdmiral", "captain"]),
             eq(sqlite.users.active, true),
           ),

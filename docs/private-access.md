@@ -67,7 +67,9 @@ never reaches its transcript. Step 2 below says how to save it; later runs,
 even in a terminal, print only the command for a new one. Pass
 `--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
 demo data, so `--demo` is refused. An officer taken out of the roster keeps an
-active agent record, which setup names and an administrator deactivates.
+active agent record, which setup names and an administrator deactivates. A ship
+given a name another ship of the fleet already has moves its captain to that
+ship, so rename such ships in separate runs.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace

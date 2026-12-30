@@ -68,13 +68,13 @@ export type Adapter = {
     name: string,
     service: boolean,
   ) => Effect.Effect<void, unknown>;
-  /** Put an agent on another ship, as an administrator may, so two captains share it. */
   /** A ship of the result's fleet that no officer is on, as an earlier rename may have left. */
   readonly addShip: (
     result: Provisioned,
     name: string,
     channel: string,
   ) => Effect.Effect<void, unknown>;
+  /** Put an agent on another ship, as an administrator may, so two captains share it. */
   readonly moveAgent: (
     agentId: string,
     shipId: string,
