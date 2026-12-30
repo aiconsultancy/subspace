@@ -1522,7 +1522,13 @@ When guided setup runs both Ergo and a development-sign-in API on one VM,
 they share an authentication hook over the private API Compose network.
 The API's signing secret is mounted only into the API. Ergo receives the
 separate hook token. The advertised IRC addresses are the loopback listener
-ports. An existing operator-configured IRC issuer is retained.
+ports. An existing operator-configured IRC issuer is retained. A fleet set
+up for
+[workstation pairing](../docs/private-access.md#an-existing-private-network)
+shares the hook the same way, with the `pairing:` organisation, and its
+settings are setup's on every run. With its private network on, the fleet
+advertises the private name, port 6697 with TLS, which `IRC_AUTH_SERVERS`
+also lists beside the loopback ports.
 
 If a managed shared Ergo server uses the API selected by `--api-target` or
 `--api-url`, first configure that API to issue credentials for the shared
@@ -1881,7 +1887,10 @@ A fleet set up for workstation pairing is provisioned as root instead, which
 finds ships by name: a renamed ship gets a second record, with the same
 channel, beside the first. It leaves a removed officer's agent record active
 and the captain's ship keeps its channel: setup names the officer, and an
-administrator deactivates the record. The installer refuses, naming the
+administrator deactivates the record. To bring back a captain removed and
+deactivated that way, an administrator reactivates the agent record first;
+then run setup with the captain on the roster again. Until then the API
+refuses the provisioning, and setup stops. The installer refuses, naming the
 record, to take over an agent with the same IRC nick under another account
 subject, an agent of another fleet, or a name
 another agent already has as its name or IRC nick.
@@ -1932,20 +1941,21 @@ officers), setup refuses another `--organisation`, `--admin-email` or
 The fleet's record gives workstations IRC at the private name, port 6697 with
 TLS, and setup derives the API's `DEVICE_TOKEN_AUDIENCE` and IRC sign-in
 settings from that name on every run. At the end of the first run that
-succeeds, setup prints the owner's first invite once, to a terminal only, and
-keeps it nowhere; without a terminal, and on every later run, it prints the
-command for one instead. Agent dispatch, demo data, `subspace-setup token`,
-`demo` and `register-fleet` need development sign-in and stop on such a fleet;
-its officers have plain names already, so `rename-officers` has nothing to
-rename. `subspace-setup register-fleet` registers a further fleet's from its
-`subspace-setup fleet-registration` output. `subspace-setup --fleet-api-url
-<https address>` sets the address (`--fleet-api-url tunnel` goes back to the
-tunnel's end). A further fleet's registration carries only an address given
-that way, or none while its Fleet API is off: every fleet's tunnel uses the
-same local ports, so the tunnel's loopback end belongs to the first fleet, and
-`register-fleet` refuses a loopback address for a further fleet. Without one,
-the API keeps the address it has. Setup gives the fleet's initiative no
-channels of its own: the standard channels belong to the fleet and its ships.
+succeeds, setup prints the owner's first invite once, only when run
+interactively in a terminal, and keeps it nowhere; otherwise, and on every
+later run, it prints the command for one instead. Agent dispatch, demo data,
+`subspace-setup token`, `demo` and `register-fleet` need development sign-in
+and stop on such a fleet; its officers have plain names already, so
+`rename-officers` has nothing to rename. `subspace-setup register-fleet`
+registers a further fleet's from its `subspace-setup fleet-registration`
+output. `subspace-setup --fleet-api-url <https address>` sets the address
+(`--fleet-api-url tunnel` goes back to the tunnel's end). A further fleet's
+registration carries only an address given that way, or none while its Fleet
+API is off: every fleet's tunnel uses the same local ports, so the tunnel's
+loopback end belongs to the first fleet, and `register-fleet` refuses a
+loopback address for a further fleet. Without one, the API keeps the address
+it has. Setup gives the fleet's initiative no channels of its own: the
+standard channels belong to the fleet and its ships.
 
 For individually managed services, export the fleet's service metadata with
 `subspace-fleetctl service-metadata` and apply it on the API host with

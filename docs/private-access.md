@@ -52,8 +52,9 @@ owner's own address, and `--admin-name`, by default the part of the address
 before the @. Until a run has provisioned the fleet, a rerun can correct them;
 after that, setup refuses a different organisation, address or name before it
 changes anything. At the end of the first run that succeeds, setup prints the
-owner's first invite once, and only to a terminal: run by a coding agent, or
-with its output in a log, it prints none and says how to get one. Step 2 below
+owner's first invite once, and only when run interactively in a terminal: run
+with `--yes` or `--non-interactive`, by a coding agent, or with its output in
+a log, it prints none and says how to get one. Step 2 below
 says how to save it; later runs, even in a terminal, print only the command
 for a new one. Pass `--no-agent-dispatch`: agent dispatch still needs
 development sign-in, as does demo data, so `--demo` is refused. An officer
@@ -112,21 +113,35 @@ does not renew the certificate. Replace the two files and rerun setup to
 pick up a renewal. The privacy audit warns if the installed certificate
 expires within 30 days.
 
-For example, on a fresh VM, run in a terminal so that the owner's invite is
-printed:
+For a new fleet, run the installer from your workstation, with the
+certificates already on the VM: `subspace-setup` is not there until its
+first run. Do a dry run first. Run both in a terminal and without `--yes`,
+so that setup can print the owner's invite. The first real run must already
+have `--private-network`: a fleet set up without it signs in with
+development sign-in and can never be paired later.
 
 ```sh
-sudo subspace-setup --dry-run --no-agent-dispatch \
+./install.sh --remote azureuser@fleet-ssh.example.com --dry-run \
+  --no-agent-dispatch \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+./install.sh --remote azureuser@fleet-ssh.example.com \
+  --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+```
+
+To run setup again on the VM, pass the same options to
+`sudo subspace-setup`:
+
+```sh
 sudo subspace-setup --no-agent-dispatch \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
-The same command runs that fleet again. On a fleet VM with a configured
-production API and no local `api` block in `fleet.json`, leave out the
-owner's flags:
+On a fleet VM with a configured production API and no local `api` block in
+`fleet.json`, leave out the owner's flags:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \
@@ -135,9 +150,10 @@ sudo subspace-setup --no-agent-dispatch \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
-Confirm the lockdown from a new SSH session, as setup directs. If using
-`./install.sh --remote …`, pass the same options; put the certificates and
-API settings on the VM first. Remove 443 and 6697 from any existing
+Confirm the lockdown from a new SSH session, as setup directs. For an
+existing fleet installed with `./install.sh --remote …`, you can pass the
+same options to it instead; put the certificates and API settings on the VM
+first. Remove 443 and 6697 from any existing
 `--allow-port` list: pass a new list or `--allow-port ''` to clear it.
 `--access` still only selects the SSH policy;
 for a routed ZTNA connector elsewhere, use `--access ssh --ssh-from` with
@@ -286,7 +302,12 @@ API-issued IRC login, the registered fleet's IRC endpoint and
 `IRC_AUTH_SERVERS` must name `fleet.example.com:6697` and Ergo must use the
 [API sign-in hook](../subspace-irc/README.md#sign-in-through-the-subspace-api).
 An organisation administrator creates or edits the API's fleet record with
-`ircHost: "fleet.example.com"`, `ircPort: 6697` and `ircTls: true`.
+`ircHost: "fleet.example.com"`, `ircPort: 6697` and `ircTls: true`; for a
+paired fleet, setup does. The officers take orders only from the fleet's
+`--admin` IRC account (`admiral` unless you chose another), not from the
+account the API gives the owner. To give them orders, sign in to
+`fleet.example.com:6697` with TLS as that account, with the password
+`sudo subspace-setup secret irc-admin` prints on the VM.
 On a single VM, the installer mounts the hook files and points Ergo at the
 loopback API's container when `api.env` sets:
 

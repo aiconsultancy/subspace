@@ -377,9 +377,9 @@ answer it now.
     not available with development sign-in, so pass `--no-agent-dispatch`.
     A new paired fleet also needs the owner's own `--admin-email` and their
     name, `--admin-name`, which do not change once setup has provisioned it.
-    The invite gives administrator access, so setup prints it only to a
-    terminal: run unattended, it prints none. Have the owner save one as the
-    guide says, and never paste it into the chat.
+    The invite gives administrator access, so setup prints it only when run
+    interactively in a terminal: with `--yes`, it prints none. Have the
+    owner save one as the guide says, and never paste it into the chat.
     Ask for any addresses that alone may use SSH (`--ssh-from`). Keep the
     SSH route for administration.
     For self-hosted private access inside Desktop, use
@@ -1334,7 +1334,7 @@ subnets in the user's virtual network. Run it only when the user asks.
      requires production sign-in. On a new fleet, setup sets up workstation
      pairing: it registers the fleet, its ships and officers as root in
      place of the development sign-in steps above, and prints the owner's
-     first invite once at the end, to a terminal only. On an existing fleet
+     first invite once at the end of an interactive run. On an existing fleet
      it skips those steps and leaves fleet registration to the operator.
      For an existing local API, setup refuses this change unless you pass
      `--accept-officer-tracker-access-loss`: officers lose installer-managed
