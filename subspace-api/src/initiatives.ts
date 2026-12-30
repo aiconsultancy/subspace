@@ -40,6 +40,18 @@ export const memberInitiatives = (member: Member) =>
     sqlite: ({ db }) => memberInitiativesSqlite(db, member),
   });
 
+export const shellInitiatives = (member: Member) => {
+  const query = { includeArchived: true, limit: 200 };
+  return onBackend({
+    postgres: (db) => listInitiativesPostgres(db, member, query, true),
+    sqlite: ({ db }) => listInitiativesSqlite(db, member, query, true),
+  }).pipe(
+    Effect.map(({ items, memberIds, nextCursor }) =>
+      memberIds && nextCursor === null ? { items, memberIds } : undefined,
+    ),
+  );
+};
+
 export const listInitiatives = (member: Member, query: typeof InitiativeQuery.Type) =>
   onBackend({
     postgres: (db) => listInitiativesPostgres(db, member, query),

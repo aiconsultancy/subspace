@@ -39,7 +39,13 @@ import {
   states,
   stateTypes,
 } from "./schema";
-import { groupFilters, boundedIssueCount, issueJoins } from "./stores/issue-list/query";
+import {
+  projectProgressQuery,
+  type ProgressRow,
+  groupFilters,
+  boundedIssueCount,
+  issueJoins,
+} from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
@@ -94,7 +100,11 @@ import {
 } from "./stores/issue-create/policy";
 import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
-import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
+import {
+  projectProgressSqlite,
+  groupIssuesSqlite,
+  listIssuesSqlite,
+} from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
 import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
@@ -664,4 +674,22 @@ export const setIssueArchived = (
         }),
       ),
     sqlite: (activity) => setIssueArchivedSqlite(activity, member, reference, archive, version),
+  });
+
+export const projectProgress = (member: Member, keys: readonly string[]) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* scopedInitiativePolicy(tx, member);
+            const items = yield* tx.execute<ProgressRow>(
+              projectProgressQuery({ issues, projects, states, cycles }, member, policy, keys),
+              "objects",
+            );
+            return { items };
+          }),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) => projectProgressSqlite(db, member, keys),
   });

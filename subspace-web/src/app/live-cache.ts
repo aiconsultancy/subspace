@@ -32,21 +32,31 @@ export type LiveCacheOptions = Pick<
   | "readableKeys"
   | "reloadReadableKeys"
   | "onAccessRequired"
->;
-
-/** Re-read scope even while page components are waiting for fresh access. */
-export function refreshWorkScope(client: QueryClient) {
-  void client.invalidateQueries({ queryKey: initiativeKeys.all });
-  void client.invalidateQueries({ queryKey: projectReads.directory });
-}
+> & { readonly refreshWorkScope: () => void };
 
 export function liveCacheOptions(
   queryClient: QueryClient,
   api: ApiClient,
 ): LiveCacheOptions {
+  let refreshed: ReturnType<QueryClient["getQueryState"]>;
+
   return {
     reloadIdentity: async () => {
-      await reloadIdentity(queryClient, api);
+      refreshed = undefined;
+      await reloadIdentity(queryClient, api, (state) => {
+        refreshed = state;
+      });
+    },
+    refreshWorkScope: () => {
+      // Only skip the directory refreshed by this reconnect. All other
+      // initiative reads still need to catch up on missed events.
+      const current = refreshed;
+      refreshed = undefined;
+      void queryClient.invalidateQueries({
+        queryKey: initiativeKeys.all,
+        predicate: (query) => query.state !== current,
+      });
+      void queryClient.invalidateQueries({ queryKey: projectReads.directory });
     },
     accessOnlyAllowed: () =>
       cachedIdentity(queryClient)?.me.initiativeAccessMode === "scoped",

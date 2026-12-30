@@ -8,23 +8,6 @@ import { problem } from "@/mocks/http.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
-/** Fails the issue counts of Mobile app, and empties those of Customer portal. */
-function withoutSomeCounts({ request }: { request: Request }) {
-  switch (new URL(request.url).searchParams.get("project")) {
-    case "MOB": {
-      return problem(500, "Failed.");
-    }
-
-    case "WEB": {
-      return HttpResponse.json({ groups: [] });
-    }
-
-    default: {
-      return undefined;
-    }
-  }
-}
-
 /** A project's row in the projects table. */
 async function projectRow(name: RegExp) {
   return within(await screen.findByRole("row", { name }));
@@ -105,7 +88,16 @@ describe("the projects list", () => {
   });
 
   it("tells a project with no issues from one whose counts did not load", async () => {
-    server.use(http.get("*/api/v1/issues/groups", withoutSomeCounts));
+    const reads: string[][] = [];
+    server.use(
+      http.get("*/api/v1/issues/project-progress", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.getAll("keys"));
+
+        return HttpResponse.json({
+          items: [{ key: "WEB", done: 0, total: 0 }],
+        });
+      }),
+    );
     await renderApp("/projects");
 
     const failed = await projectRow(/^Mobile app/u);
@@ -118,6 +110,7 @@ describe("the projects list", () => {
       empty.findByRole("cell", { name: "No issues" }),
     ).resolves.toBeVisible();
     expect(failed.queryByRole("progressbar")).toBeNull();
+    expect(reads).toStrictEqual([expect.arrayContaining(["WEB", "MOB"])]);
   });
 
   it("says when a project's initiative cannot be named", async () => {

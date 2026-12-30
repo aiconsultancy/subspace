@@ -208,6 +208,11 @@ export function issueWhere(
     filters.completedSince
       ? gte(issues.completedAt, new Date(filters.completedSince.epochMilliseconds))
       : undefined,
+    filters.hasParent === undefined
+      ? undefined
+      : filters.hasParent
+        ? isNotNull(issues.parentId)
+        : isNull(issues.parentId),
     parent === "none"
       ? isNull(issues.parentId)
       : parent
@@ -277,4 +282,31 @@ export function groupFilters({
     return Effect.succeed({ ...filters, type: "tracker" as const, parent: "none" });
   }
   return Effect.succeed(filters);
+}
+
+export type ProgressRow = { key: string; done: number; total: number };
+
+/** Start at visible projects so zero counts and inaccessible projects stay distinct. */
+export function projectProgressQuery(
+  { projects, issues, states }: JoinTables,
+  member: Member,
+  policy: InitiativePolicy | null,
+  keys: readonly string[],
+) {
+  const org = member.organisationId;
+  const scope = and(
+    eq(projects.organisationId, org),
+    inArray(projects.key, [...keys]),
+    visibleProjectFilter(policy, projects.id, projects.initiativeId),
+  );
+  return sql`select ${projects.key} as "key",
+   cast(count(case when ${states.type} = 'completed' then 1 end) as integer) as done,
+   cast(count(${states.id}) as integer) as total
+ from ${projects}
+ left join ${issues} on ${issues.organisationId} = ${org} and ${issues.projectId} = ${projects.id}
+   and ${issues.archivedAt} is null and ${projects.archivedAt} is null
+ left join ${states} on ${states.organisationId} = ${org} and ${states.projectId} = ${projects.id}
+   and ${states.id} = ${issues.stateId} and ${states.type} not in ('canceled','duplicate')
+ where ${scope}
+ group by ${projects.key} order by ${projects.key}`;
 }

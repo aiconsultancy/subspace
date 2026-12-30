@@ -30,6 +30,7 @@ import {
   editIssue,
   fleetOffer,
   getIssue,
+  projectProgress,
   groupIssues,
   issueComments,
   issueTimeline,
@@ -204,6 +205,15 @@ export const issueGroup = HttpApiGroup.make("issues")
       "Set `parentFor` to an issue key or UUID, or `new` for creation, to list only eligible " +
         "parents. This excludes the issue itself, its descendants, and archived or cyclic ancestry.",
     ),
+    HttpApiEndpoint.get("projectProgress", "/issues/project-progress", {
+      query: Schema.Struct({
+        keys: Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+      }),
+      success: Schema.Struct({
+        items: Schema.Array(Schema.Struct({ key: Ref, done: Schema.Int, total: Schema.Int })),
+      }),
+      error: endpointErrors,
+    }),
     HttpApiEndpoint.get("groups", "/issues/groups", {
       query: GroupQuery,
       success: IssueGroups,
@@ -419,6 +429,9 @@ export const issuesHandlers = (
     )
     .handle("issues", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => listIssues(member, query))),
+    )
+    .handle("projectProgress", ({ query }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => projectProgress(member, query.keys))),
     )
     .handle("groups", ({ query }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => groupIssues(member, query))),

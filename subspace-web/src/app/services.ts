@@ -20,7 +20,6 @@ import { createAccessResets } from "./access-resets.ts";
 import {
   liveCacheOptions,
   refreshReferences,
-  refreshWorkScope,
   watchStreamScope,
 } from "./live-cache.ts";
 
@@ -129,7 +128,7 @@ export function createServices(options: ServicesOptions = {}): Services {
 
     if (event.type === "ready" && event.reconnected) {
       refreshReferences(queryClient);
-      refreshWorkScope(queryClient);
+      cache.refreshWorkScope();
     }
   });
 

@@ -8,11 +8,12 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { GroupQuery, IssueQuery } from "../src/issue-contract";
-import { countIssuesPostgres, groupIssues, listIssues } from "../src/issues";
+import { projectProgress, countIssuesPostgres, groupIssues, listIssues } from "../src/issues";
 import type { IssueFilter } from "../src/issue-filter";
 import type { Member } from "../src/identity";
 import * as postgres from "../src/schema";
 import {
+  projectProgressSqlite,
   countIssuesSqlite,
   groupIssuesSqlite,
   listIssuesSqlite,
@@ -396,18 +397,26 @@ type Groups = {
   }[];
 };
 type Engine = {
+  progress: (
+    keys: string[],
+  ) => Effect.Effect<{ items: readonly { key: string; done: number; total: number }[] }, unknown>;
   count: (filters: IssueFilter) => Effect.Effect<number, unknown>;
   list: (query: typeof IssueQuery.Type) => Effect.Effect<Page, unknown>;
   group: (query: typeof GroupQuery.Type) => Effect.Effect<Groups, unknown>;
 };
 
 const sqliteEngine = (db: SqliteDatabase, member: Member): Engine => ({
+  progress: (keys) => projectProgressSqlite(db, member, keys),
   count: (filters) => countIssuesSqlite(db, member, filters),
   list: (query) => listIssuesSqlite(db, member, query),
   group: (query) => groupIssuesSqlite(db, member, query),
 });
 
 const postgresEngine = (db: (typeof Database)["Service"], member: Member): Engine => ({
+  progress: (keys) =>
+    projectProgress(member, keys).pipe(
+      Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+    ),
   count: (filters) => countIssuesPostgres(db, member, filters),
   list: (query) =>
     listIssues(member, query).pipe(
@@ -861,6 +870,11 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
     expected: ["OWN-6"],
   },
   {
+    name: "only children across parents, including an archived parent",
+    query: { order: "manual", hasParent: true },
+    expected: ["OWN-2", "OWN-6", "OWN-11", "OWN-12"],
+  },
+  {
     name: "top-level issues",
     query: { order: "manual", parent: "none" },
     expected: [
@@ -1054,6 +1068,18 @@ const expected: Record<string, unknown> = {
 
 function exercise(engine: Engine, names: ReadonlyMap<string, string>) {
   return Effect.gen(function* () {
+    const progress = yield* engine.progress(["ALT", "OWN", "FOR", "MISSING"]);
+    expect(progress.items.map((row) => row.key)).toEqual(["ALT", "OWN"]);
+    for (const row of progress.items) {
+      const { groups } = yield* engine.group({
+        groupBy: "stateType",
+        project: row.key,
+        limitPerGroup: 0,
+      });
+      const counts = groups.filter((group) => !["duplicate", "canceled"].includes(group.stateType));
+      expect(row.total).toBe(counts.reduce((sum, group) => sum + group.count, 0));
+      expect(row.done).toBe(counts.find((group) => group.stateType === "completed")?.count ?? 0);
+    }
     const results: Record<string, unknown> = {};
     const cursors: Record<string, string | null> = {};
     for (const { name, query, expected } of listCases) {
