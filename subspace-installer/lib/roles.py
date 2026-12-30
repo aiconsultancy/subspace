@@ -269,7 +269,7 @@ def delegate_shell():
     ]
 
 
-def default_permissions(role, references, *, delegate=False, worktrees=None):
+def default_permissions(role, references, *, delegate=False, worktrees=None, liaison=False):
     """An officer's starter OpenCode policy.
 
     references is the rear admiral's reference checkouts; worktrees is a captain's crew's worktrees, which it
@@ -289,6 +289,10 @@ def default_permissions(role, references, *, delegate=False, worktrees=None):
     for resource in ("*.env", "*.env.*", "*.pem", "*.key"):
         rules.append({"action": "read", "resource": resource, "effect": "deny"})
     rules.append({"action": "read", "resource": "*.env.example", "effect": "allow"})
+    if liaison:
+        # Fixed reads only. A liaison never gets an open shell or editing tools, even on a delegate fleet.
+        return [*rules, *({"action": "shell", "resource": command, "effect": "allow"}
+                          for command in ("git status", "git status --short", "git log -1", "git diff --stat"))]
     if delegate:
         return [*rules, *delegate_shell()]
     commands = ["git status", "git diff", "git log", "git show", "mermaid-render"]
@@ -367,7 +371,7 @@ def github_officer_operations(cfg, person, *, pr_close=False):
     if not app or not officer_github_repositories(cfg):
         return []
     operations = ["check", "pr-status", "review-context"]
-    if person["role"] == "captain" and app.get("contents", "write") == "write":
+    if person["role"] == "captain" and not person.get("humanControlled") and app.get("contents", "write") == "write":
         operations.extend(("pr-create", "pr-edit", "ready"))
         if pr_close:
             operations.append("pr-close")
@@ -441,6 +445,30 @@ cannot support the required checks.""",
 }
 
 
+def liaison_documents(cfg, person, values, home, has_tracker):
+    """Only the human ship's observation, relay and existing briefing procedures apply to this captain."""
+    roster = "\n".join(f"- {worker['name']} (`{worker['id']}`, {worker['family'].title()} family, "
+                       f"slot {worker['slot']}, model `{worker['model']}`)" for worker in person["crew"])
+    instructions = render("captain", "HUMAN-AGENTS.md", {**values, "crew": roster})
+    if (cfg.get("api") or {}).get("channelStatus"):
+        instructions += "\n## Channel status\n\nYou own the ship briefing. Maintain it in your existing work. " + BRIEFING_GUIDANCE
+    skills = {"fleet-captain": render("captain", "HUMAN-SKILL.md", values),
+              "fleet-crew": render("crew", "HUMAN-SKILL.md", values)}
+    if has_tracker:
+        skills[API_SKILL] = api_skill()
+    if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
+        skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()
+    crew = {}
+    for worker in person["crew"]:
+        worktrees = "\n".join(f"- `{name}`: {home}/worktrees/{worker['id']}/{name}" for name in cfg["repositories"])
+        crew[worker["id"]] = render("crew", "HUMAN-AGENTS.md", {
+            **values, "agent": worker["name"], "id": worker["id"], "captain": person["name"],
+            "model": worker["model"], "family": worker["family"].title(), "worktrees": worktrees,
+        })
+    return {"role": "captain", "instructions": instructions, "skills": skills, "crew": crew,
+            "claudePrompt": instructions + "\n" + skills["fleet-captain"].partition("\n---\n")[2]}
+
+
 def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
@@ -455,10 +483,10 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         "first": repositories[0] if repositories else "",
         "worktrees": f"{home}/worktrees",
     }
+    if person.get("humanControlled"):
+        return liaison_documents(cfg, person, values, home, has_tracker)
     values.update(BUILD_CAPACITY[cfg.get("sharedBuildCapacity", "coordinated")])
-    human = person.get("humanControlled", False)
-    template = "HUMAN-" if human else ""
-    values["dispatch"] = "" if human else dispatch_guidance(cfg, person)
+    values["dispatch"] = dispatch_guidance(cfg, person)
     liaisons = [p["id"] for p in cfg.get("members", []) if p.get("humanControlled")]
     values["liaisons"] = (
         f"Human-controlled ships ({', '.join(liaisons)}) are outside all assignment, review and publication "
@@ -488,7 +516,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         ) + BRIEFING_GUIDANCE
     guard_status = "on" if (cfg.get("usageGuard") or {}).get("enabled") else "off"
     values["guardStatus"] = f"The automated usage guard is {guard_status} for this fleet."
-    github_ops = [] if human else github_officer_operations(cfg, person, pr_close=pr_close)
+    github_ops = github_officer_operations(cfg, person, pr_close=pr_close)
     claude = (person.get("harness") or {}).get("type") == "claude-sdk"
     github_tool = "`github_officer.operate`" if claude else "`subspace-github-officer`"
     pull_request = (f"Open the pull request with {github_tool}, using `pr-create`." if "pr-create" in github_ops
@@ -508,10 +536,10 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
     if person.get("crew"):
         roster = "\n".join(f"- {worker['name']} (`{worker['id']}`, {worker['family'].title()} family, "
                            f"slot {worker['slot']}, model `{worker['model']}`)" for worker in person["crew"])
-        values["crew"] = roster if human else render("captain", "CREW.md", {**values, "roster": roster}).rstrip("\n")
+        values["crew"] = render("captain", "CREW.md", {**values, "roster": roster}).rstrip("\n")
     else:
         values["crew"] = "You have no crew in this fleet. Do the work yourself in your checkout."
-    instructions = render(role, template + "AGENTS.md", values)
+    instructions = render(role, "AGENTS.md", values)
     if suco.enabled(cfg, person):
         instructions += (
             "\n## Suco reads\n\n"
@@ -550,7 +578,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         "when there are several and end the turn so the requester can answer in that conversation. "
         "Do not open a native question form.\n"
     )
-    if has_tracker and not human:
+    if has_tracker:
         instructions += (
             "\nFor a choice that needs human approval, follow **Ask a human to decide** in the "
             "`subspace-tracker` skill. Look for an existing decision or log a proposed one linked to the "
@@ -605,7 +633,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                 "from any author in repositories your App can access when it has Pull requests write. "
                 "Use `--comment` for a comment-only review. Follow the repository's review rules.\n"
             )
-    if not human and person.get("delegatesCoding"):
+    if person.get("delegatesCoding"):
         instructions += DELEGATE_GUIDANCE
     if "merge" in github_ops:
         merge_repos = person.get("mergeCheckouts", {}) | person.get("mergeTargets", {})
@@ -617,7 +645,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
             f"Check repository approvals and CI first, then use the `merge` operation in {github_tool}. "
             f"Pass the full SHA you reviewed in {expected_head}. Handle the merge yourself.\n"
         )
-    if not human and role == "captain" and person.get("crew") and (review := cfg.get("captainReviewPeers")):
+    if role == "captain" and person.get("crew") and (review := cfg.get("captainReviewPeers")):
         instructions += (
             f"\nAsk captains on other fleets for independent PR reviews, including when local capacity is low. "
             f"Use stargate_dm with op=send, via=ship and to set to one of: {', '.join(review['accounts'])}. "
@@ -629,13 +657,13 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         instructions += SLACK_GUIDANCE
     if role == "captain":
         values["tooling"] = render("captain", "TOOLS.md", {**values, "HOME": "$HOME"}).rstrip()
-    skills = {f"fleet-{role}": render(role, template + "SKILL.md", values)}
+    skills = {f"fleet-{role}": render(role, "SKILL.md", values)}
     if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
         skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()
         instructions += "\nUse the fleet-session-history skill to look up earlier work in fleet sessions.\n"
     crew = {}
     if person.get("crew"):
-        skills["fleet-crew"] = render("crew", template + "SKILL.md", values)
+        skills["fleet-crew"] = render("crew", "SKILL.md", values)
         crew_prs = (
             f"Do not open or approve pull requests unless {person['name']} asks. Always hand\n"
             f"merges back to {person['name']} with the pull request number and reviewed head SHA."
@@ -644,22 +672,22 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         )
         for worker in person["crew"]:
             worktrees = "\n".join(f"- `{name}`: {home}/worktrees/{worker['id']}/{name}" for name in repositories)
-            crew[worker["id"]] = render("crew", template + "AGENTS.md", {
+            crew[worker["id"]] = render("crew", "AGENTS.md", {
                 **values, "agent": worker["name"], "id": worker["id"], "captain": person["name"],
                 "model": worker["model"], "family": worker["family"].title(), "worktrees": worktrees,
                 "pullRequests": crew_prs,
             })
-            if not human and mockups.enabled(cfg, person):
+            if mockups.enabled(cfg, person):
                 crew[worker["id"]] += ("\nWhen your captain asks you to stage a mockup, build in your worktree "
                                         f"and copy only the finished static files into a named directory under "
                                         f"`{mockups.staging(Path(home))}`. Leave all source files in your worktree.\n")
     if has_tracker:
         # The officer reaches the API through its MCP server at the agent listener; its crew share the skill.
         skills[API_SKILL] = api_skill()
-    if not human and mockups.enabled(cfg, person):
+    if mockups.enabled(cfg, person):
         skills[mockups.SKILL] = render("captain", "MOCKUP.md", {"staging": str(mockups.staging(Path(home)))})
         instructions += "\nUse the fleet-mockup skill when asked to build, show, revise or withdraw a live mockup.\n"
-    impeccable = not human and role == "captain" and cfg.get("impeccable", False)
+    impeccable = role == "captain" and cfg.get("impeccable", False)
     if impeccable:
         instructions += "\n## Interface design\n\nLoad Impeccable for frontend design work.\n"
         if claude:

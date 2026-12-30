@@ -1992,10 +1992,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     for person in agents:
         # A captain with crew delegates coding regardless of harness permissions. A captain without crew keeps
         # the standard policy.
-        delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
+        liaison = person.get("humanControlled", False)
+        delegate = not liaison and person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
         if delegate:
             person["delegatesCoding"] = True
-        if (person["role"] == "captain" and (app := person.get("githubApp"))
+        if (not liaison and person["role"] == "captain" and (app := person.get("githubApp"))
                 and app.get("contents", "write") == "write"):
             if merge_checkouts:
                 person["mergeCheckouts"] = merge_checkouts
@@ -2008,10 +2009,21 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             references = STATE / "references" / person["id"] if cfg.get("repositories") else None
             worktrees = STATE / "agents" / person["id"] / "worktrees" if person["crew"] else None
             person["harness"]["permissions"] = default_permissions(person["role"], references, delegate=delegate,
-                                                                   worktrees=worktrees)
+                                                                   worktrees=worktrees, liaison=liaison)
+        if liaison:
+            # Neither inherited shell/edit grants nor explicit override rules may re-enable autonomous work.
+            # Retain denials. Explicit replacement policies can still narrow file reads. The crew's own
+            # OpenCode sessions have independent coding profiles.
+            harness = person["harness"]
+            if not starter:
+                reads = {"read", "glob", "grep", "skill", "external_directory"}
+                harness["permissions"] = [{"action": "*", "resource": "*", "effect": "deny"},
+                                          *(rule for rule in harness["permissions"]
+                                            if rule["effect"] == "deny" or rule["action"] in reads)]
+            harness["extraPermissions"] = [rule for rule in harness["extraPermissions"] if rule["effect"] == "deny"]
         # Where the operator's own rules begin, an explicit harness.permissions or else extraPermissions: a grant
         # the installer adds goes before them (harness_permissions), so they have the last word.
-        person["harness"]["operatorRulesFrom"] = len(person["harness"]["permissions"]) if starter else 0
+        person["harness"]["operatorRulesFrom"] = len(person["harness"]["permissions"]) if starter else int(liaison)
         if extra := person["harness"]["extraPermissions"]:
             # After the starter policy or an explicit harness.permissions, so the operator's rules win.
             person["harness"]["permissions"] = [*person["harness"]["permissions"], *extra]
@@ -2579,7 +2591,7 @@ def configure_github_officer_tools(cfg, source, homes):
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],
             "contents": app.get("contents", "write") if person["role"] == "captain" else "read",
-            "directPublication": not person.get("delegatesCoding"),
+            "directPublication": not (person.get("delegatesCoding") or person.get("humanControlled")),
             "protectedBranches": cfg.get("protectedBranches", []),
             "repos": repos,
         }
@@ -2990,6 +3002,32 @@ def agent_socket_directories(cfg, owners):
     return [agent_socket(person["id"]).parent for person in cfg["members"]]
 
 
+def liaison_permissions(cfg, person, *, pinned=False):
+    """Allow evidence reads and signed briefing updates. Keep the shared worker coding profile separate."""
+    harness = person["harness"]
+    own = harness["operatorRulesFrom"]
+    rules = harness["permissions"][:own]
+    if pinned:
+        # The crew plugin checks op as the resource. Ensure provisions a session without prompting it.
+        rules.extend({"action": "stargate_crew", "resource": op, "effect": "allow"}
+                     for op in ("roster", "inspect", "workspace", "status", "ensure"))
+        rules.append({"action": "stargate_history", "resource": "*", "effect": "allow"})
+    if officer_history_enabled(cfg):
+        rules.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})
+    if enrolled(cfg) and cfg["api"].get("channelStatus"):
+        rules.extend({"action": "shell", "resource": command, "effect": "allow"}
+                     for command in ("subspace-request briefing", "subspace-request briefing --input -"))
+    if enrolled(cfg) and suco.enabled(cfg, person):
+        rules.extend(suco.grants(suco.catalogue(cfg["sucoReads"])))
+    if enrolled(cfg) or subspace_mcp_url(cfg):
+        rules.extend({"action": f"{SUBSPACE_MCP}_subspace_{name}", "resource": "*", "effect": "allow"}
+                     for name in ("whoami", "get_issue", "get_decision", "list_issues", "list_decisions",
+                                  "list_comments", "list_issue_pull_requests", "list_issue_activity"))
+    rules.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
+                 for operation in github_officer_operations(cfg, person))
+    return [*rules, *harness["permissions"][own:]]
+
+
 def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     """The officer's harness policy, plus the Subspace API's MCP tools when the agent listener or a hosted API is
     configured, and with a hosted API the officer's REST command (SUBSPACE_REQUEST).
@@ -2999,6 +3037,8 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     the starter policy and before the operator's own rules (operatorRulesFrom): the last matching rule wins, so
     any operator rule that matches the command, such as a deny of `subspace-*`, decides.
     """
+    if person.get("humanControlled"):
+        return liaison_permissions(cfg, person)
     permissions = person["harness"]["permissions"]
     if permissions is None:
         return permissions
@@ -3071,6 +3111,8 @@ def irc_checkins(cfg, source):
 def captain_permissions(cfg, source, person, *, flint=False):
     """The captain root's stored grants: its harness policy plus the crew tools when it hosts crew, and the
     dispatch answer tool when agent dispatch is on."""
+    if person.get("humanControlled"):
+        return liaison_permissions(cfg, person, pinned=True)
     if not person["crew"]:
         return harness_permissions(cfg, source, person, flint=flint)
     grants = list(CREW_EFFORT_GRANTS)
@@ -3078,8 +3120,7 @@ def captain_permissions(cfg, source, person, *, flint=False):
         grants.extend({"action": action, "resource": "irc", "effect": "allow"}
                       for action in ("stargate_timer", "fleet_timer"))
     permissions = harness_permissions(cfg, source, person, grants, flint=flint)
-    dispatch = issue_dispatch_enabled(cfg) and not person.get("humanControlled")
-    return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if dispatch else [])]
+    return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
 
 
 def crew_options(cfg, person, home, engine_port, session_id, captain_directory=None):

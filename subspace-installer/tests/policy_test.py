@@ -2994,6 +2994,8 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertIn("liaison", docs["instructions"])
         self.assertIn("subspace-request briefing", docs["instructions"])
         self.assertIn("fleet-session-history", docs["skills"]["fleet-captain"])
+        self.assertIn('"op":"ensure"', docs["skills"]["fleet-captain"])
+        self.assertIn("Check every open request", docs["skills"]["fleet-captain"])
         self.assertIn("human operator", docs["skills"]["fleet-crew"])
         self.assertIn("Take direction only from", docs["crew"]["old-id"])
         self.assertNotIn("Take assignments only from", docs["crew"]["pilot"])
@@ -3006,6 +3008,56 @@ class AgentDispatchTests(unittest.TestCase):
         rear = roles.role_documents(cfg, cfg["members"][0], None, home)
         self.assertIn("Human-controlled ships (ouzel)", rear["instructions"])
         self.assertIn("Never send them work", rear["skills"]["fleet-rear-admiral"])
+
+    def test_liaison_permissions_keep_writable_app_and_crew_tools_out_of_captain_control(self):
+        self.enable()
+        self.config["githubPolicy"] = {"captainMergeRepositories": ["example/project"],
+                                       "crewSignedPublicationRepositories": ["example/project"]}
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"},
+                       githubApp={"appId": 1, "installationId": 2, "clientId": "fixture-client",
+                                  "botLogin": "fixture[bot]", "botId": 3, "contents": "write"})
+        for mode in ("standard", "delegate"):
+            with self.subTest(mode=mode):
+                self.config["captainTools"] = mode
+                cfg = validate(self.config, self.secrets, check_files=False)
+                person = cfg["members"][1]
+                self.assertNotIn("mergeCheckouts", person)
+                self.assertNotIn("signedPublicationRepos", person)
+                self.assertEqual(roles.github_officer_operations(cfg, person, pr_close=True),
+                                 ["check", "pr-status", "review-context"])
+                source = stargate_features(cfg)
+                cfg["api"].update(enrolment=True, channelStatus={"enabled": True})
+                cfg["agentsview"] = {"enabled": True, "readerUrl": "https://view.example.com"}
+                with patch.object(runtime, "irc_checkins", return_value=True):
+                    pinned = runtime.captain_permissions(cfg, source, person, flint=True)
+                for rules in [pinned, runtime.harness_permissions(cfg, source, person, flint=True)]:
+                    for command in ["git commit -m work", "git push", "make test", "subspace-github gh pr review 4",
+                                    "subspace-github gh pr merge 4", "subspace-request --method POST /api/v1/issues",
+                                    *(f"subspace-github-officer {op} --repo project" for op in
+                                      ("push", "publish", "branch-create", "merge", "pr-create", "pr-edit", "pr-close"))]:
+                        self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "deny", command)
+                    for action, resource in [("edit", "file.ts"), ("stargate_model", "effort"), ("stargate_mail", "send"),
+                                             ("stargate_timer", "irc"), ("fleet_timer", "irc"), ("fleet_answer_offer", "*"),
+                                             ("subspace_subspace_update_issue", "*"), ("stargate_crew_publish", "*")]:
+                        self.assertEqual(fixture.opencode_decision(rules, action, [resource]), "deny", action)
+                    for command in ("git status", "subspace-github-officer pr-status --repo project",
+                                    "subspace-request briefing", "subspace-request briefing --input -"):
+                        self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "allow", command)
+                    self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "allow")
+                    self.assertEqual(fixture.opencode_decision(rules, "read", [".env"]), "deny")
+                for op in ("roster", "inspect", "ensure", "workspace", "status"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_crew", [op]), "allow", op)
+                for op in ("task", "abort", "dispatch", "stash", "send"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_crew", [op]), "deny", op)
+                options = runtime.crew_options(cfg, person, Path("/home/ouzel"), 4097, "ses_fixture")
+                self.assertEqual(options["team"]["crew"][0]["permissionProfile"], "coding")
+                with patch.object(runtime, "write") as write:
+                    runtime.configure_github_officer_tools(cfg, source, {"ouzel": Path("/home/ouzel")})
+                policy = json.loads(write.call_args_list[0].args[1])["ss-ouzel"]
+                self.assertFalse(policy["directPublication"])
+                self.assertNotIn("mergeCheckout", policy["repos"]["project"])
 
     def test_human_control_needs_both_stargate_markers(self):
         with tempfile.TemporaryDirectory() as folder:

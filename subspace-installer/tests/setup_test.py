@@ -2032,7 +2032,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         with patch.object(fleet_setup.sys.stdin, "isatty", return_value=True), patch.object(fleet_setup.pwd, "getpwnam"):
             with patch("builtins.input", return_value=""):
                 default = fleet_setup.gather(args, {})
-                self.assertNotIn("humanCrew", default)
+                self.assertNotIn("crewOverrides", default)
             with patch("builtins.input", side_effect=answer):
                 chosen = fleet_setup.gather(args, {})
                 rear, captains = fleet_setup.check_answers(chosen)
@@ -2069,6 +2069,40 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(human["crewNames"]["codex-2"], "Polaris")
         with self.assertRaisesRegex(fleet_setup.SetupError, "every installed slot"):
             self.rerun(answers, config, "--human-crew", "Vireo=Pilot")
+
+    def test_converting_installed_crew_preserves_sessions_and_rejects_reordering(self):
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", *CREW]
+        answers, _, config, secrets, _ = self.generate(args)
+        captain = config["captains"][0]
+        captain["crewIds"] = {"claude-1": "original-worker"}
+        captain["crewScheduling"] = {"codex-1": "human"}
+        captain["crew"] = {"codex": {"model": "gpt-6.2-sol"}}
+
+        def options(manifest):
+            cfg = validate(manifest, secrets, check_files=False)
+            return runtime.crew_options(cfg, cfg["members"][1], Path("/home/ouzel"), 4097, "ses_fixture")
+
+        before = options(config)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Keep installed crew names"):
+            self.rerun(answers, config, "--human-crew", "Ouzel=Deneb,Rigel,Mira,Sirius")
+        chosen = self.rerun(answers, config, "--human-crew", CREW[1])
+        def rebuilt():
+            members = fleet_setup.roster(chosen, "atlas", ["ouzel"])
+            return fleet_setup.fleet_config(chosen, members, "a" * 40, public_stargate().pin(), hook={})
+
+        enabled = rebuilt()
+        after = options(enabled)
+        self.assertTrue(after["team"].pop("humanControlled"))
+        self.assertFalse(after["completionWake"])
+        after["completionWake"] = True
+        for worker in after["team"]["crew"]:
+            self.assertEqual(worker.pop("scheduling"), "human")
+        before["team"]["crew"][2].pop("scheduling")
+        self.assertEqual(after, before)
+        chosen = self.rerun(chosen, enabled)
+        chosen["crewOverrides"]["ouzel"]["humanControlled"] = False
+        self.assertEqual(options(rebuilt()), options(config))
 
     def test_human_crew_option_checks_repositories_and_distinct_names(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]

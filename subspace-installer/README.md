@@ -453,11 +453,28 @@ Every enabled slot needs a name. All slots are human-controlled. An
 explicit `shared` slot is rejected. The installer checks the Stargate
 revision supports human control before applying. If your selected release
 does not yet support it, pass `--stargate-ref <full commit SHA>` for a
-compatible revision. Operators retain access
-to all sessions. The captain only observes existing evidence and relays
+compatible revision. Operators retain access to all sessions.
+
+OpenCode creates crew sessions on demand. Before the first attach or
+selection, use the liaison's `stargate_crew` tool once per project with
+`{"op":"ensure","project":"project-key"}`. Omit `project` for the default
+checkout. This provisions the sessions without a prompt or a reporting
+turn. Select the named session in OpenCode to direct its work.
+
+The captain only observes existing evidence and relays
 authorised messages. It keeps one briefing during normal turns when status
 is enabled. It never dispatches, takes over sessions or starts reporting
-turns. A request to publish still requires the existing authorised route.
+turns. The liaison has read-only workspace and GitHub tools. Neither
+captain tool mode nor extra permissions grant it edits, dispatch, timers,
+model changes or publication. It can submit signed briefing updates when
+enabled. Crew sessions keep the coding profile. Leave publication with
+the operator through an existing authorised route.
+
+To restore the previous captain policy, set `humanControlled` to `false`
+in that captain's entry under `crewOverrides` in the saved `answers.json`
+(or on the captain in a hand-maintained manifest), then dry-run and
+reapply. Keep counts, names, IDs and any existing `crewScheduling`.
+This retains the installed sessions.
 
 ### Human-directed crew
 
@@ -909,7 +926,7 @@ and the Stargate crew tools, with reads of `*.env`, `*.env.*`, `*.key` and
 It is broader than the captain's starter policy, and tool rules are not an
 operating-system boundary in either case.
 
-**A captain with crew effectively has the crew profile's tools.** It directs
+**An ordinary captain with crew effectively has the crew profile's tools.** It directs
 crew that run shell commands, edit files and use paths outside their
 worktrees, so its own `harness.permissions` do not limit what it can get
 done. Crew can also read the captain's engine credentials, such as its

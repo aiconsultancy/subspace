@@ -19,4 +19,3 @@ it with the operator.
 ## Human-controlled sessions
 
 $crew
-$dispatch
