@@ -846,7 +846,7 @@ def gather(args, saved, *, renaming=False):
         answers["privateNetwork"] = network.choice if network else "off"
     unpaired = ("it was not set up for it on its first run" if not fresh else "it is the local demo" if args.local_demo
                 else pairing_setup.not_paired(answers, private_network.Network.parse(answers.get("privateNetwork")),
-                                              api_settings(api_assignments()), external_database(answers)))
+                                              external_database(answers), lambda: api_settings(api_assignments())))
     if unpaired is None:
         # Recorded once, so a fleet moved to pairing by hand later is not provisioned a second time, elsewhere.
         answers["signIn"] = "pairing"
@@ -858,6 +858,8 @@ def gather(args, saved, *, renaming=False):
         elif fresh and interactive and (name := prompt("The owner's name, shown in Subspace", default)) != default:
             answers["adminName"] = name
         require(not (refusal := pairing_setup.owner_refusal(answers, saved.get("provisioned"))), refusal)
+        require(not external_database(answers), f"This fleet is set up for workstation pairing, but "
+                f"{pairing_setup.EXTERNAL_DATABASE}.")
         require(not args.demo, "Demo data needs development sign-in, which a fleet set up for workstation pairing "
                 "has none of: leave out --demo.")
         answers["demo"] = False
@@ -4183,9 +4185,7 @@ def provision_paired(answers, saved, checked, api_block, adopt):
         output = compose(*api_script_as_root("auth:provision-fleet"), input_text=json.dumps(spec), capture=True)
     except SetupError:
         if answers.get("initiativeId") != saved.get("initiativeId"):
-            answers.pop("initiativeId", None)
-            answers.update({"initiativeId": saved["initiativeId"]} if saved.get("initiativeId") else {})
-            save_answers(answers)
+            restore_initiative(answers, saved)
         raise SetupError(pairing_setup.REFUSED) from None
     answers["provisioned"] = pairing_setup.record(spec, previous)
     save_answers(answers)
@@ -4323,13 +4323,20 @@ def fleet_label(row):
     return f"fleet {other.get('name') or other['slug']} ({other['slug']})" if other.get("slug") else f"fleet {row['fleetId']}"
 
 
-def unknown_initiative(answers, saved):
-    """Stop because the initiative --initiative names does not exist, after putting back the one the answers had,
-    so a later run neither takes the mistyped ID for a recorded one nor finds or creates another in its place."""
-    initiative = answers.pop("initiativeId")
+def restore_initiative(answers, saved):
+    """Put back the initiative the saved answers had, or none, and save the answers: a later run neither takes a
+    refused ID for a recorded one nor finds or creates another in its place."""
+    answers.pop("initiativeId", None)
     if saved.get("initiativeId"):
         answers["initiativeId"] = saved["initiativeId"]
     save_answers(answers)
+
+
+def unknown_initiative(answers, saved):
+    """Stop because the initiative --initiative names does not exist, after putting back the one the answers had
+    (restore_initiative)."""
+    initiative = answers["initiativeId"]
+    restore_initiative(answers, saved)
     raise SetupError(f"There is no initiative {initiative} in the development organisation {answers['organisation']}, "
                      "so setup stopped before changing any tracker record. Check the ID given with --initiative (the "
                      "desktop shows it, as does GET /api/v1/initiatives), or leave --initiative out to keep the "
@@ -4469,8 +4476,7 @@ def ownership_lines(get, repositories, initiative=None, registration=None, adopt
                        if assigns else ".")]
         # The run gives it to this fleet: one of no fleet as the installer registers it, one of another fleet only
         # when --initiative names it.
-        # A paired fleet's provisioning goes by the initiative's own fleets, as the API does.
-        takes = assigns and (adopt or not initiative_fleet_ids(own, effective=not root))
+        takes = assigns and (adopt or not initiative_fleet_ids(own, effective=True))
     for repository in repositories:
         page = get(f"/repositories/projects?repository={quote(repository, safe='')}&limit=100")
         for project in page.get("items", []):
@@ -4496,8 +4502,9 @@ def ownership_lines(get, repositories, initiative=None, registration=None, adopt
                      if own.get("fleetId") and not isinstance(own.get("fleetIds"), list) and not root else "")
             lines.append(f"setup assigns {name} to this fleet{moved}.")
         elif root:
-            lines.append(f"WARNING: {name} belongs to {fleet_label(own)}, so {PAIRED_STOP} To add this fleet to it, "
-                         f"pass --initiative {initiative}.")
+            # The fleet it belongs to may be an ancestor's, as for a project.
+            lines.append(f"WARNING: {name} belongs to {fleet_label(owner(initiative)[0] or own)}, so {PAIRED_STOP} To "
+                         f"add this fleet to it, pass --initiative {initiative}.")
         elif assigns:
             if isinstance(own.get("fleetIds"), list):
                 lines.append(f"WARNING: {name} is assigned to other fleets. To add this fleet, {remedy(initiative)}.")

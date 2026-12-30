@@ -17,24 +17,25 @@ REFUSED = ("The local API did not provision the fleet (its reason is above), so 
            "setup find or create one; the fleet keeps its recorded one. Private access stays off until a run "
            "succeeds: until then, reach the fleet over SSH.")
 UNREADABLE = "The local API did not return a fleet provisioning result."
+EXTERNAL_DATABASE = ("it uses an existing PostgreSQL, to which setup adds no organisation or person: for private "
+                     "access, configure production sign-in in api.env first (docs/private-access.md)")
 
 
 class Refused(Exception):
     """An output that is not what the command promises: never shown, as it may hold the grant or the invite."""
 
 
-def not_paired(answers, network, settings, external):
+def not_paired(answers, network, external, settings):
     """Why a new fleet is not set up for pairing, or None when it is: that needs an API and a private network, the
     API's own PostgreSQL (setup adds no organisation or person to an existing database), and an api.env that does
-    not choose a sign-in."""
+    not choose a sign-in. settings reads api.env's, only once the rest has passed."""
     if not answers["api"]:
         return "it has no Subspace API on this VM"
     if not network:
         return "it has no private network (--private-network)"
     if external:
-        return ("it uses an existing PostgreSQL, to which setup adds no organisation or person: for private access, "
-                "configure production sign-in in api.env first (docs/private-access.md)")
-    if "AUTH_PROVIDERS" in settings:
+        return EXTERNAL_DATABASE
+    if "AUTH_PROVIDERS" in settings():
         return "its api.env chooses a sign-in (AUTH_PROVIDERS)"
     return None
 

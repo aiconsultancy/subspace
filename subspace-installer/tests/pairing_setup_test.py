@@ -152,7 +152,7 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
 
     def test_an_existing_postgresql_is_not_paired_and_says_why(self):
         network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
-        self.assertIsNone(fleet_setup.pairing_setup.not_paired({"api": True}, network, {}, False))
+        self.assertIsNone(fleet_setup.pairing_setup.not_paired({"api": True}, network, False, dict))
         url = fleet_setup.INPUTS.parent / "database-url"
         url.write_text("postgresql://subspace@db.example.com/subspace\n")
         # The documented command with --database-url-file: --admin-name says why this fleet is not paired.
@@ -170,6 +170,29 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 self.assertRaisesRegex(fleet_setup.SetupError, "adds no organisation or person to an existing"):
             fleet_setup.planned_private_ingress(network, answers)
         prepare.assert_not_called()
+
+    def test_a_paired_fleet_never_moves_to_an_existing_postgresql(self):
+        url = fleet_setup.INPUTS.parent / "database-url"
+        url.write_text("postgresql://subspace@db.example.com/subspace\n")
+        # The first run saves its answers and fails before the API starts; the rerun asks for an existing
+        # PostgreSQL. Refused before anything changes, as on the first run: setup provisions none there.
+        _, error, specs, _ = self.run_setup(fail="api_up")
+        self.assertEqual((error, specs, self.saved()["signIn"]), ("failed", [], "pairing"))
+        _, error, specs, _ = self.run_setup("--database-url-file", str(url))
+        self.assertEqual(error, "This fleet is set up for workstation pairing, but it uses an existing PostgreSQL, "
+                         "to which setup adds no organisation or person: for private access, configure production "
+                         "sign-in in api.env first (docs/private-access.md).")
+        self.assertEqual((specs, self.api_started), ([], False))
+        self.assertNotIn("databaseUrlFile", self.saved())
+
+    def test_a_new_fleet_reads_api_env_only_to_choose_pairing(self):
+        # A leftover api.env that a new fleet without an API never uses does not stop it.
+        self.api_env("not an assignment\n")
+        self.assertIs(self.gather("--no-api", "--private-network", PAIRED_CHOICE)["api"], False)
+        self.assertNotIn("signIn", self.gather("--no-api", "--private-network", PAIRED_CHOICE))
+        self.assertNotIn("signIn", self.gather())
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Invalid api.env assignment"):
+            self.gather("--private-network", PAIRED_CHOICE)
 
     def test_a_paired_fleets_owner_is_asked_for_and_fixed_once_provisioned(self):
         argv = [arg for arg in self.argv if arg not in ("--admin-email", "aubrey@example.com")]
@@ -624,8 +647,13 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                                             adopt=True)
         self.assertEqual(lines[0], f"setup assigns the fleet's initiative Local workspace ({ownership.WORKSPACE}) to "
                          "this fleet.")
-        # One that only inherits another fleet: the API gives it to this fleet.
+        # One that only inherits another fleet's: the API goes by its ancestors too, so the run stops, and the
+        # warning names the fleet it inherits.
         lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.CHILD, registration="root")
+        self.assertEqual(lines[0], f"WARNING: the fleet's initiative Gateway work ({ownership.CHILD}) belongs to fleet "
+                         f"Local fleet (local), so {stop} To add this fleet to it, pass --initiative {ownership.CHILD}.")
+        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.CHILD, registration="root",
+                                            adopt=True)
         self.assertEqual(lines[0], f"setup assigns the fleet's initiative Gateway work ({ownership.CHILD}) to this "
                          "fleet.")
 
