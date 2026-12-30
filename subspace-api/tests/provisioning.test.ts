@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
+import { defaultEnrolmentLifetime } from "../src/enrolment";
 import type { SelectedDatabase } from "../src/db/selected";
 import { bootstrapOwner } from "../src/pairing-owner";
 import { assignProject, createProject } from "../src/projects";
@@ -136,8 +137,12 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
     const start = Date.now();
     const first = await provision(input);
     const { grant } = first;
-    expect(Date.parse(grant.expiresAt) - start).toBeGreaterThanOrEqual(600_000);
-    expect(Date.parse(grant.expiresAt) - Date.now()).toBeLessThanOrEqual(600_000);
+    expect(Date.parse(grant.expiresAt) - start).toBeGreaterThanOrEqual(
+      defaultEnrolmentLifetime * 1000,
+    );
+    expect(Date.parse(grant.expiresAt) - Date.now()).toBeLessThanOrEqual(
+      defaultEnrolmentLifetime * 1000,
+    );
     expect(grant.maxUses).toBe(2);
     expect(first.ownerCreated).toBe(true);
     expect(first.projects).toEqual([]);

@@ -135,11 +135,11 @@ On success standard output contains one JSON line, with these fields:
 | `projects`                                             | Array of `{repository, id, key, fleetId}`; `fleetId` is a UUID or `null`                  |
 | `grant`                                                | `{id, token, expiresAt, maxUses}`: UUID, opaque `senr1.` token, UTC timestamp and integer |
 
-Pass only the grant token to Stargate's existing enrolment flow through a private
-channel. It is fleet-scoped, valid for ten minutes and has as many uses as the
-specification has officers; as with any fleet grant, a new certificate consumes
-one use. The roster does not bind it: until it is spent or expires, it can
-enrol a new officer of any name in that fleet or add a key to any existing
+Pass only the grant token to Stargate's existing enrolment flow through a
+private channel. It is fleet-scoped, valid for an hour and has as many uses as
+the specification has officers; as with any fleet grant, a new certificate
+consumes one use. The roster does not bind it: until it is spent or expires, it
+can enrol a new officer of any name in that fleet or add a key to any existing
 officer of the fleet, the rear admiral included. Treat it as that authority.
 Carry it, and present it to the enrolment endpoint, only over authenticated TLS
 or a trusted local or tunnelled transport: the command checks that the device
@@ -152,6 +152,19 @@ of the token is stored. On refusal, the command exits non-zero, writes a
 diagnostic to standard error and leaves no partial changes or grant. Changes are
 audited as API-host CLI actions, not as actions by the owner. Existing records
 that require an administrator ID use the owner as their sponsor.
+
+The hour, an administrator's grant's default, is there because setup takes the
+grant before the fleet installer runs, and on a new VM the installer's packages,
+downloads and toolchains come before the gateway enrols the officers, which can
+take longer than ten minutes. An hour is normally enough for a first install. If
+the grant expires first, run the command again and pass setup the new token.
+
+To revoke a grant that leaked, an organisation administrator sends
+`DELETE /api/v1/fleets/{reference}/enrolment-tokens/{grant.id}`; on a new
+installation the owner pairs a device first, with an invite from `auth:owner`.
+Keys the grant added outlive it, so revoke each of them too with
+`DELETE /api/v1/agents/{agentId}/credentials/{credentialId}`; an agent's
+credentials list the `enrolmentTokenId` that added them.
 
 Provisioning mints no owner invite and does not rotate a pending invite or
 revoke a device. After setup succeeds, run `auth:owner` separately when an invite

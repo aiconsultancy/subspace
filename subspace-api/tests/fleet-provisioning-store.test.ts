@@ -371,7 +371,11 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       Effect.gen(function* () {
         const externalId = a.organisation();
         const spec = specFor(externalId);
+        const start = Date.now();
         const first = yield* a.provision(spec);
+        const lifetime = Date.parse(first.grant.expiresAt) - start;
+        expect(lifetime).toBeGreaterThan(3_600_000 - 60_000);
+        expect(lifetime).toBeLessThanOrEqual(3_600_000 + 60_000);
         expect(first.ownerCreated).toBe(true);
         expect(first.grant.maxUses).toBe(2);
         expect(first.officers.map((officer) => officer.name)).toEqual([
