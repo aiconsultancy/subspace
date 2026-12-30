@@ -138,10 +138,14 @@ lib/roles/captain/AGENTS.md lib/roles/captain/AGENTS.md 0644
 lib/roles/captain/CREW.md lib/roles/captain/CREW.md 0644
 lib/roles/captain/MOCKUP.md lib/roles/captain/MOCKUP.md 0644
 lib/roles/captain/SESSION-HISTORY.md lib/roles/captain/SESSION-HISTORY.md 0644
+lib/roles/captain/HUMAN-AGENTS.md lib/roles/captain/HUMAN-AGENTS.md 0644
+lib/roles/captain/HUMAN-SKILL.md lib/roles/captain/HUMAN-SKILL.md 0644
 lib/roles/captain/SKILL.md lib/roles/captain/SKILL.md 0644
 lib/roles/captain/TOOLS.md lib/roles/captain/TOOLS.md 0644
 lib/roles/captain/WORKSPACE.md lib/roles/captain/WORKSPACE.md 0644
 lib/roles/crew/AGENTS.md lib/roles/crew/AGENTS.md 0644
+lib/roles/crew/HUMAN-AGENTS.md lib/roles/crew/HUMAN-AGENTS.md 0644
+lib/roles/crew/HUMAN-SKILL.md lib/roles/crew/HUMAN-SKILL.md 0644
 lib/roles/crew/SKILL.md lib/roles/crew/SKILL.md 0644
 # The generic Subspace API skill that officers with the API's agent listener receive (lib/roles.py), from
 # agent-skills/ beside subspace-installer/. dispatch.py does not ship it.

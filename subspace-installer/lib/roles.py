@@ -269,12 +269,8 @@ def delegate_shell():
     ]
 
 
-def default_permissions(role, references, *, delegate=False, worktrees=None):
-    """An officer's starter OpenCode policy.
-
-    references is the rear admiral's reference checkouts; worktrees is a captain's crew's worktrees, which it
-    reads; delegate gives a captain the delegate policy: no edits, and an open shell but for writes.
-    """
+def workspace_reads(role, references, *, delegate=False, worktrees=None):
+    """Start with no tools. Permit workspace reads and protect credential files."""
     rules = [{"action": "*", "resource": "*", "effect": "deny"}]
     rules.extend({"action": action, "resource": "*", "effect": "allow"} for action in ("read", "glob", "grep", "skill"))
     if references and role == "rear_admiral":
@@ -289,6 +285,16 @@ def default_permissions(role, references, *, delegate=False, worktrees=None):
     for resource in ("*.env", "*.env.*", "*.pem", "*.key"):
         rules.append({"action": "read", "resource": resource, "effect": "deny"})
     rules.append({"action": "read", "resource": "*.env.example", "effect": "allow"})
+    return rules
+
+
+def default_permissions(role, references, *, delegate=False, worktrees=None):
+    """An officer's starter OpenCode policy.
+
+    references is the rear admiral's reference checkouts; worktrees is a captain's crew's worktrees, which it
+    reads; delegate gives a captain the delegate policy: no edits, and an open shell but for writes.
+    """
+    rules = workspace_reads(role, references, delegate=delegate, worktrees=worktrees)
     if delegate:
         return [*rules, *delegate_shell()]
     commands = ["git status", "git diff", "git log", "git show", "mermaid-render"]
@@ -367,7 +373,7 @@ def github_officer_operations(cfg, person, *, pr_close=False):
     if not app or not officer_github_repositories(cfg):
         return []
     operations = ["check", "pr-status", "review-context"]
-    if person["role"] == "captain" and app.get("contents", "write") == "write":
+    if person["role"] == "captain" and not person.get("humanControlled") and app.get("contents", "write") == "write":
         operations.extend(("pr-create", "pr-edit", "ready"))
         if pr_close:
             operations.append("pr-close")
@@ -441,6 +447,30 @@ cannot support the required checks.""",
 }
 
 
+def liaison_documents(cfg, person, values, home, has_tracker):
+    """Only the human ship's observation, relay and existing briefing procedures apply to this captain."""
+    roster = "\n".join(f"- {worker['name']} (`{worker['id']}`, {worker['family'].title()} family, "
+                       f"slot {worker['slot']}, model `{worker['model']}`)" for worker in person["crew"])
+    instructions = render("captain", "HUMAN-AGENTS.md", {**values, "crew": roster})
+    if (cfg.get("api") or {}).get("channelStatus"):
+        instructions += "\n## Channel status\n\nYou own the ship briefing. Maintain it in your existing work. " + BRIEFING_GUIDANCE
+    skills = {"fleet-captain": render("captain", "HUMAN-SKILL.md", values),
+              "fleet-crew": render("crew", "HUMAN-SKILL.md", values)}
+    if has_tracker:
+        skills[API_SKILL] = api_skill()
+    if (view := cfg.get("agentsview", {})).get("enabled") and view.get("readerUrl"):
+        skills[agentsview.SKILL] = (ROLES / "captain" / "SESSION-HISTORY.md").read_text()
+    crew = {}
+    for worker in person["crew"]:
+        worktrees = "\n".join(f"- `{name}`: {home}/worktrees/{worker['id']}/{name}" for name in cfg["repositories"])
+        crew[worker["id"]] = render("crew", "HUMAN-AGENTS.md", {
+            **values, "agent": worker["name"], "id": worker["id"], "captain": person["name"],
+            "model": worker["model"], "family": worker["family"].title(), "worktrees": worktrees,
+        })
+    return {"role": "captain", "instructions": instructions, "skills": skills, "crew": crew,
+            "claudePrompt": instructions + "\n" + skills["fleet-captain"].partition("\n---\n")[2]}
+
+
 def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
     """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
     role = person["role"].replace("_", "-")
@@ -455,8 +485,16 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         "first": repositories[0] if repositories else "",
         "worktrees": f"{home}/worktrees",
     }
+    if person.get("humanControlled"):
+        return liaison_documents(cfg, person, values, home, has_tracker)
     values.update(BUILD_CAPACITY[cfg.get("sharedBuildCapacity", "coordinated")])
     values["dispatch"] = dispatch_guidance(cfg, person)
+    liaisons = [p["id"] for p in cfg.get("members", []) if p.get("humanControlled")]
+    values["liaisons"] = (
+        f"Human-controlled ships ({', '.join(liaisons)}) are outside all assignment, review and publication "
+        "instructions below. Their captains only observe and relay. Read their existing status for updates. "
+        "Never send them work, request reports, message them as peers or wake their crew.\n\n" if liaisons else ""
+    )
     quiet = bool(api.get("channelStatus"))
     values["result_route"] = (
         "Record the result and pull requests on the issue.\nEscalate only blockers that require the rear admiral."
@@ -754,7 +792,10 @@ def workspace_documents(cfg, person, root, home):
     else:
         start = (f"Your sessions start in `{Path(root).name}/`, your checkout of the first repository; the others "
                  "are beside it here.")
-    if person.get("crew"):
+    if person.get("humanControlled"):
+        crew = ("You are a liaison only. People control these OpenCode sessions. Observe read-only evidence and "
+                "relay messages. Never assign or take over their work, change code or publish independently.")
+    elif person.get("crew"):
         project = f", passing the repository ID as `project` for any repository but `{first}`" if len(repositories) > 1 else ""
         crew = (f"Your crew work in their own worktrees under `{home}/worktrees/`, never in these checkouts. Assign "
                 f"them work with `stargate_crew`{project}.")
@@ -763,6 +804,8 @@ def workspace_documents(cfg, person, root, home):
     agents = render("captain", "WORKSPACE.md", {
         "agent": person["name"], "fleet": cfg["name"], "workspace": str(workspace), "root": start,
         "rear": cfg["members"][0]["name"], "crew": crew,
+        "coordination": ("does not assign this ship work" if person.get("humanControlled")
+                         else "coordinates the captains and assigns work"),
         "repositories": workspace_repositories(cfg, person, home), "channels": workspace_channels(cfg, person),
     })
     claude = (f"{GENERATED}. Every install and upgrade rewrites this file. Claude Code reads the workspace "
