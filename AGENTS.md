@@ -229,7 +229,9 @@ and these skills can be loaded from them:
 If anything is missing or unavailable, tell the user what is missing and
 prompt them to install, refresh or enable it. Verify again before reviewing.
 A repository copy cannot substitute for the marketplace. Keep the PR unmerged
-until all three reviews are recorded. Scope each pass to the PR. If a pass
+until all three reviews are recorded. The nightly release workflow does not check attestations.
+This is an agent requirement, not an automated merge gate.
+Scope each pass to the PR. If a pass
 finds no relevant code or tests, record that finding and why.
 
 - **Independent reviewer:** the reviewer may be a different GitHub identity, or
