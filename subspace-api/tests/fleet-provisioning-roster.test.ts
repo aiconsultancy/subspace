@@ -86,6 +86,19 @@ const scenarios: Scenario[] = [
         expect(shipNamed(after, "Vireo Old").channel).toBeNull();
         expect(shipNamed(after, "Spare")).toEqual(shipNamed(kept, "Spare"));
         expect(shipNamed(after, "Vireo")).toEqual(shipNamed(kept, "Vireo"));
+
+        // Vireo takes a new channel that a captainless ship already has: only Vireo keeps it.
+        yield* a.addShip(first, "Old Watch", "#example-watch");
+        const moved = yield* a.provision({
+          ...spec,
+          captains: spec.captains.map((c) => ({ ...c, channel: "#example-watch" })),
+          deactivateMissing: true,
+        });
+        expect(moved.officers.map((o) => o.name)).toEqual(["example-atlas", "example-vireo"]);
+        const watched = yield* a.snapshot(externalId);
+        expect(shipNamed(watched, "Old Watch").channel).toBeNull();
+        expect(shipNamed(watched, "Vireo").channel).toBe("#example-watch");
+        expect(watched.ships.filter((ship) => ship.channel === "#example-watch").length).toBe(1);
       }),
   ],
   [
