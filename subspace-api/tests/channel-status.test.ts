@@ -6,7 +6,12 @@ import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
 import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
-import { channelStatus, channelStatuses, reconcileChannelStatus } from "../src/channel-status";
+import {
+  channelRequestCounts,
+  channelStatus,
+  channelStatuses,
+  reconcileChannelStatus,
+} from "../src/channel-status";
 import { digest } from "../src/channel-status-sources";
 import { Database, databaseLayer } from "../src/db";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
@@ -647,6 +652,10 @@ function verifyOfficer(
     // Before publication a private request and turn start must leave the
     // public page empty, even when the response is lost and retried.
     const empty = yield* read();
+    // No officer ledger yet. The batched decision path must count this ask.
+    expect(
+      (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
+    ).toMatchObject({ count: 1 });
     expect((yield* starbase()).freshness).toBe("empty");
     yield* alter(sql`update users set active=false where id=${admiral.id} returning id`);
     expect(yield* starbase()).toMatchObject({ freshness: "unverified", enabled: false });
@@ -925,6 +934,9 @@ function verifyOfficer(
     });
     yield* alter(sql`update project_decisions set status='proposed' returning id`);
     expect((yield* starbase()).actions.map((a) => a.kind).sort()).toEqual(["decision", "question"]);
+    expect(
+      (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
+    ).toMatchObject({ count: 2 });
     const before = (yield* read()).current;
     yield* post({
       ...base,
@@ -934,6 +946,9 @@ function verifyOfficer(
     });
     expect((yield* read()).current).toEqual(before);
     expect((yield* starbase()).actions.map((a) => a.kind)).toEqual(["decision"]);
+    expect(
+      (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
+    ).toMatchObject({ count: 1 });
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["decision"]);
     yield* reconcileChannelStatus(signed(admiral), fleet, { intervalMinutes: 240, refresh: true });
     yield* verifyBatch(owner, admiral);

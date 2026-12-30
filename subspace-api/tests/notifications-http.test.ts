@@ -3,7 +3,7 @@ import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-s
 import { isolatedSqliteDatabase } from "./local-sqlite";
 
 type Member = { id: string; token: string };
-type Issue = { id: string; version: number };
+type Issue = { identifier: string; id: string; version: number };
 type InboxItem = {
   id: string;
   type: string;
@@ -148,6 +148,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             actorUserId: alex.id,
             actorKind: "human",
             issueId: assigned.id,
+            recordIdentifier: assigned.identifier,
             body: "Alex assigned you an issue.",
           },
         ]);

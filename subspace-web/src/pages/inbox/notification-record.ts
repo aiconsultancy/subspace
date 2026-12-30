@@ -16,11 +16,14 @@ const documentLabel = "Document";
 /** What names a notification's record: the key of the decision or issue, once it is read. */
 export function useNotificationKey(item: NotificationItem, enabled = true) {
   const { kind, id } = notificationRecord(item);
-  const decision = useDecision(id, enabled && kind === "decision");
-  const issue = useIssue(id, enabled && kind === "issue");
+  const lookup = enabled && item.recordIdentifier === undefined;
+  const decision = useDecision(id, lookup && kind === "decision");
+  const issue = useIssue(id, lookup && kind === "issue");
 
   if (kind === "document") return documentLabel;
 
+  if (item.recordIdentifier !== undefined)
+    return item.recordIdentifier ?? undefined;
   const record = kind === "decision" ? decision : issue;
 
   return record.isError ? undefined : record.data?.identifier;

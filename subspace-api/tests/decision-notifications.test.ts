@@ -12,7 +12,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const fixture = await collaborationFixture(engine);
       try {
         const { json, admin, lead, recorder, projectId } = fixture;
-        const draft = await json<{ id: string; version: number }>(
+        const draft = await json<{ identifier: string; id: string; version: number }>(
           201,
           admin,
           "/decisions",
@@ -46,7 +46,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const list = async (filters: string) =>
           (await json<{ items: Notification[] }>(200, lead, `/notifications?${filters}`)).items;
         expect(await list(`${types}&from=agents`)).toMatchObject([
-          { decisionId: draft.id, type: "decisionCommentAdded", actorKind: "agent" },
+          {
+            decisionId: draft.id,
+            recordIdentifier: draft.identifier,
+            type: "decisionCommentAdded",
+            actorKind: "agent",
+          },
         ]);
         expect(await list(`${types}&from=agents&important=true`)).toEqual([]);
         expect(await list("from=agents&important=true")).toMatchObject([{ type: "mentioned" }]);

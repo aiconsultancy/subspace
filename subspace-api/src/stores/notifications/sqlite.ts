@@ -28,7 +28,11 @@ const inbox = inboxQueries(
   readableIssueExistsSqlite,
   readableDocumentExists.sqlite,
 );
-const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
+const item = {
+  ...getColumns(issueNotifications),
+  actorKind: inbox.actorKind,
+  recordIdentifier: inbox.recordIdentifier,
+};
 
 function readsSqlite(db: Reader): NotificationReads {
   return {

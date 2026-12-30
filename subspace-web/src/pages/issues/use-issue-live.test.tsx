@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
-import { renderLive } from "@/test/live-transport.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import {
   screenshot,
@@ -20,6 +20,28 @@ const [image] = issueEvidenceEntry.media;
 if (image === undefined) throw new Error("Missing screenshot fixture.");
 
 describe("evidence live updates", () => {
+  it("refreshes the open issue and attachments once on reconnect regardless of tile count", async () => {
+    const detail = countRequests(server.events, "/api/v1/issues/PLAT-31");
+
+    const attachments = countRequests(
+      server.events,
+      "/api/v1/issues/PLAT-31/attachments",
+    );
+
+    const { live, services } = await renderLive("/issues/PLAT-31");
+    await screen.findByRole("article", { name: issueEvidenceEntry.title });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    const before = [detail(), attachments()];
+    live.reconnect();
+    await waitFor(() => {
+      expect([detail(), attachments()]).toStrictEqual(before.map((n) => n + 1));
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+  });
+
   it("refreshes evidence after the open issue moves to another project", async () => {
     const { body, status } = await call<IssueDetail>("/issues/PLAT-31");
     let issue = body;
