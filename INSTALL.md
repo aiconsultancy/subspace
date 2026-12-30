@@ -314,7 +314,15 @@ answer it now.
    [Add private repositories later](subspace-installer/README.md#add-private-repositories-later)).
    **Default: no repositories, so no crew yet.** With repositories, also ask
    question 21, about the toolchains they need.
-5. **Crew per captain** (**2 Claude, 2 Codex**; 0 to 10 each,
+   - **Add a human-controlled ship?** Default to **no**. With repositories,
+     offer this choice in every theme. If yes, ask how many crew (1 to 20)
+     and their names. Check that the names are unique and match the count.
+     Choose a unique liaison name and include it in the plan, for example
+     `--human-crew 'Liaison=Pilot,Nova'`. Setup adds this captain. Omit these
+     crew from `--crew-names`. People work directly through OpenCode. The
+     captain observes verified progress and blockers and relays messages
+     during normal turns. No separate reports or per-slot choices.
+5. **Crew per ordinary captain** (**2 Claude, 2 Codex**; 0 to 10 each,
    `--crew-claude`, `--crew-codex`). Explain that crew run inside their
    captain's OpenCode server as the captain's Linux user: they share the
    captain's files, credentials and GitHub App, commit as the captain, and
@@ -820,6 +828,11 @@ In PowerShell, quote every comma-separated list, as `--captains 'Ouzel,Vireo'`
 above, or `--toolchains 'node@22.11.0,pnpm@9.12.3' --system-packages
 'zsh,clang'`: PowerShell otherwise reads one as an array. (`install.ps1`
 joins such an array with commas again, but other commands may not.)
+
+For the optional human-controlled ship, also pass
+`--human-crew 'Liaison=Pilot,Nova'`. Later runs keep it. See
+[Human-controlled ships](subspace-installer/README.md#human-controlled-ships)
+before converting an existing crew.
 
 Add the user's repositories as `--repositories URL,URL` (HTTPS Git URLs,
 optionally `ID=URL`), their crew counts as `--crew-claude N --crew-codex N`,

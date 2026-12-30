@@ -420,13 +420,52 @@ are refused. The primary dashboard shows registrations in the rear admiral's
 gateway. The pinned revision has a Codex SDK adapter. The OpenAI Agents SDK
 (`openai-sdk`) is currently unavailable.
 
+### Human-controlled ships
+
+With repositories, guided setup offers a human-controlled ship in every
+theme. The default is **no**. If you say yes, give the number of crew
+(1 to 20) and their names. Setup creates a liaison captain. You can also
+name the captain explicitly.
+
+```sh
+sudo subspace-setup --human-crew 'Liaison=Pilot,Nova'
+```
+
+The list sets this ship's count independently of ordinary ships. New ships
+use up to ten Codex slots and then up to ten Claude slots, with the usual
+fleet models. Later runs retain the choice. To opt in an existing ship,
+give its captain and all installed names in current slot order. Keep the
+same models, slots and IDs. Use `rename-officers` to change display names.
+
+In a hand-maintained manifest set `humanControlled` on the captain.
+
+```json
+{
+  "id": "liaison",
+  "name": "Liaison",
+  "humanControlled": true,
+  "crew": {"claude": {"count": 0}, "codex": {"count": 2}},
+  "crewNames": {"codex-1": "Pilot", "codex-2": "Nova"}
+}
+```
+
+Every enabled slot needs a name. All slots are human-controlled. An
+explicit `shared` slot is rejected. The installer checks the Stargate
+revision supports human control before applying. If your selected release
+does not yet support it, pass `--stargate-ref <full commit SHA>` for a
+compatible revision. Operators retain access
+to all sessions. The captain only observes existing evidence and relays
+authorised messages. It keeps one briefing during normal turns when status
+is enabled. It never dispatches, takes over sessions or starts reporting
+turns. A request to publish still requires the existing authorised route.
+
 ### Human-directed crew
 
 To reserve crew for operator requests, add `crewScheduling` to a captain
 in a hand-maintained `fleet.json`. Use the same slot keys as `crewNames`.
-Keep these settings in your source manifest. Guided setup and
-`rename-officers` regenerate the manifest from saved answers and do
-not retain manual edits.
+Guided setup and `rename-officers` preserve this setting for existing
+captains. Leaving `humanControlled` off keeps the scheduling rules below,
+even when every slot is reserved.
 For example, this captain has one reserved member and one shared member.
 
 ```json

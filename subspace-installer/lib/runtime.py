@@ -412,7 +412,7 @@ def stargate_source(value, default_ref, label, *, ref_label="stargate.ref"):
 def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
-    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
+    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling humanControlled serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
@@ -1709,7 +1709,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(isinstance(cfg["captains"], list), "Captains must be an array.")
     officers = [member(person) for person in [cfg["rearAdmiral"], *cfg["captains"]]]
     officer_names(officers, naming)
-    require(not {"crew", "crewNames", "crewIds", "crewScheduling"} & officers[0].keys(), "Only captains may declare crew.")
+    require(not {"crew", "crewNames", "crewIds", "crewScheduling", "humanControlled"} & officers[0].keys(), "Only captains may declare crew.")
     require("sessionRoot" not in officers[0], "Only captains take sessionRoot: the rear admiral works in its "
             "reference checkout of the first repository.")
     api = context.api
@@ -1770,6 +1770,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                 and all(mode in ("human", "shared") for mode in scheduling.values()),
                 "crewScheduling must map enabled slots to human or shared.")
         require(not scheduling or repositories, "crewScheduling requires a repository.")
+        if boolean(person.get("humanControlled", False)):
+            require(repositories, "humanControlled requires a repository.")
+            require(slots and crew_names.keys() == slots, "humanControlled requires named crew in every slot.")
+            require("shared" not in scheduling.values(), "humanControlled cannot include shared crew.")
+            scheduling = dict.fromkeys(slots, "human")
         crew_ids = person.get("crewIds", {})
         require(isinstance(crew_ids, dict) and crew_ids.keys() <= slots
                 and all(isinstance(value, str) and re.fullmatch(CREW_ID, value) for value in crew_ids.values()),
@@ -2788,6 +2793,8 @@ STARGATE_FEATURES = {
     "peer_messages": Feature("plugins/opencode/fleet/plugin.ts", "options.peerMessages"),
     "slack_participants": Feature("src/transports/slack/participants.ts", "isDecisionParticipant"),
     "slack_decision_relay": Feature("src/chat/questions/slack-decision-questions.ts", "STARGATE_SLACK_DECISION_RELAY_TOKEN"),
+    "human_controlled": Feature("src/coordination/crew/team.ts", "export const HUMAN_CONTROLLED_CREW_VERSION = 1;",
+                                also=(("src/coordination/crew/team.ts", "humanControlled:"),)),
     "crew_scheduling": Feature(COMPOSITION, "humanDirectedCaptains",
                                also=(("src/coordination/crew/team.ts", "scheduling: Schema.optional"),)),
     "decision_dms": Feature(COMPOSITION, "decisionOutcomeDms: Schema.optional", (SCHEMA,), (
@@ -2901,6 +2908,8 @@ def stargate_requirements(cfg):
         Requirement(bool(crew_mismatches), "crew_names_free",
                     "This Stargate crew plugin requires a crew member's name to match its ID.",
                     f"Affected crew: {', '.join(crew_mismatches)}. See crewIds in the installer README, 'Crew names'."),
+        Requirement(any(p.get("humanControlled") for p in members), "human_controlled",
+                    "humanControlled requires a compatible Stargate revision."),
         Requirement(any("scheduling" in w for p in members for w in p.get("crew", [])), "crew_scheduling",
                     "crewScheduling requires a compatible Stargate revision."),
         Requirement(any(p.get("signedPublicationRepos") for p in members), "signed_publication",
@@ -3069,7 +3078,8 @@ def captain_permissions(cfg, source, person, *, flint=False):
         grants.extend({"action": action, "resource": "irc", "effect": "allow"}
                       for action in ("stargate_timer", "fleet_timer"))
     permissions = harness_permissions(cfg, source, person, grants, flint=flint)
-    return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if issue_dispatch_enabled(cfg) else [])]
+    dispatch = issue_dispatch_enabled(cfg) and not person.get("humanControlled")
+    return [*permissions, *CREW_GRANTS, *([DISPATCH_GRANT] if dispatch else [])]
 
 
 def crew_options(cfg, person, home, engine_port, session_id, captain_directory=None):
@@ -3095,6 +3105,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
         "team": {
             "captain": {"id": person["id"], "agent": sessions.CAPTAIN_AGENT,
                         "model": harness_model(harness)},
+            **({"humanControlled": True} if person.get("humanControlled") else {}),
             "historyScope": "team",
             "toolAccess": "curated",
             # The plugin reads crew history through this captain's own authenticated loopback engine.
@@ -3111,7 +3122,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
             } for worker in person["crew"]],
         },
         "captainSessionID": session_id,
-        "completionWake": True,
+        "completionWake": not person.get("humanControlled", False),
     }
     if cfg["usageGuard"]["enabled"]:
         options["usageGuardFile"] = str(usage_guard_file())
@@ -4652,11 +4663,13 @@ def models_line(cfg):
 
 def captain_tools_line(cfg):
     """--dry-run: which captains code and which delegate coding to their crew (captainTools)."""
-    captains = cfg["members"][1:]
+    liaisons = [p["id"] for p in cfg["members"][1:] if p.get("humanControlled")]
+    note = f" Human-controlled crew (liaison only): {', '.join(liaisons)}." if liaisons else ""
+    captains = [p for p in cfg["members"][1:] if not p.get("humanControlled")]
     if not captains:
-        return None
+        return note.strip() or None
     if cfg["captainTools"] == "standard":
-        return "Captain tools: standard. Captains edit, commit and run builds and tests themselves."
+        return "Captain tools: standard. Captains edit, commit and run builds and tests themselves." + note
     delegates = [person["id"] for person in captains if person.get("delegatesCoding")]
     solo = [person["id"] for person in captains if not person.get("delegatesCoding")]
     line = "Captain tools: delegate."
@@ -4666,7 +4679,7 @@ def captain_tools_line(cfg):
     if solo:
         line += (f" {', '.join(solo)} {'has no crew, so keeps' if len(solo) == 1 else 'have no crew, so keep'} "
                  "the standard policy.")
-    return line
+    return line + note
 
 
 def policy_lines(cfg, source):

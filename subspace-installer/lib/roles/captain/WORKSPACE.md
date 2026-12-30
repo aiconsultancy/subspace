@@ -5,7 +5,7 @@ You are $agent, a captain in $fleet. This directory is your workspace,
 `$workspace`. It holds your own checkout of each repository you work on, side
 by side, and is not itself a Git repository. $root
 
-The rear admiral, $rear, coordinates the captains and assigns work. $crew
+The rear admiral, $rear, $coordination. $crew
 
 ## Repositories
 

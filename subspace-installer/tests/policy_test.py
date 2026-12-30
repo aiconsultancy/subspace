@@ -55,7 +55,7 @@ def fleet_job_status(person):
 
 def officer_tools(cfg):
     features = stargate_features(cfg)
-    require_feature(cfg, features, "channel_status", "independent_status_fleet", "crew_scheduling",
+    require_feature(cfg, features, "channel_status", "independent_status_fleet", "human_controlled", "crew_scheduling",
                             "morning_summary", "summary_active", "summary_inactive", "signed_publication")
     runtime.require_officer_tool_sources(cfg, features)
 
@@ -2961,6 +2961,75 @@ class AgentDispatchTests(unittest.TestCase):
             with patch.object(stargate_fixture, "stargate_path", return_value=Path("/nonexistent")):
                 with self.assertRaisesRegex(Invalid, "crewScheduling requires a compatible"):
                     officer_tools(cfg)
+
+    def test_human_ship_is_a_liaison_on_existing_turns_only(self):
+        self.enable()
+        self.config["captainTools"] = "delegate"
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 1}, "codex": {"count": 1}},
+                       crewNames={"claude-1": "Pilot", "codex-1": "Nova"}, crewIds={"codex-1": "old-id"})
+        cfg = validate(self.config, self.secrets)
+        person = cfg["members"][1]
+        home = Path("/home/ouzel")
+        options = runtime.crew_options(cfg, person, home, 4097, "ses_fixture")
+        self.assertTrue(options["team"]["humanControlled"])
+        self.assertFalse(options["completionWake"])
+        self.assertEqual([(w["id"], w["scheduling"]) for w in options["team"]["crew"]],
+                         [("pilot", "human"), ("old-id", "human")])
+        self.assertIn("liaison only", runtime.captain_tools_line(cfg))
+        with feature("assignment_requests", True), feature("morning_summary", False):
+            source = stargate_features(cfg)
+            block, _ = runtime.agent_dispatch_settings(cfg, source)
+            self.assertEqual(block["humanDirectedCaptains"], ["example-ouzel"])
+            self.assertNotIn(runtime.DISPATCH_GRANT, runtime.captain_permissions(cfg, source, person))
+        with patch.object(stargate_fixture, "stargate_path", return_value=Path("/nonexistent")):
+            with self.assertRaisesRegex(Invalid, "humanControlled requires a compatible"):
+                officer_tools(cfg)
+
+        cfg["api"]["channelStatus"] = {"enabled": True}
+        cfg["api"]["enrolment"] = True
+        cfg["impeccable"] = True
+        cfg["captainReviewPeers"] = {"accounts": ["example-peer"], "channel": "#reviews"}
+        docs = roles.role_documents(cfg, person, None, home)
+        self.assertIn("liaison", docs["instructions"])
+        self.assertIn("subspace-request briefing", docs["instructions"])
+        self.assertIn("fleet-session-history", docs["skills"]["fleet-captain"])
+        self.assertIn("human operator", docs["skills"]["fleet-crew"])
+        self.assertIn("Take direction only from", docs["crew"]["old-id"])
+        self.assertNotIn("Take assignments only from", docs["crew"]["pilot"])
+        self.assertNotIn("Closing Subspace issues", docs["instructions"])
+        self.assertNotIn("Ask captains on other fleets", docs["instructions"])
+        self.assertNotIn(roles.DELEGATE_GUIDANCE, docs["instructions"])
+        workspace = roles.workspace_documents(cfg, person, home / "workspace", home)["AGENTS.md"]
+        self.assertIn("liaison only", workspace)
+        self.assertNotIn("Assign them work", workspace)
+        rear = roles.role_documents(cfg, cfg["members"][0], None, home)
+        self.assertIn("Human-controlled ships (ouzel)", rear["instructions"])
+        self.assertIn("Never send them work", rear["skills"]["fleet-rear-admiral"])
+
+    def test_human_control_needs_both_stargate_markers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            team = source / "src/coordination/crew/team.ts"
+            team.parent.mkdir(parents=True)
+            version = "export const HUMAN_CONTROLLED_CREW_VERSION = 1;"
+            flag = "humanControlled: Schema.optional(Schema.Boolean)"
+            for text in (version, flag, version + "\n" + flag):
+                team.write_text(text)
+                self.assertEqual(setup_stubs.tree_features(source).has("human_controlled"), "\n" in text)
+
+    def test_human_ship_rejects_bad_flag_missing_slots_names_shared_and_no_repository(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"})
+        for changes in ({"humanControlled": "true"}, {"crewNames": {}},
+                        {"crewNames": {}, "crew": {"claude": {"count": 0}, "codex": {"count": 0}}},
+                        {"crewScheduling": {"codex-1": "shared"}}):
+            with self.subTest(changes=changes), patch.dict(captain, changes), self.assertRaises(Invalid):
+                validate(self.config, self.secrets)
+        self.config["repositories"] = []
+        with self.assertRaisesRegex(Invalid, "humanControlled requires a repository"):
+            validate(self.config, self.secrets)
 
     def test_reserved_captain_does_not_enable_dispatch(self):
         captain = self.config["captains"][0]

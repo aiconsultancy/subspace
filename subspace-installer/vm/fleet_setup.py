@@ -345,6 +345,9 @@ def parse_args(argv):
     parser.add_argument("--captains", help="comma-separated captain, actor or tech lead names (new fleets default to four). Each "
                         "officer's name in lower case is its one name: IRC account and nick, Subspace API agent name "
                         "and Stargate ID, unique on the IRC server and in the API's organisation")
+    parser.add_argument("--human-crew", metavar="CAPTAIN=NAME,NAME,...",
+                        help="opt in one ship to human control, naming each OpenCode crew member. Adds the "
+                        "captain if absent. Its captain only observes and relays. Off by default, kept on reruns")
     parser.add_argument("--crew-names", help="names for each captain's crew, in slot order (Claude-family crew, then "
                         "Codex-family), as 'CAPTAIN=NAME,NAME,...;CAPTAIN=...', for example "
                         "'Ouzel=Rigel,Deneb,Mira,Sirius'. Movies and Business generate names; Space requires them. Unique in the fleet "
@@ -611,6 +614,22 @@ def gather(args, saved, *, renaming=False):
     elif interactive and not (INPUTS / "fleet.json").exists():
         answers["repositories"] = parse_repositories(
             prompt("Repositories every captain checks out (comma-separated HTTPS Git URLs, blank for none)", "", interactive) or "")
+    repositories = answers.get("repositories")
+    if repositories is None:
+        repositories = (read_json(INPUTS / "fleet.json", {}) or {}).get("repositories")
+    human = args.human_crew
+    if human is None and fresh and repositories and yes_no("Add a human-controlled ship?", False, interactive):
+        tag = hashlib.sha256(answers["slug"].encode()).hexdigest()[:6]
+        require(f"liaison-{tag}" not in {ident(name, "Captain") for name in captains},
+                "The suggested liaison name is taken. Use --human-crew with a unique captain name.")
+        count = prompt("How many human-controlled crew (1-20)?", "1")
+        require(re.fullmatch(r"[1-9]|1[0-9]|20", count), "Choose between 1 and 20 human-controlled crew.")
+        names = prompt(f"Names for the {count} crew on liaison-{tag}, comma-separated") or ""
+        require(len(names.split(",")) == int(count), f"Give exactly {count} crew names.")
+        human = f"liaison-{tag}={names}"
+    if human is not None:
+        require(repositories, "Human-controlled crew need at least one repository.")
+        choose_human_crew(answers, human)
     crew = answers.setdefault("crew", {})
     for family, flag in (("claude", args.crew_claude), ("codex", args.crew_codex)):
         if flag is not None:
@@ -626,18 +645,18 @@ def gather(args, saved, *, renaming=False):
     retired_ids = prune_crew(answers, captain_ids)
     if args.crew_names is not None:
         given = parse_crew_names(args.crew_names, answers)
+        if human is not None:
+            require(ident(human.partition("=")[0], "Captain") not in given,
+                    "Name this crew once with --human-crew. Omit it from --crew-names.")
         refuse_installed_crew_ids(given)
         named.update(given)
-    repositories = answers.get("repositories")
-    if repositories is None:
-        repositories = (read_json(INPUTS / "fleet.json", {}) or {}).get("repositories")
     if universe != "space" and repositories:
         name_new_crew(answers, officer, worker, saved.get("captains", []), retired_ids)
     elif interactive and repositories:
         # Crew need a repository; ask for their names once a captain has any.
         for name in answers["captains"]:
             captain_id = ident(name, "Captain")
-            slots = crew_slots(answers)
+            slots = crew_slots(answers, captain_id)
             if slots and captain_id not in named and not crew_installed(captain_id):
                 given = prompt(f"Names for {name}'s crew ({', '.join(slot_label(slot) for slot in slots)}), "
                                "comma-separated", None, interactive) or ""
@@ -968,14 +987,40 @@ def check_crew_counts(crew):
         require(isinstance(count, int) and 0 <= count <= 10, f"{family} crew must be between 0 and 10 per captain.")
 
 
-def crew_slots(answers):
+def choose_human_crew(answers, value):
+    """Reserve a named crew for people. Never recreate installed slots under different identities."""
+    captain, _, names = value.partition("=")
+    captain = captain.strip()
+    listed = [name.strip() for name in names.split(",")]
+    require(captain and all(listed) and len(listed) <= 20,
+            "--human-crew takes CAPTAIN=NAME,NAME,... with 1 to 20 names.")
+    captain_id = ident(captain, "Captain")
+    if captain_id not in {ident(name, "Captain") for name in answers["captains"]}:
+        answers["captains"] = [*answers["captains"], captain]
+    existing = installed_crew(captain_id)
+    if existing:
+        require(len(existing) == len(listed), "--human-crew must name every installed slot in order.")
+        counts = {family: sum(slot.startswith(family + "-") for slot in existing) for family in ("claude", "codex")}
+    else:
+        counts = {"claude": max(len(listed) - 10, 0), "codex": min(len(listed), 10)}
+    answers.setdefault("humanCrew", {})[captain_id] = counts
+    named = {captain_id: dict(zip(crew_slots(answers, captain_id), listed, strict=True))}
+    refuse_installed_crew_ids(named)
+    answers.setdefault("crewNames", {}).update(named)
+
+
+def crew_slots(answers, captain_id=None):
     """Each captain's crew slots in order, Claude-family first: claude-1, claude-2, codex-1, ..."""
+    counts = answers.get("humanCrew", {}).get(captain_id, answers.get("crew", {}))
     return [f"{family}-{slot}" for family in ("claude", "codex")
-            for slot in range(1, int(answers.get("crew", {}).get(family, 0) or 0) + 1)]
+            for slot in range(1, int(counts.get(family, 0) or 0) + 1)]
 
 
 def prune_crew(answers, captains):
     retired_ids = set()
+    human = answers.get("humanCrew", {})
+    for captain in human.keys() - captains:
+        del human[captain]
     for key in ("crewNames", "crewIds"):
         entries = answers.get(key) or {}
         for captain in entries.keys() - captains:
@@ -985,7 +1030,6 @@ def prune_crew(answers, captains):
 
 def name_new_crew(answers, officer, worker, previous_captains, retired_ids):
     """Allocate fleet-unique names to new slots while keeping every existing identity."""
-    slots = crew_slots(answers)
     captains = [ident(name, officer) for name in answers["captains"]]
     previous = {ident(name, officer) for name in previous_captains}
     installed = {captain: installed_crew(captain) or {} for captain in previous.union(captains)}
@@ -999,7 +1043,7 @@ def name_new_crew(answers, officer, worker, previous_captains, retired_ids):
     counters = {"claude": 0, "codex": 0}
     for captain in captains:
         names = named.setdefault(captain, {})
-        for slot in slots:
+        for slot in crew_slots(answers, captain):
             if slot in names or slot in installed[captain]:
                 continue
             family = slot.split("-", 1)[0]
@@ -1021,7 +1065,6 @@ def slot_label(slot):
 def parse_crew_names(value, answers):
     """--crew-names 'CAPTAIN=NAME,NAME,...;CAPTAIN=...' as {captain ID: {slot: name}}, names in slot order."""
     result = {}
-    slots = crew_slots(answers)
     for part in (item.strip() for item in value.split(";")):
         if not part:
             continue
@@ -1031,6 +1074,7 @@ def parse_crew_names(value, answers):
         captain_id = ident(captain, "Captain")
         require(captain_id in [ident(name, "Captain") for name in answers["captains"]],
                 f"--crew-names names {captain.strip()}, which is not one of the captains.")
+        slots = crew_slots(answers, captain_id)
         listed = [name.strip() for name in names.split(",") if name.strip()]
         require(len(listed) == len(slots), f"--crew-names gives {captain.strip()} {len(listed)} crew names for "
                 f"{len(slots)} crew ({', '.join(slot_label(slot) for slot in slots)}): name each one, in that order.")
@@ -1232,7 +1276,7 @@ def check_crew_answers(answers, ids):
     seen = {}
     slots = crew_slots(answers)
     # Only the enabled slots: names saved for crew a later run no longer has stay unused (roster() passes none).
-    named = {captain_id: {slot: name for slot, name in names.items() if slot in slots}
+    named = {captain_id: {slot: name for slot, name in names.items() if slot in crew_slots(answers, captain_id)}
              for captain_id, names in (answers.get("crewNames") or {}).items()}
     for captain_id, names in named.items():
         require(captain_id in ids[1:], f"Crew names are given for {captain_id}, which is not one of the captains.")
@@ -1250,10 +1294,14 @@ def check_crew_answers(answers, ids):
     repositories = answers.get("repositories")
     if repositories is None:
         repositories = (read_json(INPUTS / "fleet.json", {}) or {}).get("repositories") or []
+    for captain, counts in answers.get("humanCrew", {}).items():
+        check_crew_counts(counts)
+        require(repositories and named.get(captain) and named[captain].keys() == set(crew_slots(answers, captain)),
+                f"Human-controlled crew for {captain} need a repository and a name for every slot.")
     if not (repositories and slots):
         return  # Without repositories, captains have no crew.
     missing = [captain_id for captain_id in ids[1:] if not crew_installed(captain_id)
-               and set(named.get(captain_id, {})) != set(slots)]
+               and set(named.get(captain_id, {})) != set(crew_slots(answers, captain_id))]
     require(not missing, f"Name every crew member of {', '.join(missing)}: pass --crew-names with "
             f"{len(slots)} names per captain, in slot order ({', '.join(slot_label(slot) for slot in slots)}), "
             "such as 'Ouzel=Rigel,Deneb,Mira,Sirius' (INSTALL.md, question 3). Crew names are unique in the fleet.")
@@ -1352,9 +1400,12 @@ def roster(answers, rear, captains):
     # With plain names (new fleets) an officer's ID is its one name; a fleet set up before them keeps accounts that
     # carry the fleet ID until 'rename-officers' changes them.
     members = [{"id": rear, "name": answers["rearAdmiral"], "account": officer_account(answers, rear)}]
-    slots = set(crew_slots(answers))
     for captain_id, name in zip(captains, answers["captains"], strict=True):
         person = {"id": captain_id, "name": name, "account": officer_account(answers, captain_id)}
+        slots = set(crew_slots(answers, captain_id))
+        if counts := answers.get("humanCrew", {}).get(captain_id):
+            person["humanControlled"] = True
+            person["crew"] = {family: {"count": count} for family, count in counts.items()}
         # Names and IDs for the crew slots this run has: a slot taken away keeps its saved name for later.
         for key in ("crewNames", "crewIds"):
             given = {slot: value for slot, value in ((answers.get(key) or {}).get(captain_id) or {}).items()
@@ -1691,7 +1742,12 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
              if isinstance(person, dict) and "id" in person}
     for person in [config["rearAdmiral"], *config["captains"]]:
         for key, value in by_id.get(person["id"], {}).items():
-            person.setdefault(key, value)
+            if key == "crew" and person.get("humanControlled") and key in person:
+                # A ship override changes counts only. Keep its models and effort settings.
+                for family, team in person["crew"].items():
+                    person["crew"][family] = {**value.get(family, {}), **team}
+            else:
+                person.setdefault(key, value)
     operators = previous.get("operatorUsers", [])
     config["operatorUsers"] = list(dict.fromkeys([answers["operator"], *operators]))
     config["usageGuard"] = runtime.usage_guard_config(answers.get("usageGuard", {}))
@@ -5764,7 +5820,7 @@ def rename_crew(answers, value):
     ids = {}
     for captain_id in named:
         person = installed.get(captain_id) or {}
-        current = {**{slot: slot_label(slot) for slot in crew_slots(answers)}, **(person.get("crewNames") or {})}
+        current = {**{slot: slot_label(slot) for slot in crew_slots(answers, captain_id)}, **(person.get("crewNames") or {})}
         ids[captain_id] = {slot: (person.get("crewIds") or {}).get(slot) or runtime.crew_id(name)
                            for slot, name in current.items()}
     check_crew_answers({**answers, "crewNames": {**(answers.get("crewNames") or {}), **named}},

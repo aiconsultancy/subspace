@@ -2017,6 +2017,70 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                                                                   "repositories": [{"id": "project"}]})
         answers_for(base[:6])
 
+    def test_human_crew_prompt_defaults_off_and_asks_only_count_and_names(self):
+        args = fleet_setup.parse_args(["--operator", "operator", "--name", "Example Film", "--universe", "movies",
+                                       "--repositories", "https://github.com/example/project.git"])
+        def answer(label):
+            if label.startswith("Add a human-controlled ship"):
+                return "y"
+            if label.startswith("How many human-controlled crew"):
+                return "2"
+            if label.startswith("Names for the 2 crew"):
+                return "Rigel,Deneb"
+            return ""
+
+        with patch.object(fleet_setup.sys.stdin, "isatty", return_value=True), patch.object(fleet_setup.pwd, "getpwnam"):
+            with patch("builtins.input", return_value=""):
+                default = fleet_setup.gather(args, {})
+                self.assertNotIn("humanCrew", default)
+            with patch("builtins.input", side_effect=answer):
+                chosen = fleet_setup.gather(args, {})
+                rear, captains = fleet_setup.check_answers(chosen)
+                members = fleet_setup.roster(chosen, rear, captains)
+                self.assertEqual(len(captains), len(default["captains"]) + 1)
+                self.assertTrue(members[-1]["humanControlled"])
+                self.assertEqual(members[-1]["crewNames"], {"codex-1": "Rigel", "codex-2": "Deneb"})
+
+    def test_human_crew_keeps_mixed_crew_and_rename_keeps_ids_on_rerun(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", *CREW]
+        answers, _, config, secrets, _ = self.generate([*base, "--human-crew", "Vireo=Pilot,Nova"])
+        mixed, liaison = config["captains"]
+        mixed["crewScheduling"] = {"claude-1": "human", "claude-2": "shared"}
+        self.assertNotIn("humanControlled", mixed)
+        self.assertEqual(liaison["crew"], {"claude": {"count": 0}, "codex": {"count": 2}})
+        liaison["crew"]["codex"]["model"] = "gpt-6.2-sol"
+        liaison["crewScheduling"] = {"codex-1": "human"}
+        cfg = validate(config, secrets, check_files=False)
+        self.assertEqual([w["scheduling"] for w in cfg["members"][2]["crew"]], ["human", "human"])
+        again = self.rerun(answers, config, "--crew-codex", "0")
+        renamed = fleet_setup.rename_crew(again, "Vireo=Pilot,Polaris")
+        for key, value in renamed.items():
+            again.setdefault(key, {}).update(value)
+        members = fleet_setup.roster(again, "atlas", ["ouzel", "vireo"])
+        built = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
+        ordinary, human = built["captains"]
+        self.assertEqual(ordinary["crewScheduling"], mixed["crewScheduling"])
+        self.assertNotIn("humanControlled", ordinary)
+        self.assertTrue(human["humanControlled"])
+        self.assertEqual(human["crew"], liaison["crew"])
+        self.assertEqual(human["crewScheduling"], liaison["crewScheduling"])
+        self.assertEqual(human["crewIds"], {"codex-1": "pilot", "codex-2": "nova"})
+        self.assertEqual(human["crewNames"]["codex-2"], "Polaris")
+        with self.assertRaisesRegex(fleet_setup.SetupError, "every installed slot"):
+            self.rerun(answers, config, "--human-crew", "Vireo=Pilot")
+
+    def test_human_crew_option_checks_repositories_and_distinct_names(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
+        with self.assertRaisesRegex(fleet_setup.SetupError, "repository"):
+            answers_for([*base, "--human-crew", "Ouzel=Pilot"])
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Name this crew once"):
+            answers_for([*base, "--repositories", "https://github.com/example/project.git",
+                         "--human-crew", "Ouzel=Pilot", "--crew-names", "Ouzel=Nova"])
+        for value in ("Ouzel=", "Ouzel=Pilot,", "Ouzel=Pilot,pilot", "Ouzel=Atlas"):
+            with self.subTest(value=value), self.assertRaises(fleet_setup.SetupError):
+                answers_for([*base, "--repositories", "https://github.com/example/project.git", "--human-crew", value])
+
     def test_saved_crew_names_follow_the_roster_and_installed_crew_keep_their_ids(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel, Vireo", "--no-demo",
                 "--repositories", "https://github.com/example/project.git"]
