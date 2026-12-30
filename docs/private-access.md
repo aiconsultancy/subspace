@@ -36,34 +36,68 @@ if it includes the listener. Allow TCP 443 and 6697 only on that private path
 in the cloud and network access policies. Do not forward public traffic to
 those ports, including through a public tunnel.
 
+**A new fleet** on a fresh VM, on the API's own PostgreSQL, is set up for
+workstation pairing unless a `/root/fleet/api.env` you wrote first sets
+`AUTH_PROVIDERS`. Setup gives the API `AUTH_PROVIDERS=pairing`,
+`ENABLE_DEV_AUTH=false` and `NODE_ENV=production`, keeping any other settings
+in `api.env`. It registers the fleet, its channels, ships and officers and its
+initiative as root, with no development sign-in, gives the officers signed
+access, and records the choice in `answers.json` as `"signIn": "pairing"`. On
+every run it sets `DEVICE_TOKEN_AUDIENCE` to the private name's origin and the
+API's IRC sign-in settings to the private name, and the fleet's record gives
+workstations IRC there, port 6697 with TLS, so the API follows a new private
+name on a rerun. Desktop keeps its paired identity per origin, though, and the
+old name stops working once setup has run, so a new name means pairing every
+workstation again. Rerun setup; on each workstation, change `api_url` in
+Desktop's `connection.json` (step 1 below) to the new origin; pair the owner
+again with step 2's `auth:owner` command; then an administrator revokes each
+other person's old device (`DELETE
+/api/v1/members/{memberId}/devices/{credentialId}`) and invites them again, as
+the API refuses an invite for anyone with a device that is not revoked. The
+organisation is `local` unless `--organisation` names another. Its owner, an
+organisation administrator, is `--admin-email`, which must be the owner's own
+address, and `--admin-name`, by default the part of the address before the @.
+Until a run has provisioned the fleet, a rerun can correct them; after that,
+setup refuses a different organisation, address or name before it changes
+anything. At the end of the first run that succeeds, setup prints the owner's
+first invite once, and only when run interactively in a terminal: run with
+`--yes` or `--non-interactive`, or with its output in a log, it prints none
+and says how to get one. A coding agent passes `--yes`, so that the invite
+never reaches its transcript. Step 2 below says how to save it; later runs,
+even in a terminal, print only the command for a new one. Pass
+`--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
+demo data, so `--demo` is refused. An officer taken out of the roster keeps an
+active agent record, which setup names and an administrator deactivates, and a
+renamed ship gets a second record.
+
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
-MCP and REST tools, signed enrolment and dispatch) until setup supports
-fleet registration with production sign-in. If you need those tools, keep
-your current sign-in and leave private ingress off. If you choose to
-proceed, pass `--accept-officer-tracker-access-loss` on the dry run and the
+MCP and REST tools, signed enrolment and dispatch): setup registers a fleet
+with production sign-in only when it set the fleet up with pairing on its
+first run and `AUTH_PROVIDERS` is still `pairing` alone. If you need those
+tools, keep your current sign-in and leave private ingress off. If you choose
+to proceed, pass `--accept-officer-tracker-access-loss` on the dry run and the
 real run that remove the block. This flag is not saved.
 
-The API must already be configured for production sign-in: WorkOS, Entra,
-pairing, or several of them. Set `NODE_ENV=production`, `ENABLE_DEV_AUTH=false`,
-and `AUTH_PROVIDERS` to a comma-separated list of `workos`, `entra` and
-`pairing` in the VM's root-only `/root/fleet/api.env`, with each
-provider's settings from the API guide's
+For an existing fleet, the API must already be configured for production
+sign-in: WorkOS, Entra, pairing, or several of them. Set
+`NODE_ENV=production`, `ENABLE_DEV_AUTH=false`, and `AUTH_PROVIDERS` to a
+comma-separated list of `workos`, `entra` and `pairing` in the VM's root-only
+`/root/fleet/api.env`, with each provider's settings from the API guide's
 [external sign-in](../subspace-api/README.md#external-sign-in) and
-[workstation pairing](../subspace-api/README.md#workstation-pairing)
-sections. With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private
-name's own origin, `https://fleet.example.com` with no path or trailing
-slash, so that paired workstations sign their tokens for the address they
-use. Keep `AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false`
-has no effect on a VM that setup manages yet: its `compose.yaml` does not
-pass the setting on, and setup rewrites `api.override.yaml` on every run and
-names its Compose files explicitly, so a `compose.override.yaml` is not read
-either. WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`.
-This version of setup does not automatically
-register the fleet or agents of a local API with production sign-in, or seed
-its demo data.
-Turn off guided agent dispatch for this run. **Never serve the development
-API through a proxy**: reaching it is enough to act as its administrator.
+[workstation pairing](../subspace-api/README.md#workstation-pairing) sections.
+With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private name's own
+origin, `https://fleet.example.com` with no path or trailing slash, so that
+paired workstations sign their tokens for the address they use. Keep
+`AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false` has no
+effect on a VM that setup manages yet: its `compose.yaml` does not pass the
+setting on, and setup rewrites `api.override.yaml` on every run and names its
+Compose files explicitly, so a `compose.override.yaml` is not read either.
+WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`. Apart
+from a new paired fleet, setup does not register the fleet or agents of a
+local API with production sign-in, or seed its demo data. Turn off guided
+agent dispatch for this run. **Never serve the development API through a
+proxy**: reaching it is enough to act as its administrator.
 
 Install the distribution's `haproxy` package on the VM. Subspace uses a
 separate unit and does not use or reconfigure the package's own proxy
@@ -88,8 +122,36 @@ does not renew the certificate. Replace the two files and rerun setup to
 pick up a renewal. The privacy audit warns if the installed certificate
 expires within 30 days.
 
-For example, on a fleet VM with a configured production API and no local
-`api` block in `fleet.json`:
+For a new fleet, run the installer from your workstation, with the
+certificates already on the VM: `subspace-setup` is not there until its
+first run. Do a dry run first. Run both in a terminal and without `--yes`,
+so that setup can print the owner's invite. The first real run must already
+have `--private-network`: a fleet set up without it signs in with
+development sign-in, and setup will not set up or register pairing for it
+later. Configure that by hand, as above for an existing fleet.
+
+```sh
+./install.sh --remote azureuser@fleet-ssh.example.com --dry-run \
+  --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+./install.sh --remote azureuser@fleet-ssh.example.com \
+  --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+```
+
+To run setup again on the VM, pass the same options to
+`sudo subspace-setup`:
+
+```sh
+sudo subspace-setup --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+```
+
+On a fleet VM with a configured production API and no local `api` block in
+`fleet.json`, leave out the owner's flags:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \
@@ -98,9 +160,10 @@ sudo subspace-setup --no-agent-dispatch \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
-Confirm the lockdown from a new SSH session, as setup directs. If using
-`./install.sh --remote …`, pass the same options; put the certificates and
-API settings on the VM first. Remove 443 and 6697 from any existing
+Confirm the lockdown from a new SSH session, as setup directs. For an
+existing fleet installed with `./install.sh --remote …`, you can pass the
+same options to it instead; put the certificates and API settings on the VM
+first. Remove 443 and 6697 from any existing
 `--allow-port` list: pass a new list or `--allow-port ''` to clear it.
 `--access` still only selects the SSH policy;
 for a routed ZTNA connector elsewhere, use `--access ssh --ssh-from` with
@@ -129,8 +192,11 @@ runs, or run setup again after adding them.
 
 With pairing, [`auth:owner`](../subspace-api/README.md#the-first-owner)
 creates the organisation and its owner, an organisation administrator, and
-prints the owner's first invite. The owner pairs Subspace Desktop over the
-private network, on a workstation already connected to it:
+prints the owner's first invite. For a new paired fleet, setup has done this,
+and printed the invite if the run was interactive; the command in step 2 makes
+a new one for the same owner, which revokes any earlier one. The owner pairs
+Subspace Desktop over the private network, on a workstation already connected
+to it:
 
 1. Point Desktop at the private name with a
    [connection file](../subspace-desktop/docs/subspace/connection-file.md#use-an-existing-private-network),
@@ -149,14 +215,26 @@ private network, on a workstation already connected to it:
 
 2. Put the invite beside it as `device-invite`, readable only by the owner.
    The invite is the last line `auth:owner` prints, and Desktop accepts a
-   file that holds only that `spair1.` code. Piped from the VM over SSH, it
-   reaches only that file, never the screen or the shell's history. In a
-   POSIX shell, set `dir` to the settings folder from step 1, quoted: on
-   macOS, `dir="$HOME/Library/Application Support/subspace"`. The command
-   makes the folder first and keeps the output until `auth:owner` has
-   succeeded. Only then does it replace any earlier invite, removing it
-   first, since `umask` does not tighten an existing file and Desktop
-   refuses one others can read:
+   file that holds only that `spair1.` code. In a POSIX shell, set `dir` to
+   the settings folder from step 1, quoted: on macOS,
+   `dir="$HOME/Library/Application Support/subspace"`. To save the invite
+   setup printed, run this, paste the code, press Return and then Ctrl-D, so
+   it stays out of the shell's history. It removes any earlier invite first,
+   since `umask` does not tighten an existing file and Desktop refuses one
+   others can read:
+
+   ```sh
+   dir="$HOME/.config/subspace"
+   mkdir -p "$dir" && rm -f "$dir/device-invite" &&
+     (umask 077 && cat > "$dir/device-invite")
+   ```
+
+   For a new invite, pipe it from the VM over SSH: it reaches only that file,
+   never the screen or the shell's history. The command keeps the output
+   until `auth:owner` has succeeded, and only then replaces any earlier
+   invite. `local` is setup's organisation unless `--organisation` named
+   another; for an organisation setup did not make, give its ID, and the
+   first time `--name` and `--email` for its owner:
 
    ```sh
    dir="$HOME/.config/subspace"
@@ -165,7 +243,7 @@ private network, on a workstation already connected to it:
      --project-name subspace-api --project-directory /opt/subspace/api \
      --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
      -f /root/fleet/api.override.yaml exec -u 0 -T api bun run auth:owner \
-     example --name 'Tamsin Pryor' --email tamsin@example.com") &&
+     local") &&
      rm -f "$dir/device-invite" &&
      printf '%s\n' "$out" | tail -n 1 > "$dir/device-invite")
    ```
@@ -235,7 +313,12 @@ API-issued IRC login, the registered fleet's IRC endpoint and
 `IRC_AUTH_SERVERS` must name `fleet.example.com:6697` and Ergo must use the
 [API sign-in hook](../subspace-irc/README.md#sign-in-through-the-subspace-api).
 An organisation administrator creates or edits the API's fleet record with
-`ircHost: "fleet.example.com"`, `ircPort: 6697` and `ircTls: true`.
+`ircHost: "fleet.example.com"`, `ircPort: 6697` and `ircTls: true`; for a
+paired fleet, setup does. The officers take orders only from the fleet's
+`--admin` IRC account (`admiral` unless you chose another), not from the
+account the API gives the owner. To give them orders, sign in to
+`fleet.example.com:6697` with TLS as that account, with the password
+`sudo subspace-setup secret irc-admin` prints on the VM.
 On a single VM, the installer mounts the hook files and points Ergo at the
 loopback API's container when `api.env` sets:
 

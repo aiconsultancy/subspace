@@ -5,11 +5,13 @@ import io
 import json
 import os
 from pathlib import Path
+import pty
 import shutil
 import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import unittest
 
@@ -823,6 +825,103 @@ function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
                     self.assertFalse(binding.exists())
                     network, = json.loads((profile / "irc/config.json").read_text())["networks"]
                     self.assertEqual((network["id"], network["host"]), ("fleet", "127.0.0.1"))
+
+    def test_the_closing_steps_follow_the_fleets_sign_in(self):
+        # A fleet set up for workstation pairing is reached by pairing Subspace Desktop, never development sign-in.
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for sign_in, step, other in (("", "3. Run the desktop", "Pair the desktop"),
+                                         ("pairing", "3. Pair the desktop", "as the admin")):
+                with self.subTest(powershell=powershell, sign_in=sign_in):
+                    fleet, profile = self.irc_fleet()
+                    (fleet / "irc-target").unlink()
+                    summary = ((fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local")
+                               + f"SUBSPACE_SIGN_IN={sign_in}\n")
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    result = subprocess.run([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                            env={**env, "SUBSPACE_DESKTOP_DIR": str(profile)},
+                                            capture_output=True, text=True, timeout=60)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertIn(step, output)
+                    self.assertNotIn(other, output)
+
+    def test_desktops_irc_connection_matches_the_fleets_record(self):
+        # Channels needs the desktop's IRC network to match the fleet's record exactly: loopback for a fleet on the
+        # VM, as before, and the private name with TLS for one set up for workstation pairing.
+        paired = ("SUBSPACE_SIGN_IN=pairing\nSUBSPACE_IRC_ADVERTISE_HOST=fleet.example.com\n"
+                  "SUBSPACE_IRC_ADVERTISE_PORT=6697\n")
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for added, (host, port, tls) in (("", ("127.0.0.1", 6667, False)),
+                                             (paired, ("fleet.example.com", 6697, True))):
+                with self.subTest(powershell=powershell, paired=bool(added)):
+                    fleet, profile = self.irc_fleet()
+                    (fleet / "irc-target").unlink()
+                    summary = (fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local") + added
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    result = subprocess.run([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                            env={**env, "SUBSPACE_DESKTOP_DIR": str(profile)},
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    network, = json.loads((profile / "irc/config.json").read_text())["networks"]
+                    password = network["sasl"].pop("passwordFile")
+                    self.assertTrue(password.endswith("irc.password"), password)
+                    self.assertEqual(network, {"id": "fleet", "name": "Fleet (fleet VM)", "host": host, "port": port,
+                                               "tls": tls, "nickname": "admiral", "sasl": {"username": "admiral"},
+                                               "channels": ["#a", "#b"], "autoConnect": True})
+
+    def test_a_redirected_output_makes_setup_non_interactive(self):
+        # With a terminal for input but output going to a file or a pipe, setup runs non-interactively, so the
+        # owner's invite never reaches the log: as with --yes.
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for terminal_output in (True, False):
+                with self.subTest(powershell=powershell, terminal_output=terminal_output):
+                    fleet, profile = self.irc_fleet()
+                    (fleet / "irc-target").unlink()
+                    summary = (fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local")
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    record = self.work / "setup.args"
+                    record.unlink(missing_ok=True)
+                    terminals = [pty.openpty() for _ in range(2 if terminal_output else 1)]
+                    output = []
+
+                    def drain(fd):
+                        with suppress(OSError):
+                            while chunk := os.read(fd, 4096):
+                                output.append(chunk)
+                    readers = [threading.Thread(target=drain, args=(master,), daemon=True) for master, _ in terminals]
+                    for reader in readers:
+                        reader.start()
+                    out = terminals[1][1] if terminal_output else subprocess.PIPE
+                    run = subprocess.Popen([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                           env={**env, "SUBSPACE_DESKTOP_DIR": str(profile),
+                                                "FIXTURE_SETUP_ARGS": str(record)},
+                                           stdin=terminals[0][1], stdout=out, stderr=subprocess.STDOUT)
+                    for _, slave in terminals:
+                        os.close(slave)
+                    piped = run.communicate(timeout=60)[0] or b""
+                    for master, _ in terminals:
+                        os.close(master)
+                    text = (piped + b"".join(output)).decode(errors="replace")
+                    self.assertEqual(run.returncode, 0, text)
+                    self.assertEqual("--non-interactive" in record.read_text().split(), not terminal_output, text)
 
     def test_bash_does_not_ignore_extra_or_unterminated_binding_lines(self):
         fleet, profile = self.irc_fleet()

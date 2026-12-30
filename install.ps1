@@ -58,7 +58,12 @@ $Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $AgentsView
 function Die([string]$Message) { Write-Host "install: $Message" -ForegroundColor Red; exit 1 }
 function Say([string]$Message) { Write-Host "==> $Message" }
 function Note([string]$Message) { Write-Host "    $Message" }
-function Test-Interactive { -not $AssumeYes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected }
+# Input and output both a console, as install.sh's interactive requires -t 0 and -t 1: with output in a file or a
+# pipe, setup gets no terminal and runs non-interactively, so it never prints the owner's invite into it.
+function Test-Interactive {
+    -not $AssumeYes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
+        -not [Console]::IsOutputRedirected
+}
 function Confirm-Step([string]$Question) {
     if (-not (Test-Interactive)) { return $false }
     $answer = Read-Host "$Question [y/N]"
@@ -1126,6 +1131,15 @@ function Write-IrcNetwork($s, [string]$IrcName) {
     } else {
         $entry = [ordered]@{ id = $s.SUBSPACE_FLEET_SLUG; name = "$($s.SUBSPACE_FLEET_NAME) (fleet VM)"; host = '127.0.0.1'
             port = 6667; tls = $false }
+        if ($s['SUBSPACE_IRC_ADVERTISE_HOST']) {
+            # A paired fleet's record names its private name, with TLS: Channels needs the same.
+            if ($s['SUBSPACE_IRC_ADVERTISE_PORT'] -notmatch '^[0-9]+$') {
+                Die 'Invalid SUBSPACE_IRC_ADVERTISE_PORT in the fleet summary.'
+            }
+            $entry.host = $s['SUBSPACE_IRC_ADVERTISE_HOST']
+            $entry.port = [int]$s['SUBSPACE_IRC_ADVERTISE_PORT']
+            $entry.tls = $true
+        }
         $password = Join-Path $State 'irc.password'
     }
     $entry.nickname = $s.SUBSPACE_ADMIN_ACCOUNT
@@ -1409,7 +1423,12 @@ function Complete-Install {
     Note "   Codex:  .\install.ps1 providers login codex-device --target $Target"
     Note "   Check existing accounts with .\install.ps1 providers --target $Target."
     Note "2. Start the tunnel:   .\install.ps1 tunnel --target $Target --background"
-    Note '3. Run the desktop app (it signs in to 127.0.0.1:3000 as the admin).'
+    if ($s['SUBSPACE_SIGN_IN'] -ceq 'pairing') {
+        Note '3. Pair the desktop:   the owner pairs Subspace Desktop over the private network'
+        Note "   (--private-network), as docs/private-access.md, 'An existing private network', describes."
+    } else {
+        Note '3. Run the desktop app (it signs in to 127.0.0.1:3000 as the admin).'
+    }
     Note "4. Check privacy:      .\install.ps1 audit --target $Target"
 }
 

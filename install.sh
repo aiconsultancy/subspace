@@ -1069,7 +1069,8 @@ read_summary() {
     SUBSPACE_PORTS='' SUBSPACE_IRC_MODE='' SUBSPACE_STARGATE_API='' SUBSPACE_FLEET_NAME='' SUBSPACE_FLEET_SLUG=''
     SUBSPACE_ADMIN_ACCOUNT='' SUBSPACE_CHANNELS='' SUBSPACE_IRC_HOST='' SUBSPACE_IRC_PORT=''
     SUBSPACE_AGENTSVIEW='' SUBSPACE_AGENTSVIEW_PORT='' SUBSPACE_PREVIEW_URL=''
-    SUBSPACE_LOCKDOWN='' SUBSPACE_LOCKDOWN_ID='' SUBSPACE_FLEET_UNIVERSE=''
+    SUBSPACE_LOCKDOWN='' SUBSPACE_LOCKDOWN_ID='' SUBSPACE_FLEET_UNIVERSE='' SUBSPACE_SIGN_IN=''
+    SUBSPACE_IRC_ADVERTISE_HOST='' SUBSPACE_IRC_ADVERTISE_PORT=''
     local key value
     while IFS='=' read -r key value; do
         case $key in
@@ -1108,6 +1109,13 @@ network_entry() {
         ca=$home/targets/$route/ca.pem
     else
         id=$SUBSPACE_FLEET_SLUG name="$SUBSPACE_FLEET_NAME (fleet VM)" host=127.0.0.1 port=6667 tls=false
+        if [ -n "$SUBSPACE_IRC_ADVERTISE_HOST" ]; then
+            # A paired fleet's record names its private name, with TLS: Channels needs the same.
+            case $SUBSPACE_IRC_ADVERTISE_PORT in
+                ''|*[!0-9]*) die "Invalid SUBSPACE_IRC_ADVERTISE_PORT in the fleet summary." ;;
+            esac
+            host=$SUBSPACE_IRC_ADVERTISE_HOST port=$SUBSPACE_IRC_ADVERTISE_PORT tls=true
+        fi
         password=$state/irc.password
         ca=
     fi
@@ -1535,7 +1543,12 @@ finish_install() {
     note "   Codex:  ./install.sh providers login codex-device --target $target"
     note "   Check existing accounts with ./install.sh providers --target $target."
     note "2. Start the tunnel:   ./install.sh tunnel --target $target --background"
-    note "3. Run the desktop:    make run    (it signs in to 127.0.0.1:3000 as the admin)"
+    if [ "$SUBSPACE_SIGN_IN" = pairing ]; then
+        note "3. Pair the desktop:   the owner pairs Subspace Desktop over the private network"
+        note "   (--private-network), as docs/private-access.md, 'An existing private network', describes."
+    else
+        note "3. Run the desktop:    make run    (it signs in to 127.0.0.1:3000 as the admin)"
+    fi
     note "4. Check privacy:      ./install.sh audit --target $target"
 }
 

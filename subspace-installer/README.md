@@ -1522,7 +1522,13 @@ When guided setup runs both Ergo and a development-sign-in API on one VM,
 they share an authentication hook over the private API Compose network.
 The API's signing secret is mounted only into the API. Ergo receives the
 separate hook token. The advertised IRC addresses are the loopback listener
-ports. An existing operator-configured IRC issuer is retained.
+ports. An existing operator-configured IRC issuer is retained. A fleet set
+up for
+[workstation pairing](../docs/private-access.md#an-existing-private-network)
+shares the hook the same way, with the `pairing:` organisation, and its
+settings are setup's on every run. With its private network on, the fleet
+advertises the private name, port 6697 with TLS, which `IRC_AUTH_SERVERS`
+also lists beside the loopback ports.
 
 If a managed shared Ergo server uses the API selected by `--api-target` or
 `--api-url`, first configure that API to issue credentials for the shared
@@ -1725,7 +1731,11 @@ anything, setup, and its `--dry-run`, checks each officer's name:
   `--irc-operator-account`, or through an officer certificate that already
   signs in. A name registered to an account that the officer's certificate
   does not sign in to stops setup;
-- with the API on this VM, against its agents, when it is running;
+- with the API on this VM, against its agents, when it is running and
+  offers development sign-in. On a fleet set up for workstation pairing,
+  the API checks the names, the owner's username among them, only as it
+  provisions the fleet, once private access is already off: a taken name
+  stops setup then, and its refusal says to choose another;
 - with a [hosted API](#a-hosted-subspace-api), with
   `POST /api/v1/agents/enrol/check` and the fleet's enrolment token, which
   changes nothing and uses none of the token's uses.
@@ -1876,10 +1886,23 @@ Registration is idempotent. Existing records are found by IRC nick, else by
 account subject, and changed only where they differ, so a re-run writes
 nothing. A renamed ship keeps its record. A captain removed from the roster
 has its agent record deactivated and its ship's channel cleared (the API
-cannot delete ships); add the captain back and its record is reactivated. The
-installer refuses, naming the record, to take over an agent with the same IRC
-nick under another account subject, an agent of another fleet, or a name
-another agent already has as its name or IRC nick.
+cannot delete ships); add the captain back and its record is reactivated. A
+fleet set up for workstation pairing is provisioned as root instead, which
+finds ships by name: a renamed ship gets a second record, with the same
+channel, beside the first. It leaves a removed officer's agent record active
+and the captain's ship keeps its channel: setup names the officer, and an
+administrator deactivates the record. To bring back a captain removed and
+deactivated that way, an administrator reactivates the agent record first;
+then run setup with the captain on the roster again. Until then the API
+refuses the provisioning and setup stops, with private access off: running
+setup again without the captain brings it back, so the administrator can
+reactivate the record, and after that the captain can return. Swapping the
+rear admiral and a captain is refused the same way, as the API keeps an
+officer's rank: an administrator changes the record, after a run with the
+previous roster has brought private access back. The installer refuses, naming
+the record, to take over an agent with the same IRC nick under another account
+subject, an agent of another fleet, or a name another agent already has as its
+name or IRC nick.
 
 **The Fleet API address.** The desktop reads each fleet's live state from
 its Stargate Fleet API, at the `fleetApiUrl` the fleet records. With
@@ -1912,16 +1935,36 @@ crew context's `pullRequest` stays `null`.
 
 `subspace-setup` registers the same records with the API on its VM before it
 runs the installer, so [agent dispatch](#agent-dispatch) can sign the rear
-admiral in, and `subspace-setup register-fleet` registers a further fleet's
-from its `subspace-setup fleet-registration` output. `subspace-setup
---fleet-api-url <https address>` sets the address (`--fleet-api-url tunnel`
-goes back to the tunnel's end). A further fleet's registration carries only
-an address given that way, or none while its Fleet API is off: every fleet's
-tunnel uses the same local ports, so the tunnel's loopback end belongs to the
-first fleet, and `register-fleet` refuses a loopback address for a further
-fleet. Without one, the API keeps the address it has. Setup gives the fleet's
-initiative no channels of its own: the standard channels belong to the fleet
-and its ships.
+admiral in. A new fleet on a [private
+network](../docs/private-access.md#an-existing-private-network), whose
+`api.env` sets no `AUTH_PROVIDERS`, is set up for workstation pairing instead
+(`"signIn": "pairing"` in `answers.json`, while `api.env` names `pairing`
+alone), unless it uses an existing PostgreSQL. Setup sends the same fleet,
+channels, ships and officers, with the owner (`--admin-email`, which must be a
+real address, and `--admin-name`) and the initiative, to the API's
+`auth:provision-fleet` as root, and keeps the officers' enrolment grant it
+returns in the secrets directory only. Once that has succeeded, `answers.json`
+records what the API was sent (`provisioned`: the organisation, owner and
+officers), setup refuses another `--organisation`, `--admin-email` or
+`--admin-name`, and later runs name any officer taken out of the roster since.
+The fleet's record gives workstations IRC at the private name, port 6697 with
+TLS, and setup derives the API's `DEVICE_TOKEN_AUDIENCE` and IRC sign-in
+settings from that name on every run. At the end of the first run that
+succeeds, setup prints the owner's first invite once, only when run
+interactively in a terminal, and keeps it nowhere; otherwise, and on every
+later run, it prints the command for one instead. Agent dispatch, demo data,
+`subspace-setup token`, `demo` and `register-fleet` need development sign-in
+and stop on such a fleet; its officers have plain names already, so
+`rename-officers` has nothing to rename. `subspace-setup register-fleet`
+registers a further fleet's from its `subspace-setup fleet-registration`
+output. `subspace-setup --fleet-api-url <https address>` sets the address
+(`--fleet-api-url tunnel` goes back to the tunnel's end). A further fleet's
+registration carries only an address given that way, or none while its Fleet
+API is off: every fleet's tunnel uses the same local ports, so the tunnel's
+loopback end belongs to the first fleet, and `register-fleet` refuses a
+loopback address for a further fleet. Without one, the API keeps the address
+it has. Setup gives the fleet's initiative no channels of its own: the
+standard channels belong to the fleet and its ships.
 
 For individually managed services, export the fleet's service metadata with
 `subspace-fleetctl service-metadata` and apply it on the API host with
@@ -1947,9 +1990,14 @@ fleet, moving it from the other fleet; the dry run says so first. Only a run
 with `--initiative` moves an initiative: if another fleet takes the fleet's
 recorded initiative later, a run without it leaves the initiative there,
 says so and registers none for this fleet, and `subspace-fleetctl register`
-likewise assigns only an initiative of no fleet. A hosted API's
-administrators keep its records, as do those of an API without development
-sign-in, so setup prints the request for one of them to make instead
+likewise assigns only an initiative of no fleet. For a fleet set up for
+workstation pairing, the API's provisioning makes these checks: an
+initiative it cannot find, or the recorded one now in another fleet, stops
+the run before any tracker record changes, keeping the recorded one, and
+`--initiative` adds this fleet to the initiative beside any other. A hosted
+API's administrators keep its records, as do those of an API whose fleet
+setup does not register, so setup prints the request for one of them to make
+instead
 (`PUT /api/v1/initiatives/<id>/fleet` with the fleet's UUID, the `id` that
 `GET /api/v1/fleets/<slug>` returns), whether or not it can read the tracker.
 A project that lists none of the fleet's repositories is not checked.
@@ -1958,10 +2006,13 @@ A project that lists none of the fleet's repositories is not checked.
 
 With development sign-in and a shared OpenCode gateway, a new fleet uses
 Stargate's signed bridge by default for both the local PostgreSQL and
-`--database-url-file` modes. Setup registers the fleet with the local API
-and issues a short-lived enrollment token scoped to that fleet. The gateway
-holds the officers' keys, while their harnesses each reach its own Unix
-socket. No administrator token is written to the fleet's installer inputs.
+`--database-url-file` modes. A fleet set up for [workstation
+pairing](#subspace-api-registration) always has it, as setup provisions the
+fleet and its enrolment token as root. Setup registers the fleet with the
+local API and issues a short-lived enrollment token scoped to that fleet. The
+gateway holds the officers' keys, while their harnesses each reach its own
+Unix socket. No administrator token is written to the fleet's installer
+inputs.
 
 The legacy loopback listener remains available for existing fleets and for
 fleets containing only native Claude Agent SDK officers.
@@ -1969,16 +2020,17 @@ fleets containing only native Claude Agent SDK officers.
 - **`subspace-setup --agent-listener`** enables the legacy listener:
   `AGENT_PORT=3001` and `AGENT_ORGANISATION=dev:<organisation>` in
   `/root/fleet/api.env`, the development sign-in organisation the agents are
-  registered in. Existing listener settings and previous opt-outs are retained. Setup publishes
-  `127.0.0.1:3001` only while the listener is on, and keeps
-  `AGENT_ORGANISATION` in step with the organisation while it has the
-  installer's `dev:<organisation>` form. An operator turns the listener off
-  with `--no-agent-listener` and back on with `--agent-listener`. Setup
-  also turns it off when `NODE_ENV` is `production`,
-  where the API refuses it, and when development sign-in is off (production
-  sign-in: WorkOS, Entra or pairing); the agents then have no way into the
-  API yet. While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"`
-  to the fleet configuration.
+  registered in. Existing listener settings and previous opt-outs are
+  retained. Setup publishes `127.0.0.1:3001` only while the listener is on,
+  and keeps `AGENT_ORGANISATION` in step with the organisation while it has
+  the installer's `dev:<organisation>` form. An operator turns the listener
+  off with `--no-agent-listener` and back on with `--agent-listener`. Setup
+  also turns it off when `NODE_ENV` is `production`, where the API refuses it,
+  and when development sign-in is off (production sign-in: WorkOS, Entra or
+  pairing); the agents then have no way into the API yet, unless setup set the
+  fleet up for workstation pairing, whose officers have the signed bridge.
+  While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"` to the
+  fleet configuration.
 - **The lockdown** keeps port 3000 (the main listener, with development
   sign-in) and PostgreSQL operator-only, and admits to port 3001 only root,
   the operator and the officers' Linux users (`--port-user 3001:ss-<id>` for
@@ -4917,6 +4969,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/fleet_restart_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
+`python3 -B subspace-installer/tests/pairing_setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py`,
 `python3 -B subspace-installer/tests/web_test.py`,
