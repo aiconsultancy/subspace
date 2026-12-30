@@ -316,7 +316,7 @@ function lookupTests(open: () => Promise<Backend>) {
   beforeAll(async () => {
     backend = await open();
     f = backend.fixture;
-  });
+  }, 60_000);
   afterAll(async () => {
     await backend.close();
   });
