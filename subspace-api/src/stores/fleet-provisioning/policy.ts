@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import { defaultEnrolmentLifetime } from "../../enrolment";
 import { StargateReadOrigin, validateFleetServices } from "../../fleet-access-schema";
 import { reconcileFleetOfficer } from "../agent-catalogue/policy";
 import type { Member } from "../../identity";
@@ -19,7 +20,6 @@ type RosterOfficer =
   | (FleetProvisionInput["rearAdmiral"] & { rank: "rearAdmiral" })
   | (FleetProvisionInput["captains"][number] & { rank: "captain" });
 
-const grantLifetime = 600;
 const lower = (value: string) => value.toLowerCase();
 const isStargateReadOrigin = Schema.is(StargateReadOrigin);
 
@@ -173,7 +173,9 @@ export const provisionFleetWith = (
       organisationId: organisation.id,
       fleetId: fleet.id,
       createdById: owner.id,
-      lifetime: grantLifetime,
+      // An administrator's grant's default: setup takes the grant before the installer runs, and on a new VM
+      // the installer's packages, releases and builds come before the gateway enrols the officers.
+      lifetime: defaultEnrolmentLifetime,
       maxUses: officers.length,
     });
     yield* edits.audit(organisation.id, {

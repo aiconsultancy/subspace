@@ -3180,9 +3180,11 @@ The command needs the API's database settings, `AUTH_PROVIDERS` with `pairing`,
 `AGENT_TOKEN_AUDIENCE`, `DEVICE_TOKEN_AUDIENCE` if set, and any
 `RESERVED_USERNAMES`. It mints no owner invite and revokes nothing: run
 `auth:owner` for those. Its output holds the grant, which can enrol any officer
-of the fleet until it is spent or expires after ten minutes, so keep it out of
-logs and pass it to Stargate over a trusted channel. The specification, output
-and rerun rules are in the
+of the fleet until it is spent or expires after an hour, as an administrator's
+grant does by default, so keep it out of logs and pass it to Stargate over a
+trusted channel. The hour covers a first install, whose packages, releases and
+builds come before the gateway enrols the officers; still provision close to
+enrolment. The specification, output and rerun rules are in the
 [workstation pairing change record](docs/changes/workstation-pairing/README.md#provision-a-fleet-for-setup).
 For managed Stargate access, see the default origin, legacy gateway opt-out
 and existing fleet command in the [fleet service registration guide](docs/fleet-access.md#upgrade-and-register-services).

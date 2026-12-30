@@ -5,6 +5,7 @@ import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
+import { defaultEnrolmentLifetime } from "../src/enrolment";
 import { BootstrapRefused } from "../src/pairing-owner";
 import {
   bootstrapFleetAccess,
@@ -371,7 +372,12 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       Effect.gen(function* () {
         const externalId = a.organisation();
         const spec = specFor(externalId);
+        const start = Date.now();
         const first = yield* a.provision(spec);
+        // As long as an administrator's grant: a first install can take longer than ten minutes to enrol.
+        const lifetime = Date.parse(first.grant.expiresAt) - start;
+        expect(lifetime).toBeGreaterThan(defaultEnrolmentLifetime * 1000 - 60_000);
+        expect(lifetime).toBeLessThanOrEqual(defaultEnrolmentLifetime * 1000 + 60_000);
         expect(first.ownerCreated).toBe(true);
         expect(first.grant.maxUses).toBe(2);
         expect(first.officers.map((officer) => officer.name)).toEqual([
