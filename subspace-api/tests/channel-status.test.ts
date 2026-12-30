@@ -1560,18 +1560,49 @@ function verifyIdleShip(
     expect(yield* batch()).toEqual({ ...caughtUp, changed: false });
     const automatic = yield* view();
     expect(automatic).toMatchObject({
-      freshness: "pending",
+      freshness: "current",
       confirmed: false,
       current: before.current,
     });
     const listed = (yield* channelStatuses(owner, fleet)).items.find(
       (item) => item.shipId === shipId,
     );
-    expect(listed).toMatchObject({ current: before.current, freshness: "pending", enabled: true });
+    expect(listed).toMatchObject({
+      current: before.current,
+      freshness: "current",
+      confirmed: false,
+      enabled: true,
+    });
     expect(automatic.issueReferences).toEqual(draft.issueReferences);
     expect(automatic.actions).toEqual(before.actions);
     expect(automatic.history).not.toContainEqual(before.current!);
     expect((yield* renew()).changed).toBe(false);
+
+    // PR metadata alone does not change the tracked outcome.
+    const previous = yield* officer();
+    const githubUpdatedAt = new Date();
+    yield* onBackend({
+      postgres: (db) =>
+        db
+          .update(postgres.pullRequests)
+          .set({ githubUpdatedAt })
+          .where(eq(postgres.pullRequests.number, 21)),
+      sqlite: ({ db }) =>
+        db
+          .update(sqlite.pullRequests)
+          .set({ githubUpdatedAt })
+          .where(eq(sqlite.pullRequests.number, 21)),
+    });
+    expect((yield* officer()).workVersion).not.toBe(previous.workVersion);
+    expect(yield* view()).toMatchObject({ freshness: "current", confirmed: false });
+    yield* move(f.issue.stateId);
+    expect((yield* view()).freshness).toBe("pending");
+    yield* move(f.completed);
+    yield* alter(sql`update channel_statuses set checked_at=${Date.now() - 4 * minute}
+      where channel_key=${shipId} returning revision`);
+    expect(yield* view()).toMatchObject({ freshness: "unverified", actions: before.actions });
+    yield* renew();
+    expect(yield* view()).toMatchObject({ freshness: "current", confirmed: false });
 
     // Skip a four-hour interval. One scheduled check catches up on the original cadence.
     const due = Date.now() - 241 * minute;
@@ -1602,7 +1633,7 @@ function verifyIdleShip(
     const changed = { ...JSON.parse(tracker!.maintenance), dependencies: ["departed"] };
     yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(changed)}
       where channel_key=${shipId} and revision=${tracker!.revision} returning revision`);
-    expect((yield* view()).current).toEqual(before.current);
+    expect(yield* view()).toMatchObject({ current: before.current, freshness: "pending" });
     yield* renew();
     expect((yield* view()).current).toEqual(before.current);
 
