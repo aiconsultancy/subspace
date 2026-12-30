@@ -3099,10 +3099,11 @@ class TrackerOwnershipTests(unittest.TestCase):
         self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"], self.OWN, registration="operator"),
                          ["tracker projects OWN belong to this fleet or to none, so its officers may assign their issues"])
         get, _ = self.api([])
-        self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"]), [
+        self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"], registration="development"), [
             "no tracker project lists this fleet's GitHub repositories, so setup cannot tell which fleet owns its work"])
         get, calls = self.api([], kind="human")
-        self.assertIn("is not yet a registered agent", fleet_setup.ownership_lines(get, ["example/project"])[0])
+        self.assertIn("is not yet a registered agent",
+                      fleet_setup.ownership_lines(get, ["example/project"], registration="development")[0])
         self.assertEqual(calls, ["/me"])
 
     def test_the_check_reads_as_the_rear_admiral_and_never_stops_setup(self):
@@ -5248,7 +5249,7 @@ class HostUploadSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup.private_network, "retire_account"):
             with host_upload.HostResults(Path(upload), os.getuid()) as host:
                 fleet_setup.finish_setup(fleet_setup.Applied(args, answers, [], {}, None, None, None, "", False, {},
-                                                             host))
+                                                             host, "development"))
             self.assertTrue((Path(upload) / "demo-network-started").is_file())
             with tarfile.open(Path(upload) / "result.tgz") as archive:
                 summary = archive.extractfile("summary.env").read().decode()
@@ -7363,7 +7364,7 @@ class FirstFleetTests(setup_stubs.OfflineStargateTest):
                     patch.object(fleet_setup, "ownership_check"), patch.object(fleet_setup, "run"), \
                     patch.object(fleet_setup, "summary", return_value=values), patch.object(fleet_setup, "say") as say:
                 fleet_setup.finish_setup(fleet_setup.Applied(
-                    fleet_setup.parse_args([]), answers, [], {}, None, None, None, "", False, {}, Mock()))
+                    fleet_setup.parse_args([]), answers, [], {}, None, None, None, "", False, {}, Mock(), None))
             said = "\n".join(call.args[0] for call in say.call_args_list)
             self.assertEqual("check that irc.example.com saves every channel's history" in said, reminded)
 

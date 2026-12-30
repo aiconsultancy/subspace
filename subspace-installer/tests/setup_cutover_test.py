@@ -532,7 +532,7 @@ class SetupCutoverTest(SourcePreflightCase):
         applied = setup.Applied(SimpleNamespace(initiative=None, verify_toolchains=False, demo_network_port=None,
                                                 shared_api_target=None),
                                 answers, [], {}, None, None, None, "", False, {"slug": "as-applied"},
-                                setup.host_upload.SetupResults())
+                                setup.host_upload.SetupResults(), "development")
         values = {"SUBSPACE_CHANNELS": "#starbase #command #ship", "SUBSPACE_FLEET_NAME": "Example Fleet",
                   "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": ""}
         # The steps go by the apply's own fleet.json, never the live file reopened.

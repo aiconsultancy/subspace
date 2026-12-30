@@ -1131,6 +1131,15 @@ function Write-IrcNetwork($s, [string]$IrcName) {
     } else {
         $entry = [ordered]@{ id = $s.SUBSPACE_FLEET_SLUG; name = "$($s.SUBSPACE_FLEET_NAME) (fleet VM)"; host = '127.0.0.1'
             port = 6667; tls = $false }
+        if ($s['SUBSPACE_IRC_ADVERTISE_HOST']) {
+            # A paired fleet's record names its private name, with TLS: Channels needs the same.
+            if ($s['SUBSPACE_IRC_ADVERTISE_PORT'] -notmatch '^[0-9]+$') {
+                Die 'Invalid SUBSPACE_IRC_ADVERTISE_PORT in the fleet summary.'
+            }
+            $entry.host = $s['SUBSPACE_IRC_ADVERTISE_HOST']
+            $entry.port = [int]$s['SUBSPACE_IRC_ADVERTISE_PORT']
+            $entry.tls = $true
+        }
         $password = Join-Path $State 'irc.password'
     }
     $entry.nickname = $s.SUBSPACE_ADMIN_ACCOUNT

@@ -3612,7 +3612,8 @@ def resolve_api_environment(answers, environment, external, snapshot):
     network = private_network.Network.parse(answers.get("privateNetwork"))
     root = paired(answers, merged)
     if network and root:
-        # Derived on every run, so a new private name needs only a rerun; with the network off it stays as it is.
+        # Derived on every run, so the API follows a new private name, for which every workstation pairs again
+        # (docs/private-access.md); with the network off it stays as it is.
         merged["DEVICE_TOKEN_AUDIENCE"] = network.origin
     if answers.get("localDemo"):
         merged.update(AUTH_PROVIDERS="dev,pairing", ENABLE_DEV_AUTH="true", NODE_ENV="development",
@@ -4422,7 +4423,7 @@ def agent_reader(answers, members, config):
     return get, None
 
 
-def ownership_lines(get, repositories, initiative=None, registration=None, adopt=False):
+def ownership_lines(get, repositories, initiative=None, *, registration, adopt=False):
     """What the tracker says about this fleet's work, as its rear admiral reads it (get).
 
     A project belongs to its initiative's fleet, or else to the fleet of the initiative's nearest ancestor with one,
@@ -4434,7 +4435,7 @@ def ownership_lines(get, repositories, initiative=None, registration=None, adopt
     API on this VM it registers the fleet with); otherwise only an administrator of the API can. Setup assigns one
     that belongs to no fleet, and moves one from another fleet only when --initiative names it on this run
     (adopt). For a paired fleet ("root"), the API's provisioning adds this fleet to it instead, and stops the run
-    when the recorded one is missing or another fleet's.
+    when the recorded one is another fleet's.
     """
     assigns, root = registration in ("development", "root"), registration == "root"
     me = get("/me")
@@ -4483,8 +4484,7 @@ def ownership_lines(get, repositories, initiative=None, registration=None, adopt
                     + ("; a real run stops before changing any tracker record." if assigns else ".")
                     if adopt else
                     f"WARNING: the tracker has no initiative {initiative}, which setup recorded as the fleet's"
-                    + (f"; {PAIRED_STOP}" if root else "; a real run finds or creates one by the fleet's name."
-                       if assigns else ".")]
+                    + ("; a real run finds or creates one by the fleet's name." if assigns else ".")]
         # The run gives it to this fleet: one of no fleet as the installer registers it, one of another fleet only
         # when --initiative names it.
         takes = assigns and (adopt or not initiative_fleet_ids(own, effective=True))
@@ -4571,7 +4571,7 @@ def ownership_check(answers, members, config, registration, adopt=False):
             say(manual_adoption(answers, initiative))
         return
     try:
-        lines = ownership_lines(get, repositories, initiative, registration, adopt=adopt)
+        lines = ownership_lines(get, repositories, initiative, registration=registration, adopt=adopt)
     except (ApiError, ValueError, KeyError, TypeError, AttributeError) as error:
         say(f"could not check which fleet owns this fleet's tracker projects: {error}")
         if manual:
@@ -4914,9 +4914,12 @@ def summary(answers, members, stargate_api, installed, registration):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        # A paired fleet pairs its workstations, over the private network, even while that is off. Other fleets'
-        # summaries are as they were.
+        # A paired fleet pairs its workstations, over the private network, even while that is off, and Desktop's IRC
+        # connection must match the address its record advertises there (paired_irc_address), TLS on. Other
+        # fleets' summaries are as they were.
         **({"SUBSPACE_SIGN_IN": "pairing"} if registration == "root" else {}),
+        **({"SUBSPACE_IRC_ADVERTISE_HOST": advertised["host"], "SUBSPACE_IRC_ADVERTISE_PORT": str(advertised["port"])}
+           if registration == "root" and (advertised := paired_irc_address(answers)) else {}),
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
     return values
@@ -5404,7 +5407,7 @@ class Applied:
     stargate_api: bool
     config: dict  # The fleet.json the apply installed, as setup wrote it: never the live file reread.
     host: object  # The run's host_upload.HostResults: its artefacts, lockdown confirmation and result bundle.
-    registration: str | None = None  # The run's ApiMode.registration: a paired fleet's owner gets an invite.
+    registration: str | None  # The run's ApiMode.registration, None without an API: a paired fleet's owner's invite.
 
 
 def finish_setup(applied):
