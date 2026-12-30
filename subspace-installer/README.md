@@ -4958,6 +4958,15 @@ if you have a valid action or resolution. Otherwise skip submission.
 Preserve outstanding requests. Link merge and review requests
 to the pull request.
 
+During each existing work turn, check every manual question and approval
+the officer owns, including channel requests. Captains maintain their own
+requests even when Starbase lists them. Resolve verified answers, withdrawals
+and obsolete or superseded requests in the signed update and check the result.
+For duplicates, first verify that one live request covers the same recipient
+and obligation. Keep uncertain requests open. Age, silence, a shared issue
+or a closed ticket alone cannot settle a request or grant approval.
+This check adds no timer, report or officer turn.
+
 To correct a mislinked question or approval, verify the target and submit
 the corrected action for the same recipient with a fresh UUID while
 resolving the old ID in the same update. Decisions appear automatically.
