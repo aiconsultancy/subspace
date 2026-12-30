@@ -3011,6 +3011,9 @@ def liaison_permissions(cfg, person, *, pinned=False):
         # The crew plugin checks op as the resource. Ensure provisions a session without prompting it.
         rules.extend({"action": "stargate_crew", "resource": op, "effect": "allow"}
                      for op in ("roster", "inspect", "workspace", "status", "ensure"))
+        # Human ships use the passive inbox. The gateway never prompts a session for delivery.
+        rules.extend({"action": "stargate_mail", "resource": op, "effect": "allow"}
+                     for op in ("inbox", "send"))
         rules.append({"action": "stargate_history", "resource": "*", "effect": "allow"})
     if officer_history_enabled(cfg):
         rules.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})

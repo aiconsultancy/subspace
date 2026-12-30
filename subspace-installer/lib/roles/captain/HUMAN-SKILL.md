@@ -20,5 +20,7 @@ Never send a prompt or start a reporting turn.
    before yielding. Resolve verified answers or obsolete asks, keep
    uncertain requests open and read the signed update back.
 3. Relay messages only through authorised channels to the intended
-   audience. Never inject messages into sessions, accept work, dispatch,
+   audience. For an explicit crew relay use the passive `stargate_mail`
+   inbox. Identify the sender and recipient. Never promise a live reply.
+   Never inject messages into sessions, accept work, dispatch,
    retry, stop, change a checkout or publish on your own initiative.

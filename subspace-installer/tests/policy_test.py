@@ -3038,7 +3038,7 @@ class AgentDispatchTests(unittest.TestCase):
                                     *(f"subspace-github-officer {op} --repo project" for op in
                                       ("push", "publish", "branch-create", "merge", "pr-create", "pr-edit", "pr-close"))]:
                         self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "deny", command)
-                    for action, resource in [("edit", "file.ts"), ("stargate_model", "effort"), ("stargate_mail", "send"),
+                    for action, resource in [("edit", "file.ts"), ("stargate_model", "effort"),
                                              ("stargate_timer", "irc"), ("fleet_timer", "irc"), ("fleet_answer_offer", "*"),
                                              ("subspace_subspace_update_issue", "*"), ("stargate_crew_publish", "*")]:
                         self.assertEqual(fixture.opencode_decision(rules, action, [resource]), "deny", action)
@@ -3047,6 +3047,11 @@ class AgentDispatchTests(unittest.TestCase):
                         self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "allow", command)
                     self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "allow")
                     self.assertEqual(fixture.opencode_decision(rules, "read", [".env"]), "deny")
+                unpinned = runtime.harness_permissions(cfg, source, person, flint=True)
+                for op in ("inbox", "send"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_mail", [op]), "allow")
+                    self.assertEqual(fixture.opencode_decision(unpinned, "stargate_mail", [op]), "deny")
+                self.assertEqual(fixture.opencode_decision(pinned, "stargate_mail", ["*"]), "deny")
                 for op in ("roster", "inspect", "ensure", "workspace", "status"):
                     self.assertEqual(fixture.opencode_decision(pinned, "stargate_crew", [op]), "allow", op)
                 for op in ("task", "abort", "dispatch", "stash", "send"):
