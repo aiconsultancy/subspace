@@ -1731,7 +1731,11 @@ anything, setup, and its `--dry-run`, checks each officer's name:
   `--irc-operator-account`, or through an officer certificate that already
   signs in. A name registered to an account that the officer's certificate
   does not sign in to stops setup;
-- with the API on this VM, against its agents, when it is running;
+- with the API on this VM, against its agents, when it is running and
+  offers development sign-in. On a fleet set up for workstation pairing,
+  the API checks the names, the owner's username among them, only as it
+  provisions the fleet, once private access is already off: a taken name
+  stops setup then, and its refusal says to choose another;
 - with a [hosted API](#a-hosted-subspace-api), with
   `POST /api/v1/agents/enrol/check` and the fleet's enrolment token, which
   changes nothing and uses none of the token's uses.

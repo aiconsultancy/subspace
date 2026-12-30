@@ -3870,6 +3870,13 @@ def desired_irc_hook(answers, environment, registration):
         "IRC_AUTH_SERVERS": ",".join(servers),
     }
     configured = {key: environment[key] for key in API_IRC_HOOK_SETTINGS if environment.get(key)}
+    offered = environment.get("AUTH_PROVIDERS", "")
+    if (all(configured.get(setting) == managed[setting] for setting in IRC_HOOK_FILES) and "$" not in offered
+            and configured.get("IRC_AUTH_ORGANISATION", "").partition(":")[0]
+            not in {value.strip() for value in offered.split(",")}):
+        # Setup's own hook (its mounted files) for a provider the API no longer offers, which would stop the API
+        # starting: gone, as when a fleet leaves development sign-in or pairing. An operator's own stays.
+        configured = {}
     if answers.get("irc") == "local" and (dev_sign_in(environment) or root):
         if not configured or answers.get("localDemo") or root:
             return managed

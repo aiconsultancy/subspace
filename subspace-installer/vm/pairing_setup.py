@@ -15,9 +15,10 @@ DOC = "docs/private-access.md, 'An existing private network'"
 REFUSED = ("The local API did not provision the fleet (its reason is above), so setup stopped before the installer "
            "ran. Private access stays off until a run succeeds: until then, reach the fleet over SSH. If the reason "
            "names the initiative, check the ID given with --initiative, or pass --initiative '' to have setup find or "
-           "create one; the fleet keeps its recorded one. If it names an officer, run setup again without that "
-           "officer, which brings private access back; then an administrator reactivates the officer's record, and "
-           "after that the officer can return.")
+           "create one; the fleet keeps its recorded one. If it says an officer is deactivated, run setup again "
+           "without that officer, which brings private access back; then an administrator reactivates the officer's "
+           "record, and after that the officer can return. If it says a name is taken, choose another name for that "
+           "officer (--rear-admiral, --captains).")
 UNREADABLE = "The local API did not return a fleet provisioning result."
 EXTERNAL_DATABASE = ("it uses an existing PostgreSQL, to which setup adds no organisation or person: for private "
                      "access, configure production sign-in in api.env first (docs/private-access.md)")

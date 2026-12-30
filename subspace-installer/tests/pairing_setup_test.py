@@ -49,6 +49,23 @@ const result = await runCommand(provisionFleet(decoded, configuration.reserved),
 console.log(JSON.stringify({ ...result, grant: { ...result.grant, token: result.grant.token.slice(0, 6) } }));
 """
 
+# Given an api.env's settings on standard input: whether the API's own config() starts with them.
+CONFIG_PROBE = """
+import { config } from "API/src/config";
+const env = JSON.parse(await Bun.stdin.text());
+try { config(env); console.log(JSON.stringify(null)); }
+catch (error) { console.log(JSON.stringify(String((error as Error).message))); }
+"""
+# Where a paired fleet goes next (api.env's settings for it), and which IRC hook setup then gives the API.
+LEFT_PAIRING = (
+    ("workos", {"AUTH_PROVIDERS": "workos", "WORKOS_CLIENT_ID": "client_EXAMPLE"}),
+    ("entra", {"AUTH_PROVIDERS": "entra", "ENTRA_TENANT_ID": "00000000-0000-4000-8000-0000000000e1",
+               "ENTRA_CLIENT_ID": "00000000-0000-4000-8000-0000000000e2",
+               "ENTRA_AUDIENCE": "00000000-0000-4000-8000-0000000000e3"}),
+    ("dev", {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}),
+    ("pairing,workos", {"AUTH_PROVIDERS": "pairing,workos", "WORKOS_CLIENT_ID": "client_EXAMPLE"}),
+)
+
 
 def bun_probe(test, source, stdin, *args):
     with tempfile.TemporaryDirectory() as folder:
@@ -400,6 +417,56 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 self.assertNotIn("fleet.example.com", hook.get("IRC_AUTH_SERVERS", ""))
                 self.assertFalse(hook.get("IRC_AUTH_ORGANISATION", "").startswith("pairing:"))
 
+    def left_pairing(self, network=PAIRED_CHOICE, operators=None):
+        """For each of LEFT_PAIRING, from an api.env a paired run rendered (or one with operators' own hook): the
+        rerun's IRC hook and the API's settings with it, as api_up writes them."""
+        answers = self.gather("--private-network", PAIRED_CHOICE)
+        first = fleet_setup.api_mode(answers)
+        rendered = {**first.environment, **(operators or fleet_setup.planned_irc_hook(answers, first))}
+        for name, settings in LEFT_PAIRING:
+            self.api_env(fleet_setup.render_api_env({**rendered, **settings}, signed=first.signed,
+                                                    original=first.original, pin_port=first.pin_port))
+            rerun = self.gather("--private-network", network, saved=answers)
+            mode = fleet_setup.api_mode(rerun)
+            hook = fleet_setup.planned_irc_hook(rerun, mode)
+            environment = {key: value for key, value in mode.environment.items()
+                           if key not in fleet_setup.API_IRC_HOOK_SETTINGS}
+            yield name, hook, {**environment, **hook}
+
+    def test_leaving_pairing_drops_setups_own_irc_hook(self):
+        paired = {"IRC_CREDENTIAL_SECRET_FILE": "/run/subspace-managed-irc/credential-secret",
+                  "IRC_AUTH_HOOK_TOKEN_FILE": "/run/subspace-managed-irc/hook-token",
+                  "IRC_AUTH_ORGANISATION": "pairing:local",
+                  "IRC_AUTH_SERVERS": "127.0.0.1:6667,127.0.0.1:6697,fleet.example.com:6697"}
+        development = {**paired, "IRC_AUTH_ORGANISATION": "dev:local",
+                       "IRC_AUTH_SERVERS": "127.0.0.1:6667,127.0.0.1:6697"}
+        # Setup's own hook goes with a provider the API no longer offers; development sign-in gets setup's own.
+        # Under pairing and WorkOS, pairing's hook is still valid and stays.
+        expected = {"workos": {}, "entra": {}, "dev": development, "pairing,workos": paired}
+        self.assertEqual(dict((name, hook) for name, hook, _ in self.left_pairing()), expected)
+        # One written for an older private name is setup's too.
+        hooks = dict((name, hook) for name, hook, _ in self.left_pairing(network=RENAMED_CHOICE))
+        self.assertEqual((hooks["workos"], hooks["entra"]), ({}, {}))
+        # An operator's own hook is never touched.
+        operators = {**paired, "IRC_CREDENTIAL_SECRET_FILE": "/etc/example/credential-secret",
+                     "IRC_AUTH_HOOK_TOKEN_FILE": "/etc/example/hook-token"}
+        for name, hook, _ in self.left_pairing(operators=operators):
+            self.assertEqual(hook, operators, name)
+
+    @BUN
+    def test_the_api_starts_after_leaving_pairing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, hook, environment in self.left_pairing():
+                with self.subTest(name=name):
+                    for setting, file in fleet_setup.IRC_HOOK_FILES.items():
+                        # The mounted files, as irc_hook_files writes them.
+                        (Path(folder) / file).write_text(("a" if "secret" in file else "b") * 48)
+                        if setting in environment:
+                            environment[setting] = str(Path(folder) / file)
+                    self.assertIsNone(bun_probe(self, CONFIG_PROBE, {
+                        **{key: str(value) for key, value in environment.items()},
+                        "DATABASE_BACKEND": "sqlite", "SQLITE_DATABASE_PATH": f"{folder}/tracker.sqlite"}))
+
     def test_a_new_private_name_needs_only_a_rerun(self):
         answers = self.gather("--private-network", PAIRED_CHOICE)
         mode = fleet_setup.api_mode(answers)
@@ -442,9 +509,10 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(error, fleet_setup.pairing_setup.REFUSED)
         self.assertIn("--initiative ''", error)
         self.assertIn("Private access stays off until a run succeeds: until then, reach the fleet over SSH.", error)
-        self.assertIn("If it names an officer, run setup again without that officer, which brings private access back; "
-                      "then an administrator reactivates the officer's record, and after that the officer can return.",
-                      error)
+        self.assertIn("If it says an officer is deactivated, run setup again without that officer, which brings "
+                      "private access back; then an administrator reactivates the officer's record, and after that "
+                      "the officer can return. If it says a name is taken, choose another name for that officer "
+                      "(--rear-admiral, --captains).", error)
         self.assertEqual(specs[0]["initiative"], {"id": MISTYPED, "adopt": True})
         self.assertEqual(self.saved()["initiativeId"], INITIATIVE)
         said, error, specs, _ = self.run_setup()
