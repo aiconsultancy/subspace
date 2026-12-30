@@ -10,6 +10,38 @@ import { createTestServices, signInAs } from "@/test/services.ts";
 import { liveCacheOptions } from "./live-cache.ts";
 
 describe("live workspace directory", () => {
+  it("invalidates a pre-reconnect read that finishes during identity refresh", async () => {
+    const services = createTestServices();
+    await signInAs(services);
+    const client = services.queryClient;
+    const pending = Promise.withResolvers<string[]>();
+
+    const old = client.query({
+      queryKey: initiativeArchiveKey,
+      queryFn: async () => pending.promise,
+    });
+
+    server.use(
+      http.get("*/api/v1/me", async () => {
+        pending.resolve(["old"]);
+        await old;
+
+        return HttpResponse.json({
+          isAdmin: true,
+          accessStatus: "available",
+          directory: { items: [], memberIds: [] },
+        });
+      }),
+    );
+    const cache = liveCacheOptions(client, services.api);
+    await cache.reloadIdentity();
+    cache.refreshWorkScope();
+    expect(client.getQueryState(initiativeArchiveKey)).toMatchObject({
+      data: ["old"],
+      isInvalidated: true,
+    });
+  });
+
   it("primes the readable directory without treating every visible initiative as membership", async () => {
     const services = createTestServices();
     await signInAs(services);

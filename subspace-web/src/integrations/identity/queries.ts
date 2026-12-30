@@ -12,7 +12,7 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { Identity } from "./identity.ts";
 
 /** The identity query. The shell's guard loads it before any page shows. */
-export function identityQuery(api: ApiClient) {
+export function identityQuery(api: ApiClient, onDirectory?: () => void) {
   return queryOptions({
     queryKey: identityKeys.all,
     queryFn: async ({ client, signal }) => {
@@ -24,8 +24,10 @@ export function identityQuery(api: ApiClient) {
           !signal.aborted &&
           previous?.fetchStatus !== "fetching" &&
           client.getQueryState(initiativeArchiveKey) === previous
-        )
+        ) {
           client.setQueryData(initiativeArchiveKey, items);
+          onDirectory?.();
+        }
       });
     },
     staleTime: 60_000,
@@ -38,8 +40,15 @@ export function cachedIdentity(queryClient: QueryClient) {
 }
 
 /** Loads the identity afresh; the previous one stays until it arrives. */
-export async function reloadIdentity(queryClient: QueryClient, api: ApiClient) {
-  return queryClient.query({ ...identityQuery(api), staleTime: 0 });
+export async function reloadIdentity(
+  queryClient: QueryClient,
+  api: ApiClient,
+  onDirectory?: () => void,
+) {
+  return queryClient.query({
+    ...identityQuery(api, onDirectory),
+    staleTime: 0,
+  });
 }
 
 /** Marks the loaded identity as waiting after an "access required" answer. */

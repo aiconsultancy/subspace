@@ -42,13 +42,10 @@ export function liveCacheOptions(
 
   return {
     reloadIdentity: async () => {
-      const before = directory()?.dataUpdateCount ?? 0;
       refreshed = undefined;
-      await reloadIdentity(queryClient, api);
-      const after = directory();
-
-      if (after && after.dataUpdateCount > before && !after.isInvalidated)
-        refreshed = after;
+      await reloadIdentity(queryClient, api, () => {
+        refreshed = directory();
+      });
     },
     refreshWorkScope: () => {
       // Only skip the directory refreshed by this reconnect. All other
