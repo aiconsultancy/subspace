@@ -79,10 +79,10 @@ function reconcileFleet(
 }
 
 /**
- * Each listed captain's existing ship (`shipOf`; a captain without one gets a new ship) and the
- * officers the specification leaves out (`left`), from the fleet's active officers before the run.
- * A captain renames its current ship only when no listed captain names it, no earlier captain took
- * it, and no unlisted officer who stays also holds it.
+ * Each listed captain's existing ship (`shipOf`; a captain without one gets a new ship), the ids of
+ * those ships (`taken`), and the officers the specification leaves out (`left`), from the fleet's
+ * active officers before the run. A captain renames its current ship only when no listed captain
+ * names it, no earlier captain took it, and no unlisted officer who stays also holds it.
  */
 function planRoster(
   before: readonly AgentRow[],
@@ -112,7 +112,7 @@ function planRoster(
     taken.add(ship.id);
     shipOf.set(captain.name, ship);
   }
-  return { shipOf, left };
+  return { shipOf, taken, left };
 }
 
 function reconcileOfficerShip(
@@ -155,7 +155,7 @@ function reconcileRoster(
     if (rows === null) return yield* Effect.fail(problem(404, "Fleet not found."));
     const ships = shipDtos(rows);
     const before = yield* edits.agents.fleetOfficers(fleet.organisationId, fleet.id);
-    const { shipOf, left } = planRoster(before, spec, ships);
+    const { shipOf, taken, left } = planRoster(before, spec, ships);
     const roster: RosterOfficer[] = [
       { ...spec.rearAdmiral, rank: "rearAdmiral" },
       ...spec.captains.map((captain) => ({ ...captain, rank: "captain" as const })),
@@ -180,7 +180,7 @@ function reconcileRoster(
       officers.push({ name: officer.name, id });
     }
     if (spec.deactivateMissing)
-      yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, shipOf });
+      yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, taken });
     return officers;
   });
 }
@@ -199,12 +199,11 @@ function retireMissing(
     readonly left: readonly AgentRow[];
     readonly ships: readonly Ship[];
     readonly spec: FleetProvisionInput;
-    readonly shipOf: ReadonlyMap<string, Ship>;
+    readonly taken: ReadonlySet<string>;
   },
 ) {
   return Effect.gen(function* () {
-    const { before, left, ships, spec, shipOf } = plan;
-    const taken = new Set([...shipOf.values()].map((ship) => ship.id));
+    const { before, left, ships, spec, taken } = plan;
     const held = new Set(before.map((officer) => officer.agentShipId));
     const channels = new Set([
       ...spec.captains.map((captain) => lower(captain.channel)),

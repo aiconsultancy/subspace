@@ -199,9 +199,7 @@ The command runs in one transaction that takes the organisation's row
 that lock while holding fleet, ship or officer rows. Ordinary fleet and ship
 creation take the same row before inserting, as other writes to an
 organisation's members and agents do. A request that overlaps a run waits for
-it and then commits or gets the usual 409. An officer that publishes a briefing
-while a run changes its record can meet the run in a deadlock on PostgreSQL:
-one of the two is rolled back, and running the command again works.
+it and then commits or gets the usual 409.
 
 ## Decisions
 
