@@ -321,8 +321,12 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         # The summary tells install.sh the fleet pairs, and that it has no demo.
         with patch.object(fleet_setup.pwd, "getpwnam"):
             members = fleet_setup.roster(answers, *fleet_setup.check_answers(answers))
-        values = fleet_setup.summary(answers, members, False, installed)
+        values = fleet_setup.summary(answers, members, False, installed, "root")
         self.assertEqual((values["SUBSPACE_SIGN_IN"], values["SUBSPACE_DEMO"]), ("pairing", "0"))
+        # Only while it is paired and has its private network: never over a network the run removed.
+        for registration, network in (("root", "off"), ("operator", PAIRED_CHOICE), (None, PAIRED_CHOICE)):
+            values = fleet_setup.summary({**answers, "privateNetwork": network}, members, False, installed, registration)
+            self.assertEqual(values["SUBSPACE_SIGN_IN"], "", (registration, network))
         # A rerun, with the same flags and no --accept-officer-tracker-access-loss: asked nothing, warned of nothing,
         # and the recorded initiative passed on, adopted only when --initiative names it.
         said, error, specs, _ = self.run_setup("--admin-name", "Aubrey Example", "--initiative", INITIATIVE)
@@ -357,13 +361,20 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual((specs, self.api_started), ([], False))
         self.assertEqual(self.saved()["organisation"], "acme")
 
-    def test_the_irc_hook_needs_the_runs_registration(self):
+    def test_only_a_paired_fleets_irc_hook_has_the_private_name(self):
         answers = self.gather("--private-network", PAIRED_CHOICE)
-        mode = fleet_setup.api_mode(answers)
-        with self.assertRaises(TypeError):
-            fleet_setup.desired_irc_hook(answers, mode.environment)  # pylint: disable=no-value-for-parameter
-        self.assertIn("fleet.example.com:6697",
-                      fleet_setup.desired_irc_hook(answers, mode.environment, "root")["IRC_AUTH_SERVERS"])
+        environment = fleet_setup.api_mode(answers).environment
+        hook = fleet_setup.desired_irc_hook(answers, environment, "root")
+        self.assertEqual((hook["IRC_AUTH_ORGANISATION"], hook["IRC_AUTH_SERVERS"].split(",")[-1]),
+                         ("pairing:local", "fleet.example.com:6697"))
+        # The same answers and settings, registered another way: neither the private name nor pairing's organisation.
+        development = {**environment, **fleet_setup.DEV_AUTH}
+        for registration, settings in (("development", development), ("operator", environment),
+                                       ("operator", development)):
+            with self.subTest(registration=registration, providers=settings["AUTH_PROVIDERS"]):
+                hook = fleet_setup.desired_irc_hook(answers, settings, registration)
+                self.assertNotIn("fleet.example.com", hook.get("IRC_AUTH_SERVERS", ""))
+                self.assertFalse(hook.get("IRC_AUTH_ORGANISATION", "").startswith("pairing:"))
 
     def test_a_new_private_name_needs_only_a_rerun(self):
         answers = self.gather("--private-network", PAIRED_CHOICE)
@@ -451,10 +462,12 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         said, _, _, _ = self.run_setup()
         self.assertNotIn("left the roster", said)
 
-    def finish(self, registration="root", invite_output=None, settled=False, terminal=True):
+    def finish(self, registration="root", invite_output=None, settled=False, terminal=True, argv=(),
+               stdin=True):
         answers = {"api": True, "toolchains": "none", "lockdown": True, "operator": "operator", "agentDispatch": False,
                    "irc": "local", "localDemo": False, "adminEmail": "aubrey@example.org", "organisation": "acme",
-                   "allowPorts": [], "sshFrom": [], "access": "ssh", "signIn": "pairing", "provisioned": {
+                   "allowPorts": [], "sshFrom": [], "access": "ssh", "signIn": "pairing", "admin": "admiral",
+                   "privateNetwork": PAIRED_CHOICE, "provisioned": {
                        "organisation": "acme", "owner": {"name": "aubrey", "email": "aubrey@example.com"},
                        "officers": ["atlas"], "inviteSettled": settled}}
         values = {"SUBSPACE_CHANNELS": "#starbase #command #ship", "SUBSPACE_FLEET_NAME": "Example Fleet",
@@ -475,9 +488,10 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup.private_network, "retire_account"), \
                 patch.object(fleet_setup, "summary", return_value=values), \
                 patch.object(fleet_setup, "compose", side_effect=compose), \
-                patch.object(fleet_setup, "say") as say, patch.object(sys, "stdout", output):
+                patch.object(fleet_setup, "say") as say, patch.object(sys, "stdout", output), \
+                patch.object(sys, "stdin", Terminal() if stdin else io.StringIO()):
             fleet_setup.finish_setup(fleet_setup.Applied(
-                fleet_setup.parse_args([]), answers, [], {}, None, None, {"url": "x"}, "", False, {}, host,
+                fleet_setup.parse_args(list(argv)), answers, [], {}, None, None, {"url": "x"}, "", False, {}, host,
                 registration))
         said = [entry.args[0] for entry in say.call_args_list]
         kept = [str(entry) for entry in host.mock_calls] + [
@@ -494,6 +508,10 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertIn("agent dispatch is off: it needs development sign-in, which a fleet set up for workstation "
                       "pairing has none of.", said)
         self.assertNotIn("Found owner", printed)  # Only the code, never the rest of auth:owner's output.
+        # Officers take orders from --admin's account, which the closing lines say how to reach.
+        self.assertIn("officers take orders only from the IRC account admiral, not the one the Subspace API gives the "
+                      "owner: sign in as admiral at fleet.example.com, port 6697 with TLS, with the password "
+                      "'sudo subspace-setup secret irc-admin' prints.", said)
         self.assertIs(self.saved()["provisioned"]["inviteSettled"], True)
 
         def command(line):
@@ -508,18 +526,22 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(exact[-3:], ["--silent", "auth:owner", "acme"])
         self.assertTrue({"--project-name", "subspace-api", "exec", "-u", "0"} <= set(exact))
         self.assertFalse({"--name", "--email"} & set(exact))
-        # Not a terminal, as for a coding agent: no invite is made or printed, and the step is settled all the same,
-        # so a later run in a terminal makes none nobody asked for.
-        said, printed, calls, _ = self.finish(terminal=False)
-        self.assertEqual((calls, printed.strip()), ([], ""))
-        self.assertIn("it prints one only to a terminal", said[-1])
-        self.assertEqual(command(said[-1]), exact)
-        self.assertIs(self.saved()["provisioned"]["inviteSettled"], True)
+        # Not interactive, as for a coding agent: no terminal for the code, none for its input, or a terminal with
+        # --non-interactive, which ./install.sh --yes passes. No invite is made or printed, and the step is settled
+        # all the same, so a later run in a terminal makes none nobody asked for.
+        for unattended in ({"terminal": False}, {"stdin": False}, {"argv": ["--non-interactive"]}):
+            with self.subTest(**unattended):
+                said, printed, calls, _ = self.finish(**unattended)
+                self.assertEqual((calls, printed.strip()), ([], ""))
+                self.assertIn("it prints one only when run interactively, in a terminal", said[-1])
+                self.assertEqual(command(said[-1]), exact)
+                self.assertIs(self.saved()["provisioned"]["inviteSettled"], True)
         # A fleet that is not paired: neither.
         said, printed, calls, _ = self.finish("development")
         self.assertEqual((calls, printed.strip()), ([], ""))
         self.assertFalse(any("invite" in line for line in said))
         self.assertIn("agent dispatch is off; 'subspace-setup --agent-dispatch' switches it on.", said)
+        self.assertFalse(any("take orders" in line for line in said))
         # An unreadable answer, or a failed command, in a terminal: a warning, setup goes on to its lockdown, and its
         # closing line gives neither an earlier run nor the terminal as the reason.
         for output in (f"Refused.\n{INVITE[:-1]}", fleet_setup.SetupError("docker compose failed with exit code 1.")):
@@ -550,15 +572,30 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(say.call_args_list[0].args[0], "this fleet's officers already have plain names.")
 
     def test_setup_assigns_a_paired_fleets_initiative(self):
-        lines = []
+        # The dry run checks with the run's own registration: a new paired fleet's, whatever api.env says yet.
+        self.api_env("SENTRY_DSN=https://key@sentry.example.com/1\n")
+        checked = []
+
+        def check(*args, **_):
+            checked.append(args[3])
+            raise fleet_setup.SetupError("checked")
+        with patch.object(fleet_setup, "ownership_check", side_effect=check):
+            _, error, _, _ = self.run_setup("--dry-run", "--initiative", INITIATIVE)
+        self.assertEqual((error, checked), ("checked", ["root"]))
+        # ownership_lines is given it, and no request for an administrator follows a paired fleet's adoption.
+        said, given = [], []
+        with patch.object(fleet_setup, "agent_reader", return_value=(None, "no reader")), \
+                patch.object(fleet_setup, "say", side_effect=said.append):
+            for registration in ("root", "development", "operator"):
+                said.clear()
+                fleet_setup.ownership_check({"api": True, "slug": "example-fleet", "initiativeId": INITIATIVE}, [], {},
+                                            registration, adopt=True)
+                given.append(any("Ask an administrator" in line for line in said))
+        self.assertEqual(given, [False, False, True])
         with patch.object(fleet_setup, "agent_reader", return_value=(lambda path: {}, None)), \
-                patch.object(fleet_setup, "ownership_lines", side_effect=lambda *_, **kw: lines.append(kw) or []):
-            for env, signed in (("AUTH_PROVIDERS=pairing\n", "pairing"), ("AUTH_PROVIDERS=pairing\n", None),
-                                ("AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\n", None)):
-                self.api_env(env)
-                fleet_setup.ownership_check({"api": True, "initiativeId": INITIATIVE,
-                                             **({"signIn": signed} if signed else {})}, [], {}, adopt=True)
-        self.assertEqual([(kw["assigns"], kw["root"]) for kw in lines], [(True, True), (False, False), (True, False)])
+                patch.object(fleet_setup, "ownership_lines", side_effect=lambda *args, **_: given.append(args[3]) or []):
+            fleet_setup.ownership_check({"api": True, "initiativeId": INITIATIVE}, [], {}, "root", adopt=True)
+        self.assertEqual(given[-1], "root")
 
     def test_the_dry_run_says_a_paired_fleets_recorded_initiative_stops_the_real_run(self):
         ownership = setup_test.TrackerOwnershipTests
@@ -576,19 +613,19 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 raise fleet_setup.ApiError("The Subspace API returned HTTP 404.", 404)
             return get(path)
         # Missing: the API refuses it, never finds or creates one.
-        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, assigns=True, root=True), [
+        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, registration="root"), [
             f"WARNING: the tracker has no initiative {gone}, which setup recorded as the fleet's; {stop}"])
         # Another fleet's: the run stops; only --initiative adds this fleet to it, beside the other.
-        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.WORKSPACE, assigns=True, root=True)
+        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.WORKSPACE, registration="root")
         self.assertEqual(lines[0], f"WARNING: the fleet's initiative Local workspace ({ownership.WORKSPACE}) belongs "
                          f"to fleet Local fleet (local), so {stop} To add this fleet to it, pass --initiative "
                          f"{ownership.WORKSPACE}.")
-        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.WORKSPACE, assigns=True, adopt=True,
-                                            root=True)
+        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.WORKSPACE, registration="root",
+                                            adopt=True)
         self.assertEqual(lines[0], f"setup assigns the fleet's initiative Local workspace ({ownership.WORKSPACE}) to "
                          "this fleet.")
         # One that only inherits another fleet: the API gives it to this fleet.
-        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.CHILD, assigns=True, root=True)
+        lines = fleet_setup.ownership_lines(get, ["example/project"], ownership.CHILD, registration="root")
         self.assertEqual(lines[0], f"setup assigns the fleet's initiative Gateway work ({ownership.CHILD}) to this "
                          "fleet.")
 

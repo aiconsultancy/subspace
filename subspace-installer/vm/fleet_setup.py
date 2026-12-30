@@ -3608,7 +3608,8 @@ def resolve_api_environment(answers, environment, external, snapshot):
     defaults = pairing_setup.SIGN_IN if answers.get("signIn") == "pairing" else DEV_AUTH
     merged = {**environment, **defaults, "AGENT_PORT": "", **kept}
     network = private_network.Network.parse(answers.get("privateNetwork"))
-    if network and paired(answers, merged):
+    root = paired(answers, merged)
+    if network and root:
         # Derived on every run, so a new private name needs only a rerun; with the network off it stays as it is.
         merged["DEVICE_TOKEN_AUDIENCE"] = network.origin
     if answers.get("localDemo"):
@@ -3641,7 +3642,8 @@ def resolve_api_environment(answers, environment, external, snapshot):
         require(effective["NODE_ENV"] != "production" and dev_sign_in(effective)
                 and os.environ.get("AGENT_PORT", str(AGENT_API_PORT)) == str(AGENT_API_PORT),
                 "Check development sign-in, NODE_ENV and AGENT_PORT before publishing the managed listener.")
-    signed = signed_local_access(answers, merged, listener, signed_default)
+    # A paired fleet's officers always have signed access, as nothing else gives them the API.
+    signed = not listener if root else signed_local_access(answers, merged, listener, signed_default)
     if signed:
         audience = merged.get("AGENT_TOKEN_AUDIENCE", "").strip()
         origin = re.escape(local_api_origin())
@@ -3673,9 +3675,7 @@ def local_signed_api(config):
 
 
 def signed_local_access(answers, environment, listener, signed_default):
-    """Default new fleets to signed access and keep earlier operator choices; a paired fleet always has it."""
-    if paired(answers, environment):
-        return not listener
+    """Default new fleets to signed access and keep earlier operator choices."""
     if listener or not dev_sign_in(environment):
         return False
     return (answers.get("agentListener") is False or signed_default
@@ -4199,15 +4199,14 @@ def provision_paired(answers, saved, checked, api_block, adopt):
     return {**api_block, "initiatives": [initiative]}, grant
 
 
-def first_owner_invite(answers):
+def first_owner_invite(answers, interactive):
     """A paired fleet's owner's first invite (auth:owner's, only its code), made on its first successful run and only
-    for a terminal, never a coding agent's transcript or a log; or else, None and the closing line saying how to get
-    one."""
+    for an interactive one; or else, None and the closing line saying how to get one."""
     command = owner_invite_command(answers)
     if answers["provisioned"]["inviteSettled"]:
         return None, pairing_setup.no_invite("settled", command)
-    if not sys.stdout.isatty():
-        return None, pairing_setup.no_invite("terminal", command)
+    if not interactive:
+        return None, pairing_setup.no_invite("unattended", command)
     try:
         return pairing_setup.invite(compose(*api_script_as_root("auth:owner", answers["organisation"]),
                                             capture=True)), None
@@ -4403,19 +4402,21 @@ def agent_reader(answers, members, config):
     return get, None
 
 
-def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=False, root=False):
+def ownership_lines(get, repositories, initiative=None, registration=None, adopt=False):
     """What the tracker says about this fleet's work, as its rear admiral reads it (get).
 
     A project belongs to its initiative's fleet, or else to the fleet of the initiative's nearest ancestor with one,
     and the API refuses a fleet agent's assignment, or Ready for agents flag, in another fleet's project
     (subspace-api src/fleet-ownership.ts). So this names each tracker project linked to one of the fleet's GitHub
     repositories that belongs to another fleet, with the initiative that makes it so, and the fleet's own
-    initiative (setup's answer, which --initiative sets) when it is not the fleet's yet. assigns says whether setup
-    can assign that initiative to the fleet (an API on this VM with development sign-in); otherwise only an
-    administrator of the API can. Setup assigns one that belongs to no fleet, and moves one from another fleet
-    only when --initiative names it on this run (adopt). For a paired fleet (root), the API's provisioning adds
-    this fleet to it instead, and stops the run when the recorded one is missing or another fleet's.
+    initiative (setup's answer, which --initiative sets) when it is not the fleet's yet. registration is the run's
+    ApiMode.registration: setup assigns that initiative to the fleet itself only for "development" or "root" (an
+    API on this VM it registers the fleet with); otherwise only an administrator of the API can. Setup assigns one
+    that belongs to no fleet, and moves one from another fleet only when --initiative names it on this run
+    (adopt). For a paired fleet ("root"), the API's provisioning adds this fleet to it instead, and stops the run
+    when the recorded one is missing or another fleet's.
     """
+    assigns, root = registration in ("development", "root"), registration == "root"
     me = get("/me")
     fleet = me.get("fleetId")
     if me.get("kind") != "agent" or not fleet:
@@ -4528,18 +4529,18 @@ def manual_adoption(answers, initiative):
 
 
 
-def ownership_check(answers, members, config, adopt=False):
+def ownership_check(answers, members, config, registration, adopt=False):
     """Say what ownership_lines finds; a check that cannot run says why, and never stops setup.
 
-    adopt says --initiative named the fleet's initiative on this run. When setup cannot assign it, the request
-    for an administrator follows a check that cannot run; one that runs names the fleet's own ID in it.
+    registration is the run's ApiMode.registration, None without an API on this VM. adopt says --initiative named
+    the fleet's initiative on this run. When setup cannot assign it, the request for an administrator follows a
+    check that cannot run; one that runs names the fleet's own ID in it.
     """
     initiative = answers.get("initiativeId")
     local = bool(answers.get("api")) and not answers.get("apiUrl")
     # Setup acts as the admin through development sign-in, which a new fleet's API offers, or as root for a paired
     # fleet.
-    root = local and paired(answers, api_settings(api_assignments()))
-    assigns = local and (not (INPUTS / "api.env").is_file() or dev_auth_enabled() or root)
+    assigns = registration in ("development", "root")
     manual = adopt and initiative and (local or answers.get("apiUrl")) and not assigns
     get, reason = agent_reader(answers, members, config)
     repositories = [name for row in config.get("repositories", []) if isinstance(row, dict)
@@ -4550,7 +4551,7 @@ def ownership_check(answers, members, config, adopt=False):
             say(manual_adoption(answers, initiative))
         return
     try:
-        lines = ownership_lines(get, repositories, initiative, assigns=assigns, adopt=adopt, root=root)
+        lines = ownership_lines(get, repositories, initiative, registration, adopt=adopt)
     except (ApiError, ValueError, KeyError, TypeError, AttributeError) as error:
         say(f"could not check which fleet owns this fleet's tracker projects: {error}")
         if manual:
@@ -4851,8 +4852,8 @@ def irc_bundle(answers, members, secret_store, certificates=None):
     return bundle
 
 
-def summary(answers, members, stargate_api, installed):
-    """installed: the fleet configuration the run installed."""
+def summary(answers, members, stargate_api, installed, registration):
+    """installed: the fleet configuration the run installed; registration the run's ApiMode.registration."""
     local = answers["irc"] == "local"
     view = installed.get("agentsview", {})
     previews = {"port": mockups.PORT, **installed.get("mockupPreviews", answers.get("mockupPreviews", {}))}
@@ -4893,7 +4894,8 @@ def summary(answers, members, stargate_api, installed):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        "SUBSPACE_SIGN_IN": answers.get("signIn", ""),
+        # Workstations pair over the private network: a paired fleet without one has no pairing step.
+        "SUBSPACE_SIGN_IN": "pairing" if registration == "root" and paired_irc_address(answers) else "",
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
     return values
@@ -5217,7 +5219,8 @@ def prepare_configuration(args, staging, scratch, checked: Preflight | None, ins
     write_json(secrets_path, checked.private)
     if answers["agentDispatch"] and not checked.config["agentDispatch"]["enabled"]:
         say("agent dispatch needs the API, which the dry run leaves out; the real run checks it")
-    ownership_check(answers, members, checked.config, adopt=bool(args.initiative))
+    ownership_check(answers, members, checked.config, checked.api_mode and checked.api_mode.registration,
+                    adopt=bool(args.initiative))
     if answers["toolchains"] == "derive":
         propose_safely(checked.config, read_json(INPUTS / TOOLCHAIN_RECORD) or record, save=False)
     say("dry run complete; nothing on this VM changed")
@@ -5389,7 +5392,7 @@ def finish_setup(applied):
     answers, installed = applied.answers, applied.config  # What was installed, which every later step goes by.
     if not answers["api"]:
         api_down()
-    ownership_check(answers, applied.members, installed, adopt=bool(applied.args.initiative))
+    ownership_check(answers, applied.members, installed, applied.registration, adopt=bool(applied.args.initiative))
     if answers["toolchains"] == "derive":
         # The repositories are cloned now. Nothing proposed is installed until the person confirms it, and nothing
         # in a repository stops setup before the lockdown below.
@@ -5411,7 +5414,7 @@ def finish_setup(applied):
             # host's confirmation of this lockdown, so it rolls back, and fail every later run the same way.
             retirement = error
             say(f"WARNING: {error}")
-    values = summary(answers, applied.members, applied.stargate_api, installed)
+    values = summary(answers, applied.members, applied.stargate_api, installed, applied.registration)
     channels = values["SUBSPACE_CHANNELS"].split()
     print()
     say(f"fleet {values['SUBSPACE_FLEET_NAME']} ({values['SUBSPACE_FLEET_SLUG']}) is set up.")
@@ -5430,6 +5433,8 @@ def finish_setup(applied):
             "none of.")
     else:
         say("agent dispatch is off; 'subspace-setup --agent-dispatch' switches it on.")
+    if root and (address := paired_irc_address(answers)):
+        say(pairing_setup.orders(answers["admin"], address))
     if (installed.get("agentDispatch") or {}).get("decisionOutcomeDms"):
         say("captains receive accepted or rejected decisions by private IRC message.")
     if applied.dispatch_token:
@@ -5454,7 +5459,10 @@ def finish_setup(applied):
     except SetupError as error:
         say(f"WARNING: {error}")
     # Made before the lockdown's rollback timer starts, and printed at the very end.
-    invite, closing = first_owner_invite(answers) if root else (None, None)
+    # Interactive as gather has it, with a terminal for the code too: never an unattended run (--non-interactive,
+    # which ./install.sh --yes passes even with a terminal), a coding agent's transcript or a log.
+    interactive = not applied.args.non_interactive and sys.stdin.isatty() and sys.stdout.isatty()
+    invite, closing = first_owner_invite(answers, interactive) if root else (None, None)
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]

@@ -1643,7 +1643,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         answers, members, config, secrets, _ = self.generate(argv)
         self.assertIs(answers["agentsview"], True)
         self.assertEqual(validate(config, secrets, check_files=False)["agentsview"], {"enabled": True, "port": 8080})
-        self.assertIn("8080", fleet_setup.summary(answers, members, False, installed_fleet())["SUBSPACE_PORTS"].split())
+        self.assertIn("8080", fleet_setup.summary(answers, members, False, installed_fleet(), None)["SUBSPACE_PORTS"].split())
 
         config["agentsview"] = {"port": 8081}
         off = self.rerun(answers, config, "--no-agentsview")
@@ -1651,7 +1651,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(disabled["agentsview"], {"port": 8081, "enabled": False})
         # The installed choice also wins if an operator edits fleet.json directly between setup runs.
         self.assertIs(self.rerun(answers, disabled)["agentsview"], False)
-        summary = fleet_setup.summary(off, members, False, installed_fleet())
+        summary = fleet_setup.summary(off, members, False, installed_fleet(), None)
         self.assertEqual(summary["SUBSPACE_AGENTSVIEW"], "0")
         self.assertNotIn("8081", summary["SUBSPACE_PORTS"].split())
 
@@ -1659,7 +1659,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         enabled = fleet_setup.fleet_config(on, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(enabled["agentsview"], {"port": 8081, "enabled": True})
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", enabled)
-        summary = fleet_setup.summary(on, members, False, installed_fleet())
+        summary = fleet_setup.summary(on, members, False, installed_fleet(), None)
         self.assertEqual(summary["SUBSPACE_AGENTSVIEW"], "1")
         self.assertIn("8081", summary["SUBSPACE_PORTS"].split())
 
@@ -3001,7 +3001,7 @@ class TrackerOwnershipTests(unittest.TestCase):
                     self.project("OWN", "example/library", self.OWN)]
         get, calls = self.api(projects)
         repositories = ["example/project", "example/gateway", "example/library"]
-        lines = fleet_setup.ownership_lines(get, repositories, assigns=True)
+        lines = fleet_setup.ownership_lines(get, repositories, registration="development")
         warning = ("WARNING: tracker project {} ({}) belongs to fleet Local fleet (local) through initiative Local "
                    "workspace ({}), so this fleet's officers are refused when they assign its issues or mark them "
                    "Ready for agents. To make it this fleet's, run setup again with --initiative {}, which assigns "
@@ -3016,7 +3016,7 @@ class TrackerOwnershipTests(unittest.TestCase):
                             for path in calls))
         # Adopted with --initiative on this run, setup assigns it; the parent's adoption also covers the child's
         # project.
-        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, assigns=True, adopt=True)
+        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, registration="development", adopt=True)
         self.assertIn(f"tracker project GATE (example/gateway) belongs to fleet Local fleet (local) through initiative "
                       f"Local workspace ({self.WORKSPACE}); setup assigns the fleet's initiative {self.WORKSPACE}, on "
                       "that path, to this fleet, which makes it this fleet's.", lines)
@@ -3024,21 +3024,21 @@ class TrackerOwnershipTests(unittest.TestCase):
                       "it from fleet Local fleet (local).", lines)
         self.assertFalse(any(line.startswith("WARNING") for line in lines))
         # Recorded on an earlier run, it stays with the fleet that has it now: only --initiative moves it.
-        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, assigns=True)
+        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, registration="development")
         self.assertEqual(lines[:2], [warning.format("WEB", "example/project", self.WORKSPACE, self.WORKSPACE),
                                      warning.format("GATE", "example/gateway", self.WORKSPACE, self.WORKSPACE)])
         self.assertEqual(lines[2], f"WARNING: the fleet's initiative Local workspace ({self.WORKSPACE}) belongs to "
                          "fleet Local fleet (local), and setup leaves it there. To make it this fleet's, run setup "
                          f"again with --initiative {self.WORKSPACE}, which assigns it, and all below it, to this fleet.")
         # One of no fleet the installer assigns, which makes the child's project this fleet's.
-        lines = fleet_setup.ownership_lines(get, ["example/gateway"], self.CHILD, assigns=True)
+        lines = fleet_setup.ownership_lines(get, ["example/gateway"], self.CHILD, registration="development")
         self.assertEqual(lines, [
             f"tracker project GATE (example/gateway) belongs to fleet Local fleet (local) through initiative Local "
             f"workspace ({self.WORKSPACE}); setup assigns the fleet's initiative {self.CHILD}, on that path, to this "
             "fleet, which makes it this fleet's.",
             f"setup assigns the fleet's initiative Gateway work ({self.CHILD}) to this fleet."])
         # A hosted API, or one without development sign-in: only its administrator can assign the initiative.
-        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, assigns=False)
+        lines = fleet_setup.ownership_lines(get, repositories, self.WORKSPACE, registration="operator")
         put = f'PUT /api/v1/initiatives/{self.WORKSPACE}/fleet with {{"fleetId": "{self.FLEET}"}}'
         self.assertIn(f"ask an administrator of the Subspace API to assign it to this fleet ({put}), and pass "
                       f"--initiative {self.WORKSPACE} to record it as the fleet's.", lines[0])
@@ -3054,10 +3054,10 @@ class TrackerOwnershipTests(unittest.TestCase):
                 raise fleet_setup.ApiError("The Subspace API returned HTTP 404.", 404)
             return get(path)
         gone = "00000000-0000-4000-8000-00000000dead"
-        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, assigns=True, adopt=True), [
+        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, registration="development", adopt=True), [
             f"WARNING: the tracker has no initiative {gone}: check the ID given with --initiative; a real run stops "
             "before changing any tracker record."])
-        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, assigns=True), [
+        self.assertEqual(fleet_setup.ownership_lines(missing, ["example/project"], gone, registration="development"), [
             f"WARNING: the tracker has no initiative {gone}, which setup recorded as the fleet's; a real run finds or "
             "creates one by the fleet's name."])
 
@@ -3068,10 +3068,10 @@ class TrackerOwnershipTests(unittest.TestCase):
         members = [{"id": "atlas", "name": "Atlas", "account": "example-fleet-atlas"}]
         initiative = self.WORKSPACE
         said = []
-        def check(answers, adopt=True):
+        def check(answers, adopt=True, registration="operator"):
             said.clear()
             fleet_setup.ownership_check({"slug": "example-fleet", "initiativeId": initiative, **answers}, members, {},
-                                        adopt=adopt)
+                                        registration, adopt=adopt)
             return said
 
         with patch.object(fleet_setup, "INPUTS", inputs), patch.object(fleet_setup, "say", side_effect=said.append), \
@@ -3088,15 +3088,15 @@ class TrackerOwnershipTests(unittest.TestCase):
                     patch.object(fleet_setup, "installed_features", return_value=runtime.stargate_features(inputs / "stargate")):
                 self.assertIn("as a hosted API's administrators keep its records. Ask an administrator to add fleet "
                               "example-fleet in Subspace under Admin > Initiatives.",
-                              check({"api": False, "apiUrl": "https://subspace.example.com"})[-1])
+                              check({"api": False, "apiUrl": "https://subspace.example.com"}, registration=None)[-1])
             # Without --initiative on this run, or with development sign-in, which setup assigns through, none.
             self.assertEqual(len(check({"api": True}, adopt=False)), 1)
             (inputs / "api.env").write_text("AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\nAGENT_PORT=\n")
-            self.assertEqual(len(check({"api": True})), 1)
+            self.assertEqual(len(check({"api": True}, registration="development")), 1)
 
     def test_nothing_to_warn_about_or_nothing_to_check(self):
         get, _ = self.api([self.project("OWN", "example/project", self.OWN)])
-        self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"], self.OWN, assigns=False),
+        self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"], self.OWN, registration="operator"),
                          ["tracker projects OWN belong to this fleet or to none, so its officers may assign their issues"])
         get, _ = self.api([])
         self.assertEqual(fleet_setup.ownership_lines(get, ["example/project"]), [
@@ -3123,13 +3123,13 @@ class TrackerOwnershipTests(unittest.TestCase):
                 seen.append((request.full_url, request.get_header("X-subspace-agent")))
                 raise URLError("refused")
             with patch.object(fleet_setup, "urlopen", side_effect=urlopen):
-                fleet_setup.ownership_check({"api": True}, members, config)
+                fleet_setup.ownership_check({"api": True}, members, config, "development")
             self.assertEqual(seen, [("http://127.0.0.1:3001/api/v1/me", "example-fleet-atlas")])
             self.assertEqual(said, ["could not check which fleet owns this fleet's tracker projects: Could not reach "
                                     "the Subspace API's agent listener for GET /me."])
             (inputs / "api.env").write_text("AGENT_PORT=\n")
             said.clear()
-            fleet_setup.ownership_check({"api": True}, members, config)
+            fleet_setup.ownership_check({"api": True}, members, config, "development")
             self.assertEqual(said, ["not checking which fleet owns this fleet's tracker projects: this VM's API has no "
                                     "agent listener"])
             # A hosted API is read through the rear admiral's signing-proxy socket, once it has enrolled.
@@ -3138,7 +3138,7 @@ class TrackerOwnershipTests(unittest.TestCase):
             said.clear()
             with patch.object(runtime, "AGENT_SOCKETS", sockets), \
                     patch.object(fleet_setup, "installed_features", return_value=runtime.stargate_features(source)):
-                fleet_setup.ownership_check(hosted, members, config)
+                fleet_setup.ownership_check(hosted, members, config, None)
                 self.assertEqual(said, ["not checking which fleet owns this fleet's tracker projects: the officers "
                                         "have not enrolled with the Subspace API yet"])
                 (sockets / "atlas").mkdir(parents=True)
@@ -3154,7 +3154,7 @@ class TrackerOwnershipTests(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, json.dumps(answers[command[-1]]), "")
                 said.clear()
                 with patch.object(fleet_setup.subprocess, "run", side_effect=run):
-                    fleet_setup.ownership_check(hosted, members, config)
+                    fleet_setup.ownership_check(hosted, members, config, None)
             self.assertEqual(commands[0], [runtime.APP / "bin/bun", source / "src/main.ts", "subspace",
                                            "request", "--socket", sockets / "atlas/api.sock", "/api/v1/me"])
             self.assertEqual(said, ["no tracker project lists this fleet's GitHub repositories, so setup cannot tell "
@@ -6968,10 +6968,10 @@ class HostedApiSetupTests(setup_stubs.OfflineStargateTest):
         cfg = validate(config, secrets, check_files=False)
         self.assertEqual((cfg["api"]["origin"], cfg["api"]["enrolment"], cfg["token"]),
                          ("https://subspace.example.com", True, ""))
-        values = fleet_setup.summary(answers, members, False, installed_fleet())
+        values = fleet_setup.summary(answers, members, False, installed_fleet(), None)
         self.assertEqual((values["SUBSPACE_API"], values["SUBSPACE_HOSTED_API"]), ("0", "https://subspace.example.com"))
         self.assertNotIn("SUBSPACE_HOSTED_API",
-                         fleet_setup.summary(self.answers()[0], members, False, installed_fleet()))
+                         fleet_setup.summary(self.answers()[0], members, False, installed_fleet(), None))
 
     def test_the_host_installers_copy_the_token_for_the_run_only(self):
         # Without an SSH harness, check the text: the token file goes with the operator's password files, which

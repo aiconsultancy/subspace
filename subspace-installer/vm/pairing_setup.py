@@ -94,6 +94,14 @@ def record(spec, previous):
             "inviteSettled": bool(previous and previous.get("inviteSettled"))}
 
 
+def orders(admin, address):
+    """A paired fleet's closing line on the IRC account its officers take orders from: --admin's, not the one the
+    API gives the owner, at the private name (address, fleet_setup's paired_irc_address)."""
+    return (f"officers take orders only from the IRC account {admin}, not the one the Subspace API gives the owner: "
+            f"sign in as {admin} at {address['host']}, port {address['port']} with TLS, with the password "
+            "'sudo subspace-setup secret irc-admin' prints.")
+
+
 def removed(previous, spec):
     """The officers the last provisioning registered (previous, its record) that spec lacks: provisioning leaves their
     agent records active."""
@@ -124,10 +132,11 @@ def invite(output):
 
 def no_invite(reason, command):
     """The closing line of a run that printed no invite: its first was settled on an earlier run ("settled"), or this
-    one has no terminal ("terminal") or got none from the API ("failed")."""
+    one is not interactive ("unattended") or got none from the API ("failed")."""
     if reason == "settled":
         return ("setup makes the owner's first invite only on its first successful run. For a new one, which revokes "
                 f"any earlier, run on this VM: {command}")
-    return (("setup printed no owner invite: it prints one only to a terminal. " if reason == "terminal" else "")
+    return (("setup printed no owner invite: it prints one only when run interactively, in a terminal. "
+             if reason == "unattended" else "")
             + f"For the owner's first invite, save one straight to Subspace Desktop's device-invite as {DOC} says, or "
             f"run on this VM, in a terminal: {command}")
