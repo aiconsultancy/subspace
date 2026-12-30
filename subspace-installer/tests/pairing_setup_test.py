@@ -364,10 +364,10 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         values = fleet_setup.summary(answers, members, False, installed, "root")
         self.assertEqual((values["SUBSPACE_SIGN_IN"], values["SUBSPACE_DEMO"]), ("pairing", "0"))
         # Every paired fleet, its private network on or off, and no other.
-        for registration, network, sign_in in (("root", "off", "pairing"), ("operator", PAIRED_CHOICE, ""),
-                                               (None, PAIRED_CHOICE, "")):
+        for registration, network, sign_in in (("root", "off", "pairing"), ("operator", PAIRED_CHOICE, None),
+                                               (None, PAIRED_CHOICE, None)):
             values = fleet_setup.summary({**answers, "privateNetwork": network}, members, False, installed, registration)
-            self.assertEqual(values["SUBSPACE_SIGN_IN"], sign_in, (registration, network))
+            self.assertEqual(values.get("SUBSPACE_SIGN_IN"), sign_in, (registration, network))
         # A rerun, with the same flags and no --accept-officer-tracker-access-loss: asked nothing, warned of nothing,
         # and the recorded initiative passed on, adopted only when --initiative names it.
         said, error, specs, _ = self.run_setup("--admin-name", "Aubrey Example", "--initiative", INITIATIVE)
@@ -420,7 +420,9 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
     def left_pairing(self, network=PAIRED_CHOICE, operators=None):
         """For each of LEFT_PAIRING, from an api.env a paired run rendered (or one with operators' own hook): the
         rerun's IRC hook and the API's settings with it, as api_up writes them."""
+        (fleet_setup.INPUTS / "api.env").unlink(missing_ok=True)  # A new fleet, which setup pairs.
         answers = self.gather("--private-network", PAIRED_CHOICE)
+        self.assertEqual(answers["signIn"], "pairing")
         first = fleet_setup.api_mode(answers)
         rendered = {**first.environment, **(operators or fleet_setup.planned_irc_hook(answers, first))}
         for name, settings in LEFT_PAIRING:
@@ -447,11 +449,56 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         # One written for an older private name is setup's too.
         hooks = dict((name, hook) for name, hook, _ in self.left_pairing(network=RENAMED_CHOICE))
         self.assertEqual((hooks["workos"], hooks["entra"]), ({}, {}))
-        # An operator's own hook is never touched.
-        operators = {**paired, "IRC_CREDENTIAL_SECRET_FILE": "/etc/example/credential-secret",
-                     "IRC_AUTH_HOOK_TOKEN_FILE": "/etc/example/hook-token"}
+        # An operator's own hook is never touched, even with the paths the private access guide gives.
+        operators = {**paired, "IRC_AUTH_ORGANISATION": "workos:org_EXAMPLE",
+                     "IRC_AUTH_SERVERS": "fleet.example.com:6697"}
         for name, hook, _ in self.left_pairing(operators=operators):
             self.assertEqual(hook, operators, name)
+        # Nor one for another pairing organisation, or with files of the operator's own.
+        for operators in ({**paired, "IRC_AUTH_ORGANISATION": "pairing:elsewhere"},
+                          {**paired, "IRC_CREDENTIAL_SECRET_FILE": "/etc/example/credential-secret",
+                           "IRC_AUTH_HOOK_TOKEN_FILE": "/etc/example/hook-token"}):
+            for name, hook, _ in self.left_pairing(operators=operators):
+                self.assertEqual(hook, operators, name)
+
+    def test_a_paired_fleet_on_a_remote_irc_server_has_no_hook(self):
+        answers = self.gather("--private-network", PAIRED_CHOICE)
+        mode = fleet_setup.api_mode(answers)
+        self.api_env(fleet_setup.render_api_env({**mode.environment, **fleet_setup.planned_irc_hook(answers, mode)},
+                                                signed=mode.signed, original=mode.original, pin_port=mode.pin_port))
+        remote = {**answers, "irc": "remote", "ircHost": "irc.example.com", "privateNetwork": "off"}
+        mode = fleet_setup.api_mode(remote)
+        self.assertEqual(mode.registration, "root")
+        self.assertEqual(fleet_setup.planned_irc_hook(remote, mode), {})
+
+    def test_an_operators_documented_irc_hook_survives_a_rerun(self):
+        # The block docs/private-access.md gives, on a WorkOS fleet and on one that set up pairing by hand, with the
+        # organisation plain, quoted and as a Compose expression: the rerun returns it and writes it back as it was.
+        block = ("IRC_CREDENTIAL_SECRET_FILE=/run/subspace-managed-irc/credential-secret\n"
+                 "IRC_AUTH_HOOK_TOKEN_FILE=/run/subspace-managed-irc/hook-token\n"
+                 "IRC_AUTH_ORGANISATION={organisation}\nIRC_AUTH_SERVERS=fleet.example.com:6697\n")
+        fleets = (("AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n", "workos:org_EXAMPLE"),
+                  ("AUTH_PROVIDERS=pairing\nDEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n", "pairing:local"),
+                  ("AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n", "pairing:local"))
+        for providers, organisation in fleets:
+            for written in (organisation, f'"{organisation}"', "${IRC_ORG}"):
+                with self.subTest(providers=providers.split("\n")[0], organisation=written), \
+                        patch.dict(fleet_setup.os.environ, {"IRC_ORG": organisation}):
+                    text = ("ENABLE_DEV_AUTH=false\nNODE_ENV=production\n" + providers
+                            + block.format(organisation=written))
+                    self.api_env(text)
+                    answers = self.gather("--private-network", PAIRED_CHOICE, saved=self.gather())
+                    self.assertNotIn("signIn", answers)
+                    mode = fleet_setup.api_mode(answers)
+                    hook = fleet_setup.planned_irc_hook(answers, mode)
+                    self.assertEqual(hook["IRC_AUTH_ORGANISATION"], written)
+                    # api.env as api_up writes it: the hook settings replaced by the returned ones.
+                    merged = {key: value for key, value in mode.environment.items()
+                              if key not in fleet_setup.API_IRC_HOOK_SETTINGS}
+                    rendered = fleet_setup.render_api_env({**merged, **hook}, signed=mode.signed,
+                                                          original=mode.original, pin_port=mode.pin_port)
+                    self.assertEqual([line for line in rendered.splitlines() if line.startswith("IRC_")],
+                                     block.format(organisation=written).splitlines())
 
     @BUN
     def test_the_api_starts_after_leaving_pairing(self):
@@ -509,10 +556,9 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(error, fleet_setup.pairing_setup.REFUSED)
         self.assertIn("--initiative ''", error)
         self.assertIn("Private access stays off until a run succeeds: until then, reach the fleet over SSH.", error)
-        self.assertIn("If it says an officer is deactivated, run setup again without that officer, which brings "
-                      "private access back; then an administrator reactivates the officer's record, and after that "
-                      "the officer can return. If it says a name is taken, choose another name for that officer "
-                      "(--rear-admiral, --captains).", error)
+        self.assertIn("If it says an officer is deactivated or has another rank, an administrator has to change the "
+                      "record: first run setup again with the previous roster, which brings private access back. If it "
+                      "says a name is taken, choose another for that officer.", error)
         self.assertEqual(specs[0]["initiative"], {"id": MISTYPED, "adopt": True})
         self.assertEqual(self.saved()["initiativeId"], INITIATIVE)
         said, error, specs, _ = self.run_setup()

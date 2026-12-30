@@ -1886,8 +1886,8 @@ Registration is idempotent. Existing records are found by IRC nick, else by
 account subject, and changed only where they differ, so a re-run writes
 nothing. A renamed ship keeps its record. A captain removed from the roster
 has its agent record deactivated and its ship's channel cleared (the API
-cannot delete ships); add the captain back and its record is reactivated.
-A fleet set up for workstation pairing is provisioned as root instead, which
+cannot delete ships); add the captain back and its record is reactivated. A
+fleet set up for workstation pairing is provisioned as root instead, which
 finds ships by name: a renamed ship gets a second record, with the same
 channel, beside the first. It leaves a removed officer's agent record active
 and the captain's ship keeps its channel: setup names the officer, and an
@@ -1896,10 +1896,13 @@ deactivated that way, an administrator reactivates the agent record first;
 then run setup with the captain on the roster again. Until then the API
 refuses the provisioning and setup stops, with private access off: running
 setup again without the captain brings it back, so the administrator can
-reactivate the record, and after that the captain can return. The installer
-refuses, naming the record, to take over an agent with the same IRC nick
-under another account subject, an agent of another fleet, or a name another
-agent already has as its name or IRC nick.
+reactivate the record, and after that the captain can return. Swapping the
+rear admiral and a captain is refused the same way, as the API keeps an
+officer's rank: an administrator changes the record, after a run with the
+previous roster has brought private access back. The installer refuses, naming
+the record, to take over an agent with the same IRC nick under another account
+subject, an agent of another fleet, or a name another agent already has as its
+name or IRC nick.
 
 **The Fleet API address.** The desktop reads each fleet's live state from
 its Stargate Fleet API, at the `fleetApiUrl` the fleet records. With

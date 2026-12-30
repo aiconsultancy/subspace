@@ -3869,16 +3869,20 @@ def desired_irc_hook(answers, environment, registration):
         "IRC_AUTH_ORGANISATION": f"{provider}:{answers['organisation']}",
         "IRC_AUTH_SERVERS": ",".join(servers),
     }
+    if root:
+        return managed if answers.get("irc") == "local" else {}
     configured = {key: environment[key] for key in API_IRC_HOOK_SETTINGS if environment.get(key)}
     offered = environment.get("AUTH_PROVIDERS", "")
-    if (all(configured.get(setting) == managed[setting] for setting in IRC_HOOK_FILES) and "$" not in offered
-            and configured.get("IRC_AUTH_ORGANISATION", "").partition(":")[0]
-            not in {value.strip() for value in offered.split(",")}):
-        # Setup's own hook (its mounted files) for a provider the API no longer offers, which would stop the API
-        # starting: gone, as when a fleet leaves development sign-in or pairing. An operator's own stays.
+    if (answers.get("signIn") == "pairing" and not any(c in offered for c in "$\\\n")
+            and "pairing" not in {value.strip() for value in offered.split(",")}
+            and all(configured.get(setting) == managed[setting] for setting in IRC_HOOK_FILES)
+            and configured.get("IRC_AUTH_ORGANISATION") == f"pairing:{answers['organisation']}"):
+        # A fleet setup paired, whose API no longer offers pairing: setup's own pairing hook, exactly as it wrote it,
+        # would stop the API starting, so it goes, as a development hook does when a fleet leaves development
+        # sign-in. Any other hook is the operator's and stays.
         configured = {}
-    if answers.get("irc") == "local" and (dev_sign_in(environment) or root):
-        if not configured or answers.get("localDemo") or root:
+    if answers.get("irc") == "local" and dev_sign_in(environment):
+        if not configured or answers.get("localDemo"):
             return managed
     elif configured == managed:
         return {}
@@ -4910,8 +4914,9 @@ def summary(answers, members, stargate_api, installed, registration):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        # A paired fleet pairs its workstations, over the private network, even while that is off.
-        "SUBSPACE_SIGN_IN": "pairing" if registration == "root" else "",
+        # A paired fleet pairs its workstations, over the private network, even while that is off. Other fleets'
+        # summaries are as they were.
+        **({"SUBSPACE_SIGN_IN": "pairing"} if registration == "root" else {}),
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
     return values
