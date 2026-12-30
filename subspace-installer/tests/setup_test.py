@@ -759,8 +759,9 @@ class UsageGuardAnswersTests(unittest.TestCase):
             self.assertFalse(any("CERT ADD" in line for line in said), said)
 
     def test_a_refused_preflight_leaves_private_ingress_running(self):
+        # A new fleet on a private network is set up for pairing, whose owner needs a real address.
         ingress, remove, _ = self.refused_preflight(
-            "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24")
+            "--private-network", "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24", "--admin-email", "aubrey@example.com")
         ingress.quiesce.assert_not_called()
         remove.assert_not_called()
 
@@ -7395,31 +7396,35 @@ PAIRED_CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
 GRANT = "senr1." + "G" * 64
 INVITE = "spair1." + "I" * 64
 INITIATIVE = "00000000-0000-4000-8000-0000000000b1"
+MISTYPED = "00000000-0000-4000-8000-00000000dead"
 API_SOURCE = Path(__file__).resolve().parents[2] / "subspace-api"
-# Feeds a fleet specification (standard input) to the API's own provisioning on a throwaway SQLite database (its
-# path the first argument), as auth:provision-fleet does as root, and prints its result with the grant cut short.
+PAIRED_IRC = {"host": "fleet.example.com", "port": 6697, "tls": True}
+# Given {spec, env} on standard input: checks env, the api.env setup renders, with the API's own provisioning
+# configuration on a throwaway SQLite database (argv[2]), then provisions spec there as auth:provision-fleet does as
+# root, and prints its result with the grant cut short.
 PROVISION_PROBE = """
 import { Effect, Schema } from "effect";
 import { runCommand } from "API/src/db/command";
 import { migrateSqlite } from "API/src/db/sqlite-migrations";
-import { FleetProvisionSpec, provisionFleet } from "API/src/provisioning";
+import { FleetProvisionSpec, provisionFleet, provisioningConfiguration } from "API/src/provisioning";
+const { spec, env } = JSON.parse(await Bun.stdin.text());
 const path = process.argv[2];
+const configuration = provisioningConfiguration({ ...env, DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: path });
 await Effect.runPromise(migrateSqlite(path, "API/drizzle-sqlite"));
-const spec = Schema.decodeUnknownSync(FleetProvisionSpec, { onExcessProperty: "error" })(JSON.parse(await Bun.stdin.text()));
-const result = await runCommand(provisionFleet(spec, new Set()), { backend: "sqlite", path });
+const decoded = Schema.decodeUnknownSync(FleetProvisionSpec, { onExcessProperty: "error" })(spec);
+const result = await runCommand(provisionFleet(decoded, configuration.reserved), configuration.database);
 console.log(JSON.stringify({ ...result, grant: { ...result.grant, token: result.grant.token.slice(0, 6) } }));
 """
-
-
-# (audience, whether the API starts with it): its publicOrigin in config.ts says the same for each.
-ORIGINS = (("https://fleet.example.com", True), ("http://127.0.0.1:3000", True), ("https://fleet.example.com:8443", True),
-           ("https://[::1]:3000", True), ("https://fleet.example.com.", True), ("http://localhost:3000", True),
-           ("https://fleet_x.example.com", True), ("https://fleet.example.com/", False),
-           ("https://FLEET.example.com", False), ("https://fleet.example.com:443", False),
-           ("http://fleet.example.com:80", False), ("https://fleet.example.com:0443", False), ("ftp://x", False),
-           ("https://u@x", False), ("https://x?y", False), ("https://x#y", False), ("https://127.1", False),
-           ("https://[0:0:0:0:0:0:0:1]", False), ("https://a.123", False), ("fleet.example.com", False),
-           ("https://", False), ("https://x:99999", False), ("https://fl\u00e9et.example.com", False))
+# (audience, whether the API starts with it, whether setup calls it a mistake). Setup refuses only likely mistakes,
+# never an audience the API accepts (test_the_audience_rule_is_the_apis).
+ORIGINS = (("https://fleet.example.com", True, False), ("http://127.0.0.1:3000", True, False),
+           ("https://fleet.example.com:8443", True, False), ("https://[::1]:3000", True, False),
+           ("http://localhost:3000", True, False), ("https://fleet_x.example.com", True, False),
+           ("https://fleet.example.com/", False, True), ("https://fleet.example.com/api", False, True),
+           ("https://FLEET.example.com", False, True), ("https://fleet.example.com:443", False, True),
+           ("http://fleet.example.com:80", False, True), ("https://u@fleet.example.com", False, True),
+           ("https://fleet.example.com?x", False, True), ("fleet.example.com", False, True),
+           ("https://a.0x1", False, False), ("https://x:99999", False, False), ("${ORIGIN}", False, False))
 ORIGIN_PROBE = """
 import { agentTokenAudience } from "API/src/config";
 const values = JSON.parse(await Bun.stdin.text()) as string[];
@@ -7429,9 +7434,24 @@ console.log(JSON.stringify(values.map(starts)));
 """
 
 
+def bun_probe(test, source, stdin, *args):
+    with tempfile.TemporaryDirectory() as folder:
+        probe = Path(folder) / "probe.ts"
+        probe.write_text(source.replace("API/", f"{API_SOURCE}/"))
+        result = subprocess.run(["bun", "run", str(probe), *(arg.replace("FOLDER", folder) for arg in args)],
+                                input=json.dumps(stdin), capture_output=True, text=True, cwd=API_SOURCE, timeout=120)
+    test.assertEqual(result.returncode, 0, result.stderr[-2000:])
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+BUN = unittest.skipUnless(shutil.which("bun") and (API_SOURCE / "node_modules/effect").is_dir(),
+                          "needs Bun and the API's installed packages")
+
+
 class PairingSetupTests(setup_stubs.OfflineStargateTest):
     """A new fleet on a private network, set up for workstation pairing: no development sign-in, officers with
-    signed access, the fleet provisioned as root with auth:provision-fleet and the owner's invite printed once."""
+    signed access, the fleet provisioned as root with auth:provision-fleet and the owner's first invite printed
+    once."""
 
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -7442,14 +7462,14 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                      "Atlas", "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
                      "--irc-auth", "password", "--no-agent-dispatch", "--admin-email", "aubrey@example.com"]
 
-    def gather(self, *extra, saved=None):
+    def gather(self, *extra, saved=None, argv=None):
         with patch.object(fleet_setup.pwd, "getpwnam"):
-            return fleet_setup.gather(fleet_setup.parse_args([*self.argv, *extra]), saved or {})
+            return fleet_setup.gather(fleet_setup.parse_args([*(argv or self.argv), *extra]), saved or {})
 
     def api_env(self, text):
         (fleet_setup.INPUTS / "api.env").write_text(text)
 
-    def test_only_a_new_fleet_on_a_private_network_is_set_up_for_pairing(self):
+    def test_only_a_new_fleet_on_a_private_network_without_a_chosen_sign_in_is_paired(self):
         answers = self.gather("--private-network", PAIRED_CHOICE)
         self.assertEqual(answers["signIn"], "pairing")
         mode = fleet_setup.api_mode(answers)
@@ -7461,12 +7481,17 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                              "AGENT_TOKEN_AUDIENCE": "http://127.0.0.1:3000", "AGENT_PORT": ""})
         self.assertEqual(fleet_setup.planned_api_block(answers, mode),
                          {"url": "http://127.0.0.1:3000", "initiatives": [], "enrolment": True})
-        self.assertEqual(fleet_setup.planned_irc_hook(answers, mode)["IRC_AUTH_ORGANISATION"], "pairing:local")
+        hook = fleet_setup.planned_irc_hook(answers, mode)
+        self.assertEqual((hook["IRC_AUTH_ORGANISATION"], hook["IRC_AUTH_SERVERS"]),
+                         ("pairing:local", "127.0.0.1:6667,127.0.0.1:6697,fleet.example.com:6697"))
         # A rerun keeps the record; one with --agent-listener is refused, as production sign-in has none.
         rerun = self.gather(saved=answers)
         self.assertEqual(rerun["signIn"], "pairing")
         with self.assertRaisesRegex(fleet_setup.SetupError, "--agent-listener requires development sign-in"):
             fleet_setup.api_mode({**rerun, "agentListener": True})
+        # An api.env without AUTH_PROVIDERS chooses no sign-in: its other settings stay the operator's.
+        self.api_env("DEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n")
+        self.assertEqual(self.gather("--private-network", PAIRED_CHOICE)["signIn"], "pairing")
 
     def test_other_fleets_keep_their_sign_in(self):
         development = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
@@ -7480,50 +7505,82 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         # An existing fleet that adds a private network: no record, nothing changes.
         rerun = self.gather("--private-network", PAIRED_CHOICE, saved=answers)
         self.assertNotIn("signIn", rerun)
-        # A new fleet whose operator wrote api.env first for WorkOS, or for pairing with WorkOS: theirs, unrecorded.
-        for providers in ("workos", "workos,pairing"):
+        # A new fleet whose api.env names its own sign-in, pairing included, keeps exactly today's behaviour: the
+        # agent token audience the access rule takes as the device's is not refused.
+        for providers in ("workos", "workos,pairing", "pairing"):
             with self.subTest(providers=providers):
                 self.api_env(f"AUTH_PROVIDERS={providers}\nENABLE_DEV_AUTH=false\nNODE_ENV=production\n"
-                             "WORKOS_CLIENT_ID=client_EXAMPLE\nDEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n")
+                             "WORKOS_CLIENT_ID=client_EXAMPLE\nAGENT_TOKEN_AUDIENCE=https://fleet.example.com\n")
                 answers = self.gather("--private-network", PAIRED_CHOICE)
                 self.assertNotIn("signIn", answers)
                 mode = fleet_setup.api_mode(answers)
                 self.assertFalse(mode.pairing or mode.signed or mode.dev_sign_in)
+                self.assertEqual(mode.environment["AGENT_TOKEN_AUDIENCE"], "https://fleet.example.com")
                 self.assertIsNone(fleet_setup.planned_api_block(answers, mode))
                 self.assertEqual(fleet_setup.planned_irc_hook(answers, mode), {})
-        # A fleet moved to pairing by hand: its records are under dev:<organisation>, so setup does not provision it.
-        self.api_env("AUTH_PROVIDERS=pairing\nENABLE_DEV_AUTH=false\nNODE_ENV=production\n"
-                     "DEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n")
-        moved = {**rerun}
-        mode = fleet_setup.api_mode(moved)
-        self.assertFalse(mode.pairing or mode.signed)
-        self.assertIsNone(fleet_setup.planned_api_block(moved, mode))
         # A paired fleet whose api.env later names another provider too is no longer setup's to provision.
         self.api_env("AUTH_PROVIDERS=pairing,workos\nENABLE_DEV_AUTH=false\nNODE_ENV=production\n"
                      "WORKOS_CLIENT_ID=client_EXAMPLE\n")
         self.assertFalse(fleet_setup.api_mode({**rerun, "signIn": "pairing"}).pairing)
 
-    def run_setup(self, *extra, provision=None, owner=True):
+    def test_an_existing_postgresql_is_not_paired_and_says_why(self):
+        network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
+        self.assertFalse(fleet_setup.pairing_setup.chosen(True, {"api": True}, network, {}, True))
+        self.assertTrue(fleet_setup.pairing_setup.chosen(True, {"api": True}, network, {}, False))
+        url = fleet_setup.INPUTS.parent / "database-url"
+        url.write_text("postgresql://subspace@db.example.com/subspace\n")
+        answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": [],
+                   "organisation": "local", "databaseUrlFile": str(url), "privateNetwork": PAIRED_CHOICE}
+        with patch.object(fleet_setup.private_network.IngressPlan, "prepare") as prepare, \
+                self.assertRaisesRegex(fleet_setup.SetupError, "adds no organisation or person to an existing"):
+            fleet_setup.planned_private_ingress(network, answers)
+        prepare.assert_not_called()
+
+    def test_a_new_paired_fleets_owner_is_asked_for(self):
+        argv = [arg for arg in self.argv if arg not in ("--admin-email", "aubrey@example.com")]
+        with self.assertRaisesRegex(fleet_setup.SetupError, "pass --admin-email with the owner's own address"):
+            self.gather("--private-network", PAIRED_CHOICE, argv=argv)
+        # Without a private network the placeholder is development sign-in's, as before.
+        self.assertEqual(self.gather(argv=argv)["adminEmail"], "developer@example.com")
+        self.assertEqual(self.gather("--private-network", PAIRED_CHOICE)["adminName"], "aubrey")
+        named = self.gather("--private-network", PAIRED_CHOICE, "--admin-name", "Aubrey Example")
+        self.assertEqual(fleet_setup.pairing_setup.owner(named), {"name": "Aubrey Example",
+                                                                 "email": "aubrey@example.com"})
+        for name in (" Aubrey", "A\tB", "x" * 121):
+            with self.subTest(name=name), self.assertRaisesRegex(fleet_setup.SetupError, "--admin-name must be"):
+                self.gather("--private-network", PAIRED_CHOICE, "--admin-name", name)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "--admin-name names the owner of a new fleet"):
+            self.gather("--admin-name", "Aubrey Example")
+        # Kept on reruns, whose owner is the one the API already has.
+        self.assertEqual(self.gather(saved=named)["adminName"], "Aubrey Example")
+
+    def run_setup(self, *extra, network=PAIRED_CHOICE, provision=None):
         """A real run with the API, the installer and the VM's commands stubbed, up to its summary. Returns what it
-        said and wrote to standard output, its error and the specifications provisioning was given."""
-        specs, said, output = [], [], io.StringIO()
+        said and wrote to standard output, its error, the specifications provisioning was given and the installed
+        configurations the installer checked."""
+        specs, said, output, checked = [], [], io.StringIO(), []
 
         def compose(*args, capture=False, input_text=None, **_):
             if "auth:provision-fleet" in args:
                 specs.append(json.loads(input_text))
                 if provision is not None:
                     return provision(specs[-1])
-                return json.dumps({"organisationId": INITIATIVE, "ownerId": INITIATIVE, "ownerCreated": owner,
+                return json.dumps({"organisationId": INITIATIVE, "ownerId": INITIATIVE, "ownerCreated": True,
                                    "fleetId": INITIATIVE, "initiativeId": INITIATIVE, "officers": [], "projects": [],
                                    "grant": {"id": INITIATIVE, "token": GRANT, "expiresAt": "2026-12-30T16:00:00Z",
                                              "maxUses": 2}})
             return ""
+
+        def installer(path, **kwargs):
+            checked.append(json.loads(path.read_text()))
+            plan_only(path, **kwargs)
         ingress = Mock(isolation_args=[], network=fleet_setup.private_network.Network.parse(PAIRED_CHOICE))
         with patch.object(fleet_setup.pwd, "getpwnam"), setup_stubs.effective_uid(fleet_setup, 0), \
                 patch.object(runtime, "directory"), patch.object(runtime, "account"), \
-                setup_stubs.patch_installer(fleet_setup, side_effect=plan_only), setup_stubs.host_commands(fleet_setup), \
+                setup_stubs.patch_installer(fleet_setup, side_effect=installer), setup_stubs.host_commands(fleet_setup), \
                 patch.object(fleet_setup.private_network.IngressPlan, "prepare", return_value=ingress), \
-                patch.object(fleet_setup, "api_up", return_value=True), \
+                patch.object(fleet_setup.private_network, "remove"), \
+                patch.object(fleet_setup, "api_up", return_value=True) as api_up, \
                 patch.object(fleet_setup, "history_database", return_value=None), \
                 patch.object(fleet_setup, "compose", side_effect=compose), \
                 patch.object(fleet_setup, "api_token", side_effect=AssertionError("no development token")), \
@@ -7532,22 +7589,23 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "say", side_effect=said.append), \
                 patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
                 contextlib.redirect_stdout(output), self.assertRaises(fleet_setup.SetupError) as stopped:
-            fleet_setup.setup(fleet_setup.parse_args([*self.argv, "--private-network", PAIRED_CHOICE, *extra]))
+            fleet_setup.setup(fleet_setup.parse_args([*self.argv, "--private-network", network, *extra]))
         seed.assert_not_called()
-        return "\n".join(said) + output.getvalue(), str(stopped.exception), specs
+        self.api_started = api_up.called
+        return "\n".join(said) + output.getvalue(), str(stopped.exception), specs, checked
 
     def files_holding(self, secret):
         return sorted(str(path.relative_to(fleet_setup.INPUTS)) for path in fleet_setup.INPUTS.rglob("*")
                       if path.is_file() and secret in path.read_text(errors="replace"))
 
     def test_a_new_paired_fleet_is_provisioned_as_root_without_development_sign_in(self):
-        said, error, specs = self.run_setup("--demo")
+        said, error, specs, checked = self.run_setup("--demo", "--admin-name", "Aubrey Example")
         self.assertEqual(error, "stop here")
         self.assertEqual(specs, [{
             "organisation": "local",
-            "owner": {"name": "aubrey", "email": "aubrey@example.com"},
-            "fleet": {"slug": "example-fleet", "name": "Example Fleet", "ircHost": "127.0.0.1", "ircPort": 6667,
-                      "ircTls": False, "ircWebsocketUrl": None, "vmHost": None, "fleetApiUrl": None,
+            "owner": {"name": "Aubrey Example", "email": "aubrey@example.com"},
+            "fleet": {"slug": "example-fleet", "name": "Example Fleet", "ircHost": "fleet.example.com", "ircPort": 6697,
+                      "ircTls": True, "ircWebsocketUrl": None, "vmHost": None, "fleetApiUrl": None,
                       "starbaseChannel": "#example-fleet-starbase", "commandChannel": "#example-fleet-command"},
             "rearAdmiral": {"name": "atlas", "ircNick": "atlas", "model": specs[0]["rearAdmiral"]["model"]},
             "captains": [{"name": "ouzel", "ircNick": "ouzel", "model": specs[0]["captains"][0]["model"],
@@ -7559,6 +7617,9 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
         self.assertEqual(installed["api"], {"url": "http://127.0.0.1:3000", "initiatives": [INITIATIVE],
                                             "enrolment": True})
+        # Workstations reach IRC at the private name; the installer checked the fleet with it, officers on loopback.
+        self.assertEqual([config["irc"]["advertise"] for config in checked], [PAIRED_IRC] * len(checked))
+        self.assertEqual({config["irc"].get("port", 6667) for config in checked}, {6667})
         self.assertNotIn("apiToken", fleet_setup.read_json(fleet_setup.INPUTS / "fleet.secrets.json"))
         # The grant is in its own file only: never said, printed or in any other file.
         self.assertNotIn(GRANT, said)
@@ -7566,34 +7627,63 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(stat.S_IMODE((fleet_setup.INPUTS / "fleet.secrets" / runtime.ENROLMENT_TOKEN).stat().st_mode),
                          0o600)
         # A rerun, with the same flags and no --accept-officer-tracker-access-loss: asked nothing, warned of nothing,
-        # and the recorded initiative passed on.
-        said, error, specs = self.run_setup("--initiative", INITIATIVE)
+        # and the recorded initiative passed on, adopted only when --initiative names it.
+        said, error, specs, _ = self.run_setup("--initiative", INITIATIVE)
         self.assertEqual(error, "stop here")
         self.assertNotIn("tracker access", said)
         self.assertEqual(specs[0]["initiative"], {"id": INITIATIVE, "adopt": True})
-        said, error, specs = self.run_setup()
+        said, error, specs, _ = self.run_setup()
         self.assertEqual(specs[0]["initiative"], {"id": INITIATIVE})
+        self.assertEqual(specs[0]["owner"]["name"], "Aubrey Example")
 
-    def test_a_refused_or_unreadable_provisioning_never_shows_its_output(self):
-        for output in ("not json", json.dumps({"grant": {"token": GRANT}}),
-                       json.dumps({"grant": {"token": "senr1.short"}, "initiativeId": INITIATIVE,
-                                   "ownerCreated": True})):
-            with self.subTest(output=output[:20]):
-                said, error, _ = self.run_setup(provision=lambda spec, output=output: output)
-                self.assertEqual(error, "The local API did not return a fleet provisioning result.")
-                self.assertNotIn(GRANT, said)
-                self.assertEqual(self.files_holding(GRANT), [])
+    def test_a_refused_provisioning_keeps_the_recorded_initiative(self):
+        self.run_setup()
 
         def refused(_spec):
             raise fleet_setup.SetupError("docker compose failed with exit code 1.")
-        said, error, _ = self.run_setup(provision=refused)
-        self.assertEqual(error, "docker compose failed with exit code 1.")
-        self.assertEqual(self.files_holding(GRANT), [])
+        # A mistyped (or archived, or moved) initiative: refused, and the fleet keeps the one it had.
+        said, error, specs, _ = self.run_setup("--initiative", MISTYPED, provision=refused)
+        self.assertEqual(error, fleet_setup.pairing_setup.REFUSED)
+        self.assertIn("--initiative ''", error)
+        self.assertEqual(specs[0]["initiative"], {"id": MISTYPED, "adopt": True})
+        self.assertEqual(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["initiativeId"], INITIATIVE)
+        said, error, specs, _ = self.run_setup()
+        self.assertEqual((error, specs[0]["initiative"]), ("stop here", {"id": INITIATIVE}))
 
-    def finish(self, owner_created, invite_output=None):
+    def test_an_unreadable_provisioning_never_shows_its_output(self):
+        for output in ("not json", json.dumps({"grant": {"token": GRANT}}),
+                       json.dumps({"grant": {"token": "senr1.short"}, "initiativeId": INITIATIVE})):
+            with self.subTest(output=output[:20]):
+                said, error, _, _ = self.run_setup(provision=lambda spec, output=output: output)
+                self.assertEqual(error, fleet_setup.pairing_setup.UNREADABLE)
+                self.assertNotIn(GRANT, said)
+                self.assertEqual(self.files_holding(GRANT), [])
+
+    def test_agent_dispatch_is_refused_for_any_paired_fleet_before_anything_changes(self):
+        self.run_setup()
+        self.argv.remove("--no-agent-dispatch")
+        for network in (PAIRED_CHOICE, "off"):
+            with self.subTest(network=network):
+                said, error, specs, _ = self.run_setup("--agent-dispatch", network=network)
+                self.assertRegex(error, "pass --no-agent-dispatch")
+                self.assertEqual((specs, self.api_started), ([], False))
+
+    def test_a_removed_officer_is_named(self):
+        self.argv[self.argv.index("Ouzel")] = "Ouzel,Vireo"
+        self.run_setup()
+        self.argv[self.argv.index("Ouzel,Vireo")] = "Ouzel"
+        said, error, specs, _ = self.run_setup()
+        self.assertEqual(error, "stop here")
+        self.assertIn("WARNING: Vireo left the roster, but their agent records in the Subspace API stay active until "
+                      "an administrator deactivates them.", said)
+        said, _, _, _ = self.run_setup()
+        self.assertNotIn("left the roster", said)
+
+    def finish(self, pairing, invite_output=None, printed_before=False):
         answers = {"api": True, "toolchains": "none", "lockdown": True, "operator": "operator", "agentDispatch": False,
-                   "irc": "local", "localDemo": False, "adminEmail": "aubrey@example.com", "organisation": "local",
-                   "allowPorts": [], "sshFrom": [], "access": "ssh", "signIn": "pairing"}
+                   "irc": "local", "localDemo": False, "adminEmail": "aubrey@example.com", "organisation": "acme",
+                   "allowPorts": [], "sshFrom": [], "access": "ssh", "signIn": "pairing",
+                   **({"ownerInvitePrinted": True} if printed_before else {})}
         values = {"SUBSPACE_CHANNELS": "#starbase #command #ship", "SUBSPACE_FLEET_NAME": "Example Fleet",
                   "SUBSPACE_FLEET_SLUG": "example-fleet", "SUBSPACE_PORTS": ""}
         host, calls, output = Mock(), [], io.StringIO()
@@ -7602,7 +7692,7 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         def compose(*args, **_):
             calls.append(args)
             return invite_output if invite_output is not None else (
-                "Created organisation pairing:local.\nFound owner aubrey, member x.\n"
+                "Created organisation pairing:acme.\nFound owner aubrey, member x.\n"
                 f"Single-use pairing invite, valid until 2026-12-30T17:00:00.000Z. Give it only to the owner:\n{INVITE}")
         with patch.object(fleet_setup, "ownership_check"), patch.object(fleet_setup, "run"), \
                 patch.object(fleet_setup.private_network, "retire_account"), \
@@ -7610,8 +7700,7 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 patch.object(fleet_setup, "compose", side_effect=compose), \
                 patch.object(fleet_setup, "say") as say, contextlib.redirect_stdout(output):
             fleet_setup.finish_setup(fleet_setup.Applied(
-                fleet_setup.parse_args([]), answers, [], {}, None, None, {"url": "x"}, "", False, {}, host,
-                owner_created))
+                fleet_setup.parse_args([]), answers, [], {}, None, None, {"url": "x"}, "", False, {}, host, pairing))
         said = [entry.args[0] for entry in say.call_args_list]
         kept = [str(entry) for entry in host.mock_calls] + [
             path.read_text() for path in fleet_setup.INPUTS.rglob("*") if path.is_file()]
@@ -7619,29 +7708,37 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
 
     def test_the_owner_invite_is_printed_once_and_kept_nowhere(self):
         said, printed, calls, kept = self.finish(True)
-        self.assertEqual(calls, [("exec", "-u", "0", "-T", "api", "bun", "run", "--silent", "auth:owner", "local")])
+        self.assertEqual(calls, [("exec", "-u", "0", "-T", "api", "bun", "run", "--silent", "auth:owner", "acme")])
         self.assertEqual(printed.count(INVITE), 1)
         self.assertTrue(printed.endswith(f"{INVITE}\n"))
         self.assertFalse(any(INVITE in line for line in said + kept))
         self.assertIn("the owner's invite, for aubrey@example.com", said[-1])
-        # Only the code, never the rest of auth:owner's output.
-        self.assertNotIn("Found owner", printed)
-        # A rerun whose owner exists mints none, and says how to get one.
+        self.assertNotIn("Found owner", printed)  # Only the code, never the rest of auth:owner's output.
+        self.assertIs(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")["ownerInvitePrinted"], True)
+        # Once printed, a rerun mints none, and gives this fleet's exact command, which makes no organisation.
+        said, printed, calls, _ = self.finish(True, printed_before=True)
+        self.assertEqual((calls, printed.strip()), ([], ""))
+        command = shlex.split(said[-1].rpartition("run on this VM: ")[2])
+        self.assertEqual(command[0], "sudo")
+        self.assertEqual(command[-3:], ["--silent", "auth:owner", "acme"])
+        self.assertTrue({"--project-name", "subspace-api", "exec", "-u", "0"} <= set(command))
+        self.assertFalse({"--name", "--email"} & set(command))
+        # A fleet that is not paired: neither.
         said, printed, calls, _ = self.finish(False)
         self.assertEqual((calls, printed.strip()), ([], ""))
-        self.assertIn("the owner already exists, so this run made no invite", said[-1])
-        self.assertIn("docs/private-access.md", said[-1])
-        # A fleet that is not paired: neither.
-        said, printed, calls, _ = self.finish(None)
-        self.assertEqual((calls, printed.strip()), ([], ""))
         self.assertFalse(any("invite" in line for line in said))
-        # An unreadable answer: a warning, and setup goes on to its lockdown.
-        said, printed, calls, kept = self.finish(True, invite_output=f"Refused.\n{INVITE[:-1]}")
+        # An unreadable answer: a warning with the command, setup goes on to its lockdown, and the next run tries
+        # again, as after a first run that failed late.
+        (fleet_setup.INPUTS / "answers.json").unlink()
+        said, printed, calls, _ = self.finish(True, invite_output=f"Refused.\n{INVITE[:-1]}")
         self.assertEqual(printed.strip(), "")
-        self.assertTrue(any(line.startswith("WARNING: The local API did not return an owner invite.") for line in said))
+        self.assertTrue(any(line.startswith("WARNING: The local API did not return an owner invite. For the owner's "
+                                            "invite, run on this VM: sudo docker compose") for line in said))
+        self.assertFalse((fleet_setup.INPUTS / "answers.json").exists())
 
     def test_commands_for_development_sign_in_stop_clearly_on_a_paired_fleet(self):
-        fleet_setup.write_json(fleet_setup.INPUTS / "answers.json", {"api": True, "signIn": "pairing"})
+        fleet_setup.write_json(fleet_setup.INPUTS / "answers.json", {"api": True, "signIn": "pairing", "slug": "x",
+                                                                    "officerNames": "plain"})
         self.api_env("AUTH_PROVIDERS=pairing\nENABLE_DEV_AUTH=false\nNODE_ENV=production\n")
         with patch.object(fleet_setup, "compose", side_effect=AssertionError("no development token")):
             for command in (["token"], ["demo"], ["register-fleet", "-"]):
@@ -7649,23 +7746,38 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                         fleet_setup.SetupError, "does not offer development sign-in|no longer offers development"):
                     with patch.object(sys, "stdin", io.StringIO("{}")):
                         fleet_setup.main(command)
+        # A paired fleet's officers have plain names already, so rename-officers has nothing to do.
+        with patch.object(fleet_setup, "installed_plan", return_value=[]), \
+                patch.object(fleet_setup, "say") as say:
+            fleet_setup.rename(fleet_setup.rename_parser().parse_args(["--dry-run"]), None)
+        self.assertEqual(say.call_args_list[0].args[0], "this fleet's officers already have plain names.")
 
-    def test_an_audience_the_api_would_refuse_is_refused_before_private_ingress_changes(self):
-        for value, starts in ORIGINS:
-            self.assertEqual(fleet_setup.public_origin(value), starts, value)
+    def test_setup_assigns_a_paired_fleets_initiative(self):
+        lines = []
+        with patch.object(fleet_setup, "agent_reader", return_value=(lambda path: {}, None)), \
+                patch.object(fleet_setup, "ownership_lines", side_effect=lambda *_, **kw: lines.append(kw) or []):
+            for env, signed in (("AUTH_PROVIDERS=pairing\n", "pairing"), ("AUTH_PROVIDERS=pairing\n", None),
+                                ("AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\n", None)):
+                self.api_env(env)
+                fleet_setup.ownership_check({"api": True, "initiativeId": INITIATIVE,
+                                             **({"signIn": signed} if signed else {})}, [], {}, adopt=True)
+        self.assertEqual([kw["assigns"] for kw in lines], [True, False, True])
+
+    def test_an_audience_mistake_is_refused_before_private_ingress_changes(self):
+        for value, _, mistake in ORIGINS:
+            self.assertEqual(fleet_setup.private_network.mistaken_origin(value), mistake, value)
         answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": [],
                    "organisation": "local"}
         network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
         cases = (
-            # WorkOS and Entra too: an agent token audience with a trailing slash.
+            # WorkOS and Entra too.
             ({}, "AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"
                  "AGENT_TOKEN_AUDIENCE=https://fleet.example.com/\n", "AGENT_TOKEN_AUDIENCE in api.env"),
             ({}, "AUTH_PROVIDERS=entra\nDEVICE_TOKEN_AUDIENCE=https://FLEET.example.com\n",
              "DEVICE_TOKEN_AUDIENCE in api.env"),
             ({"signIn": "pairing", "privateNetwork": PAIRED_CHOICE},
              "DEVICE_TOKEN_AUDIENCE=https://fleet.example.com:443\n", "DEVICE_TOKEN_AUDIENCE in api.env"),
-            # An expression is the operator's: left to the API, here to the access rule.
-            ({}, "AUTH_PROVIDERS=workos\nAGENT_TOKEN_AUDIENCE=${ORIGIN}\n", None),
+            ({}, "AUTH_PROVIDERS=workos\nAGENT_TOKEN_AUDIENCE=${ORIGIN}\n", None),  # The operator's expression.
             ({"signIn": "pairing", "privateNetwork": PAIRED_CHOICE}, "", None),
         )
         for extra, text, refusal in cases:
@@ -7680,48 +7792,25 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                     fleet_setup.planned_private_ingress(network, {**answers, **extra})
                     prepare.assert_called_once()
 
-    @unittest.skipUnless(shutil.which("bun") and (API_SOURCE / "node_modules/effect").is_dir(),
-                         "needs Bun and the API's installed packages")
+    @BUN
     def test_the_audience_rule_is_the_apis(self):
+        starts = bun_probe(self, ORIGIN_PROBE, [value for value, _, _ in ORIGINS])
+        self.assertEqual(starts, [accepted for _, accepted, _ in ORIGINS])
+        # Setup refuses only what the API refuses.
+        self.assertFalse([value for (value, _, mistake), accepted in zip(ORIGINS, starts) if mistake and accepted])
+
+    @BUN
+    def test_the_api_provisions_the_specification_setup_sends_with_the_settings_it_renders(self):
+        _, _, specs, _ = self.run_setup()
+        environment = fleet_setup.api_mode(fleet_setup.read_json(fleet_setup.INPUTS / "answers.json")).environment
         with tempfile.TemporaryDirectory() as folder:
-            probe = Path(folder) / "probe.ts"
-            probe.write_text(ORIGIN_PROBE.replace("API/", f"{API_SOURCE}/"))
-            result = subprocess.run(["bun", "run", str(probe)], input=json.dumps([value for value, _ in ORIGINS]),
-                                    capture_output=True, text=True, cwd=API_SOURCE, timeout=120)
-        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-        self.assertEqual(json.loads(result.stdout.splitlines()[-1]), [starts for _, starts in ORIGINS])
-
-    def test_setup_assigns_a_paired_fleets_initiative(self):
-        lines = []
-        with patch.object(fleet_setup, "agent_reader", return_value=(lambda path: {}, None)), \
-                patch.object(fleet_setup, "ownership_lines", side_effect=lambda *_, **kw: lines.append(kw) or []):
-            for env, signed in (("AUTH_PROVIDERS=pairing\n", "pairing"), ("AUTH_PROVIDERS=pairing\n", None),
-                                ("AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\n", None)):
-                self.api_env(env)
-                fleet_setup.ownership_check({"api": True, "initiativeId": INITIATIVE,
-                                             **({"signIn": signed} if signed else {})}, [], {}, adopt=True)
-        self.assertEqual([kw["assigns"] for kw in lines], [True, False, True])
-
-    @unittest.skipUnless(shutil.which("bun") and (API_SOURCE / "node_modules/effect").is_dir(),
-                         "needs Bun and the API's installed packages")
-    def test_the_api_provisions_the_specification_setup_sends(self):
-        _, _, specs = self.run_setup()
-        spec = specs[0]
-        with tempfile.TemporaryDirectory() as folder:
-            probe = Path(folder) / "probe.ts"
-            probe.write_text(PROVISION_PROBE.replace("API/", f"{API_SOURCE}/"))
-
-            def provision(request):
-                result = subprocess.run(["bun", "run", str(probe), str(Path(folder) / "tracker.sqlite")],
-                                        input=json.dumps(request), capture_output=True, text=True, cwd=API_SOURCE,
-                                        timeout=120)
-                self.assertEqual(result.returncode, 0, result.stderr[-2000:])
-                return json.loads(result.stdout.splitlines()[-1])
-            first = provision(spec)
+            def provision(spec):
+                return bun_probe(self, PROVISION_PROBE, {"spec": spec, "env": environment}, f"{folder}/tracker.sqlite")
+            first = provision(specs[0])
             self.assertTrue(first["ownerCreated"])
             self.assertEqual([officer["name"] for officer in first["officers"]], ["atlas", "ouzel"])
             # A rerun finds the same owner, fleet, officers and initiative.
-            again = provision({**spec, "initiative": {"id": first["initiativeId"]}})
+            again = provision({**specs[0], "initiative": {"id": first["initiativeId"]}})
             self.assertFalse(again["ownerCreated"])
             self.assertEqual({key: again[key] for key in ("ownerId", "fleetId", "initiativeId", "officers")},
                              {key: first[key] for key in ("ownerId", "fleetId", "initiativeId", "officers")})

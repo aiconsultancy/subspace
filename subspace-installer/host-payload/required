@@ -6,6 +6,7 @@ subspace-installer/vm/lockdown_watchdog.py
 subspace-installer/vm/fleet_setup.py
 subspace-installer/vm/irc_server.py
 subspace-installer/vm/private_network.py
+subspace-installer/vm/pairing_setup.py
 agent-skills/opencode/subspace-tracker/SKILL.md
 subspace-api/
 subspace-api/compose.yaml

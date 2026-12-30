@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 
 PORTS = (443, 6697)
@@ -281,6 +282,21 @@ def command(*args, timeout=10, report_stderr=False):
         message = result.stderr.strip() if report_stderr else ""
         raise PrivateNetworkError(message or f"Private network command failed ({label}).")
     return result.stdout.strip()
+
+
+def mistaken_origin(value):
+    """Whether an API audience has one of the mistakes the API refuses to start with that are easy to make: a path or
+    trailing slash, a query, credentials, upper case, or the scheme's own port. Only these: the API's own check
+    (publicOrigin) is fuller, and this never refuses what it accepts. A Compose expression is left to the API."""
+    if not value or "$" in value:
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    return bool(parts.path or parts.query or parts.fragment or "?" in value or "#" in value or "@" in parts.netloc
+                or value != value.lower() or port is not None and port == {"http": 80, "https": 443}.get(parts.scheme))
 
 
 def require_production_sign_in(environment, network):
