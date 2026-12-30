@@ -4156,9 +4156,11 @@ def fleet_records_for(config, private):
     """The fleet's validated config and its API records, as the installer will validate them.
 
     Agent dispatch is left out: its token is minted for the rear admiral's agent record, made from these records.
+    So is incident monitoring, which the records do not use and whose dispatch watches need agent dispatch.
     """
-    config = {key: value for key, value in config.items() if key != "agentDispatch"}
-    private = {key: value for key, value in private.items() if key != "rearAdmiralApiToken"}
+    config = {key: value for key, value in config.items() if key not in ("agentDispatch", "incidentMonitoring")}
+    private = {key: value for key, value in private.items()
+               if key not in ("rearAdmiralApiToken", "incidentMonitoringEnv")}
     try:
         cfg = runtime.validate(config, private, check_files=False)
         return cfg, fleet_records.check(cfg["slug"], fleet_records.roster(cfg))

@@ -618,6 +618,24 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                                   dms == "--decision-outcome-dms")
                     self.assertTrue(installed["api"]["enrolment"])
 
+    def test_a_paired_fleet_is_provisioned_with_an_incident_dispatch_watch(self):
+        # The fleet's records leave out the watch, which needs agent dispatch, as they leave out dispatch itself.
+        watches = fleet_setup.INPUTS.parent / "watches.json"
+        watches.write_text(json.dumps([{"id": "web", "mode": "dispatch", "service": "web", "environment": "production",
+                    "source": {"type": "module", "path": "/opt/example/monitor.ts"},
+                    "subspace": {"projectId": "00000000-0000-4000-8000-0000000000b1", "tracker": "web-failures"}}]))
+        self.argv[self.argv.index("--no-agent-dispatch")] = "--agent-dispatch"
+        self.argv += ["--repositories", "https://github.com/example/project.git", "--crew-claude", "1",
+                      "--crew-codex", "0", "--crew-names", "Ouzel=Rigel", "--ready-for-agents-offers",
+                      "--incident-monitoring-config", str(watches)]
+        for network in (PAIRED_CHOICE, "off"):
+            with self.subTest(network=network):
+                _, error, specs, checked = self.run_setup(network=network)
+                self.assertEqual((error, len(specs)), ("stop here", 1))
+                installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
+                self.assertEqual([watch["mode"] for watch in installed["incidentMonitoring"]], ["dispatch"])
+                self.assertEqual({cfg["incidentMonitoring"][0]["mode"] for cfg in checked}, {"dispatch"})
+
     def test_other_fleets_on_a_private_network_still_refuse_dispatch(self):
         # Pairing set up by hand, WorkOS, and a paired fleet whose api.env now names another provider too: only a
         # fleet setup provisions as root has dispatch with private ingress, so the others are refused as before.

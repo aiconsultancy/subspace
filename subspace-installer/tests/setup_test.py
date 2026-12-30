@@ -2937,6 +2937,46 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         error, recorded, _, _ = setup("--initiative", missing)
         self.assertEqual((error.startswith(f"There is no initiative {missing}"), recorded), (True, workspace))
 
+    def test_a_signed_development_fleet_registers_with_an_incident_dispatch_watch(self):
+        # The fleet's records leave out the watch, which needs agent dispatch, as they leave out dispatch itself.
+        watches = fleet_setup.INPUTS.parent / "watches.json"
+        watches.write_text(json.dumps([{"id": "web", "mode": "dispatch", "service": "web", "environment": "production",
+                    "source": {"type": "module", "path": "/opt/example/monitor.ts"},
+                    "subspace": {"projectId": "00000000-0000-4000-8000-0000000000b1", "tracker": "web-failures"}}]))
+        argv = ["--non-interactive", "--operator", "operator", "--name", "Example Fleet", "--rear-admiral", "Atlas",
+                "--captains", "Ouzel", "--inputs", str(fleet_setup.INPUTS), "--stargate-ref", "c" * 40,
+                "--irc-auth", "password", "--agent-dispatch", "--ready-for-agents-offers", "--incident-monitoring-config",
+                str(watches), "--repositories", "https://github.com/example/project.git", "--crew-claude", "1",
+                "--crew-codex", "0", "--crew-names", "Ouzel=Rigel"]
+        api, checked = fixture.Subspace(), []
+
+        def call(_token, method, path, body=None):
+            if method == "POST" and path == "/fleets/example-fleet/enrolment-tokens":
+                return {"token": "senr1." + "B" * 64}
+            return api.call(method, path, body)
+
+        def installer(path, **kwargs):
+            checked.append(json.loads(path.read_text()))
+            plan_only(path, **kwargs)
+        for dms in ("--no-decision-outcome-dms", "--decision-outcome-dms"):
+            with self.subTest(dms=dms), patch.object(fleet_setup.pwd, "getpwnam"), \
+                    setup_stubs.effective_uid(fleet_setup, 0), patch.object(runtime, "directory"), \
+                    patch.object(runtime, "account"), setup_stubs.patch_installer(fleet_setup, side_effect=installer), \
+                    setup_stubs.host_commands(fleet_setup), patch.object(fleet_setup, "api_up", return_value=True), \
+                    patch.object(fleet_setup, "history_database", return_value=None), \
+                    patch.object(fleet_setup, "agent_listener_enabled", return_value=False), \
+                    patch.object(fleet_setup, "api_token", return_value="header.payload.signature"), \
+                    patch.object(fleet_setup, "api_call", side_effect=call), patch.object(fleet_setup, "seed_demo"), \
+                    patch.object(fleet_setup, "irc_source", return_value="a" * 40), patch.object(fleet_setup, "say"), \
+                    patch.object(fleet_setup, "summary", side_effect=fleet_setup.PostActivationError("stop here")), \
+                    self.assertRaisesRegex(fleet_setup.SetupError, "^stop here$"):
+                fleet_setup.setup(fleet_setup.parse_args([*argv, dms]))
+            self.assertIsNotNone(api.fleet_by("example-fleet"))
+            installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
+            self.assertEqual([watch["mode"] for watch in installed["incidentMonitoring"]], ["dispatch"])
+            self.assertTrue(installed["agentDispatch"]["enabled"] and installed["api"]["enrolment"])
+            self.assertEqual({cfg["incidentMonitoring"][0]["mode"] for cfg in checked}, {"dispatch"})
+
     def test_teams_with_key_vault_needs_a_separate_gateway_user(self):
         _, _, config, private, _ = self.generate(
             ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"])
