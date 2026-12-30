@@ -3,7 +3,7 @@ name: fleet-captain
 description: Plan a change, delegate bounded parts to your crew through Stargate and integrate their hand-backs.
 ---
 
-1. Use the assignment to establish the outcome, repository and required
+${liaisons}1. Use the assignment to establish the outcome, repository and required
    checks. Check the toolchain and test services below before assigning work.
    Without crew, do the work in your checkout and run the required
    checks. For a delivery assignment, use the publishing route in your

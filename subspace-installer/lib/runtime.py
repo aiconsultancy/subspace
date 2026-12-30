@@ -63,7 +63,7 @@ import officer_code
 import roles
 from roles import API_SKILL_MISSING, add_request_guidance, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
-from roles import provision_workspace, workspace_documents
+from roles import provision_workspace, workspace_documents, workspace_reads
 import screenshots
 import suco
 import sessions
@@ -1702,6 +1702,25 @@ EFFECTIVE_INPUT_PATHS = {
 }
 
 
+def liaison_policy(person):
+    """Resolve the captain's read-only policy once, independently of the workers' coding sessions."""
+    person.update(directPublication=False, completionWake=False)
+    harness = person["harness"]
+    explicit = harness["permissions"]
+    worktrees = STATE / "agents" / person["id"] / "worktrees"
+    base = workspace_reads("captain", None, worktrees=worktrees)
+    # An explicit policy can replace the starter's file reads but cannot enable edits or an open shell.
+    # A blanket allow covers only the normal liaison reads. Operator denials still override every grant.
+    if explicit is not None and {"action": "*", "resource": "*", "effect": "allow"} not in explicit:
+        reads = {"read", "glob", "grep", "skill", "external_directory"}
+        base = [base[0], *(rule for rule in explicit if rule["action"] in reads and rule["effect"] == "allow"),
+                *(rule for rule in base if rule["action"] == "read" and rule["effect"] == "deny")]
+    base.extend({"action": "shell", "resource": command, "effect": "allow"}
+                for command in ("git status", "git status --short", "git log -1", "git diff --stat"))
+    restrictions = [rule for rule in [*(explicit or []), *harness["extraPermissions"]] if rule["effect"] == "deny"]
+    harness.update(operatorRulesFrom=len(base), permissions=[*base, *restrictions], extraPermissions=[])
+
+
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, engine_rows=None):
     cfg = config
     context = fleet_context(cfg)
@@ -1990,13 +2009,16 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not any(repo["private"] for repo in repositories.values()) or len(applications) == len(agents),
             "Private repositories require a distinct GitHub App for the rear admiral and every captain.")
     for person in agents:
-        # A captain with crew delegates coding regardless of harness permissions. A captain without crew keeps
-        # the standard policy.
-        liaison = person.get("humanControlled", False)
-        delegate = not liaison and person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
+        if person.get("humanControlled"):
+            liaison_policy(person)
+            if peer_messages or (dispatch and dispatch["enabled"]):
+                fleet_ipc_policy(person["harness"]["permissions"], f"Captain {person['id']}'s harness.permissions")
+            continue
+        delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
+        person.update(directPublication=not delegate, completionWake=True)
         if delegate:
             person["delegatesCoding"] = True
-        if (not liaison and person["role"] == "captain" and (app := person.get("githubApp"))
+        if (person["role"] == "captain" and (app := person.get("githubApp"))
                 and app.get("contents", "write") == "write"):
             if merge_checkouts:
                 person["mergeCheckouts"] = merge_checkouts
@@ -2009,21 +2031,10 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
             references = STATE / "references" / person["id"] if cfg.get("repositories") else None
             worktrees = STATE / "agents" / person["id"] / "worktrees" if person["crew"] else None
             person["harness"]["permissions"] = default_permissions(person["role"], references, delegate=delegate,
-                                                                   worktrees=worktrees, liaison=liaison)
-        if liaison:
-            # Neither inherited shell/edit grants nor explicit override rules may re-enable autonomous work.
-            # Retain denials. Explicit replacement policies can still narrow file reads. The crew's own
-            # OpenCode sessions have independent coding profiles.
-            harness = person["harness"]
-            if not starter:
-                reads = {"read", "glob", "grep", "skill", "external_directory"}
-                harness["permissions"] = [{"action": "*", "resource": "*", "effect": "deny"},
-                                          *(rule for rule in harness["permissions"]
-                                            if rule["effect"] == "deny" or rule["action"] in reads)]
-            harness["extraPermissions"] = [rule for rule in harness["extraPermissions"] if rule["effect"] == "deny"]
+                                                                   worktrees=worktrees)
         # Where the operator's own rules begin, an explicit harness.permissions or else extraPermissions: a grant
         # the installer adds goes before them (harness_permissions), so they have the last word.
-        person["harness"]["operatorRulesFrom"] = len(person["harness"]["permissions"]) if starter else int(liaison)
+        person["harness"]["operatorRulesFrom"] = len(person["harness"]["permissions"]) if starter else 0
         if extra := person["harness"]["extraPermissions"]:
             # After the starter policy or an explicit harness.permissions, so the operator's rules win.
             person["harness"]["permissions"] = [*person["harness"]["permissions"], *extra]
@@ -2591,7 +2602,7 @@ def configure_github_officer_tools(cfg, source, homes):
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],
             "contents": app.get("contents", "write") if person["role"] == "captain" else "read",
-            "directPublication": not (person.get("delegatesCoding") or person.get("humanControlled")),
+            "directPublication": person.get("directPublication", False),
             "protectedBranches": cfg.get("protectedBranches", []),
             "repos": repos,
         }
@@ -3031,6 +3042,12 @@ def liaison_permissions(cfg, person, *, pinned=False):
     return [*rules, *harness["permissions"][own:]]
 
 
+def captain_peers(cfg, person):
+    """The same peer list controls both message grants and the gateway's routing table."""
+    return [peer for peer in cfg["members"] if peer["crew"] and peer["id"] != person["id"]
+            and not peer.get("humanControlled")]
+
+
 def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     """The officer's harness policy, plus the Subspace API's MCP tools when the agent listener or a hosted API is
     configured, and with a hosted API the officer's REST command (SUBSPACE_REQUEST).
@@ -3064,7 +3081,7 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
         ))
     if cfg.get("captainPeerMessages") and person["crew"]:
         commands.extend({"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}
-                        for peer in cfg["members"] if peer["crew"] and peer["id"] != person["id"])
+                        for peer in captain_peers(cfg, person))
         if review := cfg.get("captainReviewPeers"):
             commands.extend({"action": "fleet_peer_message", "resource": account, "effect": "allow"}
                             for account in review["accounts"])
@@ -3166,7 +3183,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
             } for worker in person["crew"]],
         },
         "captainSessionID": session_id,
-        "completionWake": not person.get("humanControlled", False),
+        "completionWake": person["completionWake"],
     }
     if cfg["usageGuard"]["enabled"]:
         options["usageGuardFile"] = str(usage_guard_file())
@@ -3375,11 +3392,10 @@ def fleet_control(cfg, person, pin, rear_session, gateway_home, pins=None):
         rear = cfg["members"][0]
         targets.append({"id": rear["id"], "account": rear["account"], "role": "rear_admiral",
                         "channel": person["channel"], "sessionID": rear_session})
-    if cfg.get("captainPeerMessages") and pins:
+    if cfg.get("captainPeerMessages") and pins and not person.get("humanControlled"):
         targets.extend({"id": peer["id"], "account": peer["account"], "role": "captain",
                         "channel": peer["channel"], "sessionID": pins[peer["id"]]}
-                       for peer in cfg["members"][1:] if peer["id"] != person["id"] and peer["crew"]
-                       and pins.get(peer["id"]))
+                       for peer in captain_peers(cfg, person) if pins.get(peer["id"]))
         # Stargate requires a session key on all targets. Peer messages use only the authenticated
         # account and channel. Never import another gateway's OpenCode session into local dispatch.
         if review := cfg.get("captainReviewPeers"):
@@ -3943,7 +3959,7 @@ def irc_officer(cfg, source, person, registration):
     medical = cfg["medical"]
     if medical and medical["target"] and medical["target"]["id"] == person["id"]:
         peers = [medical["account"], *peers[:49]]
-    if role == "captain" and person["crew"] and (review := cfg.get("captainReviewPeers")):
+    if role == "captain" and person["crew"] and not person.get("humanControlled") and (review := cfg.get("captainReviewPeers")):
         peers.extend(review["accounts"])
         channels.append(review["channel"])
     decision_sender = None
@@ -5913,7 +5929,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
         documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
-        if enrolled(cfg):
+        if enrolled(cfg) and not person.get("humanControlled"):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
             ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "role"],

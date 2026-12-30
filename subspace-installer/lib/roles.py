@@ -269,12 +269,8 @@ def delegate_shell():
     ]
 
 
-def default_permissions(role, references, *, delegate=False, worktrees=None, liaison=False):
-    """An officer's starter OpenCode policy.
-
-    references is the rear admiral's reference checkouts; worktrees is a captain's crew's worktrees, which it
-    reads; delegate gives a captain the delegate policy: no edits, and an open shell but for writes.
-    """
+def workspace_reads(role, references, *, delegate=False, worktrees=None):
+    """Start with no tools. Permit workspace reads and protect credential files."""
     rules = [{"action": "*", "resource": "*", "effect": "deny"}]
     rules.extend({"action": action, "resource": "*", "effect": "allow"} for action in ("read", "glob", "grep", "skill"))
     if references and role == "rear_admiral":
@@ -289,10 +285,16 @@ def default_permissions(role, references, *, delegate=False, worktrees=None, lia
     for resource in ("*.env", "*.env.*", "*.pem", "*.key"):
         rules.append({"action": "read", "resource": resource, "effect": "deny"})
     rules.append({"action": "read", "resource": "*.env.example", "effect": "allow"})
-    if liaison:
-        # Fixed reads only. A liaison never gets an open shell or editing tools, even on a delegate fleet.
-        return [*rules, *({"action": "shell", "resource": command, "effect": "allow"}
-                          for command in ("git status", "git status --short", "git log -1", "git diff --stat"))]
+    return rules
+
+
+def default_permissions(role, references, *, delegate=False, worktrees=None):
+    """An officer's starter OpenCode policy.
+
+    references is the rear admiral's reference checkouts; worktrees is a captain's crew's worktrees, which it
+    reads; delegate gives a captain the delegate policy: no edits, and an open shell but for writes.
+    """
+    rules = workspace_reads(role, references, delegate=delegate, worktrees=worktrees)
     if delegate:
         return [*rules, *delegate_shell()]
     commands = ["git status", "git diff", "git log", "git show", "mermaid-render"]
@@ -491,7 +493,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
     values["liaisons"] = (
         f"Human-controlled ships ({', '.join(liaisons)}) are outside all assignment, review and publication "
         "instructions below. Their captains only observe and relay. Read their existing status for updates. "
-        "Never send them work, request reports or wake their crew.\n\n" if liaisons else ""
+        "Never send them work, request reports, message them as peers or wake their crew.\n\n" if liaisons else ""
     )
     quiet = bool(api.get("channelStatus"))
     values["result_route"] = (

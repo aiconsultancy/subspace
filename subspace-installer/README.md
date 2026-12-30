@@ -431,11 +431,13 @@ name the captain explicitly.
 sudo subspace-setup --human-crew 'Liaison=Pilot,Nova'
 ```
 
-The list sets this ship's count independently of ordinary ships. New ships
-use up to ten Codex slots and then up to ten Claude slots, with the usual
-fleet models. Later runs retain the choice. To opt in an existing ship,
-give its captain and all installed names in current slot order. Keep the
-same models, slots and IDs. Use `rename-officers` to change display names.
+The list sets this ship's count independently of ordinary ships. With
+up to ten names, new ships use Codex slots. With 11 to 20 names the last
+ten use Codex slots and the first names use Claude slots, in the usual
+Claude-first slot order. Fleet models apply. Later runs keep the roster
+and control mode without repeating the option. To opt in an existing
+ship, supply all its current names in installed slot order. Setup keeps
+the existing models, slots and IDs. Use `rename-officers` for name changes.
 
 In a hand-maintained manifest set `humanControlled` on the captain.
 

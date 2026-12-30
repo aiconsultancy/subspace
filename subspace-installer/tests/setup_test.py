@@ -2041,6 +2041,18 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
                 self.assertTrue(members[-1]["humanControlled"])
                 self.assertEqual(members[-1]["crewNames"], {"codex-1": "Rigel", "codex-2": "Deneb"})
 
+    def test_human_crew_above_ten_keeps_claude_first_slot_order_on_rerun(self):
+        names = ",".join(f"Pilot-{number}" for number in range(1, 13))
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", "--human-crew", f"Ouzel={names}"]
+        answers, _, config, _, _ = self.generate(args)
+        captain = config["captains"][0]
+        self.assertEqual(captain["crewNames"]["claude-1"], "Pilot-1")
+        self.assertEqual(captain["crewNames"]["codex-1"], "Pilot-3")
+        self.assertEqual(captain["crewNames"]["codex-10"], "Pilot-12")
+        again = self.rerun(answers, config)
+        self.assertEqual(fleet_setup.roster(again, "atlas", ["ouzel"])[1], captain)
+
     def test_human_crew_keeps_mixed_crew_and_rename_keeps_ids_on_rerun(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
                 "--repositories", "https://github.com/example/project.git", *CREW]

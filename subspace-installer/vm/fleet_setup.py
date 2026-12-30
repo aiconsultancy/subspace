@@ -1012,7 +1012,7 @@ def choose_human_crew(answers, value):
 
 def crew_slots(answers, captain_id):
     overrides = answers.get("crewOverrides", {}).get(captain_id, {})
-    return slots_for_counts(overrides.get("counts", answers["crew"]))
+    return slots_for_counts(overrides.get("counts", answers.get("crew", {})))
 
 
 def slots_for_counts(counts):

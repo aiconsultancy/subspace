@@ -3009,6 +3009,28 @@ class AgentDispatchTests(unittest.TestCase):
         self.assertIn("Human-controlled ships (ouzel)", rear["instructions"])
         self.assertIn("Never send them work", rear["skills"]["fleet-rear-admiral"])
 
+    def test_ordinary_captains_cannot_message_a_liaison_as_a_peer(self):
+        self.config["captainPeerMessages"] = True
+        self.config["captains"].extend([
+            {"id": "vireo", "name": "Vireo", "account": "example-vireo"},
+            {"id": "wren", "name": "Wren", "account": "example-wren", "humanControlled": True,
+             "crew": {"claude": {"count": 0}, "codex": {"count": 1}}, "crewNames": {"codex-1": "Pilot"}},
+        ])
+        self.secrets.update(officer_secrets("example-vireo", "example-wren"))
+        cfg = validate(self.config, self.secrets)
+        _, captain, peer, liaison = cfg["members"]
+        pins = {person["id"]: f"ses_{person['id']}" for person in (captain, peer, liaison)}
+        control = runtime.fleet_control(cfg, captain, pins["ouzel"], None, Path("/gateway"), pins)
+        self.assertEqual([target["id"] for target in control["targets"]], ["vireo"])
+        self.assertIsNone(runtime.fleet_control(cfg, liaison, pins["wren"], None, Path("/gateway"), pins))
+        grants = runtime.captain_permissions(cfg, stargate_features(cfg), captain)
+        self.assertEqual(fixture.opencode_decision(grants, "fleet_peer_message", ["wren"]), "deny")
+        self.assertEqual(fixture.opencode_decision(grants, "fleet_peer_message", ["vireo"]), "allow")
+        docs = roles.role_documents(cfg, captain, None, Path("/home/ouzel"))
+        for text in (docs["instructions"], docs["skills"]["fleet-captain"]):
+            self.assertIn("Human-controlled ships (wren)", text)
+            self.assertIn("message them as peers", text)
+
     def test_liaison_permissions_keep_writable_app_and_crew_tools_out_of_captain_control(self):
         self.enable()
         self.config["githubPolicy"] = {"captainMergeRepositories": ["example/project"],
@@ -3018,9 +3040,15 @@ class AgentDispatchTests(unittest.TestCase):
                        crewNames={"codex-1": "Pilot"},
                        githubApp={"appId": 1, "installationId": 2, "clientId": "fixture-client",
                                   "botLogin": "fixture[bot]", "botId": 3, "contents": "write"})
-        for mode in ("standard", "delegate"):
-            with self.subTest(mode=mode):
+        override = {
+            "permissions": [{"action": action, "resource": "*", "effect": "allow"} for action in ("*", "shell", "edit")],
+            "extraPermissions": [{"action": "stargate_model", "resource": "effort", "effect": "allow"},
+                                 {"action": "read", "resource": "private.txt", "effect": "deny"}],
+        }
+        for mode, harness in (("standard", {}), ("delegate", {}), ("standard", override), ("delegate", override)):
+            with self.subTest(mode=mode, explicit=bool(harness)):
                 self.config["captainTools"] = mode
+                captain["harness"] = harness
                 cfg = validate(self.config, self.secrets, check_files=False)
                 person = cfg["members"][1]
                 self.assertNotIn("mergeCheckouts", person)
@@ -3047,6 +3075,8 @@ class AgentDispatchTests(unittest.TestCase):
                         self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "allow", command)
                     self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "allow")
                     self.assertEqual(fixture.opencode_decision(rules, "read", [".env"]), "deny")
+                    if harness:
+                        self.assertEqual(fixture.opencode_decision(rules, "read", ["private.txt"]), "deny")
                 unpinned = runtime.harness_permissions(cfg, source, person, flint=True)
                 for op in ("inbox", "send"):
                     self.assertEqual(fixture.opencode_decision(pinned, "stargate_mail", [op]), "allow")
@@ -3064,6 +3094,22 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertFalse(policy["directPublication"])
                 self.assertNotIn("mergeCheckout", policy["repos"]["project"])
 
+    def test_liaison_retains_only_scoped_reads_from_a_replacement_policy(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"}, harness={"permissions": [
+                           {"action": "read", "resource": "docs/*", "effect": "allow"},
+                           {"action": "shell", "resource": "*", "effect": "allow"},
+                           {"action": "stargate_mail", "resource": "send", "effect": "deny"}]})
+        cfg = validate(self.config, self.secrets)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["docs/guide.md"]), "allow")
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["docs/.env"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "shell", ["git commit"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", ["send"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", ["inbox"]), "allow")
+
     def test_human_control_needs_both_stargate_markers(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)
@@ -3079,7 +3125,7 @@ class AgentDispatchTests(unittest.TestCase):
         captain = self.config["captains"][0]
         captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
                        crewNames={"codex-1": "Pilot"})
-        for changes in ({"humanControlled": "true"}, {"crewNames": {}},
+        for changes in ({"humanControlled": "true"}, {"crewNames": {}}, {"harness": {"permissions": None}},
                         {"crewNames": {}, "crew": {"claude": {"count": 0}, "codex": {"count": 0}}},
                         {"crewScheduling": {"codex-1": "shared"}}):
             with self.subTest(changes=changes), patch.dict(captain, changes), self.assertRaises(Invalid):
