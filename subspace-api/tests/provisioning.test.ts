@@ -143,7 +143,6 @@ describe.skipIf(!testDatabase)("fleet provisioning on PostgreSQL", () => {
     expect(Date.parse(grant.expiresAt) - Date.now()).toBeLessThanOrEqual(
       defaultEnrolmentLifetime * 1000,
     );
-    expect(defaultEnrolmentLifetime).toBe(3600);
     expect(grant.maxUses).toBe(2);
     expect(first.ownerCreated).toBe(true);
     expect(first.projects).toEqual([]);

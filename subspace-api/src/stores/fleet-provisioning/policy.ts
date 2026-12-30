@@ -173,8 +173,7 @@ export const provisionFleetWith = (
       organisationId: organisation.id,
       fleetId: fleet.id,
       createdById: owner.id,
-      // An administrator's grant's default: setup takes the grant before the installer runs, and on a new VM
-      // the installer's packages, releases and builds come before the gateway enrols the officers.
+      // Setup takes the grant before the installer runs, which can take more than ten minutes.
       lifetime: defaultEnrolmentLifetime,
       maxUses: officers.length,
     });
