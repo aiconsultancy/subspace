@@ -7411,6 +7411,24 @@ console.log(JSON.stringify({ ...result, grant: { ...result.grant, token: result.
 """
 
 
+# (audience, whether the API starts with it): its publicOrigin in config.ts says the same for each.
+ORIGINS = (("https://fleet.example.com", True), ("http://127.0.0.1:3000", True), ("https://fleet.example.com:8443", True),
+           ("https://[::1]:3000", True), ("https://fleet.example.com.", True), ("http://localhost:3000", True),
+           ("https://fleet_x.example.com", True), ("https://fleet.example.com/", False),
+           ("https://FLEET.example.com", False), ("https://fleet.example.com:443", False),
+           ("http://fleet.example.com:80", False), ("https://fleet.example.com:0443", False), ("ftp://x", False),
+           ("https://u@x", False), ("https://x?y", False), ("https://x#y", False), ("https://127.1", False),
+           ("https://[0:0:0:0:0:0:0:1]", False), ("https://a.123", False), ("fleet.example.com", False),
+           ("https://", False), ("https://x:99999", False), ("https://fl\u00e9et.example.com", False))
+ORIGIN_PROBE = """
+import { agentTokenAudience } from "API/src/config";
+const values = JSON.parse(await Bun.stdin.text()) as string[];
+const starts = (value: string) => { try { return agentTokenAudience({ AGENT_TOKEN_AUDIENCE: value }) !== null; }
+  catch { return false; } };
+console.log(JSON.stringify(values.map(starts)));
+"""
+
+
 class PairingSetupTests(setup_stubs.OfflineStargateTest):
     """A new fleet on a private network, set up for workstation pairing: no development sign-in, officers with
     signed access, the fleet provisioned as root with auth:provision-fleet and the owner's invite printed once."""
@@ -7631,6 +7649,47 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                         fleet_setup.SetupError, "does not offer development sign-in|no longer offers development"):
                     with patch.object(sys, "stdin", io.StringIO("{}")):
                         fleet_setup.main(command)
+
+    def test_an_audience_the_api_would_refuse_is_refused_before_private_ingress_changes(self):
+        for value, starts in ORIGINS:
+            self.assertEqual(fleet_setup.public_origin(value), starts, value)
+        answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": [],
+                   "organisation": "local"}
+        network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
+        cases = (
+            # WorkOS and Entra too: an agent token audience with a trailing slash.
+            ({}, "AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"
+                 "AGENT_TOKEN_AUDIENCE=https://fleet.example.com/\n", "AGENT_TOKEN_AUDIENCE in api.env"),
+            ({}, "AUTH_PROVIDERS=entra\nDEVICE_TOKEN_AUDIENCE=https://FLEET.example.com\n",
+             "DEVICE_TOKEN_AUDIENCE in api.env"),
+            ({"signIn": "pairing", "privateNetwork": PAIRED_CHOICE},
+             "DEVICE_TOKEN_AUDIENCE=https://fleet.example.com:443\n", "DEVICE_TOKEN_AUDIENCE in api.env"),
+            # An expression is the operator's: left to the API, here to the access rule.
+            ({}, "AUTH_PROVIDERS=workos\nAGENT_TOKEN_AUDIENCE=${ORIGIN}\n", None),
+            ({"signIn": "pairing", "privateNetwork": PAIRED_CHOICE}, "", None),
+        )
+        for extra, text, refusal in cases:
+            with self.subTest(text=text), patch.object(fleet_setup.private_network.IngressPlan, "prepare") as prepare, \
+                    patch.object(fleet_setup, "say"):
+                self.api_env("ENABLE_DEV_AUTH=false\nNODE_ENV=production\n" + text)
+                if refusal:
+                    with self.assertRaisesRegex(fleet_setup.SetupError, f"^{refusal} must be the API's public origin"):
+                        fleet_setup.planned_private_ingress(network, {**answers, **extra})
+                    prepare.assert_not_called()
+                else:
+                    fleet_setup.planned_private_ingress(network, {**answers, **extra})
+                    prepare.assert_called_once()
+
+    @unittest.skipUnless(shutil.which("bun") and (API_SOURCE / "node_modules/effect").is_dir(),
+                         "needs Bun and the API's installed packages")
+    def test_the_audience_rule_is_the_apis(self):
+        with tempfile.TemporaryDirectory() as folder:
+            probe = Path(folder) / "probe.ts"
+            probe.write_text(ORIGIN_PROBE.replace("API/", f"{API_SOURCE}/"))
+            result = subprocess.run(["bun", "run", str(probe)], input=json.dumps([value for value, _ in ORIGINS]),
+                                    capture_output=True, text=True, cwd=API_SOURCE, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stderr[-2000:])
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1]), [starts for _, starts in ORIGINS])
 
     def test_setup_assigns_a_paired_fleets_initiative(self):
         lines = []

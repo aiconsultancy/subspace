@@ -5012,6 +5012,28 @@ def remove_ingress(answers):
     save_answers(answers)
 
 
+def public_origin(value):
+    """Whether the API starts with value as an audience (subspace-api's publicOrigin in config.ts): an http or https
+    URL whose origin, as a URL serialises it, is exactly value: a lower-case host, a port only where it is not the
+    scheme's own, and no path, trailing slash, query or credentials."""
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    host = parts.hostname or ""
+    try:
+        address = ip_address(host)
+        host = f"[{address.compressed}]" if address.version == 6 else str(address)
+    except ValueError:
+        # A DNS name as a URL keeps it; one whose last label is a number a URL would read as an IPv4 address.
+        if not re.fullmatch(r"[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?", host) or host.rstrip(".").rpartition(".")[2].isdigit():
+            return False
+    default = {"http": 80, "https": 443}.get(parts.scheme)
+    suffix = f":{port}" if port not in (None, default) else ""
+    return default is not None and value == f"{parts.scheme}://{host}{suffix}"
+
+
 def planned_private_ingress(network, answers, *, accept_officer_tracker_access_loss=False):
     installed = (" Private ingress is still installed on this VM: pass --private-network off to remove it."
                  if private_network.UNIT.is_file() else "")
@@ -5032,6 +5054,12 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                     f"{impact} Leave private ingress off or pass --accept-officer-tracker-access-loss.")
             say(f"WARNING: {impact}")
             break
+    for name in ("DEVICE_TOKEN_AUDIENCE", "AGENT_TOKEN_AUDIENCE"):
+        # The API would not start with one, once the proxy has stopped: refused first. An expression is the operator's.
+        value = environment.get(name, "").strip()
+        require(not value or "$" in value or public_origin(value),
+                f"{name} in api.env must be the API's public origin, such as https://api.example.com: scheme, "
+                "lower-case host and optional port, with no path or trailing slash. The API would not start with it.")
     private_network.require_production_sign_in(environment, network)
     ingress = private_network.IngressPlan.prepare(network, INPUTS, API_PORT, IRC_PLAIN,
                                                  secret_file=secret_file, write_private=write_private, run=run)
