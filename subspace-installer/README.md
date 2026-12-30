@@ -1878,10 +1878,12 @@ nothing. A renamed ship keeps its record. A captain removed from the roster
 has its agent record deactivated and its ship's channel cleared (the API
 cannot delete ships); add the captain back and its record is reactivated.
 A fleet set up for workstation pairing is provisioned as root instead, which
-leaves a removed officer's agent record active: setup names the officer, and
-an administrator deactivates the record. The
-installer refuses, naming the record, to take over an agent with the same IRC
-nick under another account subject, an agent of another fleet, or a name
+finds ships by name: a renamed ship gets a second record, with the same
+channel, beside the first. It leaves a removed officer's agent record active
+and the captain's ship keeps its channel: setup names the officer, and an
+administrator deactivates the record. The installer refuses, naming the
+record, to take over an agent with the same IRC nick under another account
+subject, an agent of another fleet, or a name
 another agent already has as its name or IRC nick.
 
 **The Fleet API address.** The desktop reads each fleet's live state from
@@ -1923,13 +1925,15 @@ alone), unless it uses an existing PostgreSQL. Setup sends the same fleet,
 channels, ships and officers, with the owner (`--admin-email`, which must be a
 real address, and `--admin-name`) and the initiative, to the API's
 `auth:provision-fleet` as root, and keeps the officers' enrolment grant it
-returns in the secrets directory only. Once that has succeeded
-(`"provisioned": true`), setup refuses another `--organisation`,
-`--admin-email` or `--admin-name`. The fleet's record gives workstations IRC
-at the private name, port 6697 with TLS, and setup derives the API's
-`DEVICE_TOKEN_AUDIENCE` and IRC sign-in settings from that name on every run.
-At the end of the first run that succeeds, setup prints the owner's first
-invite once, to a terminal only, and keeps it nowhere; other runs print the
+returns in the secrets directory only. Once that has succeeded, `answers.json`
+records what the API was sent (`provisioned`: the organisation, owner and
+officers), setup refuses another `--organisation`, `--admin-email` or
+`--admin-name`, and later runs name any officer taken out of the roster since.
+The fleet's record gives workstations IRC at the private name, port 6697 with
+TLS, and setup derives the API's `DEVICE_TOKEN_AUDIENCE` and IRC sign-in
+settings from that name on every run. At the end of the first run that
+succeeds, setup prints the owner's first invite once, to a terminal only, and
+keeps it nowhere; without a terminal, and on every later run, it prints the
 command for one instead. Agent dispatch, demo data, `subspace-setup token`,
 `demo` and `register-fleet` need development sign-in and stop on such a fleet;
 its officers have plain names already, so `rename-officers` has nothing to
@@ -4942,6 +4946,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/fleet_checkout_test.py`,
 `python3 -B subspace-installer/tests/fleet_restart_test.py`,
 `python3 -B subspace-installer/tests/setup_test.py`,
+`python3 -B subspace-installer/tests/pairing_setup_test.py`,
 `python3 -B subspace-installer/tests/memory_test.py`,
 `python3 -B subspace-installer/tests/medical_test.py`,
 `python3 -B subspace-installer/tests/web_test.py`,

@@ -54,10 +54,11 @@ after that, setup refuses a different organisation, address or name before it
 changes anything. At the end of the first run that succeeds, setup prints the
 owner's first invite once, and only to a terminal: run by a coding agent, or
 with its output in a log, it prints none and says how to get one. Step 2 below
-says how to save it; later runs print the command for a new one. Pass
-`--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
-demo data, so `--demo` is refused. An officer taken out of the roster keeps an
-active agent record, which setup names and an administrator deactivates.
+says how to save it; later runs, even in a terminal, print only the command
+for a new one. Pass `--no-agent-dispatch`: agent dispatch still needs
+development sign-in, as does demo data, so `--demo` is refused. An officer
+taken out of the roster keeps an active agent record, which setup names and an
+administrator deactivates, and a renamed ship gets a second record.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
