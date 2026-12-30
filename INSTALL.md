@@ -378,8 +378,9 @@ answer it now.
     A new paired fleet also needs the owner's own `--admin-email` and their
     name, `--admin-name`, which do not change once setup has provisioned it.
     The invite gives administrator access, so setup prints it only when run
-    interactively in a terminal: with `--yes`, it prints none. Have the
-    owner save one as the guide says, and never paste it into the chat.
+    interactively in a terminal: with `--yes`, it prints none. Always pass
+    `--yes` yourself, so that it never reaches the chat; have the owner save
+    one as the guide says, and never paste it into the chat.
     Ask for any addresses that alone may use SSH (`--ssh-from`). Keep the
     SSH route for administration.
     For self-hosted private access inside Desktop, use
@@ -1712,7 +1713,8 @@ and `--agent-egress ''` clears it.
   in Subspace; then reload Channels.
 - **Channels names a server to add.** The desktop's IRC network must match the
   fleet's host, port and TLS setting exactly: `127.0.0.1`, `6667`, TLS off for
-  IRC on the fleet VM. Run `./install.sh desktop`.
+  IRC on the fleet VM, or for a fleet set up for workstation pairing its
+  private name, `6697`, TLS on. Run `./install.sh desktop`, which writes it.
 - **Agents do not answer.** Check `./install.sh providers`: with no signed-in
   account the agents are offline. Then watch the gateway's logs and check the
   model IDs in `/root/fleet/fleet.json`. Agents only take orders from your IRC account.

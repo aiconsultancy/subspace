@@ -45,18 +45,25 @@ initiative as root, with no development sign-in, gives the officers signed
 access, and records the choice in `answers.json` as `"signIn": "pairing"`. On
 every run it sets `DEVICE_TOKEN_AUDIENCE` to the private name's origin and the
 API's IRC sign-in settings to the private name, and the fleet's record gives
-workstations IRC there, port 6697 with TLS, so a new private name needs only a
-rerun on the VM; on each workstation, change `api_url` in Desktop's
-`connection.json` (step 1 below) to the new origin. The organisation is
-`local` unless `--organisation` names another. Its owner, an organisation
-administrator, is `--admin-email`, which must be the owner's own address, and
-`--admin-name`, by default the part of the address before the @. Until a run
-has provisioned the fleet, a rerun can correct them; after that, setup refuses
-a different organisation, address or name before it changes anything. At the
-end of the first run that succeeds, setup prints the owner's first invite
-once, and only when run interactively in a terminal: run with `--yes` or
-`--non-interactive`, by a coding agent, or with its output in a log, it prints
-none and says how to get one. Step 2 below says how to save it; later runs,
+workstations IRC there, port 6697 with TLS, so the API follows a new private
+name on a rerun. Desktop keeps its paired identity per origin, though, and the
+old name stops working once setup has run, so a new name means pairing every
+workstation again. Rerun setup; on each workstation, change `api_url` in
+Desktop's `connection.json` (step 1 below) to the new origin; pair the owner
+again with step 2's `auth:owner` command; then an administrator revokes each
+other person's old device (`DELETE
+/api/v1/members/{memberId}/devices/{credentialId}`) and invites them again, as
+the API refuses an invite for anyone with a device that is not revoked. The
+organisation is `local` unless `--organisation` names another. Its owner, an
+organisation administrator, is `--admin-email`, which must be the owner's own
+address, and `--admin-name`, by default the part of the address before the @.
+Until a run has provisioned the fleet, a rerun can correct them; after that,
+setup refuses a different organisation, address or name before it changes
+anything. At the end of the first run that succeeds, setup prints the owner's
+first invite once, and only when run interactively in a terminal: run with
+`--yes` or `--non-interactive`, or with its output in a log, it prints none
+and says how to get one. A coding agent passes `--yes`, so that the invite
+never reaches its transcript. Step 2 below says how to save it; later runs,
 even in a terminal, print only the command for a new one. Pass
 `--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
 demo data, so `--demo` is refused. An officer taken out of the roster keeps an
@@ -185,10 +192,11 @@ runs, or run setup again after adding them.
 
 With pairing, [`auth:owner`](../subspace-api/README.md#the-first-owner)
 creates the organisation and its owner, an organisation administrator, and
-prints the owner's first invite. For a new paired fleet, setup has done this
-and printed the invite; the command in step 2 makes a new one for the same
-owner, which revokes it. The owner pairs Subspace Desktop over the private
-network, on a workstation already connected to it:
+prints the owner's first invite. For a new paired fleet, setup has done this,
+and printed the invite if the run was interactive; the command in step 2 makes
+a new one for the same owner, which revokes any earlier one. The owner pairs
+Subspace Desktop over the private network, on a workstation already connected
+to it:
 
 1. Point Desktop at the private name with a
    [connection file](../subspace-desktop/docs/subspace/connection-file.md#use-an-existing-private-network),
