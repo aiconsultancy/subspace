@@ -4,7 +4,7 @@ import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import type { Member } from "./identity";
 import { endpointErrors } from "./problems";
-import { OfficerBriefing } from "./stores/channel-maintenance";
+import { OfficerBriefing, ThreadRootId } from "./stores/channel-maintenance";
 import { Timestamp, Uuid } from "./validation";
 import { readChannel, readFleet, reconcile } from "./stores/channel-status";
 
@@ -30,6 +30,7 @@ const action = Schema.Struct({
   reviewerLogin: Schema.optional(Schema.String),
   kind: Schema.String,
   reference: Schema.String,
+  threadRootId: Schema.optionalKey(ThreadRootId),
   title: Schema.String,
   urgent: Schema.Boolean,
   createdAt: Timestamp,
