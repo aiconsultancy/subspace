@@ -11,8 +11,10 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { Identity } from "./identity.ts";
 
+type DirectoryWrite = (state: ReturnType<QueryClient["getQueryState"]>) => void;
+
 /** The identity query. The shell's guard loads it before any page shows. */
-export function identityQuery(api: ApiClient, onDirectory?: () => void) {
+export function identityQuery(api: ApiClient, onDirectory?: DirectoryWrite) {
   return queryOptions({
     queryKey: identityKeys.all,
     queryFn: async ({ client, signal }) => {
@@ -26,7 +28,7 @@ export function identityQuery(api: ApiClient, onDirectory?: () => void) {
           client.getQueryState(initiativeArchiveKey) === previous
         ) {
           client.setQueryData(initiativeArchiveKey, items);
-          onDirectory?.();
+          onDirectory?.(client.getQueryState(initiativeArchiveKey));
         }
       });
     },
@@ -43,7 +45,7 @@ export function cachedIdentity(queryClient: QueryClient) {
 export async function reloadIdentity(
   queryClient: QueryClient,
   api: ApiClient,
-  onDirectory?: () => void,
+  onDirectory?: DirectoryWrite,
 ) {
   return queryClient.query({
     ...identityQuery(api, onDirectory),

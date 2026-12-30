@@ -18,6 +18,7 @@ export type NotificationFilters = {
   important?: boolean;
 };
 export type NotificationRow = typeof issueNotifications.$inferSelect & {
+  recordIdentifier?: string | null;
   actorKind: "human" | "agent" | null;
 };
 export type UnreadGroup = { type: NotificationType; from: NotificationFrom; count: number };

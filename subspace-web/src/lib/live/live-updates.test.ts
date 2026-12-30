@@ -158,6 +158,23 @@ describe("LiveUpdates", () => {
     expect(events).toStrictEqual([{ type: "ready", reconnected: false }]);
   });
 
+  it("keeps a covering stream through navigation and reconnects for new projects", async () => {
+    const { live, streams, options } = setup();
+    live.start();
+    const leave = live.watch(["PLAT", "MOB"]);
+    await settle(250);
+    streams[0]?.send("ready");
+    leave();
+    live.watch(["PLAT"]);
+    await settle(250);
+    expect(streams).toHaveLength(1);
+    expect(streams[0]?.request.signal.aborted).toBe(false);
+    expect(options.reloadIdentity).not.toHaveBeenCalled();
+    live.watch(["WEB"]);
+    await settle(251);
+    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT", "WEB"]);
+  });
+
   it("reconnects at once when the server ends the stream", async () => {
     const { live, streams, events, options } = setup();
 

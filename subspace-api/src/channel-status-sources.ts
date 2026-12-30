@@ -41,6 +41,7 @@ type Outcome = {
   reopenedAt?: number | string | null;
 };
 type Request = {
+  projectId: string;
   id: string;
   shipId: string | null;
   reference: string;
@@ -248,7 +249,7 @@ function requests(
   actor: Member,
   policy: InitiativePolicy,
   projects: Project[],
-  fleet: string,
+  fleet: string | null,
 ) {
   return Effect.gen(function* () {
     const result: Request[] = [];
@@ -290,6 +291,7 @@ function requests(
       const d = row.decision;
       result.push({
         id: d.id,
+        projectId: row.project.id,
         kind: "decision",
         reference: d.identifier,
         title: d.title,
@@ -367,6 +369,35 @@ export function describeWork(items: readonly Outcome[], previousPublication?: nu
       items.map((i) => [i.id, i.shipId, i.reference, i.phase, i.blocked, i.lastClosure]),
     ),
   };
+}
+
+/** Count each answerable decision once per routed fleet. Ship assignment
+ * only affects placement within a fleet, so the batch needs no ship filter. */
+export function decisionRequestCounts(tx: SourceTx, member: Member, fleets: string[]) {
+  return Effect.gen(function* () {
+    const counts = new Map<string, number>();
+    if (!fleets.length) return counts;
+    const auth =
+      tx.backend === "postgres"
+        ? postgresInitiativeAuthorisation(tx.db)
+        : sqliteInitiativeAuthorisation(tx.db);
+    const actor = yield* auth.currentActor(member);
+    const policy = yield* auth.load(actor);
+    const routes = fleets.map((fleet) => ({ fleet, routes: routedInitiatives(policy, fleet) }));
+    const initiatives = [...new Set(routes.flatMap((route) => [...route.routes.keys()]))];
+    if (!initiatives.length) return counts;
+    const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+    const projects =
+      yield* read<Project>(sql`select id,initiative_id as "initiativeId" from projects
+      where organisation_id=${actor.organisationId} and archived_at is null and initiative_id in (${ids(initiatives)})`);
+    const visible = projects.filter((project) => visibleProject(policy, project));
+    const decisions = yield* requests(tx, actor, policy, visible, null);
+    const byProject = new Map(visible.map((project) => [project.id, project.initiativeId]));
+    for (const { fleet, routes: scope } of routes) {
+      counts.set(fleet, decisions.filter((d) => scope.has(byProject.get(d.projectId)!)).length);
+    }
+    return counts;
+  });
 }
 
 export function channelStatusSources(

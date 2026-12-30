@@ -7,6 +7,7 @@ import {
   channelStatusEndpoints,
   channelStatus,
   channelStatuses,
+  channelRequestCounts,
   reconcileChannelStatus,
 } from "./channel-status";
 import { decisionCommentGroup, decisionCommentHandlers } from "./decision-comments";
@@ -641,6 +642,9 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
 
 const fleetLive = HttpApiBuilder.group(api, "fleets", (handlers) =>
   handlers
+    .handle("channelRequestCounts", () =>
+      handleDb(Effect.flatMap(CurrentMember, channelRequestCounts)),
+    )
     .handle("channelStatuses", ({ params }) =>
       handleDb(Effect.flatMap(CurrentMember, (member) => channelStatuses(member, params.fleetId))),
     )

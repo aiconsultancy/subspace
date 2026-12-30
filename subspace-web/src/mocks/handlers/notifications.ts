@@ -12,7 +12,7 @@ import { onMockReset } from "@/mocks/state.ts";
 
 import { findReadable } from "./decisions-store.ts";
 import { readableSavedDocument } from "./documents-store.ts";
-import { issueById } from "./issues-store.ts";
+import { issueById, keyOf } from "./issues-store.ts";
 
 import type { NotificationItem } from "@/integrations/notifications/types.ts";
 
@@ -42,7 +42,21 @@ function view() {
         issue !== undefined && readableProject(issue.projectKey) !== undefined
       );
     })
-    .map((item) => ({ ...item, isRead: states.get(item.id) ?? item.isRead }))
+    .map((item) => {
+      const issue = issueById(item.issueId);
+      let recordIdentifier = issue ? keyOf(issue) : null;
+
+      if (item.decisionId)
+        recordIdentifier = findReadable(item.decisionId)?.identifier ?? null;
+
+      if (item.documentId) recordIdentifier = null;
+
+      return {
+        ...item,
+        recordIdentifier,
+        isRead: states.get(item.id) ?? item.isRead,
+      };
+    })
     .toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
 
   return { items, states };
