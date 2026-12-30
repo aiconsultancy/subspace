@@ -415,7 +415,8 @@ for (const kind of ["sqlite", "postgres"] as const) {
       const [vireo] = await target.query(
         "SELECT active FROM users WHERE display_name = 'aurora-vireo'",
       );
-      expect(Boolean(vireo?.["active"])).toBe(false);
+      expect(vireo).toBeDefined();
+      expect(Boolean(vireo!["active"])).toBe(false);
     }, 60_000);
 
     test("Stargate registration preserves the rest of the catalogue and refuses replacement", async () => {

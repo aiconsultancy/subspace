@@ -130,12 +130,13 @@ symlink). It has no HTTP route. A request looks like this:
 - `deactivateMissing` is optional and `false` by default. With `true`, the
   command deactivates this fleet's active rear admiral and captains that the
   specification leaves out, in the same transaction, and clears the channel of
-  every ship of the fleet that no listed captain takes and that one of the
-  fleet's active officers had before the run, or whose channel is a listed
-  captain's, such as a duplicate an earlier rename left. Other ships without a
-  captain keep their channels, including those of officers an administrator
-  deactivated before. It is the same deactivation as
-  `POST /api/v1/agents/{agentId}/deactivate`: the officer's key credentials are
+  every ship of the fleet that no listed captain takes and whose channel is a
+  listed captain's or was that of a ship one of the fleet's active officers had
+  before the run: the ships those officers leave, and duplicates an earlier
+  rename left. Other ships without a captain keep their channels, including
+  those of officers an administrator deactivated before. It sets what
+  `POST /api/v1/agents/{agentId}/deactivate` sets, with no member as the
+  deactivator, as for other host commands: the officer's key credentials are
   kept but refused while it is inactive, and each change is audited. Agents of
   other fleets, and this fleet's crew and service identities, are never changed.
   An officer who was deactivated, by this or by an administrator, is refused if

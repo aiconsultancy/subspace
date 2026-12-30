@@ -79,16 +79,10 @@ function reconcileFleet(
 }
 
 /**
- * The roster's plan, from the fleet's active officers as they were before the run:
- * - `shipOf`, each captain's existing ship. A captain takes the ship its specification names.
- *   When no ship has that name, it renames its current ship, so a renamed ship keeps its record,
- *   unless a listed captain names that ship, an earlier captain took it, or an officer who is not
- *   listed and stays (without deactivateMissing) also holds it; a captain with no entry gets a new
- *   ship.
- * - `left`, the officers the specification leaves out.
- * - `vacated`, with deactivateMissing, each ship with a channel that no listed captain takes and
- *   that an active officer had before the run or whose channel is a listed captain's, such as a
- *   duplicate an earlier rename left. Every other ship without a captain is left alone.
+ * Each listed captain's existing ship (`shipOf`; a captain without one gets a new ship) and the
+ * officers the specification leaves out (`left`), from the fleet's active officers before the run.
+ * A captain renames its current ship only when no listed captain names it, no earlier captain took
+ * it, and no unlisted officer who stays also holds it.
  */
 function planRoster(
   before: readonly AgentRow[],
@@ -118,17 +112,7 @@ function planRoster(
     taken.add(ship.id);
     shipOf.set(captain.name, ship);
   }
-  const held = new Set(before.map((officer) => officer.agentShipId));
-  const channels = new Set(spec.captains.map((captain) => lower(captain.channel)));
-  const vacated = spec.deactivateMissing
-    ? ships.filter(
-        (ship) =>
-          !taken.has(ship.id) &&
-          ship.channel !== null &&
-          (held.has(ship.id) || channels.has(lower(ship.channel))),
-      )
-    : [];
-  return { shipOf, left, vacated };
+  return { shipOf, left };
 }
 
 function reconcileOfficerShip(
@@ -171,7 +155,7 @@ function reconcileRoster(
     if (rows === null) return yield* Effect.fail(problem(404, "Fleet not found."));
     const ships = shipDtos(rows);
     const before = yield* edits.agents.fleetOfficers(fleet.organisationId, fleet.id);
-    const { shipOf, left, vacated } = planRoster(before, spec, ships);
+    const { shipOf, left } = planRoster(before, spec, ships);
     const roster: RosterOfficer[] = [
       { ...spec.rearAdmiral, rank: "rearAdmiral" },
       ...spec.captains.map((captain) => ({ ...captain, rank: "captain" as const })),
@@ -195,26 +179,43 @@ function reconcileRoster(
         });
       officers.push({ name: officer.name, id });
     }
-    if (spec.deactivateMissing) yield* deactivateMissing(edits, owner, fleet, left, vacated);
+    if (spec.deactivateMissing)
+      yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, shipOf });
     return officers;
   });
 }
 
 /**
- * With deactivateMissing: deactivate the officers the roster left out, setting what the deactivate
- * route sets, and clear the channel of each vacated ship (planRoster). Only this fleet's officers
- * and ships are changed.
+ * With deactivateMissing: deactivate the officers the roster left out, and clear the channel of
+ * each ship no listed captain takes that an active officer held before the run, or whose channel
+ * is a listed captain's or was a held ship's, such as a duplicate an earlier rename left.
  */
-function deactivateMissing(
+function retireMissing(
   edits: FleetProvisioningEdits,
   owner: Member,
   fleet: FleetRef,
-  left: readonly AgentRow[],
-  vacated: readonly Ship[],
+  plan: {
+    readonly before: readonly AgentRow[];
+    readonly left: readonly AgentRow[];
+    readonly ships: readonly Ship[];
+    readonly spec: FleetProvisionInput;
+    readonly shipOf: ReadonlyMap<string, Ship>;
+  },
 ) {
   return Effect.gen(function* () {
+    const { before, left, ships, spec, shipOf } = plan;
+    const taken = new Set([...shipOf.values()].map((ship) => ship.id));
+    const held = new Set(before.map((officer) => officer.agentShipId));
+    const channels = new Set([
+      ...spec.captains.map((captain) => lower(captain.channel)),
+      ...ships.flatMap((ship) => (held.has(ship.id) && ship.channel ? [lower(ship.channel)] : [])),
+    ]);
+    const vacated = ships.filter(
+      (ship) => !taken.has(ship.id) && ship.channel !== null && channels.has(lower(ship.channel)),
+    );
     for (const agent of left) {
-      yield* updateRegistration(edits.agents, agent, activityFields(false, owner.id));
+      // A host command, as the service identity switch: no member deactivated it.
+      yield* updateRegistration(edits.agents, agent, activityFields(false, null));
       yield* edits.audit(fleet.organisationId, {
         action: "agentDeactivated",
         entityType: "Agent",

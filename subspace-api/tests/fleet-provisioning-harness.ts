@@ -29,9 +29,9 @@ import { withSqlite } from "./local-sqlite";
  * and each refusal must leave every table as it was.
  */
 
-export const reserved = new Set<string>();
+const reserved = new Set<string>();
 
-export type Provisioned = Effect.Success<ReturnType<typeof provisionFleet>>;
+type Provisioned = Effect.Success<ReturnType<typeof provisionFleet>>;
 
 export type Snapshot = {
   readonly organisations: number;
@@ -57,7 +57,7 @@ export type Snapshot = {
   readonly auditRows: readonly (typeof postgres.auditLogs.$inferSelect)[];
 };
 
-export type Adapter = {
+type Adapter = {
   readonly organisation: () => string;
   readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
   readonly setDesktopUrl: (id: string) => Effect.Effect<void, unknown>;
@@ -89,7 +89,7 @@ export type Adapter = {
   readonly bootstrap: (result: Provisioned) => Effect.Effect<unknown, unknown>;
 };
 
-export const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
+const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
   rows.toSorted((a, b) => a.id.localeCompare(b.id));
 const emptySnapshot: Snapshot = {
   organisations: 0,
@@ -149,7 +149,7 @@ export const agentNamed = (state: Snapshot, name: string) =>
 export const shipNamed = (state: Snapshot, name: string) =>
   state.ships.find((ship) => ship.name === name)!;
 
-export const crewRow = (result: Provisioned, name: string) => {
+const crewRow = (result: Provisioned, name: string) => {
   const id = crypto.randomUUID();
   return {
     id,
@@ -164,13 +164,63 @@ export const crewRow = (result: Provisioned, name: string) => {
   };
 };
 
-export const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
+const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
 
-export const initialGrants = (result: Provisioned) => ({
+const initialGrants = (result: Provisioned) => ({
   grants: [{ subject: result.ownerId, role: "fleetAdmin" as const }],
 });
 
-export function sqliteAdapter(db: SqliteDatabase): Adapter {
+type Row<K extends keyof Snapshot> = Snapshot[K] extends readonly (infer T)[] ? T : never;
+
+/** The snapshot of one organisation's rows, as either database returns them. */
+function toSnapshot(rows: {
+  readonly users: readonly (Omit<Row<"agents">, "active" | "deactivatedAt"> & {
+    readonly agentRank: string | null;
+    readonly username: string | null;
+    readonly active: boolean | number;
+    readonly deactivatedAt: Date | number | null;
+  })[];
+  readonly fleets: readonly Row<"fleets">[];
+  readonly ships: readonly Row<"ships">[];
+  readonly initiatives: readonly Row<"initiatives">[];
+  readonly grants: number;
+  readonly audits: Snapshot["auditRows"];
+}): Snapshot {
+  const { users, fleets, ships, initiatives, grants, audits } = rows;
+  return {
+    organisations: 1,
+    users: users.length,
+    ownerUsername: users.find((u) => u.agentRank === null)?.username ?? null,
+    fleets: byId(
+      fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
+    ),
+    ships: byId(
+      ships.map((s) => ({ id: s.id, name: s.name, channel: s.channel, version: s.version })),
+    ),
+    agents: byId(
+      users
+        .filter((u) => u.agentRank !== null)
+        .map((u) => ({
+          id: u.id,
+          displayName: u.displayName,
+          agentModel: u.agentModel,
+          agentShip: u.agentShip,
+          agentShipId: u.agentShipId,
+          agentFleetId: u.agentFleetId,
+          active: Boolean(u.active),
+          deactivatedAt: u.deactivatedAt ? new Date(u.deactivatedAt).getTime() : null,
+          deactivatedById: u.deactivatedById,
+          version: u.version,
+        })),
+    ),
+    initiatives: byId(initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId }))),
+    grants,
+    audits: audits.map((row) => row.action).toSorted(),
+    auditRows: byId(audits),
+  };
+}
+
+function sqliteAdapter(db: SqliteDatabase): Adapter {
   const snapshot = (externalId: string) =>
     Effect.gen(function* () {
       const [organisation] = yield* db
@@ -208,37 +258,7 @@ export function sqliteAdapter(db: SqliteDatabase): Adapter {
         .select({ id: sqlite.enrolmentTokens.id })
         .from(sqlite.enrolmentTokens)
         .where(eq(sqlite.enrolmentTokens.organisationId, org));
-      return {
-        organisations: 1,
-        users: users.length,
-        ownerUsername: users.find((u) => u.agentRank === null)?.username ?? null,
-        fleets: byId(
-          fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
-        ),
-        ships: byId(
-          ships.map((s) => ({ id: s.id, name: s.name, channel: s.channel, version: s.version })),
-        ),
-        agents: byId(
-          users
-            .filter((u) => u.agentRank !== null)
-            .map((u) => ({
-              id: u.id,
-              displayName: u.displayName,
-              agentModel: u.agentModel,
-              agentShip: u.agentShip,
-              agentShipId: u.agentShipId,
-              agentFleetId: u.agentFleetId,
-              active: Boolean(u.active),
-              deactivatedAt: u.deactivatedAt ? new Date(u.deactivatedAt).getTime() : null,
-              deactivatedById: u.deactivatedById,
-              version: u.version,
-            })),
-        ),
-        initiatives: byId(initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId }))),
-        grants: grants.length,
-        audits: audits.map((row) => row.action).toSorted(),
-        auditRows: byId(audits),
-      } satisfies Snapshot;
+      return toSnapshot({ users, fleets, ships, initiatives, grants: grants.length, audits });
     });
   const activity = sqliteIssueActivity(db, () => Effect.void);
   const provide = <A, E>(work: Effect.Effect<A, E, SelectedDatabase>) =>
@@ -330,7 +350,7 @@ export function sqliteAdapter(db: SqliteDatabase): Adapter {
   };
 }
 
-export function postgresAdapter(url: string): Adapter {
+function postgresAdapter(url: string): Adapter {
   const withDb = <A>(use: (db: (typeof Database)["Service"]) => Effect.Effect<A, unknown>) =>
     Effect.flatMap(Database, use).pipe(Effect.provide(databaseLayer(url)));
   const snapshot = (externalId: string) =>
@@ -371,39 +391,7 @@ export function postgresAdapter(url: string): Adapter {
           .select({ id: postgres.enrolmentTokens.id })
           .from(postgres.enrolmentTokens)
           .where(eq(postgres.enrolmentTokens.organisationId, org));
-        return {
-          organisations: 1,
-          users: users.length,
-          ownerUsername: users.find((u) => u.agentRank === null)?.username ?? null,
-          fleets: byId(
-            fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
-          ),
-          ships: byId(
-            ships.map((s) => ({ id: s.id, name: s.name, channel: s.channel, version: s.version })),
-          ),
-          agents: byId(
-            users
-              .filter((u) => u.agentRank !== null)
-              .map((u) => ({
-                id: u.id,
-                displayName: u.displayName,
-                agentModel: u.agentModel,
-                agentShip: u.agentShip,
-                agentShipId: u.agentShipId,
-                agentFleetId: u.agentFleetId,
-                active: u.active,
-                deactivatedAt: u.deactivatedAt ? new Date(u.deactivatedAt).getTime() : null,
-                deactivatedById: u.deactivatedById,
-                version: u.version,
-              })),
-          ),
-          initiatives: byId(
-            initiatives.map((i) => ({ id: i.id, name: i.name, fleetId: i.fleetId })),
-          ),
-          grants: grants.length,
-          audits: audits.map((row) => row.action).toSorted(),
-          auditRows: byId(audits),
-        } satisfies Snapshot;
+        return toSnapshot({ users, fleets, ships, initiatives, grants: grants.length, audits });
       }),
     );
   return {

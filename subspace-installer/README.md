@@ -1889,8 +1889,10 @@ has its agent record deactivated and its ship's channel cleared (the API
 cannot delete ships); add the captain back and its record is reactivated. A
 fleet set up for workstation pairing is provisioned as root instead, which also
 keeps a renamed ship's record; a name another ship of the fleet already has
-moves the captain to that ship, so rename such ships in separate runs. It leaves a removed officer's agent record active
-and the captain's ship keeps its channel: setup names the officer, and an
+moves the captain to that ship. So first rename the ship that has the name now,
+in a run of its own, then the other; to exchange two names, go through a
+temporary one. It leaves a removed officer's agent record active and the
+captain's ship keeps its channel: setup names the officer, and an
 administrator deactivates the record. To bring back a captain removed and
 deactivated that way, an administrator reactivates the agent record first;
 then run setup with the captain on the roster again. Until then the API

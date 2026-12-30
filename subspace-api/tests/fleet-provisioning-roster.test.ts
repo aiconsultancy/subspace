@@ -13,6 +13,36 @@ import {
 /** Fleet provisioning's roster: officers left out, ships renamed and vacated, and the owner's username. */
 const scenarios: Scenario[] = [
   [
+    "clears a leaver's duplicate ship, and keeps a listed officer named in another case",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = withCaptains(specFor(externalId), [
+          ["vireo", "Vireo"],
+          ["ouzel", "Ouzel Two"],
+        ]);
+        const first = yield* a.provision(spec);
+        // The duplicate an earlier rename left: the old "Ouzel", with ouzel's channel.
+        yield* a.addShip(first, "Ouzel", "#example-ouzel");
+        const before = yield* a.snapshot(externalId);
+        const vireo = withCaptains(specFor(externalId), [["vireo", "Vireo"]]);
+        yield* a.provision({
+          ...vireo,
+          captains: vireo.captains.map((c) => ({ ...c, name: "Example-Vireo" })),
+          deactivateMissing: true,
+        });
+        const after = yield* a.snapshot(externalId);
+        expect(shipNamed(after, "Ouzel Two").channel).toBeNull();
+        expect(shipNamed(after, "Ouzel").channel).toBeNull();
+        expect(shipNamed(after, "Vireo")).toEqual(shipNamed(before, "Vireo"));
+        const listed = after.agents.find(
+          (agent) => agent.id === agentNamed(before, "example-vireo").id,
+        )!;
+        expect(listed).toMatchObject({ displayName: "Example-Vireo", active: true });
+        expect(agentNamed(after, "example-ouzel").active).toBe(false);
+      }),
+  ],
+  [
     "never renames a ship an omitted active officer also holds, unless deactivateMissing retires it",
     (a) =>
       Effect.gen(function* () {
@@ -383,7 +413,7 @@ const scenarios: Scenario[] = [
           expect(agentNamed(after, name)).toEqual(agentNamed(before, name));
         expect(agentNamed(after, "example-lyra").active).toBe(true);
         const old = agentNamed(after, "example-atlas");
-        expect(old).toMatchObject({ active: false, deactivatedById: first.ownerId });
+        expect(old).toMatchObject({ active: false, deactivatedById: null });
         expect(typeof old.deactivatedAt).toBe("number");
       }),
   ],

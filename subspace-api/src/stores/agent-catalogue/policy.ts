@@ -73,8 +73,8 @@ export const insertRegistration = (edits: AgentCatalogueEdits, fields: AgentInse
     return saved ?? (yield* Effect.fail(registrationChanged()));
   });
 
-/** The columns an agent's activation or deactivation sets, by the member who changes it. */
-export const activityFields = (active: boolean, byId: string) => ({
+/** The columns an agent's activation or deactivation sets, by the member who changes it (null for a host command). */
+export const activityFields = (active: boolean, byId: string | null) => ({
   active,
   deactivatedAt: active ? null : new Date(),
   deactivatedById: active ? null : byId,
