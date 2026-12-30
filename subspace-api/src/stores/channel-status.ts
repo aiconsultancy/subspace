@@ -728,8 +728,12 @@ export function reconcile(
     const org = member.organisationId;
     const key = keyOf(ship);
     const query = rows(tx);
-    // SQLite already owns the writer slot. PostgreSQL holds the registration until commit.
+    // SQLite already owns the writer slot. PostgreSQL holds the registration until commit, after
+    // the organisation's row: this transaction's inserts take it KEY SHARE for their foreign keys,
+    // and writers such as fleet provisioning lock it FOR UPDATE before an officer's row. KEY SHARE
+    // leaves other briefings of the organisation free.
     if (tx.backend === "postgres") {
+      yield* query(sql`select id from organisations where id = ${org} for key share`);
       yield* query(
         sql`select id from users where organisation_id = ${org} and id = ${member.id} for update`,
       );

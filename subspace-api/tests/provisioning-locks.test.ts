@@ -2,9 +2,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect } from "effect";
 import pg from "pg";
+import { reconcileChannelStatus } from "../src/channel-status";
 import { Database, databaseLayer } from "../src/db";
 import type { SelectedDatabase } from "../src/db/selected";
 import { createFleet, createShip } from "../src/fleets";
+import type { Member } from "../src/identity";
 import { FleetProvisionSpec, provisionFleet } from "../src/provisioning";
 import { users } from "../src/schema";
 import { isolatedDatabase, lockWaiters, testDatabase } from "./entra-stack";
@@ -12,7 +14,8 @@ import { isolatedDatabase, lockWaiters, testDatabase } from "./entra-stack";
 /**
  * Fleet provisioning runs in one transaction that also writes initiatives, so it takes its
  * organisation's row FOR UPDATE first; ordinary fleet and ship creation take the same row before
- * they insert. Each interleaving here ends in commits or a normal 409, never a deadlock (40P01).
+ * they insert, and a captain's briefing takes it KEY SHARE before its own row. Each interleaving
+ * here ends in commits or a normal 409, never a deadlock (40P01).
  */
 
 const reserved = new Set<string>();
@@ -77,6 +80,25 @@ describe.skipIf(!testDatabase)(
       (
         await run(Effect.flatMap(Database, (db) => db.select().from(users).where(eq(users.id, id))))
       )[0]!;
+
+    /** The captain, with an API key credential of its own to publish its briefing with. */
+    async function signedCaptain(organisationId: string, id: string) {
+      const captain = await member(id);
+      const credentialId = crypto.randomUUID();
+      await database.client.query(
+        `INSERT INTO agent_credentials
+          (id, organisation_id, user_id, fingerprint, algorithm, certificate, public_key, scopes)
+         VALUES ($1, $2, $3, $4, 'EdDSA', 'fixture', 'fixture', '{api}')`,
+        [
+          credentialId,
+          organisationId,
+          id,
+          new Bun.CryptoHasher("sha256").update(credentialId).digest("hex"),
+        ],
+      );
+      const officer: Member = { ...captain, keyCredential: { id: credentialId, scopes: ["api"] } };
+      return { captain, credentialId, officer };
+    }
 
     /**
      * Holds `rowLock` on another connection, starts `provisioning`, which waits on that row after it
@@ -185,6 +207,67 @@ describe.skipIf(!testDatabase)(
         [first.organisationId],
       );
       expect(rows[0].n).toBe(1);
+    });
+
+    /**
+     * A captain's briefing locks its registration and then its key credential, and its insert needs
+     * the organisation's row; provisioning locks that row first and then the captain's. The held
+     * credential stops the briefing between the two, so provisioning reaches the captain's row.
+     */
+    test("a briefing and a run that changes its captain both commit", async () => {
+      const input = spec("locks-briefing", "briefing");
+      const first = await provision(input);
+      const vireo = first.officers.find((officer) => officer.name === "briefing-vireo")!;
+      const { captain, credentialId, officer } = await signedCaptain(
+        first.organisationId,
+        vireo.id,
+      );
+      const [briefing, rerun] = await interleave(
+        ["SELECT id FROM agent_credentials WHERE id = $1 FOR UPDATE", [credentialId]],
+        () =>
+          run(
+            reconcileChannelStatus(officer, first.fleetId, {
+              expectedOfficerId: captain.id,
+              expectedFleetId: first.fleetId,
+              expectedShipId: captain.agentShipId!,
+            }),
+          ),
+        () =>
+          provision({
+            ...input,
+            captains: input.captains.map((c) => ({ ...c, model: "example-model-2" })),
+          }),
+      );
+      noDeadlock([briefing!, rerun!]);
+      expect(briefing!.status).toBe("fulfilled");
+      expect(rerun!.status).toBe("fulfilled");
+      expect((await member(vireo.id)).agentModel).toBe("example-model-2");
+    });
+
+    test("briefings do not wait for one another's organisation lock", async () => {
+      const first = await provision(spec("locks-briefings", "briefings"));
+      const vireo = first.officers.find((officer) => officer.name === "briefings-vireo")!;
+      const { captain, officer } = await signedCaptain(first.organisationId, vireo.id);
+      // Another briefing of the organisation, holding the lock a briefing takes on its row.
+      const holder = new pg.Client({ connectionString: database.url });
+      await holder.connect();
+      try {
+        await holder.query("BEGIN");
+        await holder.query("SELECT id FROM organisations WHERE id = $1 FOR KEY SHARE", [
+          first.organisationId,
+        ]);
+        const result = await run(
+          reconcileChannelStatus(officer, first.fleetId, {
+            expectedOfficerId: captain.id,
+            expectedFleetId: first.fleetId,
+            expectedShipId: captain.agentShipId!,
+          }),
+        );
+        expect(result).toMatchObject({ revision: 1 });
+      } finally {
+        await holder.query("COMMIT").catch(() => {});
+        await holder.end();
+      }
     });
   },
 );
