@@ -446,9 +446,10 @@ function verifyBatch(owner: Member, admiral: Member) {
     const request = {
       id: crypto.randomUUID(),
       assigneeId: owner.id,
-      kind: "question" as const,
+      kind: "approval" as const,
       reference: "channel",
       title: "Confirm timing",
+      threadRootId: "starbase-root",
     };
     const result = yield* post({
       ...(yield* current()),
@@ -460,6 +461,13 @@ function verifyBatch(owner: Member, admiral: Member) {
       actions: [request],
     });
     expect(result).toMatchObject({ changed: false, nextDueAt: new Date(due).toISOString() });
+    expect((yield* channelStatus(owner, fleet, {})).actions).toContainEqual(
+      expect.objectContaining({
+        id: `request:starbase:${request.id}`,
+        shipId: null,
+        threadRootId: request.threadRootId,
+      }),
+    );
     yield* alter(
       sql`update channel_statuses set headline='Release checks passed.' where channel_key<>'starbase' returning revision`,
     );
@@ -476,6 +484,11 @@ function verifyBatch(owner: Member, admiral: Member) {
       issueReferences: [],
       resolve: [request.id],
     });
+    expect(
+      (yield* channelStatus(owner, fleet, {})).actions.some(
+        (a) => a.id === `request:starbase:${request.id}`,
+      ),
+    ).toBe(false);
     yield* alter(
       sql`update channel_statuses set next_due_at=${due} where channel_key='starbase' returning revision`,
     );
@@ -1024,6 +1037,7 @@ function verifyIssueCorrection(
     yield* reject({ resolve: [], actions: [{ ...corrected, id: manual.id }] }, 409);
     yield* reject({ issueReferences: [] });
     yield* reject({ actions: [] });
+    yield* reject({ actions: [{ ...corrected, threadRootId: "thread-1" }] });
     yield* reject({
       issueReferences: ["channel"],
       actions: [{ ...corrected, reference: "channel" }],
@@ -1197,6 +1211,9 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
       yield* Effect.flip(changeRequests([{ ...question(), reference: "WEB-1" }, merge])),
     ).toMatchObject({ status: 400 });
     yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
+    expect(
+      yield* Effect.flip(changeRequests([{ ...merge, threadRootId: "thread-2" }])),
+    ).toMatchObject({ status: 400 });
     yield* changeRequests([merge, ...questions]);
     const [stored] = yield* alter<{ requests: string }>(
       sql`select requests from channel_requests where channel_key=${shipId}`,

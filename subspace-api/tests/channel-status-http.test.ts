@@ -196,6 +196,52 @@ test("the signed status contract supports a fleet and its ships on the main list
       current: { revision: 3 },
       confirmed: true,
     });
+
+    // A channel request can acquire a thread without changing its notification identity.
+    const { userId: assigneeId } = (await (await api.call("/api/v1/me", human)).json()) as {
+      userId: string;
+    };
+    const request = {
+      id: crypto.randomUUID(),
+      assigneeId,
+      kind: "question",
+      reference: "channel",
+      title: "Confirm the release window",
+    };
+    const update = async (action: object) => {
+      const { baseRevision, workVersion } = (await (await captain.read(ship!)).json()) as {
+        baseRevision: number;
+        workVersion: string;
+      };
+      return captain.check({
+        briefing: { ...briefing, baseRevision, workVersion, actions: [action] },
+      });
+    };
+    const readerId = `request:${ship}:${request.id}`;
+    expect((await update(request)).status).toBe(200);
+    const original = (await (await api.call(path, human)).json()) as {
+      actions: { id: string; createdAt: string }[];
+    };
+    expect(original.actions).toMatchObject([{ id: readerId }]);
+    expect(original.actions[0]).not.toHaveProperty("threadRootId");
+    for (const threadRootId of ["", "a".repeat(129), "wrong/channel", "abc\n", "á"]) {
+      expect((await update({ ...request, threadRootId })).status).toBe(400);
+    }
+    const threadRootId = "ABC-_123".repeat(16);
+    expect((await update({ ...request, threadRootId })).status).toBe(200);
+    expect((await update({ ...request, threadRootId: "different" })).status).toBe(409);
+    expect((await update({ ...request, threadRootId: null })).status).toBe(200);
+    expect((await update(request)).status).toBe(200);
+    expect(await (await captain.read(ship!)).json()).toMatchObject({
+      actions: [{ id: request.id, threadRootId }],
+    });
+    const actions = [{ ...original.actions[0], shipId: ship, threadRootId }];
+    expect(await (await api.call(`${path}?shipId=${ship}`, human)).json()).toMatchObject({
+      actions,
+    });
+    const fleetView = (await (await api.call(`${path}es`, human)).json()) as { items: unknown[] };
+    expect(fleetView.items).toHaveLength(2);
+    for (const item of fleetView.items) expect(item).toMatchObject({ actions });
   } finally {
     await server?.close();
     await database.drop();

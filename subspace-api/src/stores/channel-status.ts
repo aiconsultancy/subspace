@@ -492,11 +492,23 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     })
       .flat()
       .map(
-        ({ id, shipId, kind, reference, title, assigneeId, urgent, createdAt, reviewerLogin }) => ({
+        ({
+          id,
+          shipId,
+          kind,
+          reference,
+          threadRootId,
+          title,
+          assigneeId,
+          urgent,
+          createdAt,
+          reviewerLogin,
+        }) => ({
           id: member.agentRank ? id : `request:${shipId ?? "starbase"}:${id}`,
           shipId,
           kind,
           reference,
+          ...(threadRootId ? { threadRootId } : {}),
           title,
           urgent: urgent ?? false,
           createdAt,

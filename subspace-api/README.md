@@ -4101,6 +4101,13 @@ for decisions, merges and reviews is unchanged.
 - Decisions come directly from Subspace. Use `question` or `approval`
   with a cited issue key or the literal `channel`. Add their IDs to
   `briefing.resolve` when the work turn confirms resolution.
+  For a `channel` question or approval raised in IRC, include the original
+  message’s `msgid` as `threadRootId` when known (1–128 ASCII letters,
+  digits, hyphens or underscores). Open that thread only in the originating
+  channel, even from Starbase. An update may supply a missing root. Omitting
+  it or sending `null` keeps the existing root. Changing it returns 409. If no
+  thread can be verified, offer **Ask in channel** with the request text
+  and preserve any draft.
 - Use `merge` and `review` independently for a synced pull request
   actively linked to a cited issue. Closing or merging it clears both.
   Subscribe the signed GitHub webhook to pull request reviews and supply

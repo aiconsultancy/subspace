@@ -14,11 +14,13 @@ import type { Observations } from "./briefing-cutoff";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
 
 const limit = Schema.isMaxLength(32);
+export const ThreadRootId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u));
 const inputAction = Schema.Struct({
   id: Uuid,
   kind: Schema.Literals(["question", "approval", "merge", "review"]),
   title: Line(200),
   reference: Line(256),
+  threadRootId: Schema.optionalKey(Schema.NullOr(ThreadRootId)),
   assigneeId: Uuid,
   urgent: Schema.optional(Schema.Boolean),
   reviewerLogin: Schema.optional(
@@ -324,6 +326,8 @@ export function prepare(
       const id = action.id.toLowerCase();
       const assigneeId = action.assigneeId.toLowerCase();
       const previous = actions.get(id);
+      // Older officers omit the root when refreshing an existing request.
+      const threadRootId = action.threadRootId ?? previous?.threadRootId ?? undefined;
       admitsRequest ||= previous === undefined;
       if (
         previous &&
@@ -331,9 +335,12 @@ export function prepare(
           previous.kind !== action.kind ||
           previous.assigneeId !== assigneeId ||
           previous.reference !== action.reference ||
+          (previous.threadRootId && previous.threadRootId !== threadRootId) ||
           previous.reviewerLogin !== action.reviewerLogin)
       )
         return yield* conflict();
+      if (threadRootId !== undefined && (action.reference !== "channel" || isPull(action)))
+        return yield* invalid();
       if (action.reviewerLogin !== undefined && action.kind !== "review") return yield* invalid();
       let issue: string | null = action.reference === "channel" ? null : action.reference;
       let pullId: string | undefined;
@@ -358,6 +365,7 @@ export function prepare(
       }
       actions.set(id, {
         ...action,
+        threadRootId,
         id,
         assigneeId,
         origin,
