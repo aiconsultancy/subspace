@@ -37,6 +37,9 @@ pub struct Briefing {
 pub struct Action {
     /// Origin for a channel request also shown in the fleet briefing.
     pub ship_id: Option<String>,
+    /// Exact IRC root in the origin channel. Older servers omit this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_root_id: Option<String>,
     pub id: String,
     pub kind: String,
     pub reference: String,

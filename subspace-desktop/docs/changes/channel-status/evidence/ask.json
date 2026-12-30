@@ -1,0 +1,21 @@
+{
+  "title": "A channel question without a linked thread",
+  "description": "Ask in channel includes the question in the draft.",
+  "panels": [
+    {
+      "image": "ask-before.png",
+      "label": "Before"
+    },
+    {
+      "image": "ask-after.png",
+      "label": "After"
+    }
+  ],
+  "layout": "side-by-side",
+  "crop": [
+    243,
+    704,
+    957,
+    866
+  ]
+}

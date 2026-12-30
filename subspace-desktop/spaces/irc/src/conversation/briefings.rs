@@ -198,14 +198,22 @@ impl Conversation {
         self.prepare_question(prefix, window, cx);
     }
 
-    fn prepare_question(&mut self, prefix: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Return whether the prefix was inserted. An attachment is a draft too.
+    fn prepare_question(
+        &mut self,
+        prefix: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.show_messages(cx);
         self.draft.entity.update(cx, |input, cx| {
-            if input.text(cx).is_empty() {
+            let empty = self.tray.is_empty() && input.text(cx).is_empty();
+            if empty {
                 input.set_text(&prefix, window, cx);
             }
             input.focus(window, cx);
-        });
+            empty
+        })
     }
 }
 

@@ -1,0 +1,21 @@
+{
+  "title": "Which requests open a thread?",
+  "description": "Reply opens a linked thread. Ask in channel prepares a channel draft.",
+  "panels": [
+    {
+      "image": "status-before.png",
+      "label": "Before"
+    },
+    {
+      "image": "status-after.png",
+      "label": "After"
+    }
+  ],
+  "layout": "side-by-side",
+  "crop": [
+    255,
+    161,
+    1000,
+    636
+  ]
+}

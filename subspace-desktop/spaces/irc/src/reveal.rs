@@ -12,8 +12,10 @@ use crate::{Irc, dock, store, view};
 const GONE: &str = "This message is no longer on the server.";
 const JOIN_REFUSED: &str = "Could not join the linked thread's channel.";
 
+mod request;
 mod thread_link;
 
+pub(crate) use request::reply;
 pub(crate) use thread_link::open_thread;
 use thread_link::{request_thread, show_conversation};
 
@@ -31,6 +33,7 @@ pub(crate) struct Pending {
     pub id: String,
     /// Thread links name the IRC message ID. Search names the stored record.
     pub thread: bool,
+    reply: Option<Box<crate::hub::attention::Request>>,
     open_after_load: bool,
     loading: Loading,
 }
@@ -59,6 +62,7 @@ pub(crate) fn open(board: &mut Irc, hit: &Hit, permit: &ReadPermit, cx: &mut Con
         buffer,
         id: hit.document.id.clone(),
         thread: false,
+        reply: None,
         open_after_load: false,
         loading: Loading::History,
     });
@@ -127,6 +131,10 @@ fn waiting_to_join(pending: &Pending, state: &crate::state::IrcState) -> bool {
 
 fn finish(board: &mut Irc, pending: &Pending, cx: &mut Context<Irc>) {
     board.reveal = None;
+    if pending.reply.is_some() {
+        request::deliver(board, pending.clone(), false, cx);
+        return;
+    }
     if pending.loading != Loading::Join
         && pending.thread
         && open_retained_replies(board, pending, cx)
@@ -165,6 +173,10 @@ fn settled(board: &mut Irc, cx: &mut Context<Irc>) -> bool {
         return false;
     };
     board.reveal = None;
+    if pending.reply.is_some() {
+        request::deliver(board, pending, true, cx);
+        return true;
+    }
     let in_thread = pending.thread || reply && supports_threads(board, &pending.buffer, cx);
     dock::with_window(board, cx, move |board, window, cx| {
         if in_thread && let Some(id) = id {

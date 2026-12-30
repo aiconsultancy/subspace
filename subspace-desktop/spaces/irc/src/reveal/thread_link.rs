@@ -58,6 +58,7 @@ pub(crate) fn open_thread(
         buffer,
         id: id.to_owned(),
         thread: true,
+        reply: None,
         open_after_load,
         loading: if needs_join {
             Loading::Join

@@ -194,8 +194,16 @@ commands are in the toolbar overflow. Use Back to return to the conversation.
 On a channel that publishes status, open **Status** for a short briefing,
 its author, the last update and your requests. Urgent requests come first.
 Find every open request under **Waiting on you**, followed by the next step.
-Open a decision, issue or pull request to act on it. For a channel question,
-use **Reply** in the originating channel. Check the draft before sending it.
+Open a decision, issue or pull request to act on it. For a linked channel
+request, **Reply** opens **Messages** in the originating channel and puts
+the cursor in the **Thread** reply box on the right. This also works from
+Starbase. If the original is outside the loaded history, Channels asks for it.
+
+For a request without a thread, **Ask in channel** prepares a question with
+the request text. If a linked thread is no longer available, Channels tells
+you and offers the same channel draft. Existing drafts stay intact. Review
+your message before sending it.
+
 Each ship and Starbase shows its own unread requests. **Channels** and
 **Comms** count a shared request once. Opening Status leaves those counts
 alone. Opening the request or choosing **Mark all read** clears its badge

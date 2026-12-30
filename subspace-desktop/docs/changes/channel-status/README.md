@@ -35,6 +35,20 @@ The fixture uses the Twilight Two theme and a synthetic fleet.
 | Movies | Lark | [Actor](evidence/movies-review.png) | [Screenshot](evidence/movies.png) |
 | Business | Office | [Head of Engineering](evidence/business-review.png) | [Screenshot](evidence/business.png) |
 
+### Thread replies
+
+The shared sample has no matching IRC history. For both builds, use the
+Aurora fixture in Twilight Two at 1280 × 900. Add two channel questions
+to the Starbase and Lark status fixtures. Give the first the root message
+ID of the NAV-2 thread from the local IRC history fixture. Leave the second
+without a root. Open each from Starbase in a fresh capture.
+
+| Review | Before | After |
+|---|---|---|
+| [Request buttons](evidence/status-review.png) | [Two channel requests](evidence/status-before.png) | [Separate destinations](evidence/status-after.png) |
+| [Reply](evidence/reply-review.png) | [Channel draft](evidence/reply-before.png) | [Lark thread](evidence/reply-after.png) |
+| [Ask in channel](evidence/ask-review.png) | [Request ID](evidence/ask-before.png) | [Request text](evidence/ask-after.png) |
+
 ## Reader contract
 
 An all-clear requires a current, connected, explicitly confirmed briefing
@@ -48,8 +62,19 @@ withholds the all-clear quietly until a fresh read succeeds. A prior read
 failure stays visible through the reconnect. [Compare the pending fixture before
 and after the change](evidence/quiet-review.png) with two live requests.
 
-A channel question links back to the
-originating channel. A review or merge opens the canonical pull request.
+A channel question or approval can carry an IRC `threadRootId`. The fleet
+and originating ship determine the channel, including when a reader opens
+the request from Starbase or Comms. **Reply** opens Messages and focuses
+the original thread's editor. Load missing history by message ID and check
+that the request still belongs to the selected channel before moving focus.
+
+Without a usable root, **Ask in channel** includes the request text in an
+empty channel draft. A missing original after a history read gives the same
+fallback with a notice. Preserve channel and thread drafts. Never infer a
+thread from request text, request IDs or the most recent message. Cover
+these paths in the briefing tests with the fixture fleet.
+
+A review or merge opens the canonical pull request.
 Opening a link never resolves it. Each new snapshot replaces the action list
 independently of the narrative revision, so resolving a decision cannot
 remove an outstanding merge.
