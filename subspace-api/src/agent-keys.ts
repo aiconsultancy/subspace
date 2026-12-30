@@ -310,7 +310,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
-    const { credential, member, provider, fleet, ship, ...row } = rows[0]!;
+    const { credential, member, provider, fleet, ship, activityAt, ...row } = rows[0]!;
     const service =
       row.serviceProjectId && row.serviceAssigneeId && row.serviceEnrolledById
         ? {
@@ -368,6 +368,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
     return {
       member: {
         ...member,
+        ...(activityAt && { activityAt }),
         agentFleet: fleet ?? member.agentFleet,
         agentShip: ship ?? member.agentShip,
         ...(service ? { service } : {}),

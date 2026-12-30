@@ -27,8 +27,19 @@ export const PeopleQuery = Schema.Struct({
   membership: Schema.optional(Schema.Literal("none")),
 });
 
+/** The sign-in lookup already read this stamp. Missing timestamps and concurrent
+ * first requests still use the database's conditional write. */
+function needsActivity(member: Member, status: number) {
+  return (
+    !member.agentRank &&
+    status >= 200 &&
+    status < 300 &&
+    (!member.activityAt || member.activityAt.getTime() <= Date.now() - 5 * 60_000)
+  );
+}
+
 export function recordActiveMember(db: Db, member: Member, status: number) {
-  if (member.agentRank || status < 200 || status >= 300) return Effect.void;
+  if (!needsActivity(member, status)) return Effect.void;
   return db
     .execute(sql`
       insert into ${memberActivity} (organisation_id, user_id, last_active_at)
@@ -51,7 +62,7 @@ export function recordActiveMember(db: Db, member: Member, status: number) {
 
 /** The SQLite twin of `recordActiveMember`: one upsert, throttled to one write per five minutes. */
 export function recordActiveMemberSqlite(db: SqliteDatabase, member: Member, status: number) {
-  if (member.agentRank || status < 200 || status >= 300) return Effect.void;
+  if (!needsActivity(member, status)) return Effect.void;
   const now = new Date();
   const cutoff = now.getTime() - 5 * 60 * 1000;
   return Effect.gen(function* () {
