@@ -39,13 +39,21 @@ export function AttachmentsPanel({
   const items = attachments.data ?? [];
 
   // Replacing a progress row with a taller tile can push the focused
-  // button below a phone viewport. Don't follow remote changes or moved focus.
+  // button below a phone viewport. The queue awaits the attachment
+  // refresh before dismissing the last local upload.
   const sending = uploads.entries.some((entry) => entry.state === "sending");
   const uploading = useRef<number | null>(null);
 
   useLayoutEffect(() => {
     const before = uploading.current;
-    uploading.current = sending ? items.length : null;
+
+    if (sending) {
+      uploading.current ??= items.length;
+
+      return;
+    }
+
+    uploading.current = null;
     const button = document.activeElement;
 
     if (

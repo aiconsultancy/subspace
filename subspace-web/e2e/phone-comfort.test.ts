@@ -137,6 +137,24 @@ test.describe("a phone", () => {
     await expect(field).toHaveValue("2027-01-16");
   });
 
+  test("keeps a pending type change while properties are folded", async ({
+    page,
+  }) => {
+    await open(page, "/issues/PLAT-9");
+    const fold = page.getByRole("button", { name: /^Properties/u });
+    await fold.tap();
+    await page.getByRole("button", { name: "Edit type" }).tap();
+    const type = page.getByRole("combobox", { name: "Type" });
+
+    await type.selectOption({ label: "Tracker" });
+    await expect(page.getByText("Saving removes the estimate.")).toBeVisible();
+    await fold.tap();
+    await expect(type).toBeHidden();
+    await fold.tap();
+    await expect(type).toHaveValue("tracker");
+    await expect(page.getByRole("button", { name: "Save type" })).toBeEnabled();
+  });
+
   test("swipes between the board's columns, and the page stays put", async ({
     page,
   }) => {
