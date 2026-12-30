@@ -139,6 +139,8 @@ function matching(url: URL): IssueRecord[] | Response {
       (type === null || issue.type === type) &&
       (hasEvidence === null ||
         issuesWithEvidence.has(issue.id) === (hasEvidence === "true")) &&
+      (!params.has("hasParent") ||
+        (issue.parentId !== null) === (params.get("hasParent") === "true")) &&
       (parent === "" || issue.parentId === (parentIssue?.id ?? null)) &&
       (search === "" ||
         `${keyOf(issue)} ${issue.title} ${issue.summary ?? ""}`
@@ -286,6 +288,32 @@ export const handlers = [
         return problem(400, "Send a JSON object.");
 
       return createIssue({ ...body });
+    }),
+  ),
+
+  http.get(
+    "*/api/v1/issues/project-progress",
+    mockRoute(({ request }) => {
+      const params = new URL(request.url).searchParams;
+
+      const items = readableProjects()
+        .filter(({ key }) => params.getAll("keys").includes(key))
+        .map(({ key }) => {
+          const types = issueStore()
+            .issues.filter(
+              (issue) => issue.projectKey === key && issue.archivedAt === null,
+            )
+            .map((issue) => stateOf(issue).type)
+            .filter((type) => type !== "duplicate" && type !== "canceled");
+
+          return {
+            key,
+            done: types.filter((type) => type === "completed").length,
+            total: types.length,
+          };
+        });
+
+      return HttpResponse.json({ items });
     }),
   ),
 

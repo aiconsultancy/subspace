@@ -2,7 +2,12 @@ import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 
-import { fetchProgress, fetchProject, fetchProjectAttachments } from "./api.ts";
+import {
+  fetchProgress,
+  fetchProject,
+  fetchProjectAttachments,
+  progressReader,
+} from "./api.ts";
 import { projectKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -37,8 +42,15 @@ export function useProgress(projectKey: string) {
 export function useProgressFor(keys: readonly string[]) {
   const { api } = useServices();
 
+  const read = progressReader(api);
+
   return useQueries({
-    queries: keys.map((key) => progressQuery(api, key)),
+    queries: keys.map((key) =>
+      queryOptions({
+        queryKey: projectKeys.progress(key),
+        queryFn: async () => read(key),
+      }),
+    ),
   });
 }
 

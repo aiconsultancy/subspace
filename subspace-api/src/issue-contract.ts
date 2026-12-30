@@ -286,6 +286,7 @@ export const IssueFilter = {
   activitySince: Schema.optional(Schema.DateTimeUtcFromString),
   type: Schema.optional(IssueType),
   parent: Schema.optional(Ref),
+  hasParent: Schema.optional(Schema.Boolean),
   parentFor: Schema.optional(Ref),
   q: Schema.optional(Paragraph(200)),
   includeArchived: Schema.optional(Schema.Boolean),

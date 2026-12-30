@@ -1,3 +1,7 @@
+import { http, HttpResponse } from "msw";
+import { server } from "@/test/msw-server.ts";
+import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
+import { identityQuery } from "./queries.ts";
 import { describe, expect, it } from "vitest";
 
 import { initiativeIds } from "@/mocks/fixtures/people.ts";
@@ -23,6 +27,39 @@ async function identityOf(persona: Persona) {
 }
 
 describe("fetchIdentity", () => {
+  it("primes the readable directory without treating every visible initiative as membership", async () => {
+    const services = createTestServices();
+    await signInAs(services);
+
+    const items = [
+      { id: "one", name: "One" },
+      { id: "two", name: "Two" },
+    ];
+
+    server.use(
+      http.get("*/api/v1/me", ({ request }) => {
+        expect(new URL(request.url).searchParams.get("includeDirectory")).toBe(
+          "true",
+        );
+
+        return HttpResponse.json({
+          isAdmin: true,
+          accessStatus: "available",
+          directory: { items, memberIds: ["two"] },
+        });
+      }),
+    );
+
+    const identity = await services.queryClient.query(
+      identityQuery(services.api),
+    );
+
+    expect(identity.initiatives).toStrictEqual([items[1]]);
+    expect(
+      services.queryClient.getQueryData(initiativeArchiveKey),
+    ).toStrictEqual(items);
+  });
+
   it("lists an administrator's initiatives by name and never makes them wait", async () => {
     const identity = await identityOf("admin");
 

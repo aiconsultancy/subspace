@@ -69,13 +69,17 @@ export function useProjectIssues(
 
   const filtered = isFiltered(applied);
 
-  // Issue search can filter by one parent, but cannot ask for children
-  // across a set of trackers. Read one paged project search and discard
-  // its standalone issues, so filters can also find children whose parent
-  // did not match without a request for each tracker.
+  // Search children independently so a matching child can reveal a filtered-out tracker.
   const trackerChildren =
     trackersOnly && query && (all || layout === "list")
-      ? { query: { ...query, type: "issue" as const }, keepParent: filtered }
+      ? {
+          query: {
+            ...query,
+            type: "issue" as const,
+            hasParent: "true" as const,
+          },
+          keepParent: filtered,
+        }
       : undefined;
 
   const list = useIssueListView(

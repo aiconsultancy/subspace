@@ -1,4 +1,5 @@
 import { fileUploadOptions } from "@/integrations/issues/api.ts";
+import { ApiError } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -54,6 +55,62 @@ export async function fetchProgress(
   );
 
   return progressFrom(groups);
+}
+
+/** Query observers mounted together share a request, while each keeps its
+ * own cache entry, retry lifecycle and live invalidations. */
+export function progressReader(api: ApiClient) {
+  let batch = new Map<string, PromiseWithResolvers<ProjectProgress>>();
+
+  async function flush() {
+    const pending = batch;
+    batch = new Map();
+    const keys = [...pending.keys()];
+
+    try {
+      const { items } = await api.unwrap(
+        api.client.GET("/api/v1/issues/project-progress", {
+          params: { query: { keys } },
+        }),
+      );
+
+      const byKey = new Map(items.map((item) => [item.key, item]));
+
+      for (const [key, task] of pending) {
+        const row = byKey.get(key);
+
+        if (row) task.resolve({ done: row.done, total: row.total });
+        else
+          task.reject(
+            new ApiError({
+              kind: "notFound",
+              status: 404,
+              problem: null,
+              correlationId: null,
+            }),
+          );
+      }
+    } catch (error) {
+      for (const task of pending.values()) task.reject(error);
+    }
+  }
+
+  return async (key: string) => {
+    const existing = batch.get(key);
+
+    if (existing) return existing.promise;
+    const task = Promise.withResolvers<ProjectProgress>();
+    batch.set(key, task);
+
+    if (batch.size === 1)
+      queueMicrotask(() => {
+        if (batch.size > 0) void flush();
+      });
+
+    if (batch.size === 100) void flush();
+
+    return task.promise;
+  };
 }
 
 /** A project's own files, newest first. */

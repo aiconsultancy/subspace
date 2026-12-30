@@ -171,6 +171,7 @@ import {
   listInitiativeProjects,
   listInitiatives,
   memberInitiatives,
+  shellInitiatives,
   updateChannels,
   updateInitiative,
 } from "./initiatives";
@@ -229,7 +230,11 @@ const healthGroup = HttpApiGroup.make("health").add(
 const identityGroup = HttpApiGroup.make("identity")
   .add(
     HttpApiEndpoint.get("me", "/me", {
+      query: Schema.Struct({ includeDirectory: Schema.optional(Schema.Boolean) }),
       success: Schema.Struct({
+        directory: Schema.optional(
+          Schema.Struct({ items: InitiativePage.fields.items, memberIds: Schema.Array(Uuid) }),
+        ),
         userId: Uuid,
         kind: Schema.Literals(["human", "agent"]),
         displayName: Name,
@@ -619,7 +624,18 @@ const healthLive = HttpApiBuilder.group(api, "health", (handlers) =>
 
 const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
   handlers
-    .handle("me", () => handleDb(Effect.flatMap(CurrentMember, initiativeProfile)))
+    .handle("me", ({ query }) =>
+      handleDb(
+        Effect.gen(function* () {
+          const member = yield* CurrentMember;
+          const profile = yield* initiativeProfile(member);
+          if (!query.includeDirectory || profile.accessStatus === "waitingForInitiative")
+            return profile;
+          const directory = yield* shellInitiatives(member);
+          return { ...profile, directory };
+        }),
+      ),
+    )
     .handle("myInitiatives", () => handleDb(Effect.flatMap(CurrentMember, memberInitiatives))),
 );
 

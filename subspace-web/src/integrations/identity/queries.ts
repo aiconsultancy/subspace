@@ -1,5 +1,6 @@
 import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
 
+import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
 import { useServices } from "@/app/services-context.ts";
 
 import { fetchIdentity } from "./api.ts";
@@ -14,7 +15,11 @@ import type { Identity } from "./identity.ts";
 export function identityQuery(api: ApiClient) {
   return queryOptions({
     queryKey: identityKeys.all,
-    queryFn: async () => fetchIdentity(api),
+    queryFn: async ({ client, signal }) =>
+      fetchIdentity(api, (items) => {
+        if (!signal.aborted && !client.getQueryState(initiativeArchiveKey))
+          client.setQueryData(initiativeArchiveKey, items);
+      }),
     staleTime: 60_000,
   });
 }
