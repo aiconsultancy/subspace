@@ -41,7 +41,8 @@ fn current(board: &Irc, buffer: &BufferKey, request: &Request, cx: &App) -> bool
     let Some(hub) = board.hub.as_ref().map(|h| h.read(cx)) else {
         return false;
     };
-    board.dock.focused.as_ref() == Some(buffer)
+    board.active
+        && board.dock.focused.as_ref() == Some(buffer)
         && !board.comms.active
         && hub
             .request_buffer(&request.fleet, &request.action, cx)
@@ -82,22 +83,30 @@ pub(super) fn deliver(board: &Irc, pending: Pending, found: bool, cx: &mut Conte
             return;
         };
         let view = host.entity.read(cx);
-        if (!pending.id.is_empty() && view.reading_status(cx))
-            || crate::compose::ask::agent(&view.roster, buffer).is_none()
-        {
+        if !pending.id.is_empty() && view.reading_status(cx) {
             return;
         }
         if found && has_root(board, &pending, cx) {
             thread::reply(board, buffer, pending.id, window, cx);
         } else {
-            if !pending.id.is_empty() {
+            if crate::compose::ask::agent(&view.roster, buffer).is_none() {
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "No thread or agent is available for this request.",
+                )));
+                return;
+            }
+            let inserted = host.entity.update(cx, |view, cx| {
+                view.ask_in_channel(&request.action.title, window, cx)
+            });
+            if !inserted {
+                cx.emit(DashboardEvent::Toast(Toast::info(
+                    "Kept your existing channel draft. The question was not inserted.",
+                )));
+            } else if !pending.id.is_empty() {
                 cx.emit(DashboardEvent::Toast(Toast::info(
                     "Original thread unavailable. Ask in channel instead.",
                 )));
             }
-            host.entity.update(cx, |view, cx| {
-                view.ask_in_channel(&request.action.title, window, cx);
-            });
         }
         if let Some(hub) = board.hub.as_ref() {
             hub.update(cx, |hub, cx| {

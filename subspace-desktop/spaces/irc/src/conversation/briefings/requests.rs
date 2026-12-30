@@ -61,17 +61,17 @@ fn destination(
 ) -> Option<Destination> {
     let hub = conversation.hub.read(cx);
     if crate::hub::attention::channel_reply(item) {
-        if key.ship == item.ship_id {
-            crate::compose::ask::agent(&conversation.roster, &conversation.buffer)?;
-            return Some(Destination::Reply);
-        }
         let buffer = hub.request_buffer(&key.fleet, item, cx)?;
-        return match buffer.target {
-            Target::Channel(_) if buffer.network == conversation.buffer.network => {
-                Some(Destination::Reply)
-            }
-            _ => None,
-        };
+        if buffer.network != conversation.buffer.network
+            || !matches!(buffer.target, Target::Channel(_))
+        {
+            return None;
+        }
+        // A thread can outlive the officer who published the question.
+        if thread_root(item).is_none() {
+            crate::compose::ask::agent(&conversation.roster, &buffer)?;
+        }
+        return Some(Destination::Reply);
     }
     if item.kind == "decision" && !crate::decision_references::available(hub, cx) {
         return None;
@@ -85,8 +85,35 @@ impl Conversation {
         title: &str,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
-    ) {
-        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.prepare_question(format!("/ask Regarding “{title}”, "), window, cx);
+    ) -> bool {
+        self.prepare_question(question_prefix(title), window, cx)
     }
+}
+
+fn question_prefix(title: &str) -> String {
+    // Match the request title limit and keep IRC control codes out of a draft.
+    let plain = title
+        .chars()
+        .take(200)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>();
+    let title = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        "/ask ".to_owned()
+    } else {
+        format!("/ask Regarding “{title}”, ")
+    }
+}
+
+#[test]
+fn fallback_is_one_plain_line() {
+    assert_eq!(
+        question_prefix(" Approve\x01\r\n\x02now?\x03"),
+        "/ask Regarding “Approve now?”, "
+    );
+    assert_eq!(question_prefix("  "), "/ask ");
+    assert_eq!(
+        question_prefix(&"é".repeat(201)),
+        format!("/ask Regarding “{}”, ", "é".repeat(200))
+    );
 }
