@@ -150,15 +150,22 @@ private network, on a workstation already connected to it:
 2. Put the invite beside it as `device-invite`, readable only by the owner.
    The invite is the last line `auth:owner` prints, and Desktop accepts a
    file that holds only that `spair1.` code. Piped from the VM over SSH, it
-   reaches only that file, never the screen or the shell's history:
+   reaches only that file, never the screen or the shell's history. In a
+   POSIX shell, set `dir` to the settings folder from step 1, quoted: on
+   macOS, `dir="$HOME/Library/Application Support/subspace"`. The command
+   makes the folder first and removes any earlier invite, since `umask`
+   does not tighten an existing file and Desktop refuses one others can
+   read:
 
    ```sh
-   (umask 077 && ssh azureuser@fleet-ssh.example.com "sudo docker compose \
+   dir="$HOME/.config/subspace"
+   mkdir -p "$dir" && rm -f "$dir/device-invite" && (umask 077 &&
+     ssh azureuser@fleet-ssh.example.com "sudo docker compose \
      --project-name subspace-api --project-directory /opt/subspace/api \
      --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
      -f /root/fleet/api.override.yaml exec -u 0 -T api bun run auth:owner \
      example --name 'Tamsin Pryor' --email tamsin@example.com" \
-     | tail -n 1 > ~/.config/subspace/device-invite)
+     | tail -n 1 > "$dir/device-invite")
    ```
 
    This needs `sudo` without a password prompt on the VM. Otherwise run the

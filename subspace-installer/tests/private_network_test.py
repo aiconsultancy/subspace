@@ -35,7 +35,7 @@ def setUpModule():
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
 V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
-SSO = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
+PRODUCTION = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
 OWN = "https://fleet.example.com"  # CHOICE's own HTTPS origin
 # Private ingress's two refusals, whole: the general conditions, and pairing's audience, never showing the value
 # found.
@@ -43,7 +43,7 @@ GENERAL = (r"^Private ingress requires WorkOS, Entra or pairing in production, w
            r"header-only agent listener off\. Configure the API before enabling it\.$")
 AUDIENCE = (r"^With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be https://fleet\.example\.com\. "
             r"Configure the API before enabling it\.$")
-# (changes to SSO, the refusal expected, or None to serve that API), for CHOICE's network.
+# (changes to PRODUCTION, the refusal expected, or None to serve that API), for CHOICE's network.
 SIGN_IN = (
     ({}, None), ({"AUTH_PROVIDERS": "entra"}, None), ({"AUTH_PROVIDERS": "workos,entra"}, None),
     ({"AUTH_PROVIDERS": "workos", "DEVICE_TOKEN_AUDIENCE": "https://other.example.com"}, None),
@@ -78,14 +78,14 @@ SIGN_IN = (
 
 
 def sign_in_settings(changes):
-    return {key: value for key, value in {**SSO, **changes}.items() if value is not None}
+    return {key: value for key, value in {**PRODUCTION, **changes}.items() if value is not None}
 
 
-# Each caller passes the network it serves: an API paired for CHOICE's name is served there and refused for another.
-# (The plan's own case is the api.env test's: one served and one refused audience for CHOICE.)
+# Two networks for the running-API check, which must pass the one it serves: an API paired for CHOICE's name is
+# served there and refused for another name. (The plan's caller is covered by the api.env test.)
 PAIRED = {"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}
 DEVELOPMENT = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
-CALLERS = ((CHOICE, None), ("other.example.com,eth0,10.20.1.4,10.21.0.0/24",
+NETWORKS = ((CHOICE, None), ("other.example.com,eth0,10.20.1.4,10.21.0.0/24",
                              AUDIENCE.replace(r"fleet\.example\.com", r"other\.example\.com")))
 
 
@@ -162,7 +162,7 @@ class SetupTests(setup_stubs.OfflineStargateTest):
 
     def test_startup_checks_the_actual_running_api_not_the_desired_env_file(self):
         # An old development API still running after a failed update is refused, whatever api.env now says.
-        running = (*((PAIRED, choice, refusal) for choice, refusal in CALLERS), (DEVELOPMENT, CHOICE, GENERAL))
+        running = (*((PAIRED, choice, refusal) for choice, refusal in NETWORKS), (DEVELOPMENT, CHOICE, GENERAL))
         for settings, choice, refusal in running:
             with self.subTest(settings=settings, choice=choice), ExitStack() as stack:
                 stack.enter_context(patch("private_network.command", side_effect=[
@@ -220,7 +220,7 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                 stack.enter_context(patch.object(fleet_setup, "INPUTS", inputs))
                 stack.enter_context(patch.object(fleet_setup, "FLEET_ETC", installed))
                 stack.enter_context(patch.object(private_network, "HAPROXY", binary))
-                stack.enter_context(patch.object(fleet_setup, "api_environment", return_value=(SSO, False)))
+                stack.enter_context(patch.object(fleet_setup, "api_environment", return_value=(PRODUCTION, False)))
                 interface = stack.enter_context(patch.object(Network, "check_interface"))
                 stack.enter_context(patch.object(fleet_setup, "secret_file", side_effect=["chain", "key"]))
                 stack.enter_context(patch.object(private_network, "check_certificate"))
