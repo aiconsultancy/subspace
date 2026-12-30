@@ -1536,8 +1536,8 @@ finish_install() {
     note "   Check existing accounts with ./install.sh providers --target $target."
     note "2. Start the tunnel:   ./install.sh tunnel --target $target --background"
     if [ "$SUBSPACE_SIGN_IN" = pairing ]; then
-        note "3. Pair the desktop:   the owner pairs Subspace Desktop over the private network, as"
-        note "   docs/private-access.md, 'An existing private network', describes."
+        note "3. Pair the desktop:   the owner pairs Subspace Desktop over the private network"
+        note "   (--private-network), as docs/private-access.md, 'An existing private network', describes."
     else
         note "3. Run the desktop:    make run    (it signs in to 127.0.0.1:3000 as the admin)"
     fi

@@ -1339,7 +1339,8 @@ subnets in the user's virtual network. Run it only when the user asks.
      For an existing local API, setup refuses this change unless you pass
      `--accept-officer-tracker-access-loss`: officers lose installer-managed
      tracker access (MCP and REST tools, signed enrolment and dispatch), as
-     setup registers only a fleet it set up with pairing.
+     setup registers only a fleet it set up with pairing, while
+     `AUTH_PROVIDERS` is still `pairing` alone.
 4. Confirms the lockdown over a fresh SSH connection, then runs the audit
    again. If that connection fails, the change rolls itself back after three
    minutes to the last confirmed lockdown, and the installer stops with an

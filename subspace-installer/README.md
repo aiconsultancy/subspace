@@ -1890,10 +1890,12 @@ and the captain's ship keeps its channel: setup names the officer, and an
 administrator deactivates the record. To bring back a captain removed and
 deactivated that way, an administrator reactivates the agent record first;
 then run setup with the captain on the roster again. Until then the API
-refuses the provisioning, and setup stops. The installer refuses, naming the
-record, to take over an agent with the same IRC nick under another account
-subject, an agent of another fleet, or a name
-another agent already has as its name or IRC nick.
+refuses the provisioning and setup stops, with private access off: running
+setup again without the captain brings it back, so the administrator can
+reactivate the record, and after that the captain can return. The installer
+refuses, naming the record, to take over an agent with the same IRC nick
+under another account subject, an agent of another fleet, or a name another
+agent already has as its name or IRC nick.
 
 **The Fleet API address.** The desktop reads each fleet's live state from
 its Stargate Fleet API, at the `fleetApiUrl` the fleet records. With
@@ -1997,10 +1999,13 @@ A project that lists none of the fleet's repositories is not checked.
 
 With development sign-in and a shared OpenCode gateway, a new fleet uses
 Stargate's signed bridge by default for both the local PostgreSQL and
-`--database-url-file` modes. Setup registers the fleet with the local API
-and issues a short-lived enrollment token scoped to that fleet. The gateway
-holds the officers' keys, while their harnesses each reach its own Unix
-socket. No administrator token is written to the fleet's installer inputs.
+`--database-url-file` modes. A fleet set up for [workstation
+pairing](#subspace-api-registration) always has it, as setup provisions the
+fleet and its enrolment token as root. Setup registers the fleet with the
+local API and issues a short-lived enrollment token scoped to that fleet. The
+gateway holds the officers' keys, while their harnesses each reach its own
+Unix socket. No administrator token is written to the fleet's installer
+inputs.
 
 The legacy loopback listener remains available for existing fleets and for
 fleets containing only native Claude Agent SDK officers.
@@ -2008,16 +2013,17 @@ fleets containing only native Claude Agent SDK officers.
 - **`subspace-setup --agent-listener`** enables the legacy listener:
   `AGENT_PORT=3001` and `AGENT_ORGANISATION=dev:<organisation>` in
   `/root/fleet/api.env`, the development sign-in organisation the agents are
-  registered in. Existing listener settings and previous opt-outs are retained. Setup publishes
-  `127.0.0.1:3001` only while the listener is on, and keeps
-  `AGENT_ORGANISATION` in step with the organisation while it has the
-  installer's `dev:<organisation>` form. An operator turns the listener off
-  with `--no-agent-listener` and back on with `--agent-listener`. Setup
-  also turns it off when `NODE_ENV` is `production`,
-  where the API refuses it, and when development sign-in is off (production
-  sign-in: WorkOS, Entra or pairing); the agents then have no way into the
-  API yet. While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"`
-  to the fleet configuration.
+  registered in. Existing listener settings and previous opt-outs are
+  retained. Setup publishes `127.0.0.1:3001` only while the listener is on,
+  and keeps `AGENT_ORGANISATION` in step with the organisation while it has
+  the installer's `dev:<organisation>` form. An operator turns the listener
+  off with `--no-agent-listener` and back on with `--agent-listener`. Setup
+  also turns it off when `NODE_ENV` is `production`, where the API refuses it,
+  and when development sign-in is off (production sign-in: WorkOS, Entra or
+  pairing); the agents then have no way into the API yet, unless setup set the
+  fleet up for workstation pairing, whose officers have the signed bridge.
+  While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"` to the
+  fleet configuration.
 - **The lockdown** keeps port 3000 (the main listener, with development
   sign-in) and PostgreSQL operator-only, and admits to port 3001 only root,
   the operator and the officers' Linux users (`--port-user 3001:ss-<id>` for

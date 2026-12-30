@@ -346,10 +346,11 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
             members = fleet_setup.roster(answers, *fleet_setup.check_answers(answers))
         values = fleet_setup.summary(answers, members, False, installed, "root")
         self.assertEqual((values["SUBSPACE_SIGN_IN"], values["SUBSPACE_DEMO"]), ("pairing", "0"))
-        # Only while it is paired and has its private network: never over a network the run removed.
-        for registration, network in (("root", "off"), ("operator", PAIRED_CHOICE), (None, PAIRED_CHOICE)):
+        # Every paired fleet, its private network on or off, and no other.
+        for registration, network, sign_in in (("root", "off", "pairing"), ("operator", PAIRED_CHOICE, ""),
+                                               (None, PAIRED_CHOICE, "")):
             values = fleet_setup.summary({**answers, "privateNetwork": network}, members, False, installed, registration)
-            self.assertEqual(values["SUBSPACE_SIGN_IN"], "", (registration, network))
+            self.assertEqual(values["SUBSPACE_SIGN_IN"], sign_in, (registration, network))
         # A rerun, with the same flags and no --accept-officer-tracker-access-loss: asked nothing, warned of nothing,
         # and the recorded initiative passed on, adopted only when --initiative names it.
         said, error, specs, _ = self.run_setup("--admin-name", "Aubrey Example", "--initiative", INITIATIVE)
@@ -441,6 +442,9 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertEqual(error, fleet_setup.pairing_setup.REFUSED)
         self.assertIn("--initiative ''", error)
         self.assertIn("Private access stays off until a run succeeds: until then, reach the fleet over SSH.", error)
+        self.assertIn("If it names an officer, run setup again without that officer, which brings private access back; "
+                      "then an administrator reactivates the officer's record, and after that the officer can return.",
+                      error)
         self.assertEqual(specs[0]["initiative"], {"id": MISTYPED, "adopt": True})
         self.assertEqual(self.saved()["initiativeId"], INITIATIVE)
         said, error, specs, _ = self.run_setup()

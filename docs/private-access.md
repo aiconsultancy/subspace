@@ -46,29 +46,31 @@ access, and records the choice in `answers.json` as `"signIn": "pairing"`. On
 every run it sets `DEVICE_TOKEN_AUDIENCE` to the private name's origin and the
 API's IRC sign-in settings to the private name, and the fleet's record gives
 workstations IRC there, port 6697 with TLS, so a new private name needs only a
-rerun. The organisation is `local` unless `--organisation` names another. Its
-owner, an organisation administrator, is `--admin-email`, which must be the
-owner's own address, and `--admin-name`, by default the part of the address
-before the @. Until a run has provisioned the fleet, a rerun can correct them;
-after that, setup refuses a different organisation, address or name before it
-changes anything. At the end of the first run that succeeds, setup prints the
-owner's first invite once, and only when run interactively in a terminal: run
-with `--yes` or `--non-interactive`, by a coding agent, or with its output in
-a log, it prints none and says how to get one. Step 2 below
-says how to save it; later runs, even in a terminal, print only the command
-for a new one. Pass `--no-agent-dispatch`: agent dispatch still needs
-development sign-in, as does demo data, so `--demo` is refused. An officer
-taken out of the roster keeps an active agent record, which setup names and an
-administrator deactivates, and a renamed ship gets a second record.
+rerun on the VM; on each workstation, change `api_url` in Desktop's
+`connection.json` (step 1 below) to the new origin. The organisation is
+`local` unless `--organisation` names another. Its owner, an organisation
+administrator, is `--admin-email`, which must be the owner's own address, and
+`--admin-name`, by default the part of the address before the @. Until a run
+has provisioned the fleet, a rerun can correct them; after that, setup refuses
+a different organisation, address or name before it changes anything. At the
+end of the first run that succeeds, setup prints the owner's first invite
+once, and only when run interactively in a terminal: run with `--yes` or
+`--non-interactive`, by a coding agent, or with its output in a log, it prints
+none and says how to get one. Step 2 below says how to save it; later runs,
+even in a terminal, print only the command for a new one. Pass
+`--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
+demo data, so `--demo` is refused. An officer taken out of the roster keeps an
+active agent record, which setup names and an administrator deactivates, and a
+renamed ship gets a second record.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
 MCP and REST tools, signed enrolment and dispatch): setup registers a fleet
 with production sign-in only when it set the fleet up with pairing on its
-first run. If you need those tools, keep your current sign-in and leave
-private ingress off. If you choose to proceed, pass
-`--accept-officer-tracker-access-loss` on the dry run and the real run that
-remove the block. This flag is not saved.
+first run and `AUTH_PROVIDERS` is still `pairing` alone. If you need those
+tools, keep your current sign-in and leave private ingress off. If you choose
+to proceed, pass `--accept-officer-tracker-access-loss` on the dry run and the
+real run that remove the block. This flag is not saved.
 
 For an existing fleet, the API must already be configured for production
 sign-in: WorkOS, Entra, pairing, or several of them. Set
@@ -118,7 +120,8 @@ certificates already on the VM: `subspace-setup` is not there until its
 first run. Do a dry run first. Run both in a terminal and without `--yes`,
 so that setup can print the owner's invite. The first real run must already
 have `--private-network`: a fleet set up without it signs in with
-development sign-in and can never be paired later.
+development sign-in, and setup will not set up or register pairing for it
+later. Configure that by hand, as above for an existing fleet.
 
 ```sh
 ./install.sh --remote azureuser@fleet-ssh.example.com --dry-run \

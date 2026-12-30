@@ -4903,8 +4903,8 @@ def summary(answers, members, stargate_api, installed, registration):
         "SUBSPACE_OPERATOR": answers["operator"],
         "SUBSPACE_ACCESS": answers["access"],
         "SUBSPACE_LOCKDOWN": "1" if answers["lockdown"] else "0",
-        # Workstations pair over the private network: a paired fleet without one has no pairing step.
-        "SUBSPACE_SIGN_IN": "pairing" if registration == "root" and paired_irc_address(answers) else "",
+        # A paired fleet pairs its workstations, over the private network, even while that is off.
+        "SUBSPACE_SIGN_IN": "pairing" if registration == "root" else "",
         **({"SUBSPACE_HOSTED_API": answers["apiUrl"]} if answers.get("apiUrl") else {}),
     }
     return values
@@ -5099,7 +5099,8 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
         if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
                       "tools, signed enrolment and dispatch): setup registers a fleet with production sign-in only "
-                      "when it set the fleet up for workstation pairing on its first run.")
+                      "when it set the fleet up for workstation pairing on its first run and AUTH_PROVIDERS is "
+                      "still pairing alone.")
             require(accept_officer_tracker_access_loss,
                     f"{impact} Leave private ingress off or pass --accept-officer-tracker-access-loss.")
             say(f"WARNING: {impact}")

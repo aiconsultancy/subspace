@@ -13,9 +13,11 @@ INVITE = re.compile(r"spair1\.[A-Za-z0-9_-]{64}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 DOC = "docs/private-access.md, 'An existing private network'"
 REFUSED = ("The local API did not provision the fleet (its reason is above), so setup stopped before the installer "
-           "ran. If it names the initiative, check the ID given with --initiative, or pass --initiative '' to have "
-           "setup find or create one; the fleet keeps its recorded one. Private access stays off until a run "
-           "succeeds: until then, reach the fleet over SSH.")
+           "ran. Private access stays off until a run succeeds: until then, reach the fleet over SSH. If the reason "
+           "names the initiative, check the ID given with --initiative, or pass --initiative '' to have setup find or "
+           "create one; the fleet keeps its recorded one. If it names an officer, run setup again without that "
+           "officer, which brings private access back; then an administrator reactivates the officer's record, and "
+           "after that the officer can return.")
 UNREADABLE = "The local API did not return a fleet provisioning result."
 EXTERNAL_DATABASE = ("it uses an existing PostgreSQL, to which setup adds no organisation or person: for private "
                      "access, configure production sign-in in api.env first (docs/private-access.md)")
