@@ -126,7 +126,7 @@ LOCAL_DEMO_SITE = {
     "key": LOCAL_DEMO_API_TLS[1], "allow": ["127.0.0.1/32"],
 }
 LINUX_USER = re.compile(r"[a-z_][a-z0-9_.-]{0,31}")
-# Development sign-in is only the default: an operator who switches the API to WorkOS or Entra keeps it.
+# Development sign-in is only the default: an operator who switches the API to production sign-in keeps it.
 DEV_AUTH = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
 # Stand-ins, shaped as bearer JWTs, for the tokens a real run gets from the API: the installer checks inputs that
 # name the API before the API runs (planned_inputs), and the dry run never signs in.
@@ -1693,7 +1693,8 @@ def fleet_config(answers, members, irc_ref, stargate_pin, api_block=None, starga
             continue
         limits[key] = {**(limits.get(key) or {}), "max": value}
     # Whether setup runs the API and its PostgreSQL on this VM, for which the installer's sizing leaves room. The api
-    # block cannot say so: setup writes it only while the API offers development sign-in, not with WorkOS or Entra.
+    # block cannot say so: setup writes it only while the API offers development sign-in, not with production
+    # sign-in.
     if answers.get("api"):
         limits["localApi"] = True
     else:
@@ -4948,7 +4949,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                                                network)
     ingress = private_network.IngressPlan.prepare(network, INPUTS, API_PORT, IRC_PLAIN,
                                                  secret_file=secret_file, write_private=write_private, run=run)
-    say(f"private workstations: https://{network.name} and TLS IRC at {network.name}:{irc_tls} "
+    say(f"private workstations: {network.origin} and TLS IRC at {network.name}:{irc_tls} "
         f"(on {network.interface}, from {network.clients}); other endpoints stay on loopback")
     return ingress
 

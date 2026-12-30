@@ -78,7 +78,9 @@ def sign_in_settings(changes):
 
 
 # Each caller passes the network it serves: an API paired for CHOICE's name is served there and refused for another.
+# (The plan's own case is the api.env test's: one served and one refused audience for CHOICE.)
 PAIRED = {"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}
+DEVELOPMENT = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
 CALLERS = ((CHOICE, None), ("other.example.com,eth0,10.20.1.4,10.21.0.0/24",
                              AUDIENCE.replace(r"fleet\.example\.com", r"other\.example\.com")))
 
@@ -155,10 +157,12 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                         private_network.require_production_sign_in(sign_in_settings(changes), Network.parse(CHOICE))
 
     def test_startup_checks_the_actual_running_api_not_the_desired_env_file(self):
-        for choice, refusal in CALLERS:
-            with self.subTest(choice=choice), ExitStack() as stack:
+        # An old development API still running after a failed update is refused, whatever api.env now says.
+        running = (*((PAIRED, choice, refusal) for choice, refusal in CALLERS), (DEVELOPMENT, CHOICE, GENERAL))
+        for settings, choice, refusal in running:
+            with self.subTest(settings=settings, choice=choice), ExitStack() as stack:
                 stack.enter_context(patch("private_network.command", side_effect=[
-                    "mock-id", json.dumps([f"{key}={value}" for key, value in sign_in_settings(PAIRED).items()]),
+                    "mock-id", json.dumps([f"{key}={value}" for key, value in sign_in_settings(settings).items()]),
                 ]))
                 for name in ("account_receipt", "account_entries"):
                     stack.enter_context(patch.object(private_network, name, return_value=()))
@@ -195,24 +199,6 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                 else:
                     with self.assertRaisesRegex(PrivateNetworkError, refusal):
                         fleet_setup.planned_private_ingress(Network.parse(CHOICE), answers)
-                    prepare.assert_not_called()
-
-    def test_plan_serves_only_an_api_with_production_sign_in_for_this_name(self):
-        answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": []}
-        for choice, refusal in CALLERS:
-            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
-                stack.enter_context(patch.object(fleet_setup, "INPUTS", Path(directory) / "inputs"))
-                stack.enter_context(patch.object(fleet_setup, "FLEET_ETC", Path(directory) / "installed"))
-                stack.enter_context(patch.object(fleet_setup, "api_environment",
-                                                 return_value=(sign_in_settings(PAIRED), False)))
-                prepare = stack.enter_context(patch.object(IngressPlan, "prepare"))
-                stack.enter_context(patch.object(fleet_setup, "say"))
-                if refusal is None:
-                    fleet_setup.planned_private_ingress(Network.parse(choice), answers)
-                    prepare.assert_called_once()
-                else:
-                    with self.assertRaisesRegex(PrivateNetworkError, refusal):
-                        fleet_setup.planned_private_ingress(Network.parse(choice), answers)
                     prepare.assert_not_called()
 
     def test_plan_requires_explicit_acknowledgement_for_an_installed_local_api_block(self):

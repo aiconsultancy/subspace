@@ -882,8 +882,8 @@ runs the API on the first fleet's VM. Install further fleets with
 installer registers each one on the first fleet's API: the fleet with its
 standard channels, a ship for each captain, the rear admiral's and captains'
 agent records and an initiative for it. That uses the first fleet's development sign-in, which the
-installer checks before changing anything; once that API uses WorkOS or Entra,
-register further fleets through its fleet, ship, agent and initiative
+installer checks before changing anything; once that API uses production
+sign-in, register further fleets through its fleet, ship, agent and initiative
 endpoints as an administrator instead, with the records described in the
 [installer README](subspace-installer/README.md#subspace-api-registration). A further fleet's own agents get no agent listener today, so they have no
 Subspace MCP server: the listener binds the first fleet VM's loopback, and the
@@ -1604,8 +1604,8 @@ sign-in route, and that the main port stays closed to the agents. To turn
 the listener off and use the signing proxy, run setup with
 `--no-agent-listener`. An existing installation keeps its configured
 listener and preserves a previous opt-out on unattended runs. Switching
-the API to WorkOS or Entra (development sign-in off) turns the agent listener
-off too, and the fleet's agents then have no way into the API yet.
+the API to production sign-in (development sign-in off) turns the agent
+listener off too, and the fleet's agents then have no way into the API yet.
 
 ## Day to day
 

@@ -54,7 +54,12 @@ provider's settings from the API guide's
 sections. With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private
 name's own origin, `https://fleet.example.com` with no path or trailing
 slash, so that paired workstations sign their tokens for the address they
-use. Keep `AGENT_PORT` empty. This version of setup does not automatically
+use. Keep `AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false`
+has no effect on a VM that setup manages yet: its `compose.yaml` does not
+pass the setting on, and setup rewrites `api.override.yaml` on every run and
+names its Compose files explicitly, so a `compose.override.yaml` is not read
+either. WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`.
+This version of setup does not automatically
 register the fleet or agents of a local API with production sign-in, or seed
 its demo data.
 Turn off guided agent dispatch for this run. **Never serve the development

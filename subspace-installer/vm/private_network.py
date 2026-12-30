@@ -75,6 +75,11 @@ class Network:
     def choice(self):
         return f"{self.name},{self.interface},{self.address},{self.clients}"
 
+    @property
+    def origin(self):
+        """The HTTPS origin workstations reach the API at: the device token audience with pairing."""
+        return f"https://{self.name}"
+
     def check_interface(self):
         links = json.loads(command("ip", "-j", "address", "show", "dev", self.interface))
         if not any(ip_address(item["local"]) == self.address
@@ -283,16 +288,18 @@ def require_production_sign_in(environment, network):
     this network's own origin. The audience follows the API's pairingAudience: DEVICE_TOKEN_AUDIENCE, or
     AGENT_TOKEN_AUDIENCE while it is unset, trimmed, and only in the exact form of an origin."""
     providers = {value.strip() for value in environment.get("AUTH_PROVIDERS", "").split(",")}
-    audience = (environment.get("DEVICE_TOKEN_AUDIENCE", "").strip()
-                or environment.get("AGENT_TOKEN_AUDIENCE", "").strip())
     if not providers <= {"workos", "entra", "pairing"} or environment.get("NODE_ENV") != "production" or \
             environment.get("ENABLE_DEV_AUTH") != "false" or environment.get("AGENT_PORT"):
         raise PrivateNetworkError("Private ingress requires WorkOS, Entra or pairing in production, with development "
                                   "sign-in and the header-only agent listener off. Configure the API before "
                                   "enabling it.")
-    if "pairing" in providers and audience != f"https://{network.name}":
+    if "pairing" not in providers:
+        return
+    audience = (environment.get("DEVICE_TOKEN_AUDIENCE", "").strip()
+                or environment.get("AGENT_TOKEN_AUDIENCE", "").strip())
+    if audience != network.origin:
         raise PrivateNetworkError("With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be "
-                                  f"https://{network.name}. Configure the API before enabling it.")
+                                  f"{network.origin}. Configure the API before enabling it.")
 
 
 def check_running_api(network):

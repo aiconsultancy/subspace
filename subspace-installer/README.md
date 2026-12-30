@@ -2334,9 +2334,9 @@ run changes more: the schema, and the usernames of people who had none.
 The API on the VM keeps development sign-in on, on port 3000, which only root
 and the operator can reach. Its sign-in route can still create development
 organisations and people in the database for anyone who reaches it. If the
-database's people sign in with WorkOS or Entra, configure that in
-`/root/fleet/api.env` and set `ENABLE_DEV_AUTH=false`; setup then leaves the
-registration to you, as it does on its own PostgreSQL.
+database's people use production sign-in (WorkOS, Entra or pairing),
+configure that in `/root/fleet/api.env` and set `ENABLE_DEV_AUTH=false`;
+setup then leaves the registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
 
