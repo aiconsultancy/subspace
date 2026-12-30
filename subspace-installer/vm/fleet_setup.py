@@ -5107,7 +5107,9 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                  if private_network.UNIT.is_file() else "")
     require(answers["api"] and answers["irc"] == "local" and answers["lockdown"],
             "--private-network requires an API and Ergo on this VM and lockdown enabled." + installed)
-    # Only a fleet setup paired, whose dispatch goes through signed officer access, may have dispatch here.
+    # Only a fleet setup paired (registration root), whose dispatch signs as the enrolled rear admiral, keeps
+    # dispatch with private ingress. signIn comes first, though paired() requires it too, so that every other fleet
+    # gets this refusal before api_mode reads its api.env, as it always has.
     require(not answers["agentDispatch"] or (answers.get("signIn") == "pairing"
                                              and api_mode(answers).registration == "root"),
             "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")

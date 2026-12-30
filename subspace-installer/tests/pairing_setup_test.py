@@ -642,13 +642,19 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
         base = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": True, "allowPorts": [],
                 "organisation": "local", "privateNetwork": PAIRED_CHOICE}
-        for answers, text in (({}, "AUTH_PROVIDERS=pairing\n"),
-                              ({}, "AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"),
-                              ({"signIn": "pairing"}, "AUTH_PROVIDERS=pairing,workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n")):
+        production = "ENABLE_DEV_AUTH=false\nNODE_ENV=production\nDEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n"
+        development = "AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\nNODE_ENV=development\n"
+        for answers, text in (({}, production + "AUTH_PROVIDERS=pairing\n"),
+                              ({}, production + "AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"),
+                              ({"signIn": "pairing"},
+                               production + "AUTH_PROVIDERS=pairing,workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"),
+                              # Development sign-in, on a fleet setup never paired and on one it paired once.
+                              ({}, development), ({"signIn": "pairing"}, development),
+                              # A fleet setup did not pair is refused before its api.env is read, as always.
+                              ({}, "not an assignment\n")):
             with self.subTest(text=text, answers=answers), \
                     patch.object(fleet_setup.private_network.IngressPlan, "prepare") as prepare:
-                self.api_env("ENABLE_DEV_AUTH=false\nNODE_ENV=production\n"
-                             "DEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n" + text)
+                self.api_env(text)
                 with self.assertRaisesRegex(fleet_setup.SetupError, "^Guided agent dispatch still uses development "
                                             "sign-in; pass --no-agent-dispatch.$"):
                     fleet_setup.planned_private_ingress(network, {**base, **answers})
