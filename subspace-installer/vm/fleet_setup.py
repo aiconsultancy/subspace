@@ -3468,7 +3468,7 @@ def api_settings(assignments):
             settings[key] = os.environ[key]
         else:
             settings.setdefault(key, "")
-    for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE"}:
+    for key in DEV_AUTH.keys() | {"AGENT_PORT", "AGENT_ORGANISATION", "AGENT_TOKEN_AUDIENCE", "DEVICE_TOKEN_AUDIENCE"}:
         if key not in settings:
             continue
         raw = settings[key]
@@ -4938,12 +4938,14 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
         api = read_json(path, {}).get("api") or {}
         if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
-                      "tools, signed enrolment and dispatch) until setup supports SSO fleet registration.")
+                      "tools, signed enrolment and dispatch) until setup supports fleet registration with "
+                      "production sign-in.")
             require(accept_officer_tracker_access_loss,
                     f"{impact} Leave private ingress off or pass --accept-officer-tracker-access-loss.")
             say(f"WARNING: {impact}")
             break
-    private_network.require_sso(api_environment(answers, {}, external=external_database(answers))[0])
+    private_network.require_production_sign_in(api_environment(answers, {}, external=external_database(answers))[0],
+                                               network)
     ingress = private_network.IngressPlan.prepare(network, INPUTS, API_PORT, IRC_PLAIN,
                                                  secret_file=secret_file, write_private=write_private, run=run)
     say(f"private workstations: https://{network.name} and TLS IRC at {network.name}:{irc_tls} "
