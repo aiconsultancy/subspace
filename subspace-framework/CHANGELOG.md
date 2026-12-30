@@ -4,6 +4,15 @@ Release Please adds an entry for each release of the Subspace Framework, from
 the conventional commits that touch `subspace-framework/`. See
 [Publishing the Framework](docs/publishing.md).
 
+## [0.24.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.23.0...subspace-framework-v0.24.0) (2026-12-30)
+
+
+### Features
+
+* **desktop:** discuss and follow documents and open notices from the Inbox ([558736e](https://github.com/aiconsultancy/subspace/commit/558736edd10dd303f630b45c5386d6a3001aa1b5))
+* **documents:** review shared drafts on Desktop and web and open imported links ([250fe78](https://github.com/aiconsultancy/subspace/commit/250fe786f049113e150638343c159494f3b4b6eb))
+* **framework:** let a reader open links in prepared Markdown ([982f1d8](https://github.com/aiconsultancy/subspace/commit/982f1d84c6371335eed6530aad4459673aec7727))
+
 ## [0.23.0](https://github.com/aiconsultancy/subspace/compare/subspace-framework-v0.22.1...subspace-framework-v0.23.0) (2026-12-29)
 
 
