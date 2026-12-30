@@ -41,6 +41,18 @@ async function settled(live: { readonly watched: () => readonly string[] }) {
 }
 
 describe("who sees Channels", () => {
+  it("shows the request badge without loading briefings outside Channels", async () => {
+    const reads = countRequests(
+      server.events,
+      `/api/v1/fleets/${exampleFleet.id}/channel-statuses`,
+    );
+
+    await renderApp("/issues/mine", { persona: "contributor" });
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Channels\s*2\s*requests$/u });
+    expect(reads()).toBe(0);
+  });
+
   it("shows a fleet's administrator that fleet and its requests only", async () => {
     await renderApp("/channels/comms", { persona: "contributor" });
 

@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useChannelStatuses } from "@/integrations/channels/queries.ts";
+import {
+  useChannelRequestCounts,
+  useChannelStatuses,
+} from "@/integrations/channels/queries.ts";
 import { useAllChats } from "@/integrations/chat/use-chats.ts";
 import {
   fleetDirectoryQuery,
@@ -22,7 +25,7 @@ const refreshMs = 60_000;
  * when they operate none. Only an open Channels page has the chats open, so
  * anywhere else there are no messages to count.
  */
-export function useAllComms() {
+export function useAllComms(detailed: boolean) {
   const { api } = useServices();
   const chats = useAllChats();
 
@@ -40,8 +43,13 @@ export function useAllComms() {
     enabled: listed.some(({ id }) => chats.get(id) !== null),
   });
 
+  const counts = useChannelRequestCounts(
+    !detailed && listed.length > 0,
+    refreshMs,
+  );
+
   const statuses = useChannelStatuses(
-    listed.map(({ id }) => id),
+    detailed ? listed.map(({ id }) => id) : [],
     refreshMs,
   );
 
@@ -49,9 +57,17 @@ export function useAllComms() {
     operatedChannels(directory, listed, statuses),
   );
 
-  const requests = [...statuses.values()].flatMap(({ items }) =>
-    openRequests(items ?? []),
-  );
+  const requests = detailed
+    ? [...statuses.values()].reduce(
+        (sum, { items }) => sum + openRequests(items ?? []).length,
+        0,
+      )
+    : (counts ?? []).reduce(
+        (sum, item) =>
+          sum +
+          (listed.some((fleet) => fleet.id === item.fleetId) ? item.count : 0),
+        0,
+      );
 
-  return operated.length === 0 ? null : countComms(requests.length, messages);
+  return operated.length === 0 ? null : countComms(requests, messages);
 }

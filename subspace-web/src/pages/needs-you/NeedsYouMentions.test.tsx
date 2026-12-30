@@ -88,7 +88,7 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
     const { router } = await renderApp("/");
 
     const mention = await screen.findByRole("link", {
-      name: /^Mention You were mentioned in PLAT-31/u,
+      name: mentionRow,
     });
 
     await user.click(mention);

@@ -26,7 +26,11 @@ const inbox = inboxQueries(
   readableDocumentExists.postgres,
   sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
 );
-const item = { ...getColumns(issueNotifications), actorKind: inbox.actorKind };
+const item = {
+  ...getColumns(issueNotifications),
+  actorKind: inbox.actorKind,
+  recordIdentifier: inbox.recordIdentifier,
+};
 
 function readsPostgres(db: Reader): NotificationReads {
   return {

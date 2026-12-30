@@ -109,6 +109,15 @@ export function inboxQueries(
   return {
     visible,
     visibleIssueId,
+    // Apply the inbox target precedence. Never expose a linked issue on a
+    // decision or document notification, even if it is in another project.
+    recordIdentifier: sql<string | null>`case
+      when ${inbox.documentId} is not null then null
+      when ${inbox.decisionId} is not null then
+        (select d.identifier from project_decisions d where d.organisation_id=${inbox.organisationId}
+         and d.id=${inbox.decisionId} and d.project_id=${inbox.projectId})
+      else (select i.identifier from issues i where i.organisation_id=${inbox.organisationId}
+         and i.id=${inbox.issueId}) end`,
     matches,
     actorKind,
     after,

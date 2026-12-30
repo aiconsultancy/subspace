@@ -67,6 +67,29 @@ function toStatus(
 
 export const handlers = [
   http.get(
+    "*/api/v1/me/channel-request-counts",
+    mockRoute(() => {
+      const ids = new Set(fixtureChannels.map((c) => c.fleetId));
+
+      const items = [...ids].flatMap((fleetId) => {
+        const role = fleetRole(fleetId);
+
+        if (role === null || role === "observer") return [];
+        const channels = readableChannels(fleetId);
+
+        const actions = channels.flatMap(
+          (channel) => toStatus(channel, channels).actions,
+        );
+
+        return [
+          { fleetId, count: new Set(actions.map((action) => action.id)).size },
+        ];
+      });
+
+      return HttpResponse.json({ items });
+    }),
+  ),
+  http.get(
     "*/api/v1/fleets/:fleetId/channel-statuses",
     mockRoute(({ params }) => {
       const fleet = readableChannels(params["fleetId"]);

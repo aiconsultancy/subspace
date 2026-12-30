@@ -138,7 +138,8 @@ interface Connection {
  * One live connection to `GET /api/v1/updates` for the whole app. Pages say
  * which projects they show with `watch` and react to `subscribe`d events.
  * The connection covers the union of watched keys (at most 64) and opens
- * again when that set changes. With no keys it stays closed, except in
+ * again when new keys need coverage. A live superset can serve a narrower
+ * watch until the next reconnect. With no keys it stays closed, except in
  * scoped access mode, where an access-only stream still brings
  * `accessChanged`.
  *
@@ -161,6 +162,8 @@ export class LiveUpdates {
   private holders = 0;
   private running = false;
   private controller: AbortController | null = null;
+  private scopeTimer: ReturnType<typeof setTimeout> | null = null;
+  private connectedKeys: readonly string[] = [];
   private timer: ReturnType<typeof setTimeout> | null = null;
   private stallTimer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
@@ -315,7 +318,27 @@ export class LiveUpdates {
 
     if (this.running) {
       this.failures = 0;
-      this.schedule(keyChangeDebounceMs);
+
+      // Route transitions briefly remove all watchers. Keep the healthy stream
+      // until the new page declares its scope. A narrower page is covered
+      // until the next normal reconnect, when the subscription shrinks.
+      if (
+        this.status === "live" &&
+        this.controller &&
+        !this.controller.signal.aborted
+      ) {
+        if (this.scopeTimer !== null) clearTimeout(this.scopeTimer);
+        this.scopeTimer = null;
+
+        if (
+          next.length > 0 &&
+          next.every((key) => this.connectedKeys.includes(key))
+        )
+          return;
+        this.scopeTimer = setTimeout(() => {
+          this.schedule(0);
+        }, keyChangeDebounceMs);
+      } else this.schedule(keyChangeDebounceMs);
     }
   }
 
@@ -397,6 +420,7 @@ export class LiveUpdates {
 
     switch (event.event) {
       case "ready": {
+        this.connectedKeys = connection.keys;
         connection.sawReady = true;
         this.failures = 0;
         this.unauthorised = 0;
@@ -612,6 +636,9 @@ export class LiveUpdates {
   }
 
   private clearTimers() {
+    if (this.scopeTimer !== null) clearTimeout(this.scopeTimer);
+    this.scopeTimer = null;
+
     if (this.timer !== null) clearTimeout(this.timer);
 
     if (this.stallTimer !== null) clearTimeout(this.stallTimer);

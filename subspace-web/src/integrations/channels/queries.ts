@@ -3,6 +3,7 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQueries,
+  useQuery,
 } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
@@ -59,6 +60,37 @@ function passes(error: Error) {
   );
 }
 
+function keepResult({
+  error,
+  errorUpdatedAt,
+  dataUpdatedAt,
+}: Pick<UseQueryResult, "error" | "errorUpdatedAt" | "dataUpdatedAt">) {
+  return (
+    error === null ||
+    (passes(error) && errorUpdatedAt - dataUpdatedAt < retentionMs)
+  );
+}
+
+/** One request for the rail, refreshed by the same events as full statuses. */
+export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
+  const { api } = useServices();
+
+  const result = useQuery({
+    queryKey: [...channelKeys.allStatuses, "counts"],
+    enabled,
+    refetchInterval: refreshMs,
+    queryFn: async ({ signal }) => {
+      const { items } = await api.unwrap(
+        api.client.GET("/api/v1/me/channel-request-counts", { signal }),
+      );
+
+      return items;
+    },
+  });
+
+  return keepResult(result) ? result.data : undefined;
+}
+
 function fleetStatuses({
   data,
   dataUpdatedAt,
@@ -68,9 +100,7 @@ function fleetStatuses({
   isPending,
   refetch,
 }: UseQueryResult<ChannelStatus[]>): FleetStatuses {
-  const kept =
-    error === null ||
-    (passes(error) && errorUpdatedAt - dataUpdatedAt < retentionMs);
+  const kept = keepResult({ error, errorUpdatedAt, dataUpdatedAt });
 
   return {
     items: kept ? data : undefined,
