@@ -844,20 +844,26 @@ def gather(args, saved, *, renaming=False):
     if args.private_network is not None:
         network = private_network.Network.parse(args.private_network)
         answers["privateNetwork"] = network.choice if network else "off"
-    if fresh and not args.local_demo and pairing_setup.chosen(
-            answers, private_network.Network.parse(answers.get("privateNetwork")), api_settings(api_assignments()),
-            external_database(answers)):
+    unpaired = ("it was not set up for it on its first run" if not fresh else "it is the local demo" if args.local_demo
+                else pairing_setup.not_paired(answers, private_network.Network.parse(answers.get("privateNetwork")),
+                                              api_settings(api_assignments()), external_database(answers)))
+    if unpaired is None:
         # Recorded once, so a fleet moved to pairing by hand later is not provisioned a second time, elsewhere.
         answers["signIn"] = "pairing"
     if answers.get("signIn") == "pairing":
-        pick("adminName", args.admin_name, "The owner's name, shown in Subspace",
-             answers["adminEmail"].partition("@")[0])
-        require(not (refusal := pairing_setup.owner_refusal(answers, saved)), refusal)
+        # Saved only when given or typed: otherwise pairing_setup.owner derives it from the address, corrected or not.
+        default = answers["adminEmail"].partition("@")[0]
+        if args.admin_name is not None:
+            answers["adminName"] = args.admin_name
+        elif fresh and interactive and (name := prompt("The owner's name, shown in Subspace", default)) != default:
+            answers["adminName"] = name
+        require(not (refusal := pairing_setup.owner_refusal(answers, saved.get("provisioned"))), refusal)
         require(not args.demo, "Demo data needs development sign-in, which a fleet set up for workstation pairing "
                 "has none of: leave out --demo.")
         answers["demo"] = False
     elif args.admin_name is not None:
-        raise SetupError("--admin-name names the owner of a fleet set up for workstation pairing.")
+        raise SetupError("--admin-name names the owner of a fleet set up for workstation pairing, which setup does "
+                         f"not set this one up for: {unpaired}.")
     if answers.get("databaseUrlFile") and args.demo is None:
         answers["demo"] = False  # Fictional data never goes into a database the installer did not create.
     if args.demo is not None:
@@ -3848,7 +3854,7 @@ def database_ca_copy():
 IRC_HOOK_FILES = {"IRC_CREDENTIAL_SECRET_FILE": "credential-secret", "IRC_AUTH_HOOK_TOKEN_FILE": "hook-token"}
 
 
-def desired_irc_hook(answers, environment, registration=None):
+def desired_irc_hook(answers, environment, registration):
     """registration: the run's ApiMode.registration. A paired fleet's ("root") is setup's on every run, as the local
     demo's is: its workstations sign in to IRC at the private name (paired_irc_address)."""
     root = registration == "root"
@@ -4164,13 +4170,14 @@ def provision_paired(answers, saved, checked, api_block, adopt):
     """Provision a paired fleet (ApiMode.registration "root") as root with the API's auth:provision-fleet
     (pairing_setup): its organisation and owner, the fleet, standard channels, ships and officers, its initiative and
     an enrolment grant. Returns the api block and the grant, which, like the command's whole output, is never printed
-    or put in a message. Refused, the recorded initiative stays; provisioned, the answers record it (provisioned),
-    and the organisation and owner are fixed (pairing_setup.owner_refusal)."""
+    or put in a message. Refused, the recorded initiative stays; provisioned, the answers record what was
+    (pairing_setup.record), before its output is read, and the organisation and owner are fixed."""
     cfg, records = fleet_records_for(*registration_inputs(checked, late_values(api_block, checked.private, "")))
-    if gone := pairing_setup.removed(saved, answers, ident):
+    spec = pairing_setup.specification(answers, fleet_records.fleet_fields(cfg), records, adopt)
+    previous = answers.get("provisioned")
+    if gone := pairing_setup.removed(previous, spec):
         say(f"WARNING: {', '.join(gone)} left the roster, but their agent records in the Subspace API stay active "
             "until an administrator deactivates them.")
-    spec = pairing_setup.specification(answers, fleet_records.fleet_fields(cfg), records, adopt)
     say("provisioning the fleet, its ships and officers, its initiative and the officers' enrolment as root")
     try:
         output = compose(*api_script_as_root("auth:provision-fleet"), input_text=json.dumps(spec), capture=True)
@@ -4180,22 +4187,33 @@ def provision_paired(answers, saved, checked, api_block, adopt):
             answers.update({"initiativeId": saved["initiativeId"]} if saved.get("initiativeId") else {})
             save_answers(answers)
         raise SetupError(pairing_setup.REFUSED) from None
+    answers["provisioned"] = pairing_setup.record(spec, previous)
+    save_answers(answers)
     try:
         grant, initiative = pairing_setup.provisioned(output, runtime.ENROLMENT_TOKEN_TEXT)
     except pairing_setup.Refused as error:
         raise SetupError(str(error)) from None
-    answers.update(initiativeId=initiative, provisioned=True)
+    answers.update(initiativeId=initiative)
     save_answers(answers)
     store_enrolment_token(grant)
     return {**api_block, "initiatives": [initiative]}, grant
 
 
-def owner_invite(answers):
-    """A new invite for a paired fleet's owner (auth:owner), which revokes any earlier pending one: only its code."""
+def first_owner_invite(answers):
+    """A paired fleet's owner's first invite (auth:owner's, only its code), made on its first successful run and only
+    for a terminal, never a coding agent's transcript or a log; or else, None and the closing line saying how to get
+    one."""
+    command = owner_invite_command(answers)
+    if answers["provisioned"]["inviteSettled"]:
+        return None, pairing_setup.no_invite("settled", command)
+    if not sys.stdout.isatty():
+        return None, pairing_setup.no_invite("terminal", command)
     try:
-        return pairing_setup.invite(compose(*api_script_as_root("auth:owner", answers["organisation"]), capture=True))
-    except pairing_setup.Refused as error:
-        raise SetupError(str(error)) from None
+        return pairing_setup.invite(compose(*api_script_as_root("auth:owner", answers["organisation"]),
+                                            capture=True)), None
+    except (SetupError, pairing_setup.Refused) as error:
+        say(f"WARNING: {error}")
+        return None, pairing_setup.no_invite("failed", command)
 
 
 def rear_admiral_token(answers, records):
@@ -4385,7 +4403,7 @@ def agent_reader(answers, members, config):
     return get, None
 
 
-def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=False):
+def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=False, root=False):
     """What the tracker says about this fleet's work, as its rear admiral reads it (get).
 
     A project belongs to its initiative's fleet, or else to the fleet of the initiative's nearest ancestor with one,
@@ -4395,7 +4413,8 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
     initiative (setup's answer, which --initiative sets) when it is not the fleet's yet. assigns says whether setup
     can assign that initiative to the fleet (an API on this VM with development sign-in); otherwise only an
     administrator of the API can. Setup assigns one that belongs to no fleet, and moves one from another fleet
-    only when --initiative names it on this run (adopt).
+    only when --initiative names it on this run (adopt). For a paired fleet (root), the API's provisioning adds
+    this fleet to it instead, and stops the run when the recorded one is missing or another fleet's.
     """
     me = get("/me")
     fleet = me.get("fleetId")
@@ -4443,10 +4462,12 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
                     + ("; a real run stops before changing any tracker record." if assigns else ".")
                     if adopt else
                     f"WARNING: the tracker has no initiative {initiative}, which setup recorded as the fleet's"
-                    + ("; a real run finds or creates one by the fleet's name." if assigns else ".")]
+                    + (f"; {PAIRED_STOP}" if root else "; a real run finds or creates one by the fleet's name."
+                       if assigns else ".")]
         # The run gives it to this fleet: one of no fleet as the installer registers it, one of another fleet only
         # when --initiative names it.
-        takes = assigns and (adopt or not initiative_fleet_ids(own, effective=True))
+        # A paired fleet's provisioning goes by the initiative's own fleets, as the API does.
+        takes = assigns and (adopt or not initiative_fleet_ids(own, effective=not root))
     for repository in repositories:
         page = get(f"/repositories/projects?repository={quote(repository, safe='')}&limit=100")
         for project in page.get("items", []):
@@ -4469,8 +4490,11 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
         name = f"the fleet's initiative {own.get('name')} ({initiative})"
         if takes:
             moved = (f", moving it from {fleet_label(own)}"
-                     if own.get("fleetId") and not isinstance(own.get("fleetIds"), list) else "")
+                     if own.get("fleetId") and not isinstance(own.get("fleetIds"), list) and not root else "")
             lines.append(f"setup assigns {name} to this fleet{moved}.")
+        elif root:
+            lines.append(f"WARNING: {name} belongs to {fleet_label(own)}, so {PAIRED_STOP} To add this fleet to it, "
+                         f"pass --initiative {initiative}.")
         elif assigns:
             if isinstance(own.get("fleetIds"), list):
                 lines.append(f"WARNING: {name} is assigned to other fleets. To add this fleet, {remedy(initiative)}.")
@@ -4487,6 +4511,11 @@ def ownership_lines(get, repositories, initiative=None, assigns=False, adopt=Fal
         lines.append("no tracker project lists this fleet's GitHub repositories, so setup cannot tell which fleet "
                      "owns its work")
     return lines
+
+
+# What a paired fleet's real run does with a recorded initiative the API cannot give it.
+PAIRED_STOP = ("a real run stops before changing any tracker record, with private access off; pass --initiative '' to "
+               "have setup find or create one.")
 
 
 def manual_adoption(answers, initiative):
@@ -4509,8 +4538,8 @@ def ownership_check(answers, members, config, adopt=False):
     local = bool(answers.get("api")) and not answers.get("apiUrl")
     # Setup acts as the admin through development sign-in, which a new fleet's API offers, or as root for a paired
     # fleet.
-    assigns = local and (not (INPUTS / "api.env").is_file() or dev_auth_enabled()
-                         or paired(answers, api_settings(api_assignments())))
+    root = local and paired(answers, api_settings(api_assignments()))
+    assigns = local and (not (INPUTS / "api.env").is_file() or dev_auth_enabled() or root)
     manual = adopt and initiative and (local or answers.get("apiUrl")) and not assigns
     get, reason = agent_reader(answers, members, config)
     repositories = [name for row in config.get("repositories", []) if isinstance(row, dict)
@@ -4521,7 +4550,7 @@ def ownership_check(answers, members, config, adopt=False):
             say(manual_adoption(answers, initiative))
         return
     try:
-        lines = ownership_lines(get, repositories, initiative, assigns=assigns, adopt=adopt)
+        lines = ownership_lines(get, repositories, initiative, assigns=assigns, adopt=adopt, root=root)
     except (ApiError, ValueError, KeyError, TypeError, AttributeError) as error:
         say(f"could not check which fleet owns this fleet's tracker projects: {error}")
         if manual:
@@ -5424,14 +5453,8 @@ def finish_setup(applied):
                 "(INSTALL.md, 'Bring the agents online').")
     except SetupError as error:
         say(f"WARNING: {error}")
-    # Before the lockdown's rollback timer starts: printed at the very end, once, until answers.json says so, and only
-    # to a terminal, never into a coding agent's transcript or a log.
-    invite = None
-    if root and not answers.get("ownerInvitePrinted") and sys.stdout.isatty():
-        try:
-            invite = owner_invite(answers)
-        except SetupError as error:
-            say(f"WARNING: {error}")
+    # Made before the lockdown's rollback timer starts, and printed at the very end.
+    invite, closing = first_owner_invite(answers) if root else (None, None)
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
@@ -5460,13 +5483,15 @@ def finish_setup(applied):
     host.finish(values)
     if invite:
         # Once, on the terminal only: never in the summary, the host's results or any file.
-        say(f"the owner's invite, for {answers['adminEmail']}: it works once, within 60 minutes. Save it as Subspace "
-            f"Desktop's device-invite ({pairing_setup.DOC}):")
+        say(f"the owner's invite, for {answers['provisioned']['owner']['email']}: it works once, within 60 minutes. "
+            f"Save it as Subspace Desktop's device-invite ({pairing_setup.DOC}):")
         print(invite, flush=True)
-        answers["ownerInvitePrinted"] = True
+    elif closing:
+        say(closing)
+    if root and not answers["provisioned"]["inviteSettled"]:
+        # Settled by the first successful run, printed or not: later runs never make one nobody asked for.
+        answers["provisioned"] = {**answers["provisioned"], "inviteSettled": True}
         save_answers(answers)
-    elif root:
-        say(pairing_setup.no_invite(answers.get("ownerInvitePrinted"), owner_invite_command(answers)))
 
 
 def finish_applied(applied, post_apply=None):

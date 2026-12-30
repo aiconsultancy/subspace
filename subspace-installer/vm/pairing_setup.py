@@ -9,8 +9,6 @@ import re
 PLACEHOLDER_EMAIL = "developer@example.com"
 # api.env's sign-in settings for a paired fleet, where the operator's own do not say otherwise.
 SIGN_IN = {"AUTH_PROVIDERS": "pairing", "ENABLE_DEV_AUTH": "false", "NODE_ENV": "production"}
-# What provisioning fixes for good: another organisation would make a second fleet, and the API keeps the owner it has.
-FIXED = (("organisation", "--organisation"), ("adminEmail", "--admin-email"), ("adminName", "--admin-name"))
 INVITE = re.compile(r"spair1\.[A-Za-z0-9_-]{64}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 DOC = "docs/private-access.md, 'An existing private network'"
@@ -25,10 +23,20 @@ class Refused(Exception):
     """An output that is not what the command promises: never shown, as it may hold the grant or the invite."""
 
 
-def chosen(answers, network, settings, external):
-    """Whether a new fleet is set up for pairing: with an API and a private network, on the API's own PostgreSQL
-    (setup adds no organisation or person to an existing database), when api.env does not choose a sign-in."""
-    return bool(answers["api"] and network and not external and "AUTH_PROVIDERS" not in settings)
+def not_paired(answers, network, settings, external):
+    """Why a new fleet is not set up for pairing, or None when it is: that needs an API and a private network, the
+    API's own PostgreSQL (setup adds no organisation or person to an existing database), and an api.env that does
+    not choose a sign-in."""
+    if not answers["api"]:
+        return "it has no Subspace API on this VM"
+    if not network:
+        return "it has no private network (--private-network)"
+    if external:
+        return ("it uses an existing PostgreSQL, to which setup adds no organisation or person: for private access, "
+                "configure production sign-in in api.env first (docs/private-access.md)")
+    if "AUTH_PROVIDERS" in settings:
+        return "its api.env chooses a sign-in (AUTH_PROVIDERS)"
+    return None
 
 
 def owner(answers):
@@ -37,21 +45,26 @@ def owner(answers):
     return {"name": answers.get("adminName") or email.partition("@")[0], "email": email}
 
 
-def owner_refusal(answers, saved):
+def owner_refusal(answers, provisioned):
     """Why a paired fleet's run cannot have its organisation and owner, or None: the placeholder address, a name the
-    API refuses, or, once a run has provisioned the fleet (saved's provisioned), any change to them."""
-    name = answers["adminName"]
-    if answers["adminEmail"] == PLACEHOLDER_EMAIL:
+    API refuses, or, once a run has provisioned the fleet (provisioned, its record), any change to them: another
+    organisation would make a second fleet, and the API keeps the owner it has."""
+    now = owner(answers)
+    if now["email"] == PLACEHOLDER_EMAIL:
         return ("A fleet set up for workstation pairing makes its owner the organisation's administrator for good: "
                 "pass --admin-email with the owner's own address.")
+    name = now["name"]
     if not (isinstance(name, str) and 0 < len(name) <= 120 and name == name.strip() and name.isprintable()):
         return "--admin-name must be one line of at most 120 characters."
-    changed = [flag for key, flag in FIXED if saved.get("provisioned") and answers[key] != saved.get(key)]
-    if changed:
-        return (f"This fleet is provisioned in organisation {saved['organisation']} with owner {saved['adminName']} "
-                f"<{saved['adminEmail']}>, which setup cannot change: another organisation would make a second fleet, "
-                f"and the API keeps the owner it has. Leave out {', '.join(changed)}, or pass the recorded values.")
-    return None
+    if not provisioned:
+        return None
+    organisation, was = provisioned["organisation"], provisioned["owner"]
+    changed = [flag for flag, value, recorded in (("--organisation", answers["organisation"], organisation),
+                                                   ("--admin-email", now["email"], was["email"]),
+                                                   ("--admin-name", name, was["name"])) if value != recorded]
+    return (f"This fleet is provisioned in organisation {organisation} with owner {was['name']} <{was['email']}>, "
+            "which setup cannot change: another organisation would make a second fleet, and the API keeps the owner "
+            f"it has. Leave out {', '.join(changed)}, or pass the recorded values." if changed else None)
 
 
 def specification(answers, fields, records, adopt):
@@ -70,6 +83,22 @@ def specification(answers, fields, records, adopt):
     if answers.get("initiativeId"):
         spec["initiative"] = {"id": answers["initiativeId"], **({"adopt": True} if adopt else {})}
     return spec
+
+
+def record(spec, previous):
+    """What a provisioning registered, from the specification it was sent: the organisation, owner and officers, and
+    whether the owner's first invite is settled (finish_setup), which a later one keeps from previous, the record
+    before it."""
+    return {"organisation": spec["organisation"], "owner": spec["owner"],
+            "officers": [spec["rearAdmiral"]["name"], *(row["name"] for row in spec["captains"])],
+            "inviteSettled": bool(previous and previous.get("inviteSettled"))}
+
+
+def removed(previous, spec):
+    """The officers the last provisioning registered (previous, its record) that spec lacks: provisioning leaves their
+    agent records active."""
+    now = record(spec, None)["officers"]
+    return [name for name in (previous or {}).get("officers", []) if name not in now]
 
 
 def provisioned(output, grant_pattern):
@@ -93,19 +122,12 @@ def invite(output):
     return code
 
 
-def no_invite(printed, command):
-    """The closing line of a run that printed no invite, for an owner who already had one (printed) or not."""
-    if printed:
-        return ("the owner's first invite was printed on an earlier run. For a new one, which revokes any earlier, "
-                f"run on this VM: {command}")
-    return ("setup printed no owner invite: it prints one only to a terminal. For the owner's first invite, save one "
-            f"straight to Subspace Desktop's device-invite as {DOC} says, or run on this VM, in a terminal: {command}")
-
-
-def removed(saved, answers, ident):
-    """The officers a rerun's roster no longer has, whose agent records the provisioning leaves active."""
-    def officers(source):
-        names = [source["rearAdmiral"], *source.get("captains", [])] if source.get("rearAdmiral") else []
-        return {ident(name, "Officer"): name for name in names}
-    now = officers(answers)
-    return [name for key, name in officers(saved).items() if key not in now]
+def no_invite(reason, command):
+    """The closing line of a run that printed no invite: its first was settled on an earlier run ("settled"), or this
+    one has no terminal ("terminal") or got none from the API ("failed")."""
+    if reason == "settled":
+        return ("setup makes the owner's first invite only on its first successful run. For a new one, which revokes "
+                f"any earlier, run on this VM: {command}")
+    return (("setup printed no owner invite: it prints one only to a terminal. " if reason == "terminal" else "")
+            + f"For the owner's first invite, save one straight to Subspace Desktop's device-invite as {DOC} says, or "
+            f"run on this VM, in a terminal: {command}")
