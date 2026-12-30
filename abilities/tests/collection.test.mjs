@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mcpEvidenceFixture } from "../../subspace-api/tests/mcp-evidence-fixture.ts";
 
-import { source, suco, reads, names, collection } from "./collection.mjs";
+import { source, suco, reads, names, collection, marketplaceReceipts } from "./collection.mjs";
 test("installed collection exercises the SQLite API through CLI and MCP", async () => {
   const api = await mcpEvidenceFixture("sqlite");
   const home = mkdtempSync(join(tmpdir(), "suco-reads-"));
@@ -651,20 +651,7 @@ esac
       (
         await run("known", {
           complete: true,
-          receipts: [
-            {
-              requirement: "thermo",
-              session: "fixture",
-              source: "https://github.com/example/navigation/pull/42",
-              independent: true,
-              verdict: "clear",
-              openFindings: [],
-              decisionsRecorded: true,
-              head: report.revision.head,
-              target: report.revision.target,
-              mergeBase: report.revision.mergeBase,
-            },
-          ],
+          receipts: marketplaceReceipts("https://github.com/example/navigation/pull/42", report.revision),
         })
       ).status,
     ).toBe("covered");
