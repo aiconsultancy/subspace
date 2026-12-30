@@ -1,0 +1,8 @@
+{
+  "title": "Keep Add files in view after an upload",
+  "layout": "side-by-side",
+  "panels": [
+    { "image": "before.png" },
+    { "image": "after.png" }
+  ]
+}
