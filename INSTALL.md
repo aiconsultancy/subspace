@@ -370,9 +370,11 @@ answer it now.
     way the desktop's ports normally travel through the SSH tunnel. If
     workstations and the VM already share the organisation's ZTNA, VPN or
     routed network, offer [direct private HTTPS and IRC](docs/private-access.md#an-existing-private-network)
-    instead (`--private-network`). This requires configured production
-    sign-in (WorkOS, Entra or pairing) and a trusted certificate for the
-    private name; it is not available with the default development sign-in.
+    instead (`--private-network`). It needs a trusted certificate for the
+    private name and production sign-in: on a fresh VM setup sets the fleet
+    up for workstation pairing and prints the owner's first invite; an
+    existing fleet needs WorkOS, Entra or pairing configured first. It is
+    not available with development sign-in, so pass `--no-agent-dispatch`.
     Ask for any addresses that alone may use SSH (`--ssh-from`). Keep the
     SSH route for administration.
     For self-hosted private access inside Desktop, use
@@ -1324,12 +1326,15 @@ subnets in the user's virtual network. Run it only when the user asks.
      admiral's gateway;
    - applies the lockdown, starts the TLS proxy if direct private access
      was selected, and runs the privacy audit. Direct private access
-     requires production sign-in; it skips the development sign-in steps
-     above and leaves fleet registration to the operator. For an existing
-     local API, setup refuses this change unless you pass
+     requires production sign-in. On a new fleet, setup sets up workstation
+     pairing: it registers the fleet, its ships and officers as root in
+     place of the development sign-in steps above, and prints the owner's
+     first invite once at the end. On an existing fleet it skips those steps
+     and leaves fleet registration to the operator. For an existing local
+     API, setup refuses this change unless you pass
      `--accept-officer-tracker-access-loss`: officers lose installer-managed
-     tracker access (MCP and REST tools, signed enrolment and dispatch) until
-     setup supports fleet registration with production sign-in.
+     tracker access (MCP and REST tools, signed enrolment and dispatch), as
+     setup registers only a fleet it set up with pairing.
 4. Confirms the lockdown over a fresh SSH connection, then runs the audit
    again. If that connection fails, the change rolls itself back after three
    minutes to the last confirmed lockdown, and the installer stops with an

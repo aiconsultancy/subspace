@@ -36,34 +36,47 @@ if it includes the listener. Allow TCP 443 and 6697 only on that private path
 in the cloud and network access policies. Do not forward public traffic to
 those ports, including through a public tunnel.
 
+**A new fleet** on a fresh VM, with no `/root/fleet/api.env`, is set up for
+workstation pairing. Setup gives the API `AUTH_PROVIDERS=pairing`,
+`ENABLE_DEV_AUTH=false`, `NODE_ENV=production` and a `DEVICE_TOKEN_AUDIENCE`
+of the private name's origin, keeping any of these you set in `api.env`
+first. It registers the fleet, its channels, ships and officers and its
+initiative as root, with no development sign-in, gives the officers signed
+access, and records the choice in `answers.json` as `"signIn": "pairing"`.
+At the very end of that run it prints the owner's first invite once: the
+owner is `--admin-email`. Pass `--no-agent-dispatch`: agent dispatch still
+needs development sign-in. Demo data is not seeded.
+
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
-MCP and REST tools, signed enrolment and dispatch) until setup supports
-fleet registration with production sign-in. If you need those tools, keep
-your current sign-in and leave private ingress off. If you choose to
-proceed, pass `--accept-officer-tracker-access-loss` on the dry run and the
-real run that remove the block. This flag is not saved.
+MCP and REST tools, signed enrolment and dispatch): setup registers a fleet
+with production sign-in only when it set the fleet up with pairing on its
+first run. If you need those tools, keep your current sign-in and leave
+private ingress off. If you choose to proceed, pass
+`--accept-officer-tracker-access-loss` on the dry run and the real run that
+remove the block. This flag is not saved.
 
-The API must already be configured for production sign-in: WorkOS, Entra,
-pairing, or several of them. Set `NODE_ENV=production`, `ENABLE_DEV_AUTH=false`,
-and `AUTH_PROVIDERS` to a comma-separated list of `workos`, `entra` and
-`pairing` in the VM's root-only `/root/fleet/api.env`, with each
-provider's settings from the API guide's
+For an existing fleet, the API must already be configured for production
+sign-in: WorkOS, Entra, pairing, or several of them. Set
+`NODE_ENV=production`, `ENABLE_DEV_AUTH=false`, and `AUTH_PROVIDERS` to a
+comma-separated list of `workos`, `entra` and `pairing` in the VM's root-only
+`/root/fleet/api.env`, with each provider's settings from the API guide's
 [external sign-in](../subspace-api/README.md#external-sign-in) and
-[workstation pairing](../subspace-api/README.md#workstation-pairing)
-sections. With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private
-name's own origin, `https://fleet.example.com` with no path or trailing
-slash, so that paired workstations sign their tokens for the address they
-use. Keep `AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false`
-has no effect on a VM that setup manages yet: its `compose.yaml` does not
-pass the setting on, and setup rewrites `api.override.yaml` on every run and
-names its Compose files explicitly, so a `compose.override.yaml` is not read
-either. WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`.
-This version of setup does not automatically
-register the fleet or agents of a local API with production sign-in, or seed
-its demo data.
-Turn off guided agent dispatch for this run. **Never serve the development
-API through a proxy**: reaching it is enough to act as its administrator.
+[workstation pairing](../subspace-api/README.md#workstation-pairing) sections.
+With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private name's own
+origin, `https://fleet.example.com` with no path or trailing slash, so that
+paired workstations sign their tokens for the address they use. Keep
+`AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false` has no
+effect on a VM that setup manages yet: its `compose.yaml` does not pass the
+setting on, and setup rewrites `api.override.yaml` on every run and names its
+Compose files explicitly, so a `compose.override.yaml` is not read either.
+WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`. Setup
+refuses an audience the API would not start with, such as one with a trailing
+slash, before it changes anything. Apart from a new paired fleet, setup does
+not register the fleet or agents of a local API with production sign-in, or
+seed its demo data. Turn off guided agent dispatch for this run. **Never serve
+the development API through a proxy**: reaching it is enough to act as its
+administrator.
 
 Install the distribution's `haproxy` package on the VM. Subspace uses a
 separate unit and does not use or reconfigure the package's own proxy
@@ -88,8 +101,8 @@ does not renew the certificate. Replace the two files and rerun setup to
 pick up a renewal. The privacy audit warns if the installed certificate
 expires within 30 days.
 
-For example, on a fleet VM with a configured production API and no local
-`api` block in `fleet.json`:
+For example, on a fresh VM, or a fleet VM with a configured production API
+and no local `api` block in `fleet.json`:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \
@@ -129,7 +142,9 @@ runs, or run setup again after adding them.
 
 With pairing, [`auth:owner`](../subspace-api/README.md#the-first-owner)
 creates the organisation and its owner, an organisation administrator, and
-prints the owner's first invite. The owner pairs Subspace Desktop over the
+prints the owner's first invite. For a new paired fleet, setup has done this
+and printed the invite at the end of its first run; the command in step 2
+makes a new one, which revokes it. The owner pairs Subspace Desktop over the
 private network, on a workstation already connected to it:
 
 1. Point Desktop at the private name with a

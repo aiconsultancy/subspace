@@ -1912,16 +1912,25 @@ crew context's `pullRequest` stays `null`.
 
 `subspace-setup` registers the same records with the API on its VM before it
 runs the installer, so [agent dispatch](#agent-dispatch) can sign the rear
-admiral in, and `subspace-setup register-fleet` registers a further fleet's
-from its `subspace-setup fleet-registration` output. `subspace-setup
---fleet-api-url <https address>` sets the address (`--fleet-api-url tunnel`
-goes back to the tunnel's end). A further fleet's registration carries only
-an address given that way, or none while its Fleet API is off: every fleet's
-tunnel uses the same local ports, so the tunnel's loopback end belongs to the
-first fleet, and `register-fleet` refuses a loopback address for a further
-fleet. Without one, the API keeps the address it has. Setup gives the fleet's
-initiative no channels of its own: the standard channels belong to the fleet
-and its ships.
+admiral in. A new fleet on a [private
+network](../docs/private-access.md#an-existing-private-network) is set up for
+workstation pairing instead (`"signIn": "pairing"` in `answers.json`, while
+`api.env` names `pairing` alone): setup sends the same fleet, channels, ships
+and officers, with the owner (`--admin-email`) and the initiative, to the
+API's `auth:provision-fleet` as root, last before the installer, and keeps the
+officers' enrolment grant it returns in the secrets directory only. When that
+run created the owner, setup prints the owner's first invite once, at the very
+end, and keeps it nowhere. `subspace-setup token`, `demo`, `register-fleet`
+and `rename-officers` need development sign-in and stop on such a fleet.
+`subspace-setup register-fleet` registers a further fleet's from its
+`subspace-setup fleet-registration` output. `subspace-setup --fleet-api-url
+<https address>` sets the address (`--fleet-api-url tunnel` goes back to the
+tunnel's end). A further fleet's registration carries only an address given
+that way, or none while its Fleet API is off: every fleet's tunnel uses the
+same local ports, so the tunnel's loopback end belongs to the first fleet, and
+`register-fleet` refuses a loopback address for a further fleet. Without one,
+the API keeps the address it has. Setup gives the fleet's initiative no
+channels of its own: the standard channels belong to the fleet and its ships.
 
 For individually managed services, export the fleet's service metadata with
 `subspace-fleetctl service-metadata` and apply it on the API host with
@@ -2336,7 +2345,8 @@ and the operator can reach. Its sign-in route can still create development
 organisations and people in the database for anyone who reaches it. If the
 database's people use production sign-in (WorkOS, Entra or pairing),
 configure that in `/root/fleet/api.env` and set `ENABLE_DEV_AUTH=false`;
-setup then leaves the registration to you, as it does on its own PostgreSQL.
+setup then leaves the registration to you, as it does on its own PostgreSQL,
+unless it set the fleet up with pairing on its first run.
 
 ### Upgrade, switching and uninstall
 
