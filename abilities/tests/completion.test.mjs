@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { source, collection } from "./collection.mjs";
+import { source, collection, marketplaceReceipts } from "./collection.mjs";
 import { head, mergeBase, fixture, github, url, issue, page } from "./packet-fixture.mjs";
 
 async function exercise(mode, check) {
@@ -201,18 +201,7 @@ async function exercise(mode, check) {
         repository: "example/navigation",
         pullRequest: 42,
         complete: true,
-        receipts: ["thermo", "thermo-general", "thermo-test-suite"].map((requirement) => ({
-          source: url,
-          head,
-          target: "main",
-          mergeBase,
-          requirement,
-          session: requirement,
-          independent: true,
-          verdict: "clear",
-          openFindings: [],
-          decisionsRecorded: true,
-        })),
+        receipts: marketplaceReceipts(url, { head, target: "main", mergeBase }),
       },
     };
     const input = {

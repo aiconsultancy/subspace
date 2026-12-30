@@ -55,6 +55,7 @@ test("all three marketplace passes need a clear receipt for the head", () => {
     expect(status(receipts.filter((entry) => entry !== review))).toBe("unknown");
     for (const finding of ["P0", "P1", "P2", "P3"]) {
       const open = { ...review, openFindings: [finding] };
+      expect(status([open])).toBe("blocked");
       expect(status([open, ...receipts])).toBe("blocked");
       expect(status([{ ...open, head: "c".repeat(40) }, ...receipts])).toBe("blocked");
       expect(status([{ ...open, superseded: true }, ...receipts])).toBe("covered");

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { collection, source } from "./collection.mjs";
+import { collection, source, marketplaceReceipts } from "./collection.mjs";
 test("installed readiness combines pinned GETs, issue requirements, evidence and reviews", async () => {
   const home = mkdtempSync(join(tmpdir(), "suco-ready-"));
   const head = "a".repeat(40),
@@ -17,18 +17,7 @@ test("installed readiness combines pinned GETs, issue requirements, evidence and
       repository: "example/navigation",
       pullRequest: 42,
       complete: true,
-      receipts: ["thermo", "thermo-general", "thermo-test-suite"].map((requirement) => ({
-        source: url,
-        head,
-        target: "main",
-        mergeBase,
-        requirement,
-        session: requirement,
-        independent: true,
-        verdict: "clear",
-        openFindings: [],
-        decisionsRecorded: true,
-      })),
+      receipts: marketplaceReceipts(url, { head, target: "main", mergeBase }),
     },
   };
   let denied = false;
