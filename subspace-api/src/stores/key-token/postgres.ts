@@ -14,7 +14,7 @@ import {
 import * as schema from "../../schema";
 import { claimTokenPostgres } from "../token-replay/postgres";
 import type { KeyTokenStore } from "./store";
-import { credentialQuery } from "../sign-in-queries";
+import { activityJoin, credentialQuery } from "../sign-in-queries";
 
 /** The key token queries and database clock PostgreSQL has always used, behind the store operations. */
 export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
@@ -22,9 +22,10 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
   return {
     findCredentials: (fingerprint) =>
       db
-        .select(query.fields)
+        .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
+        .leftJoin(schema.memberActivity, activityJoin(schema))
         .innerJoin(organisations, query.organisationJoin)
         .leftJoin(fleets, query.fleetJoin)
         .leftJoin(ships, query.shipJoin)

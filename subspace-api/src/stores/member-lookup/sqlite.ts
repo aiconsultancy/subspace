@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
-import { memberQueries } from "../sign-in-queries";
+import { activityJoin, memberQueries } from "../sign-in-queries";
 import {
   type LinkableAccount,
   type MatchedMember,
@@ -33,8 +33,9 @@ const notStartingWith = (prefix: string) =>
 
 const registeredSqlite = (db: SqliteReader, account: SignInAccount) =>
   db
-    .select(query.fields)
+    .select({ ...query.fields, activityAt: sqlite.memberActivity.lastActiveAt })
     .from(sqlite.users)
+    .leftJoin(sqlite.memberActivity, activityJoin(sqlite))
     .leftJoin(sqlite.fleets, query.fleetJoin)
     .leftJoin(sqlite.ships, query.shipJoin)
     .innerJoin(sqlite.organisations, query.organisationJoin)
@@ -43,9 +44,10 @@ const registeredSqlite = (db: SqliteReader, account: SignInAccount) =>
 
 const linkedSqlite = (db: SqliteReader, account: LinkableAccount) =>
   db
-    .select(query.fields)
+    .select({ ...query.fields, activityAt: sqlite.memberActivity.lastActiveAt })
     .from(sqlite.memberIdentities)
     .innerJoin(sqlite.users, query.identityJoin)
+    .leftJoin(sqlite.memberActivity, activityJoin(sqlite))
     .leftJoin(sqlite.fleets, query.fleetJoin)
     .leftJoin(sqlite.ships, query.shipJoin)
     .where(query.linked(account))
