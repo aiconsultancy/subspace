@@ -111,7 +111,7 @@ test.describe("a phone", () => {
       await expect(fold).toHaveAttribute("aria-expanded", "true");
     });
 
-  test("keeps an open property editor when it folds or the tablet turns", async ({
+  test("saves the due date on blur and keeps its open editor when the tablet turns", async ({
     page,
   }) => {
     await open(page, "/issues/PLAT-31");
@@ -126,12 +126,15 @@ test.describe("a phone", () => {
     await page.setViewportSize({ width: 1180, height: 820 });
 
     await expect(fold).toHaveCount(0);
+    // Folding blurs the date control, which commits the edit.
+    await page.getByRole("button", { name: "Edit due date" }).tap();
     await expect(field).toHaveValue("2027-01-15");
 
-    await field.focus();
+    await field.fill("2027-01-16");
     await page.setViewportSize({ width: 820, height: 1180 });
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(field).toBeFocused();
+    await expect(field).toHaveValue("2027-01-16");
   });
 
   test("swipes between the board's columns, and the page stays put", async ({

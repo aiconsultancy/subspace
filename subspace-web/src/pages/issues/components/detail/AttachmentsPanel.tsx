@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
@@ -36,6 +37,27 @@ export function AttachmentsPanel({
   const { attachments, uploads, view, removedOpen, handleRemovedOpen } = files;
   const removal = useAttachmentRemoval(issueKey);
   const items = attachments.data ?? [];
+
+  // Replacing a progress row with a taller tile can push the focused
+  // button below a phone viewport. Don't follow remote changes or moved focus.
+  const sending = uploads.entries.some((entry) => entry.state === "sending");
+  const uploading = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    const before = uploading.current;
+    uploading.current = sending ? items.length : null;
+    const button = document.activeElement;
+
+    if (
+      before === null ||
+      items.length <= before ||
+      button?.id !== addIds.files
+    )
+      return;
+
+    if (button.getBoundingClientRect().bottom > window.innerHeight)
+      button.scrollIntoView({ block: "nearest" });
+  }, [items.length, sending]);
 
   const empty = view === "empty";
   const ids: Partial<typeof addIds> = empty ? {} : addIds;
