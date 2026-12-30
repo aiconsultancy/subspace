@@ -95,9 +95,11 @@ setting on, and setup rewrites `api.override.yaml` on every run and names its
 Compose files explicitly, so a `compose.override.yaml` is not read either.
 WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`. Apart
 from a new paired fleet, setup does not register the fleet or agents of a
-local API with production sign-in, or seed its demo data. Turn off guided
-agent dispatch for this run. **Never serve the development API through a
-proxy**: reaching it is enough to act as its administrator.
+local API with production sign-in, or seed its demo data. Agent dispatch
+works on a fleet that setup paired, reruns included, while `AUTH_PROVIDERS`
+is `pairing` alone; on any other fleet with production sign-in, pass
+`--no-agent-dispatch`. **Never serve the development API through a proxy**:
+reaching it is enough to act as its administrator.
 
 Install the distribution's `haproxy` package on the VM. Subspace uses a
 separate unit and does not use or reconfigure the package's own proxy

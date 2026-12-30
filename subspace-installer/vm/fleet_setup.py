@@ -18,8 +18,10 @@ over SSH. It:
    standard channels, a ship per captain and the rear admiral's and captains'
    agent records (lib/fleet_records.py);
 5. enables Stargate's Fleet API when the pinned Stargate has it, and agent
-   dispatch when asked (off by default), giving the rear admiral's gateway a
-   token for the rear admiral's own agent identity;
+   dispatch when asked (off by default), which acts as the rear admiral's own
+   agent identity: through its signed access on a fleet set up for
+   workstation pairing or with decision outcome DMs, otherwise with a
+   development token setup gives the rear admiral's gateway;
 6. locks the VM down (see lockdown.sh) and writes a non-secret summary that
    the host reads.
 
@@ -5382,7 +5384,8 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
                 # Without development sign-in, setup writes no API settings, which dispatch needs.
                 require(not dispatch_uses_api(answers),
                         "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
-                        "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
+                        "the API offers development sign-in, or on a fleet it set up for workstation pairing while "
+                        "AUTH_PROVIDERS is pairing alone. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
                         "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
                         "'Agent dispatch').")
 
