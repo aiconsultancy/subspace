@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import { defaultEnrolmentLifetime } from "../../enrolment";
 import { StargateReadOrigin, validateFleetServices } from "../../fleet-access-schema";
-import { reconcileFleetOfficer } from "../agent-catalogue/policy";
+import { reconcileFleetOfficer, updateRegistration } from "../agent-catalogue/policy";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
 import { ReservedUsernames } from "../../usernames";
@@ -73,16 +73,66 @@ function reconcileFleet(
   });
 }
 
+/**
+ * Which existing ship each captain takes, decided before anything is written: the ship named as
+ * the specification names it, as before, unless no ship has that name; then the captain's current
+ * ship, which takes the new name, so a rename keeps one ship record. Captains who swap ship names
+ * swap ships. A ship two captains would take, one by its current name and one renaming it, is
+ * refused before anything is written.
+ */
+function planShips(
+  edits: FleetProvisioningEdits,
+  fleet: FleetRef,
+  captains: readonly FleetProvisionInput["captains"][number][],
+  ships: readonly Ship[],
+) {
+  return Effect.gen(function* () {
+    const byName = new Map(ships.map((ship) => [lower(ship.name), ship]));
+    const byId = new Map(ships.map((ship) => [ship.id, ship]));
+    const current = new Map<string, Ship>();
+    for (const captain of captains) {
+      const held = yield* edits.agents.agentNamed(fleet.organisationId, captain.name);
+      const agent = held?.agent;
+      const ship =
+        agent?.active && agent.agentFleetId === fleet.id && agent.agentRank === "captain"
+          ? byId.get(agent.agentShipId ?? "")
+          : undefined;
+      if (ship) current.set(captain.name, ship);
+    }
+    const plan = new Map(
+      captains.map((captain) => [
+        captain.name,
+        byName.get(lower(captain.ship)) ?? current.get(captain.name),
+      ]),
+    );
+    // Two captains can meet at one ship only when one keeps a name the other's ship gives up.
+    const taken = new Map<string, string>();
+    for (const captain of captains) {
+      const ship = plan.get(captain.name);
+      if (!ship) continue;
+      const other = taken.get(ship.id);
+      if (other)
+        return yield* Effect.fail(
+          new BootstrapRefused(
+            `Captains ${other} and ${captain.name} would both take ship ${ship.name}: rename it in a run of its own first.`,
+          ),
+        );
+      taken.set(ship.id, captain.name);
+    }
+    return plan;
+  });
+}
+
 function reconcileOfficerShip(
   edits: FleetProvisioningEdits,
   owner: Member,
   fleet: FleetRef,
   officer: RosterOfficer,
-  existingShips: ReadonlyMap<string, Ship>,
+  plan: ReadonlyMap<string, Ship | undefined>,
 ) {
   return Effect.gen(function* () {
     if (officer.rank === "rearAdmiral") return undefined;
-    const old = existingShips.get(lower(officer.ship));
+    const old = plan.get(officer.name);
     const ship = yield* old
       ? renameShipWith(edits.fleetWrites, owner, old.id, {
           name: officer.ship,
@@ -111,7 +161,8 @@ function reconcileRoster(
   return Effect.gen(function* () {
     const rows = yield* edits.ships(fleet.organisationId, fleet.id);
     if (rows === null) return yield* Effect.fail(problem(404, "Fleet not found."));
-    const existingShips = new Map(shipDtos(rows).map((ship) => [lower(ship.name), ship]));
+    const ships = shipDtos(rows);
+    const plan = yield* planShips(edits, fleet, spec.captains, ships);
     const roster: RosterOfficer[] = [
       { ...spec.rearAdmiral, rank: "rearAdmiral" },
       ...spec.captains.map((captain) => ({ ...captain, rank: "captain" as const })),
@@ -123,7 +174,7 @@ function reconcileRoster(
         fleet,
         officer,
         owner.id,
-        reconcileOfficerShip(edits, owner, fleet, officer, existingShips),
+        reconcileOfficerShip(edits, owner, fleet, officer, plan),
       );
       if (outcome !== "unchanged")
         yield* edits.audit(fleet.organisationId, {
@@ -133,9 +184,59 @@ function reconcileRoster(
           summary: "Reconciled an officer on the API host.",
           changes: { fleetId: fleet.id, rank: officer.rank, shipId },
         });
-      officers.push({ name: officer.name, id });
+      officers.push({ name: officer.name, id, shipId });
     }
-    return officers;
+    if (spec.deactivateMissing) yield* deactivateMissing(edits, owner, fleet, officers, ships);
+    return officers.map(({ name, id }) => ({ name, id }));
+  });
+}
+
+/**
+ * With deactivateMissing: deactivate the fleet's active rear admirals and captains that the roster
+ * left out, as an administrator's deactivation does (their key credentials stay, refused while the
+ * agent is inactive), and clear the channel of each ship whose captain left and that no officer on
+ * the roster took. Nothing outside this fleet's officers is read or written.
+ */
+function deactivateMissing(
+  edits: FleetProvisioningEdits,
+  owner: Member,
+  fleet: FleetRef,
+  kept: readonly { id: string; shipId: string | null }[],
+  ships: readonly Ship[],
+) {
+  return Effect.gen(function* () {
+    const keptIds = new Set(kept.map((officer) => officer.id));
+    const usedShips = new Set(kept.map((officer) => officer.shipId));
+    for (const agent of yield* edits.fleetOfficers(fleet.organisationId, fleet.id)) {
+      if (keptIds.has(agent.id)) continue;
+      yield* updateRegistration(edits.agents, agent, {
+        active: false,
+        deactivatedAt: new Date(),
+        deactivatedById: owner.id,
+      });
+      yield* edits.audit(fleet.organisationId, {
+        action: "agentDeactivated",
+        entityType: "Agent",
+        entityId: agent.id,
+        summary: "Deactivated an officer the fleet's roster no longer has, on the API host.",
+        changes: { fleetId: fleet.id, rank: agent.agentRank, active: false },
+      });
+      const ship = ships.find((row) => row.id === agent.agentShipId);
+      if (!ship || usedShips.has(ship.id) || ship.channel === null) continue;
+      usedShips.add(ship.id);
+      const cleared = yield* renameShipWith(edits.fleetWrites, owner, ship.id, {
+        name: ship.name,
+        channel: null,
+        version: ship.version,
+      });
+      yield* edits.audit(fleet.organisationId, {
+        action: "shipUpdated",
+        entityType: "Ship",
+        entityId: ship.id,
+        summary: "Cleared the channel of a ship whose captain left the roster, on the API host.",
+        changes: { fleetId: fleet.id, version: cleared.version, channel: null },
+      });
+    }
   });
 }
 
@@ -187,6 +288,8 @@ export const provisionFleetWith = (
     return {
       organisationId: organisation.id,
       ownerId: owner.id,
+      // The username the API allocated the owner: the officers take orders from this account.
+      ownerUsername: owner.username,
       // Reported as auth:owner reports it: a rerun creates an owner only when none is left.
       ownerCreated: Boolean(registered),
       fleetId: fleet.id,

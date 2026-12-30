@@ -1,3 +1,4 @@
+import { and, eq, inArray } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { AgentName, IrcNick } from "./agents";
 import { agentTokenAudience, authProviders, pairingAudience, reservedUsernames } from "./config";
@@ -18,6 +19,7 @@ import { fleetWritesPostgres, runFleetWritesPostgres } from "./stores/fleet-writ
 import type { FleetProvisioningEdits } from "./stores/fleet-provisioning/contract";
 import { provisionFleetWith, validateRoster } from "./stores/fleet-provisioning/policy";
 import { provisionFleetSqlite } from "./stores/fleet-provisioning/sqlite";
+import { users } from "./schema";
 import { Email, Line, Name, Uuid } from "./validation";
 
 const officer = { name: AgentName, ircNick: IrcNick, model: Line(100) };
@@ -37,6 +39,8 @@ export const FleetProvisionSpec = Schema.Struct({
   fleetAccess: Schema.optional(FleetAccessSpec),
   initiative: Schema.optional(Schema.Struct({ id: Uuid, adopt: Schema.optional(Schema.Boolean) })),
   repositories: Schema.optional(SetRepos.fields.repositories),
+  // When true, this fleet's active rear admiral and captains that the specification leaves out are deactivated.
+  deactivateMissing: Schema.optional(Schema.Boolean),
 });
 
 type Spec = typeof FleetProvisionSpec.Type;
@@ -75,6 +79,18 @@ function fleetProvisioningEditsPostgres(tx: Db): FleetProvisioningEdits {
       provisionFleetAccessPostgres(tx, owner, fleetId, created, spec, stargateOrigin),
     ships: (organisationId, fleetId) => readFleetShips(postgresRows(tx), organisationId, fleetId),
     agents: agentEditsPostgres(tx),
+    fleetOfficers: (organisationId, fleetId) =>
+      tx
+        .select()
+        .from(users)
+        .where(
+          and(
+            eq(users.organisationId, organisationId),
+            eq(users.agentFleetId, fleetId),
+            inArray(users.agentRank, ["rearAdmiral", "captain"]),
+            eq(users.active, true),
+          ),
+        ),
     initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),
     projects: (organisationId, repositories) =>
       checkProjectsWith(placement, organisationId, repositories),

@@ -33,6 +33,7 @@ type Provisioned = Effect.Success<ReturnType<typeof provisionFleet>>;
 type Snapshot = {
   readonly organisations: number;
   readonly users: number;
+  readonly ownerUsername: string | null;
   readonly fleets: readonly { id: string; slug: string; ircHost: string | null; version: number }[];
   readonly ships: readonly { id: string; name: string; channel: string | null; version: number }[];
   readonly agents: readonly {
@@ -40,6 +41,7 @@ type Snapshot = {
     displayName: string;
     agentModel: string | null;
     agentShip: string | null;
+    agentShipId: string | null;
     agentFleetId: string | null;
     active: boolean;
     version: number;
@@ -69,6 +71,7 @@ const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
 const emptySnapshot: Snapshot = {
   organisations: 0,
   users: 0,
+  ownerUsername: null,
   fleets: [],
   ships: [],
   agents: [],
@@ -103,6 +106,25 @@ function specFor(organisation: string, slug = "example"): FleetProvisionInput {
     ],
   };
 }
+
+const captain = (slug: string, name: string, ship: string) => ({
+  name: `${slug}-${name}`,
+  ircNick: `${slug}-${name}`,
+  model: "example-model",
+  ship,
+  channel: `#${slug}-${name}`,
+});
+
+/** specFor with the captains given as [name, ship]. */
+const withCaptains = (spec: FleetProvisionInput, captains: readonly [string, string][]) => ({
+  ...spec,
+  captains: captains.map(([name, ship]) => captain(spec.fleet.slug, name, ship)),
+});
+
+const agentNamed = (state: Snapshot, name: string) =>
+  state.agents.find((agent) => agent.displayName === name)!;
+const shipNamed = (state: Snapshot, name: string) =>
+  state.ships.find((ship) => ship.name === name)!;
 
 const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
 
@@ -151,6 +173,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
       return {
         organisations: 1,
         users: users.length,
+        ownerUsername: users.find((u) => u.agentRank === null)?.username ?? null,
         fleets: byId(
           fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
         ),
@@ -165,6 +188,7 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
               displayName: u.displayName,
               agentModel: u.agentModel,
               agentShip: u.agentShip,
+              agentShipId: u.agentShipId,
               agentFleetId: u.agentFleetId,
               active: Boolean(u.active),
               version: u.version,
@@ -276,6 +300,7 @@ function postgresAdapter(url: string): Adapter {
         return {
           organisations: 1,
           users: users.length,
+          ownerUsername: users.find((u) => u.agentRank === null)?.username ?? null,
           fleets: byId(
             fleets.map((f) => ({ id: f.id, slug: f.slug, ircHost: f.ircHost, version: f.version })),
           ),
@@ -290,6 +315,7 @@ function postgresAdapter(url: string): Adapter {
                 displayName: u.displayName,
                 agentModel: u.agentModel,
                 agentShip: u.agentShip,
+                agentShipId: u.agentShipId,
                 agentFleetId: u.agentFleetId,
                 active: u.active,
                 version: u.version,
@@ -365,6 +391,162 @@ function postgresAdapter(url: string): Adapter {
 }
 
 const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> = [
+  [
+    "deactivates the officers the roster leaves out only when asked, and never another fleet's",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const full = withCaptains(specFor(externalId), [
+          ["vireo", "Vireo"],
+          ["ouzel", "Ouzel"],
+        ]);
+        const first = yield* a.provision(full);
+        yield* a.provision(withCaptains(specFor(externalId, "other"), [["kestrel", "Kestrel"]]));
+        const before = yield* a.snapshot(externalId);
+        const short = withCaptains(specFor(externalId), [["vireo", "Vireo"]]);
+
+        // Without the boolean, omission deactivates nothing, as before.
+        const kept = yield* a.provision(short);
+        expect(kept.officers.map((o) => o.name)).toEqual(["example-atlas", "example-vireo"]);
+        const unchanged = yield* a.snapshot(externalId);
+        expect(unchanged.agents).toEqual(before.agents);
+        expect(unchanged.ships).toEqual(before.ships);
+
+        const retired = yield* a.provision({ ...short, deactivateMissing: true });
+        expect(retired.grant.maxUses).toBe(2);
+        const after = yield* a.snapshot(externalId);
+        const ouzel = agentNamed(after, "example-ouzel");
+        expect(ouzel.active).toBe(false);
+        expect(shipNamed(after, "Ouzel").channel).toBeNull();
+        for (const agent of after.agents)
+          if (agent.displayName !== "example-ouzel")
+            expect(agent).toEqual(before.agents.find((row) => row.id === agent.id)!);
+        expect(after.ships.filter((ship) => ship.name !== "Ouzel")).toEqual(
+          before.ships.filter((ship) => ship.name !== "Ouzel"),
+        );
+        const added = after.auditRows.filter(
+          (row) => !unchanged.auditRows.some((old) => old.id === row.id),
+        );
+        expect(added.map((row) => row.action).toSorted()).toEqual([
+          "agentDeactivated",
+          "enrolmentTokenCreated",
+          "shipUpdated",
+        ]);
+        expect(added.find((row) => row.action === "agentDeactivated")).toMatchObject({
+          entityId: ouzel.id,
+          changes: { fleetId: first.fleetId, rank: "captain", active: false },
+        });
+
+        // Run again: nothing more changes.
+        yield* a.provision({ ...short, deactivateMissing: true });
+        const again = yield* a.snapshot(externalId);
+        expect(again.agents).toEqual(after.agents);
+        expect(again.ships).toEqual(after.ships);
+      }),
+  ],
+  [
+    "refuses an officer who returns after deactivateMissing, leaving every table as it was",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const full = withCaptains(specFor(externalId), [
+          ["vireo", "Vireo"],
+          ["ouzel", "Ouzel"],
+        ]);
+        yield* a.provision(full);
+        yield* a.provision({
+          ...withCaptains(specFor(externalId), [["vireo", "Vireo"]]),
+          deactivateMissing: true,
+        });
+        const before = yield* a.snapshot(externalId);
+        const refusal = yield* Effect.flip(a.provision({ ...full, deactivateMissing: true }));
+        expect(refusal).toMatchObject({
+          status: 409,
+          detail: "Agent 'example-ouzel' is deactivated. Ask an administrator to reactivate it.",
+        });
+        expect(yield* a.snapshot(externalId)).toEqual(before);
+      }),
+  ],
+  [
+    "reports the owner's allocated username",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const result = yield* a.provision(specFor(externalId));
+        const state = yield* a.snapshot(externalId);
+        expect(typeof result.ownerUsername).toBe("string");
+        expect(result.ownerUsername).toBe(state.ownerUsername);
+        expect((yield* a.provision(specFor(externalId))).ownerUsername).toBe(state.ownerUsername);
+      }),
+  ],
+  [
+    "renames a captain's ship in place, and swaps ships for captains who swap names",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Ouzel"],
+          ]),
+        );
+        const before = yield* a.snapshot(externalId);
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Vireo Two"],
+            ["ouzel", "Ouzel"],
+          ]),
+        );
+        const renamed = yield* a.snapshot(externalId);
+        expect(renamed.ships.length).toBe(2);
+        expect(shipNamed(renamed, "Vireo Two").id).toBe(shipNamed(before, "Vireo").id);
+        expect(agentNamed(renamed, "example-vireo")).toMatchObject({
+          agentShip: "Vireo Two",
+          agentShipId: shipNamed(before, "Vireo").id,
+        });
+
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Ouzel"],
+            ["ouzel", "Vireo Two"],
+          ]),
+        );
+        const swapped = yield* a.snapshot(externalId);
+        expect(swapped.ships.map(({ id, name }) => ({ id, name }))).toEqual(
+          renamed.ships.map(({ id, name }) => ({ id, name })),
+        );
+        expect(agentNamed(swapped, "example-vireo").agentShipId).toBe(
+          shipNamed(renamed, "Ouzel").id,
+        );
+        expect(agentNamed(swapped, "example-ouzel").agentShipId).toBe(
+          shipNamed(renamed, "Vireo Two").id,
+        );
+        expect(shipNamed(swapped, "Ouzel").channel).toBe("#example-vireo");
+      }),
+  ],
+  [
+    "refuses a ship two captains would take, leaving every table as it was",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = specFor(externalId);
+        yield* a.provision(withCaptains(spec, [["vireo", "Vireo"]]));
+        const before = yield* a.snapshot(externalId);
+        const refusal = yield* Effect.flip(
+          a.provision(
+            withCaptains(spec, [
+              ["vireo", "Gamma"],
+              ["ouzel", "Vireo"],
+            ]),
+          ),
+        );
+        expect((refusal as Error).message).toBe(
+          "Captains example-vireo and example-ouzel would both take ship Vireo: rename it in a run of its own first.",
+        );
+        expect(yield* a.snapshot(externalId)).toEqual(before);
+      }),
+  ],
   [
     "provisions a fresh fleet, and a rerun reuses every record without new fleet, ship or officer rows",
     (a) =>

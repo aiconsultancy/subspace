@@ -3182,7 +3182,9 @@ The command needs the API's database settings, `AUTH_PROVIDERS` with `pairing`,
 `auth:owner` for those. Its output holds the grant, which can enrol any officer
 of the fleet until it is spent or expires after an hour, so provision close to
 enrolment, keep it out of logs and pass it to Stargate over a trusted channel.
-The specification, output, rerun and revocation rules are in the
+With `"deactivateMissing": true`, the officers it leaves out are deactivated.
+The output also names the owner's username. The specification, output, rerun
+and revocation rules are in the
 [workstation pairing change record](docs/changes/workstation-pairing/README.md#provision-a-fleet-for-setup).
 For managed Stargate access, see the default origin, legacy gateway opt-out
 and existing fleet command in the [fleet service registration guide](docs/fleet-access.md#upgrade-and-register-services).

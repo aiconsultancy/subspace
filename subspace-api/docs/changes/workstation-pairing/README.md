@@ -101,15 +101,21 @@ symlink). It has no HTTP route. A request looks like this:
   `auth:owner`. Give `owner.name` on the first run; the e-mail is optional. On
   reruns the existing owner is reused, not renamed or replaced. A `dev:ORG`
   or externally managed organisation with the same suffix is not migrated.
-- `fleet` uses the create-fleet API fields, including optional `ircWebsocketUrl`,
-  `vmHost` and `fleetApiUrl`. On a rerun, as with the update-fleet API, an
-  optional field the specification omits keeps its saved value; set it to
-  `null` to clear it. Supply the standard channel names from the installer
-  for the fleet and each captain. There is one rear admiral and up to 49
-  captains. Officer names, IRC nicks, ships and channels each differ ignoring
-  case. Officers are matched by name; same-fleet, same-rank active officers keep
-  their member IDs and key credentials. Omission does not delete a ship or
-  deactivate an officer. The command does not create Ergo accounts or keys.
+- `fleet` uses the create-fleet API fields, including optional
+  `ircWebsocketUrl`, `vmHost` and `fleetApiUrl`. On a rerun, as with the
+  update-fleet API, an optional field the specification omits keeps its saved
+  value; set it to `null` to clear it. Supply the standard channel names from
+  the installer for the fleet and each captain. There is one rear admiral and up
+  to 49 captains. Officer names, IRC nicks, ships and channels each differ
+  ignoring case. Officers are matched by name; same-fleet, same-rank active
+  officers keep their member IDs and key credentials. A captain takes the ship
+  of the name the specification gives; when no ship has that name, the captain's
+  current ship is renamed, so a renamed ship keeps its record. Captains who swap
+  ship names swap ships, which keep their names. A ship that two captains would
+  take, one keeping its name and one renaming it, is refused before anything
+  changes: rename it in a run of its own. Omission does not delete a ship or
+  deactivate an officer, unless `deactivateMissing` asks for it. The command
+  does not create Ergo accounts or keys.
 - Without an `initiative` field, setup picks a non-archived initiative: one of
   the fleet's name owned by this fleet; else the initiative assigned to the
   fleet itself, whatever its name, so renaming the fleet on a rerun keeps it;
@@ -120,6 +126,16 @@ symlink). It has no HTTP route. A request looks like this:
   `"initiative": {"id": "<UUID>", "adopt": true}`. That includes ownership
   inherited from an ancestor. An unassigned initiative can be attached without
   `adopt`.
+- `deactivateMissing` is optional and `false` by default. With `true`, the
+  command deactivates this fleet's active rear admiral and captains that the
+  specification leaves out, in the same transaction, and clears the channel of
+  each ship whose captain left that no listed captain took. It is the same
+  deactivation as `POST /api/v1/agents/{agentId}/deactivate`: the officer's key
+  credentials are kept but refused while it is inactive, and each change is
+  audited. Agents of other fleets and agents that are not this fleet's officers
+  are never read or changed. An officer who was deactivated, by this or by an
+  administrator, is refused if the specification lists it again, as without the
+  field: an administrator reactivates it.
 - `repositories` is optional (up to 50 `owner/repository` names). Setup reports
   existing, unarchived tracker projects linked to them and their effective fleet,
   including ownership inherited from an ancestor. It does not create, edit or
@@ -131,6 +147,7 @@ On success standard output contains one JSON line, with these fields:
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `organisationId`, `ownerId`, `fleetId`, `initiativeId` | UUID strings                                                                              |
 | `ownerCreated`                                         | `true` when this run created the owner, which a rerun does only when no owner is left     |
+| `ownerUsername`                                        | The owner's username as the API allocated it, whose orders the fleet's officers follow    |
 | `officers`                                             | Array of `{name, id}` in request order, rear admiral first                                |
 | `projects`                                             | Array of `{repository, id, key, fleetId}`; `fleetId` is a UUID or `null`                  |
 | `grant`                                                | `{id, token, expiresAt, maxUses}`: UUID, opaque `senr1.` token, UTC timestamp and integer |
