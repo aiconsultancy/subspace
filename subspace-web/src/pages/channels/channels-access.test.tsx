@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { axe } from "jest-axe";
-import { delay, http } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
@@ -51,6 +51,29 @@ describe("who sees Channels", () => {
     const rail = await work();
     await rail.findByRole("link", { name: /^Channels\s*2\s*requests$/u });
     expect(reads()).toBe(0);
+  });
+
+  it("keeps a newer channel count when returning to an earlier cached badge", async () => {
+    server.use(
+      http.get("*/api/v1/me/channel-request-counts", () =>
+        HttpResponse.json({
+          items: [{ fleetId: exampleFleet.id, count: 3 }],
+        }),
+      ),
+    );
+
+    const { router } = await renderApp("/issues/mine", {
+      persona: "contributor",
+    });
+
+    const rail = await work();
+    await rail.findByRole("link", { name: /^Channels\s*3\s*requests$/u });
+    await act(async () => router.navigate({ to: "/channels/comms" }));
+    await rail.findByRole("link", { name: /^Channels\s*2\s*requests$/u });
+    await act(async () => router.navigate({ to: "/issues/mine" }));
+    expect(
+      rail.getByRole("link", { name: /^Channels\s*2\s*requests$/u }),
+    ).toBeVisible();
   });
 
   it("shows a fleet's administrator that fleet and its requests only", async () => {

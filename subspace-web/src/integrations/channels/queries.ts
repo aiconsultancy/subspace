@@ -91,6 +91,7 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
 
   return {
     pending: result.isPending,
+    updatedAt: result.dataUpdatedAt,
     items: keepResult(result) ? result.data : undefined,
   };
 }

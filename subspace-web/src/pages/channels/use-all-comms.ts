@@ -58,15 +58,17 @@ export function useAllComms(detailed: boolean) {
     operatedChannels(directory, listed, statuses),
   );
 
-  // Keep the previous source visible during a page switch, but only
-  // for fleets still in scope and only until the new read settles.
+  // Switching pages can enable an older cache entry. Prefer the latest
+  // successful read in scope. Never fall back after an access refusal.
   let requests = 0;
 
   for (const { id } of listed) {
     const status = statuses.get(id);
     const count = counts.items?.find((item) => item.fleetId === id)?.count;
 
-    const useStatus = detailed ? !status?.isPending : counts.pending;
+    const both = status?.items !== undefined && count !== undefined;
+    const fallback = detailed ? !status?.isPending : counts.pending;
+    const useStatus = both ? status.dataUpdatedAt > counts.updatedAt : fallback;
 
     requests += useStatus
       ? openRequests(status?.items ?? []).length
