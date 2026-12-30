@@ -131,6 +131,9 @@ DEV_AUTH = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "dev
 # Stand-ins, shaped as bearer JWTs, for the tokens a real run gets from the API: the installer checks inputs that
 # name the API before the API runs (planned_inputs), and the dry run never signs in.
 CIDR = re.compile(r"[0-9a-fA-F:.]+(?:/[0-9]{1,3})?")
+# Where the owner of a paired fleet finds how to pair a workstation, and how to get an invite.
+OWNER_INVITE_DOC = "docs/private-access.md, 'An existing private network'"
+OWNER_INVITE_HELP = f"For a new owner invite, run auth:owner on this VM as {OWNER_INVITE_DOC} describes."
 # Agent dispatch: what switching it on does, in the words the prompt and the summary use.
 DISPATCH_SUMMARY = ("issues flagged Ready for agents are offered to the captains in fleet command, and issues "
                     "assigned to a captain are announced to it there")
@@ -606,7 +609,8 @@ def gather(args, saved, *, renaming=False):
         # A fleet set up before plain names keeps its fleet-prefixed accounts until 'rename-officers' changes them.
         answers["officerNames"] = "prefixed" if saved.get("slug") else "plain"
     pick("admin", args.admin, "Your IRC account name", "admiral")
-    pick("adminEmail", args.admin_email, "Development sign-in email", "developer@example.com")
+    pick("adminEmail", args.admin_email, "Sign-in email (development sign-in, or the owner with pairing)",
+         "developer@example.com")
     pick("organisation", args.organisation, "Development sign-in organisation", "local")
     # Repositories live in fleet.json, beside hand-added private ones, so only this run's answer applies.
     if args.repositories is not None:
@@ -979,6 +983,14 @@ def gather(args, saved, *, renaming=False):
     if args.lockdown is not None:
         answers["lockdown"] = args.lockdown
     answers.setdefault("lockdown", True)
+    if fresh and answers["api"] and not answers.get("localDemo") and \
+            private_network.Network.parse(answers.get("privateNetwork")):
+        # A new fleet on a private network: people pair their workstations with it, unless an api.env the operator
+        # wrote first chooses another sign-in. Recorded once, so a fleet moved to pairing by hand later is not
+        # provisioned here a second time, under another organisation.
+        answers["signIn"] = "pairing"
+        if not paired(answers, api_environment(answers, {}, external=external_database(answers))[0]):
+            answers.pop("signIn")
     return answers
 
 
@@ -3414,6 +3426,23 @@ def external_plan(answers, migrate):
     return lines
 
 
+def paired(answers, environment):
+    """Whether setup provisions this fleet for workstation pairing: a fleet set up for it on its first run (gather)
+    whose API still signs in with pairing alone."""
+    providers = {value.strip() for value in environment.get("AUTH_PROVIDERS", "").split(",")}
+    return answers.get("signIn") == "pairing" and providers == {"pairing"}
+
+
+def sign_in_defaults(answers):
+    """api.env's sign-in settings where the operator's own do not say otherwise: development sign-in, or for a fleet
+    set up for workstation pairing, pairing in production with device tokens for its private name."""
+    if answers.get("signIn") != "pairing":
+        return DEV_AUTH
+    network = private_network.Network.parse(answers.get("privateNetwork"))
+    return {"AUTH_PROVIDERS": "pairing", "ENABLE_DEV_AUTH": "false", "NODE_ENV": "production",
+            **({"DEVICE_TOKEN_AUDIENCE": network.origin} if network else {})}
+
+
 def dev_sign_in(environment):
     """Whether api.env's settings offer development sign-in, which setup uses to act as the admin."""
     providers = [value.strip() for value in environment.get("AUTH_PROVIDERS", "").split(",")]
@@ -3557,7 +3586,7 @@ def resolve_api_environment(answers, environment, external, snapshot):
         # The API's own PostgreSQL: never a URL an earlier run, or anyone, left in api.env, which Compose would
         # prefer to the local database and the image would migrate on start.
         kept.pop("DATABASE_URL", None)
-    merged = {**environment, **DEV_AUTH, "AGENT_PORT": "", **kept}
+    merged = {**environment, **sign_in_defaults(answers), "AGENT_PORT": "", **kept}
     if answers.get("localDemo"):
         merged.update(AUTH_PROVIDERS="dev,pairing", ENABLE_DEV_AUTH="true", NODE_ENV="development",
                       DEVICE_TOKEN_AUDIENCE="https://api.subspace.test")
@@ -3620,7 +3649,9 @@ def local_signed_api(config):
 
 
 def signed_local_access(answers, environment, listener, signed_default):
-    """Default new fleets to signed access and keep earlier operator choices."""
+    """Default new fleets to signed access and keep earlier operator choices; a paired fleet always has it."""
+    if paired(answers, environment):
+        return not listener
     if listener or not dev_sign_in(environment):
         return False
     return (answers.get("agentListener") is False or signed_default
@@ -3637,6 +3668,7 @@ class ApiMode(NamedTuple):
     original: tuple
     pin_port: bool
     retry_seconds: int
+    pairing: bool = False  # paired: setup provisions the fleet as root (provision_paired), not as the admin
 
 
 def api_mode(answers):
@@ -3651,15 +3683,16 @@ def api_mode(answers):
     environment[MIGRATION_RETRY_SETTING] = str(retry_seconds)
     pin_port = listener or answers.get("agentListener") is False
     render_api_env(environment, signed=signed, original=original, pin_port=pin_port)
-    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, pin_port, retry_seconds)
+    return ApiMode(dev_sign_in(environment), listener, signed, environment, original, pin_port, retry_seconds,
+                   paired(answers, environment))
 
 
 def planned_api_block(answers, mode):
     """The api block a real run writes, as far as is known before the API runs: for the dry run, and the check
     before the API changes, so the installer previews the officers' tool policy with the API's MCP tools a real
-    run gives them. None when a real run writes none: no API on this VM, or one without development sign-in.
-    mode is the run's ApiMode (api_mode)."""
-    if mode is None or not mode.dev_sign_in:
+    run gives them. None when a real run writes none: no API on this VM, or one setup neither signs in to with
+    development sign-in nor provisions for pairing. mode is the run's ApiMode (api_mode)."""
+    if mode is None or not (mode.dev_sign_in or mode.pairing):
         return None
     block = local_api_block(answers, [answers["initiativeId"]] if answers.get("initiativeId") else [], mode.listener)
     if mode.signed:
@@ -3793,13 +3826,15 @@ IRC_HOOK_FILES = {"IRC_CREDENTIAL_SECRET_FILE": "credential-secret", "IRC_AUTH_H
 
 
 def desired_irc_hook(answers, environment):
+    pairing = paired(answers, environment)
+    provider = "pairing" if answers.get("localDemo") or pairing else "dev"
     managed = {
         **{setting: f"{API_IRC_MOUNT}/{name}" for setting, name in IRC_HOOK_FILES.items()},
-        "IRC_AUTH_ORGANISATION": f"{'pairing' if answers.get('localDemo') else 'dev'}:{answers['organisation']}",
+        "IRC_AUTH_ORGANISATION": f"{provider}:{answers['organisation']}",
         "IRC_AUTH_SERVERS": f"{LOOPBACK}:{IRC_PLAIN},{LOOPBACK}:{IRC_TLS}",
     }
     configured = {key: environment[key] for key in API_IRC_HOOK_SETTINGS if environment.get(key)}
-    if answers.get("irc") == "local" and dev_sign_in(environment):
+    if answers.get("irc") == "local" and (dev_sign_in(environment) or pairing):
         if not configured or answers.get("localDemo"):
             return managed
     elif configured == managed:
@@ -4085,6 +4120,55 @@ def register_own(token, config, private):
     except fleet_records.Refused as error:
         raise SetupError(str(error)) from None
     return records
+
+
+def provision_paired(answers, checked, api_block, adopt):
+    """Provision a paired fleet (ApiMode.pairing) as root with the API's auth:provision-fleet: its organisation and
+    owner, the fleet, standard channels, ships and officers (the records register_own sends with development
+    sign-in), its initiative and an enrolment grant. Returns the api block, the grant and whether this run created
+    the owner. The grant lasts ten minutes, so this comes last before the installer; it, like the command's whole
+    output, is never printed or put in a message."""
+    cfg, records = fleet_records_for(*registration_inputs(checked, late_values(api_block, checked.private, "")))
+
+    def officer(row):
+        return {"name": row["name"], "ircNick": row["ircNick"], "model": row["defaultModel"]}
+
+    email = answers["adminEmail"]
+    spec = {
+        "organisation": answers["organisation"],
+        "owner": {"name": email.partition("@")[0], "email": email},
+        "fleet": {**fleet_records.fleet_fields(cfg), "starbaseChannel": records["starbaseChannel"],
+                  "commandChannel": records["commandChannel"]},
+        "rearAdmiral": officer(records["rearAdmiral"]),
+        "captains": [{**officer(row), "ship": row["ship"], "channel": row["channel"]} for row in records["captains"]],
+    }
+    if answers.get("initiativeId"):
+        spec["initiative"] = {"id": answers["initiativeId"], **({"adopt": True} if adopt else {})}
+    say("provisioning the fleet, its ships and officers, its initiative and the officers' enrolment as root")
+    output = compose("exec", "-u", "0", "-T", "api", "bun", "run", "--silent", "auth:provision-fleet",
+                     input_text=json.dumps(spec), capture=True)
+    try:
+        result = json.loads(output.splitlines()[-1])
+        grant, initiative, created = result["grant"]["token"], result["initiativeId"], result["ownerCreated"]
+    except (IndexError, ValueError, KeyError, TypeError):
+        raise SetupError("The local API did not return a fleet provisioning result.") from None
+    require(isinstance(grant, str) and re.fullmatch(runtime.ENROLMENT_TOKEN_TEXT, grant)
+            and isinstance(initiative, str) and UUID.fullmatch(initiative) and isinstance(created, bool),
+            "The local API did not return a fleet provisioning result.")
+    answers.update(initiativeId=initiative)
+    save_answers(answers)
+    store_enrolment_token(grant)
+    return {**api_block, "initiatives": [initiative]}, grant, created
+
+
+def owner_invite(answers):
+    """A new invite for the owner of a paired fleet's organisation (auth:owner), which revokes any earlier pending
+    one: only its code, the command's last line, never the rest of its output."""
+    output = compose("exec", "-u", "0", "-T", "api", "bun", "run", "--silent", "auth:owner", answers["organisation"],
+                     capture=True)
+    invite = output.splitlines()[-1].strip() if output else ""
+    require(re.fullmatch(r"spair1\.[A-Za-z0-9_-]{64}", invite), "The local API did not return an owner invite.")
+    return invite
 
 
 def rear_admiral_token(answers, records):
@@ -4396,8 +4480,10 @@ def ownership_check(answers, members, config, adopt=False):
     """
     initiative = answers.get("initiativeId")
     local = bool(answers.get("api")) and not answers.get("apiUrl")
-    # Setup acts as the admin through development sign-in, which a new fleet's API offers.
-    assigns = local and (not (INPUTS / "api.env").is_file() or dev_auth_enabled())
+    # Setup acts as the admin through development sign-in, which a new fleet's API offers, or as root for a paired
+    # fleet.
+    assigns = local and (not (INPUTS / "api.env").is_file() or dev_auth_enabled()
+                         or paired(answers, api_settings(api_assignments())))
     manual = adopt and initiative and (local or answers.get("apiUrl")) and not assigns
     get, reason = agent_reader(answers, members, config)
     repositories = [name for row in config.get("repositories", []) if isinstance(row, dict)
@@ -4935,7 +5021,8 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
     https, irc_tls = private_network.PORTS
     require(not (set(map(int, answers["allowPorts"])) & {https, irc_tls}),
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
-    for path in (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
+    environment = api_environment(answers, {}, external=external_database(answers))[0]
+    for path in () if paired(answers, environment) else (FLEET_ETC / "fleet.json", INPUTS / "fleet.json"):
         api = read_json(path, {}).get("api") or {}
         if urlsplit(api.get("url", "")).hostname in fleet_validate.LOOPBACK_HOSTS:
             impact = ("Production sign-in removes officers' installer-managed tracker access (Subspace MCP and REST "
@@ -4945,8 +5032,7 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                     f"{impact} Leave private ingress off or pass --accept-officer-tracker-access-loss.")
             say(f"WARNING: {impact}")
             break
-    private_network.require_production_sign_in(api_environment(answers, {}, external=external_database(answers))[0],
-                                               network)
+    private_network.require_production_sign_in(environment, network)
     ingress = private_network.IngressPlan.prepare(network, INPUTS, API_PORT, IRC_PLAIN,
                                                  secret_file=secret_file, write_private=write_private, run=run)
     say(f"private workstations: {network.origin} and TLS IRC at {network.name}:{irc_tls} "
@@ -5186,6 +5272,10 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
                     enrolment = grant
                 if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
                     dispatch_token = rear_admiral_token(answers, records)
+            elif checked.api_mode.pairing:
+                if answers["demo"] and not answers.get("localDemo"):
+                    say("demo data needs development sign-in, which this fleet's API does not offer: none is seeded")
+                api_block = planned_api  # Provisioned last before the installer (provision_paired).
             else:
                 say("the API no longer offers development sign-in, so setup leaves its fleet registration, "
                     "initiative and demo data as they are")
@@ -5201,6 +5291,11 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
             # and check each sign-in.
             check_certificates(answers, members, certificates, operator, register=True)
 
+        owner_created = None
+        if answers["api"] and checked.api_mode.pairing:
+            # Its enrolment grant lasts ten minutes: the last step before the installer.
+            api_block, enrolment, owner_created = provision_paired(answers, checked, api_block, bool(args.initiative))
+
         # Setup's saved inputs and the prepared run take the same late values through runtime.completed_inputs:
         # the installer reads no live input, only its prepared stage and these values, so the guard ends here.
         late = late_values(api_block, checked.private, token, dispatch_token, enrolment)
@@ -5213,7 +5308,7 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
         uploads.prune(answers)
 
     return Applied(args, answers, members, record, ingress, operator, api_block, dispatch_token, stargate_api,
-                   copy.deepcopy(config), host)
+                   copy.deepcopy(config), host, owner_created)
 
 
 @dataclass(frozen=True)
@@ -5230,6 +5325,7 @@ class Applied:
     stargate_api: bool
     config: dict  # The fleet.json the apply installed, as setup wrote it: never the live file reread.
     host: object  # The run's host_upload.HostResults: its artefacts, lockdown confirmation and result bundle.
+    owner_created: bool | None = None  # A paired fleet's: whether this run created its owner, who gets an invite.
 
 
 def finish_setup(applied):
@@ -5299,6 +5395,12 @@ def finish_setup(applied):
                 "(INSTALL.md, 'Bring the agents online').")
     except SetupError as error:
         say(f"WARNING: {error}")
+    invite = None
+    if applied.owner_created:
+        try:
+            invite = owner_invite(answers)
+        except SetupError as error:
+            say(f"WARNING: {error} {OWNER_INVITE_HELP}")
     lockdown_id = ""
     if answers["lockdown"]:
         lockdown = [HERE / "lockdown.sh", "apply", "--inbound-only", "--operator", answers["operator"]]
@@ -5325,6 +5427,13 @@ def finish_setup(applied):
         # Again last, where the summary and audit cannot scroll it away.
         say(f"WARNING: {retirement}")
     host.finish(values)
+    if invite:
+        # Once, on the terminal only: never in the summary, the host's results or any file.
+        say(f"the owner's invite, for {answers['adminEmail']}: it works once, within 60 minutes. Pair Subspace "
+            f"Desktop with it ({OWNER_INVITE_DOC}):")
+        print(invite, flush=True)
+    elif applied.owner_created is False:
+        say(f"the owner already exists, so this run made no invite. {OWNER_INVITE_HELP}")
 
 
 def finish_applied(applied, post_apply=None):
@@ -5954,9 +6063,14 @@ def irc_secret(name):
     return value
 
 
+DEV_SIGN_IN_ONLY = ("The Subspace API on this VM does not offer development sign-in, which this command needs: a "
+                    "fleet set up with workstation pairing has none.")
+
+
 def print_token(_args):
     answers = read_json(INPUTS / "answers.json", {})
     require(answers.get("api"), "The Subspace API is not set up on this VM.")
+    require(dev_auth_enabled(), DEV_SIGN_IN_ONLY)
     sys.stdout.write(api_token(answers) + "\n")
 
 
@@ -6002,6 +6116,7 @@ def main(argv):
         require(answers.get("api"), "The Subspace API is not set up on this VM.")
         require(not external_database(answers), "Demo data is fictional and never goes into a database the installer "
                 "did not create, such as this API's existing PostgreSQL.")
+        require(dev_auth_enabled(), DEV_SIGN_IN_ONLY)
         api_token(answers)
         seed_demo(answers)
     else:
