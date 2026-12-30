@@ -53,6 +53,10 @@ SIGN_IN = (
     # The API's own rule: AGENT_TOKEN_AUDIENCE is the device token audience while DEVICE_TOKEN_AUDIENCE is unset.
     ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": OWN}, None),
     ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": " ", "AGENT_TOKEN_AUDIENCE": OWN}, None),
+    ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": f"  {OWN} "}, None),
+    # Setup writes this audience for signed local fleets, and the API accepts plain HTTP on loopback: only this rule
+    # refuses it.
+    ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": "http://127.0.0.1:3000"}, AUDIENCE),
     ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "https://other.example.com",
       "AGENT_TOKEN_AUDIENCE": OWN}, AUDIENCE),
     ({"AUTH_PROVIDERS": "pairing"}, AUDIENCE), ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": ""}, AUDIENCE),
