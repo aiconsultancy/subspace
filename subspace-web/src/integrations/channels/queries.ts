@@ -77,6 +77,7 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
 
   const result = useQuery({
     queryKey: [...channelKeys.allStatuses, "counts"],
+    networkMode: "always",
     enabled,
     refetchInterval: refreshMs,
     queryFn: async ({ signal }) => {
@@ -88,7 +89,10 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
     },
   });
 
-  return keepResult(result) ? result.data : undefined;
+  return {
+    pending: result.isPending,
+    items: keepResult(result) ? result.data : undefined,
+  };
 }
 
 function fleetStatuses({
@@ -120,12 +124,14 @@ function fleetStatuses({
 export function useChannelStatuses(
   fleetIds: readonly string[],
   refreshMs: number,
+  enabled = true,
 ): ReadonlyMap<string, FleetStatuses> {
   const { api } = useServices();
 
   return useQueries({
     queries: fleetIds.map((fleetId) => ({
       ...channelStatusesQuery(api, fleetId),
+      enabled,
       refetchInterval: refreshMs,
     })),
     combine: (results) =>

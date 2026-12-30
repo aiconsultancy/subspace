@@ -35,9 +35,48 @@ describe("useListLive", () => {
       expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
     });
 
-    expect(spy).toHaveBeenCalledTimes(3);
+    // Count only invalidations that can fetch active issue lists.
+    const keys = spy.mock.calls.map(([filter]) => filter?.queryKey);
+
+    for (const prefix of [
+      issueKeys.lists,
+      issueKeys.counts,
+      issueKeys.allTrackers,
+    ])
+      expect(keys.filter((key) => key === prefix)).toHaveLength(1);
+
     expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.allTrackers });
     expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.counts });
+  });
+
+  it("marks inactive lists stale while another page keeps the stream open", async () => {
+    const live = liveTestTransport();
+
+    const { queryClient, live: stream } = createTestServices({
+      transport: live.transport,
+    });
+
+    const stop = stream.start();
+    const leave = stream.watch(["PLAT"]);
+
+    try {
+      await waitFor(() => {
+        expect(live.watched()).toContain("PLAT");
+      });
+      const lists = [issueKeys.lists, issueKeys.counts, issueKeys.allTrackers];
+
+      for (const queryKey of lists) queryClient.setQueryData(queryKey, []);
+      live.change("PLAT", "issue-1", "PLAT-1");
+
+      for (const queryKey of lists)
+        expect(queryClient.getQueryState(queryKey)).toMatchObject({
+          isInvalidated: true,
+          fetchStatus: "idle",
+        });
+    } finally {
+      leave();
+      stop();
+    }
   });
 
   it("cancels in-flight refetches and marks queries stale when unmounted with pending cooldown changes", async () => {

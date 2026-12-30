@@ -13,7 +13,7 @@ import {
   reloadProjectDirectory,
 } from "@/integrations/projects/directory.ts";
 
-import { issueReads } from "@/integrations/issues/read-keys.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { hashKey } from "@tanstack/react-query";
 
@@ -110,11 +110,21 @@ export function watchStreamScope(
 /** A tile resolves through the detail cache. Restart pre-event reads once,
  * without touching nested activity, evidence, comments or attachment queries. */
 export function refreshReferences(client: QueryClient, identifier?: string) {
+  // Navigation can keep the stream open while list hooks are unmounted.
+  // Leave their reads stale for the next visit, with no background fetch.
+  void client.invalidateQueries({
+    queryKey: issueKeys.all,
+    type: "inactive",
+    refetchType: "none",
+  });
+
   const issues = {
-    queryKey: identifier ? [...issueReads, identifier] : issueReads,
+    queryKey: identifier
+      ? [...issueKeys.details, identifier]
+      : issueKeys.details,
     exact: identifier !== undefined,
     predicate: (query: Query) =>
-      query.queryKey.length === issueReads.length + 1,
+      query.queryKey.length === issueKeys.details.length + 1,
   };
 
   void client.invalidateQueries({ ...issues, refetchType: "none" });

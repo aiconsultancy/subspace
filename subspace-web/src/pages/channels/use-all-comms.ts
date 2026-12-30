@@ -49,25 +49,29 @@ export function useAllComms(detailed: boolean) {
   );
 
   const statuses = useChannelStatuses(
-    detailed ? listed.map(({ id }) => id) : [],
+    listed.map(({ id }) => id),
     refreshMs,
+    detailed,
   );
 
   const messages = useCommsMessages(
     operatedChannels(directory, listed, statuses),
   );
 
-  const requests = detailed
-    ? [...statuses.values()].reduce(
-        (sum, { items }) => sum + openRequests(items ?? []).length,
-        0,
-      )
-    : (counts ?? []).reduce(
-        (sum, item) =>
-          sum +
-          (listed.some((fleet) => fleet.id === item.fleetId) ? item.count : 0),
-        0,
-      );
+  // Keep the previous source visible during a page switch, but only
+  // for fleets still in scope and only until the new read settles.
+  let requests = 0;
+
+  for (const { id } of listed) {
+    const status = statuses.get(id);
+    const count = counts.items?.find((item) => item.fleetId === id)?.count;
+
+    const useStatus = detailed ? !status?.isPending : counts.pending;
+
+    requests += useStatus
+      ? openRequests(status?.items ?? []).length
+      : (count ?? 0);
+  }
 
   return operated.length === 0 ? null : countComms(requests, messages);
 }

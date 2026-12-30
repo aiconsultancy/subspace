@@ -652,6 +652,10 @@ function verifyOfficer(
     // Before publication a private request and turn start must leave the
     // public page empty, even when the response is lost and retried.
     const empty = yield* read();
+    // No officer ledger yet. The batched decision path must count this ask.
+    expect(
+      (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
+    ).toMatchObject({ count: 1 });
     expect((yield* starbase()).freshness).toBe("empty");
     yield* alter(sql`update users set active=false where id=${admiral.id} returning id`);
     expect(yield* starbase()).toMatchObject({ freshness: "unverified", enabled: false });
