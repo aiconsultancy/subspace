@@ -472,6 +472,12 @@ model changes or publication. It can submit signed briefing updates when
 enabled. Crew sessions keep the coding profile. Leave publication with
 the operator through an existing authorised route.
 
+For a custom permission list, an initial deny-all followed by exceptions
+sets the default. The liaison keeps its fixed tools. Use a specific deny
+to restrict one of them. File rules keep their order and credential files
+stay protected. Read and mail prompts stay interactive. Other approval
+prompts become denials, so they cannot enable writes.
+
 To restore the previous captain policy, set `humanControlled` to `false`
 in that captain's entry under `crewOverrides` in the saved `answers.json`
 (or on the captain in a hand-maintained manifest), then dry-run and

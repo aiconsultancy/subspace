@@ -3094,6 +3094,27 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertFalse(policy["directPublication"])
                 self.assertNotIn("mergeCheckout", policy["repos"]["project"])
 
+    def test_liaison_keeps_ordered_read_exceptions_and_operator_prompts(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"}, harness={"permissions": [
+                           {"action": "*", "resource": "*", "effect": "deny"},
+                           {"action": "edit", "resource": "*", "effect": "ask"},
+                           {"action": "read", "resource": "docs/*", "effect": "deny"},
+                           {"action": "read", "resource": "docs/public/*", "effect": "allow"},
+                           {"action": "read", "resource": "docs/public/private/*", "effect": "ask"},
+                           {"action": "stargate_mail", "resource": "send", "effect": "ask"}],
+                           "extraPermissions": [{"action": "stargate_mail", "resource": "inbox", "effect": "ask"}]})
+        cfg = validate(self.config, self.secrets)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(rules, "edit", ["main.ts"]), "deny")
+        for path, effect in [("docs/public/guide", "allow"), ("docs/notes", "deny"),
+                             ("docs/public/.env", "deny"), ("docs/public/private/notes", "ask")]:
+            self.assertEqual(fixture.opencode_decision(rules, "read", [path]), effect)
+        for op in ("inbox", "send"):
+            self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", [op]), "ask")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_crew", ["roster"]), "allow")
+
     def test_liaison_retains_only_scoped_reads_from_a_replacement_policy(self):
         captain = self.config["captains"][0]
         captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},

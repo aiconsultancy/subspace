@@ -1709,15 +1709,32 @@ def liaison_policy(person):
     explicit = harness["permissions"]
     worktrees = STATE / "agents" / person["id"] / "worktrees"
     base = workspace_reads("captain", None, worktrees=worktrees)
-    # An explicit policy can replace the starter's file reads but cannot enable edits or an open shell.
-    # A blanket allow covers only the normal liaison reads. Operator denials still override every grant.
-    if explicit is not None and {"action": "*", "resource": "*", "effect": "allow"} not in explicit:
-        reads = {"read", "glob", "grep", "skill", "external_directory"}
-        base = [base[0], *(rule for rule in explicit if rule["action"] in reads and rule["effect"] == "allow"),
-                *(rule for rule in base if rule["action"] == "read" and rule["effect"] == "deny")]
+    # OpenCode uses the last matching rule. Keep the operator's ordering,
+    # including ask rules. A leading deny-all supplies the starter default.
+    reads = {"read", "glob", "grep", "skill", "external_directory"}
+    deny = base[0]
+    protected = [r for r in base if r["action"] == "read" and r["effect"] == "deny"]
+    def restricted(rule):
+        # A request for approval must never turn a forbidden write into an option.
+        if rule["effect"] == "ask" and rule["action"] not in reads | {"stargate_mail"}:
+            return {**rule, "effect": "deny"}
+        return rule
+
+    restrictions = []
+    if explicit:
+        defaults = [r for r in base if r["action"] in reads and r["effect"] == "allow"]
+        base = [deny]
+        for index, rule in enumerate(explicit):
+            if index == 0 and rule == deny and len(explicit) > 1:
+                continue
+            if rule == {"action": "*", "resource": "*", "effect": "allow"}:
+                restrictions.extend(defaults)
+            elif rule["effect"] != "allow" or rule["action"] in reads:
+                restrictions.append(restricted(rule))
+        restrictions.extend(protected)
     base.extend({"action": "shell", "resource": command, "effect": "allow"}
                 for command in ("git status", "git status --short", "git log -1", "git diff --stat"))
-    restrictions = [rule for rule in [*(explicit or []), *harness["extraPermissions"]] if rule["effect"] == "deny"]
+    restrictions.extend(restricted(rule) for rule in harness["extraPermissions"] if rule["effect"] != "allow")
     harness.update(operatorRulesFrom=len(base), permissions=[*base, *restrictions], extraPermissions=[])
 
 
