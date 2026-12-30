@@ -17,12 +17,15 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 - [ ] Breaking changes (settings, config keys, CLI commands, MCP tools, stored state) are marked with `!` and a `BREAKING CHANGE:` footer
 - [ ] Dependency changes: `mise run audit` passes
 - [ ] No version, changelog entry or release tag changed by hand: Release Please's pull requests do that
-- [ ] **Before merging:** independent [thermo-nuclear code quality review](https://github.com/aiconsultancy/subspace/blob/main/.agents/skills/thermo-nuclear-code-quality-review/SKILL.md) completed for the final diff and every finding resolved, with an explicit review attestation recorded in the PR (see [Pull request reviews](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-reviews))
+- [ ] Verified the installed `aicd-skills` marketplace, both plugins and all three [required reviews](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-reviews).
+
 - [ ] If this adds or changes a board: [board checklist](https://github.com/aiconsultancy/subspace/blob/main/subspace-framework/docs/board-checklist.md) is completed in the change record, with each item implemented or "not applicable because …"
 
 ## Thermo-nuclear review
 
-- [ ] Independent thermo-nuclear code quality review completed for the current PR head, and every finding fixed or answered with evidence below.
+- [ ] Independent code quality review
+- [ ] Independent general review
+- [ ] Independent test suite optimisation review
 
 **Reviewed head SHA (full commit SHA)**
 
@@ -30,7 +33,7 @@ See [Ways of working](https://github.com/aiconsultancy/subspace/blob/main/subspa
 
 **Findings and resolution**
 
-Leave the checkbox unticked and enter `N/A (documentation only)` if the full diff changes only documentation, as the [exceptions](https://github.com/aiconsultancy/subspace/blob/main/AGENTS.md#pull-request-reviews) define it. If the branch is updated from `main` without changing the diff, record a short confirmation that the prior attestation still applies to the new head; if the diff changed, rerun the independent review and update the attestation.
+Record the reviewer, findings and resolution for each pass. Repeat all three if the diff changes. For an unchanged diff after updating from main, confirm the attestation still applies to the new head.
 
 ## Screenshots
 

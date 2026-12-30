@@ -204,20 +204,33 @@ See the [Framework glossary](subspace-framework/docs/glossary.md) and
   products. Three lines that are not card edges stay: a Markdown quote's
   rule, the line joining a comment thread's replies, and the insertion marker
   shown while dragging.
-- Merge a pull request only after an independent thermo-nuclear code quality
-  review attestation is recorded and the checks for every project it touches
+- Merge a pull request only after all three independent thermo-nuclear
+  reviews are recorded and the checks for every project it touches
   pass. See [Pull request reviews](#pull-request-reviews) and
   [Merging](#merging).
 
 ## Pull request reviews
 
-Every change to code needs an independent
-[thermo-nuclear code quality review](.agents/skills/thermo-nuclear-code-quality-review/SKILL.md)
-of the PR's final diff before it merges. This holds in every project folder and
-whatever the change's size, urgency or author; only the exceptions below are
-exempt. The skill is Cursor's guide, kept in this repository under its MIT
-licence; this policy authorises agents to run the pass without a separate
-request.
+Every pull request requires three independent reviews of the final diff before
+merge, including documentation, release and integration PRs. This policy
+authorises agents to run all three without a separate request.
+
+Before starting, verify that the
+[aiconsultancy/skills-marketplace](https://github.com/aiconsultancy/skills-marketplace)
+marketplace (`aicd-skills`) is installed for the agent, both plugins are enabled
+and these skills can be loaded from them:
+
+| Plugin | Required skill |
+| --- | --- |
+| `thermo-nuclear-reviews` | `thermo-nuclear-code-quality-review` |
+| `thermo-nuclear-reviews` | `thermo-nuclear-review` (general review) |
+| `test-suite-optimisation` | `thermo-nuclear-test-suite-optimisation` |
+
+If anything is missing or unavailable, tell the user what is missing and
+prompt them to install, refresh or enable it. Verify again before reviewing.
+A repository copy cannot substitute for the marketplace. Keep the PR unmerged
+until all three reviews are recorded. Scope each pass to the PR. If a pass
+finds no relevant code or tests, record that finding and why.
 
 - **Independent reviewer:** the reviewer may be a different GitHub identity, or
   a fresh ephemeral sub-session or separate agent session operating under the
@@ -229,29 +242,15 @@ request.
   resolved them.
 - **Findings:** fix every finding in the same PR. When one is wrong, or its fix
   would make the code worse, record the reason and the evidence in the
-  attestation instead. When a fix changes the diff, have the new head reviewed
+  attestation instead. When a fix changes the diff, repeat all three reviews
   before merging.
 - **Advisory reviews:** any further reviews (including `CHANGES_REQUESTED`)
   from other agents or reviewers are advisory and never block merging on GitHub.
 - **Updating from `main`:** if `main` moves and the branch is updated to take
-  it in, re-run project checks. If the diff changed, rerun the independent
-  quality review and record a fresh attestation for the new head before
+  it in, re-run project checks. If the diff changed, rerun all three
+  reviews and record a fresh attestation for the new head before
   merging. If the diff did not change, record a short confirmation on the PR
   that the prior attestation still applies to the new head.
-- **Exceptions:**
-  - **Documentation-only PRs** limited to prose (such as Markdown PR templates
-    and prose-only agent guidance) or assets used solely in docs do not require
-    a thermo-nuclear review; leave the review checkbox unticked and record
-    `N/A (documentation only)`. Changes to code, tests, dependencies, build,
-    runtime, CI configuration, agent settings or skill front matter are in
-    scope.
-  - **Release Please** pull requests and the release workflow's automated
-    merges are exempt. If the branch gains any other commit, the normal review
-    requirement and a manual merge apply.
-  - **Integration merges** (`merge/feat-to-main`) reuse attestations for
-    changes already reviewed in their own PRs; review any additional changes,
-    conflict resolutions or direct commits.
-
 ## Merging
 
 The repository uses trunk-based development with optimistic merging: small
@@ -311,10 +310,10 @@ race and turn `main` red as the price of speed.
   break on `main` in a project without postsubmit is found by the next
   pre-push check or by a person, and is fixed forward in the same way.
 - **Before merging:**
-  - Confirm the independent thermo-nuclear review attestation (or a listed
-    exception) covers the current PR head. If `main` moved and the branch was
+  - Confirm the attestation for all three independent reviews
+    covers the current PR head. If `main` moved and the branch was
     updated with no change to the diff, confirm the short confirmation is
-    recorded on the PR; if the diff changed, rerun the review and post a fresh
+    recorded on the PR; if the diff changed, rerun all three reviews and post a fresh
     attestation first.
   - For a change to agent instructions, hooks, workflows or task runners,
     confirm that a maintainer's read is recorded in the pull request.
