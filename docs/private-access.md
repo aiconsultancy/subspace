@@ -36,16 +36,24 @@ if it includes the listener. Allow TCP 443 and 6697 only on that private path
 in the cloud and network access policies. Do not forward public traffic to
 those ports, including through a public tunnel.
 
-**A new fleet** on a fresh VM, with no `/root/fleet/api.env`, is set up for
-workstation pairing. Setup gives the API `AUTH_PROVIDERS=pairing`,
+**A new fleet** on a fresh VM, on the API's own PostgreSQL, is set up for
+workstation pairing unless a `/root/fleet/api.env` you wrote first sets
+`AUTH_PROVIDERS`. Setup gives the API `AUTH_PROVIDERS=pairing`,
 `ENABLE_DEV_AUTH=false`, `NODE_ENV=production` and a `DEVICE_TOKEN_AUDIENCE`
-of the private name's origin, keeping any of these you set in `api.env`
-first. It registers the fleet, its channels, ships and officers and its
-initiative as root, with no development sign-in, gives the officers signed
-access, and records the choice in `answers.json` as `"signIn": "pairing"`.
-At the very end of that run it prints the owner's first invite once: the
-owner is `--admin-email`. Pass `--no-agent-dispatch`: agent dispatch still
-needs development sign-in. Demo data is not seeded.
+of the private name's origin, keeping any other settings in `api.env`. It
+registers the fleet, its channels, ships and officers and its initiative as
+root, with no development sign-in, gives the officers signed access, and
+records the choice in `answers.json` as `"signIn": "pairing"`. The fleet's
+record gives workstations IRC at the private name, port 6697 with TLS. The
+organisation is `local` unless `--organisation` names another. Its owner, an
+organisation administrator, is `--admin-email`, which must be the owner's
+own address, and `--admin-name`, by default the part of the address before
+the @: neither changes later. At the end of the first run that succeeds,
+setup prints the owner's first invite once (step 2 below says how to save
+it); later runs print the command for a new one. Pass `--no-agent-dispatch`:
+agent dispatch still needs development sign-in. Demo data is not seeded. An
+officer taken out of the roster keeps an active agent record, which setup
+names and an administrator deactivates.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
@@ -106,8 +114,10 @@ and no local `api` block in `fleet.json`:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 sudo subspace-setup --no-agent-dispatch \
+  --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
@@ -143,9 +153,9 @@ runs, or run setup again after adding them.
 With pairing, [`auth:owner`](../subspace-api/README.md#the-first-owner)
 creates the organisation and its owner, an organisation administrator, and
 prints the owner's first invite. For a new paired fleet, setup has done this
-and printed the invite at the end of its first run; the command in step 2
-makes a new one, which revokes it. The owner pairs Subspace Desktop over the
-private network, on a workstation already connected to it:
+and printed the invite; the command in step 2 makes a new one for the same
+owner, which revokes it. The owner pairs Subspace Desktop over the private
+network, on a workstation already connected to it:
 
 1. Point Desktop at the private name with a
    [connection file](../subspace-desktop/docs/subspace/connection-file.md#use-an-existing-private-network),
@@ -164,14 +174,26 @@ private network, on a workstation already connected to it:
 
 2. Put the invite beside it as `device-invite`, readable only by the owner.
    The invite is the last line `auth:owner` prints, and Desktop accepts a
-   file that holds only that `spair1.` code. Piped from the VM over SSH, it
-   reaches only that file, never the screen or the shell's history. In a
-   POSIX shell, set `dir` to the settings folder from step 1, quoted: on
-   macOS, `dir="$HOME/Library/Application Support/subspace"`. The command
-   makes the folder first and keeps the output until `auth:owner` has
-   succeeded. Only then does it replace any earlier invite, removing it
-   first, since `umask` does not tighten an existing file and Desktop
-   refuses one others can read:
+   file that holds only that `spair1.` code. In a POSIX shell, set `dir` to
+   the settings folder from step 1, quoted: on macOS,
+   `dir="$HOME/Library/Application Support/subspace"`. To save the invite
+   setup printed, run this, paste the code, press Return and then Ctrl-D, so
+   it stays out of the shell's history. It removes any earlier invite first,
+   since `umask` does not tighten an existing file and Desktop refuses one
+   others can read:
+
+   ```sh
+   dir="$HOME/.config/subspace"
+   mkdir -p "$dir" && rm -f "$dir/device-invite" &&
+     (umask 077 && cat > "$dir/device-invite")
+   ```
+
+   For a new invite, pipe it from the VM over SSH: it reaches only that file,
+   never the screen or the shell's history. The command keeps the output
+   until `auth:owner` has succeeded, and only then replaces any earlier
+   invite. `local` is setup's organisation unless `--organisation` named
+   another; for an organisation setup did not make, give its ID, and the
+   first time `--name` and `--email` for its owner:
 
    ```sh
    dir="$HOME/.config/subspace"
@@ -180,7 +202,7 @@ private network, on a workstation already connected to it:
      --project-name subspace-api --project-directory /opt/subspace/api \
      --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
      -f /root/fleet/api.override.yaml exec -u 0 -T api bun run auth:owner \
-     example --name 'Tamsin Pryor' --email tamsin@example.com") &&
+     local") &&
      rm -f "$dir/device-invite" &&
      printf '%s\n' "$out" | tail -n 1 > "$dir/device-invite")
    ```

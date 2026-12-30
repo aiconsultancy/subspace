@@ -375,6 +375,10 @@ answer it now.
     up for workstation pairing and prints the owner's first invite; an
     existing fleet needs WorkOS, Entra or pairing configured first. It is
     not available with development sign-in, so pass `--no-agent-dispatch`.
+    A new paired fleet also needs the owner's own `--admin-email` and their
+    name, `--admin-name`, which do not change later. The invite gives
+    administrator access: have the owner save it as the guide says, and
+    never paste it into the chat.
     Ask for any addresses that alone may use SSH (`--ssh-from`). Keep the
     SSH route for administration.
     For self-hosted private access inside Desktop, use
