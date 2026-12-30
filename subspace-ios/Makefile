@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
-.PHONY: help core core-test core-tear project build build-tests test-built build-device test smoke acceptance capture lint-checks check clean
+.PHONY: help core core-test core-tear project build build-tests test-built build-device test smoke acceptance capture doc-links lint-checks check clean
 help:
-	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'core-tear    Run the Tear model tests on the mobile core' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'build-tests  Build the app and test bundles once for iOS Simulator' 'test-built   Run PLAN=<plan> from build-tests (TESTS, SKIP_TESTS, RETRY=1)' 'build-device Build for a generic iOS device' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'acceptance   Run Acceptance UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
+	@printf '%s\n' 'core         Build the Rust XCFramework and Swift bindings' 'core-tear    Run the Tear model tests on the mobile core' 'project      Build the core and generate Subspace.xcodeproj' 'build        Build for iOS Simulator' 'build-tests  Build the app and test bundles once for iOS Simulator' 'test-built   Run PLAN=<plan> from build-tests (TESTS, SKIP_TESTS, RETRY=1)' 'build-device Build for a generic iOS device' 'test         Run Unit test tier' 'smoke        Run Smoke UI test tier' 'acceptance   Run Acceptance UI test tier' 'capture      Capture iPhone and iPad screenshots (OUT=<dir>)' 'doc-links    Check the links in the documentation' 'lint-checks  Run layout, link and script checks' 'check        Run lint checks and build' 'clean        Remove generated outputs'
 XCODEBUILD = xcodebuild -project Subspace.xcodeproj -scheme Subspace -derivedDataPath DerivedData ARCHS=arm64
 # Ad hoc signing gives the simulator app a code identity, so its Keychain
 # works and the live app can read secure storage. Device builds stay unsigned,
@@ -57,9 +57,11 @@ capture: project
 	mise exec -- python3 scripts/capture.py
 acceptance: build-tests
 	@$(MAKE) --no-print-directory test-built PLAN=Acceptance
+doc-links:
+	@python3 scripts/check-doc-links.py
 lint-checks:
 	@python3 scripts/check-layout.py
-	@python3 scripts/check-doc-links.py
+	@$(MAKE) --no-print-directory doc-links
 	@python3 scripts/test_checks.py
 	@python3 ../scripts/test-check-push-inputs.py
 check: lint-checks core-test build

@@ -192,13 +192,14 @@ def project_checks(paths):
 
 
 def routed_checks(paths):
-    """project_checks, and the iOS link check when a path is gone from the
-    working tree, which every check reads: of the documentation checks, only
-    that one follows links into other projects."""
+    """project_checks, plus the iOS link check when a routed path is missing
+    from the working tree, which every check reads. Of the documentation
+    checks, only that one follows links into other projects, and lint-checks
+    runs it too."""
     checks = list(project_checks(paths))
     gone = not all(os.path.lexists(ROOT / path) for path in paths)
     if gone and ("subspace-ios", ("make", "lint-checks")) not in checks:
-        checks.append(("subspace-ios", ("python3", "scripts/check-doc-links.py")))
+        checks.append(("subspace-ios", ("make", "doc-links")))
     return checks
 
 

@@ -14,7 +14,7 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).with_name("check-push.py")
 HOOK = runpy.run_path(str(SCRIPT))
 DOCS = ("mise", "run", "--skip-tools", "board-docs", ":::", "docs-index")
-LINK_CHECK = ("subspace-ios", ("python3", "scripts/check-doc-links.py"))
+LINK_CHECK = ("subspace-ios", ("make", "doc-links"))
 SAMPLE_DATA = ("subspace-desktop", ("python3", "-I", "scripts/test-sample-data.py"))
 
 
@@ -167,9 +167,13 @@ class CheckPush(unittest.TestCase):
                 self.assertEqual(routed(["subspace-web/kept.ts"]), self.checks("subspace-web/kept.ts"))
                 self.assertEqual(routed(["subspace-web/gone.ts"]), [*self.checks("subspace-web/gone.ts"), LINK_CHECK])
                 self.assertIn(LINK_CHECK, routed(["subspace-web/kept.ts", "subspace-web/gone.ts"]))
-                self.assertTrue((HOOK["ROOT"] / LINK_CHECK[0] / LINK_CHECK[1][-1]).is_file())
                 # lint-checks runs the link check already.
                 self.assertEqual(routed(["subspace-ios/gone.md"]), [("subspace-ios", ("make", "lint-checks"))])
+
+        def dry_run(target):
+            return subprocess.run(["make", "-n", target], cwd=Path(HOOK["ROOT"]) / LINK_CHECK[0], check=True,
+                                  capture_output=True, text=True).stdout
+        self.assertIn(dry_run(LINK_CHECK[1][-1]).strip(), dry_run("lint-checks"))
 
     def test_ios_paths_run_non_xcode_checks(self):
         result = self.checks("subspace-ios/Subspace/App/RootView.swift")
