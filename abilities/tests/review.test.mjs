@@ -8,6 +8,7 @@ import {
 
 const source = "https://github.com/example/navigation/pull/42";
 const scope = { target: "main", head: "a".repeat(40), mergeBase: "b".repeat(40) };
+const marketplace = ["thermo", "thermo-general", "thermo-test-suite"];
 const pair = requirements(pairedDigest);
 const receipt = (requirement) => ({
   ...scope,
@@ -26,8 +27,8 @@ const check = (rows, complete = true) => coverage(pair, scope, source, rows, com
 
 test("only recognised target policies can be evaluated", () => {
   expect(requirements("unrecognised")).toBeNull();
-  expect(requirements(quality)).toEqual(["thermo"]);
-  expect(requirements(quality, true)).toEqual(["thermo", ...pair]);
+  expect(requirements(quality)).toEqual(marketplace);
+  expect(requirements(quality, true)).toEqual([...marketplace, ...pair]);
 });
 
 test("the quality policy is the root AGENTS.md: re-read it before registering a new digest", async () => {
@@ -45,17 +46,19 @@ test("both independent reviews must be complete", () => {
   });
 });
 
-test("a quality review covers only with every finding resolved", () => {
-  const thermo = receipt("thermo");
-  const status = (...receipts) =>
+test("all three marketplace passes need a clear receipt for the head", () => {
+  const status = (receipts) =>
     coverage(requirements(quality), scope, source, receipts, true).status;
-  expect(status(thermo)).toBe("covered");
-  for (const finding of ["P0", "P1", "P2", "P3"]) {
-    const open = { ...thermo, openFindings: [finding] };
-    expect(status(open)).toBe("blocked");
-    expect(status(open, thermo)).toBe("blocked");
-    expect(status({ ...open, head: "c".repeat(40) }, thermo)).toBe("blocked");
-    expect(status({ ...open, superseded: true }, thermo)).toBe("covered");
+  const receipts = marketplace.map(receipt);
+  expect(status(receipts)).toBe("covered");
+  for (const review of receipts) {
+    expect(status(receipts.filter((entry) => entry !== review))).toBe("unknown");
+    for (const finding of ["P0", "P1", "P2", "P3"]) {
+      const open = { ...review, openFindings: [finding] };
+      expect(status([open, ...receipts])).toBe("blocked");
+      expect(status([{ ...open, head: "c".repeat(40) }, ...receipts])).toBe("blocked");
+      expect(status([{ ...open, superseded: true }, ...receipts])).toBe("covered");
+    }
   }
 });
 

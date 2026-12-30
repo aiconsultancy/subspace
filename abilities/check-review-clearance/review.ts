@@ -4,7 +4,8 @@ export { Sha };
 export const text = Schema.NonEmptyString;
 export const Scope = Schema.Struct({ target: text, head: Sha, mergeBase: Sha });
 const pair = ["gpt-6.2-sol", "claude-opus-5-5"] as const;
-const requirement = Schema.Literals(["thermo", ...pair]);
+const marketplace = ["thermo", "thermo-general", "thermo-test-suite"] as const;
+const requirement = Schema.Literals([...marketplace, ...pair]);
 
 // Absent evidence is a normal result. Do not infer independence from a GitHub login.
 export const Receipt = Schema.Struct({
@@ -34,10 +35,10 @@ type Review = typeof Receipt.Type;
 type Row = typeof Coverage.Type;
 type Requirement = Review["requirement"];
 // Pin complete policy files rather than guessing requirements from arbitrary prose.
-export const qualityDigest = "87f1154ab87f452e48ff6bc9c212f93eb9164e86fd0c9b209169104d9ce26475";
+export const qualityDigest = "b793015940fef616b8ce629a026682deec5428c3d2394e07a6faf01dbd15d9a6";
 export const pairedDigest = "c318230f46fe5c3ac083f4e8b7c122a4e83c0436830981e25b923ef06d589dd3";
 const policies = new Map<string, readonly Requirement[]>([
-  [qualityDigest, ["thermo"]],
+  [qualityDigest, marketplace],
   [pairedDigest, pair],
 ]);
 
@@ -64,8 +65,11 @@ const serious: readonly Severity[] = ["P0", "P1"];
 // The policy has every finding of a quality review resolved, whatever its severity.
 const all: readonly Severity[] = [...serious, "P2", "P3"];
 const modelRule = { accepts: Schema.is(model), distinct: true, blocking: serious };
+const marketplaceRule = { accepts: Schema.is(clear), distinct: false, blocking: all };
 const rules = {
-  thermo: { accepts: Schema.is(clear), distinct: false, blocking: all },
+  thermo: marketplaceRule,
+  "thermo-general": marketplaceRule,
+  "thermo-test-suite": marketplaceRule,
   "gpt-6.2-sol": modelRule,
   "claude-opus-5-5": modelRule,
 };

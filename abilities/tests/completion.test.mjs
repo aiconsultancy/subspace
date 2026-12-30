@@ -201,20 +201,18 @@ async function exercise(mode, check) {
         repository: "example/navigation",
         pullRequest: 42,
         complete: true,
-        receipts: [
-          {
-            source: url,
-            head,
-            target: "main",
-            mergeBase,
-            requirement: "thermo",
-            session: "fixture",
-            independent: true,
-            verdict: "clear",
-            openFindings: [],
-            decisionsRecorded: true,
-          },
-        ],
+        receipts: ["thermo", "thermo-general", "thermo-test-suite"].map((requirement) => ({
+          source: url,
+          head,
+          target: "main",
+          mergeBase,
+          requirement,
+          session: requirement,
+          independent: true,
+          verdict: "clear",
+          openFindings: [],
+          decisionsRecorded: true,
+        })),
       },
     };
     const input = {

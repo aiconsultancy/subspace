@@ -651,20 +651,18 @@ esac
       (
         await run("known", {
           complete: true,
-          receipts: [
-            {
-              requirement: "thermo",
-              session: "fixture",
-              source: "https://github.com/example/navigation/pull/42",
-              independent: true,
-              verdict: "clear",
-              openFindings: [],
-              decisionsRecorded: true,
-              head: report.revision.head,
-              target: report.revision.target,
-              mergeBase: report.revision.mergeBase,
-            },
-          ],
+          receipts: ["thermo", "thermo-general", "thermo-test-suite"].map((requirement) => ({
+            requirement,
+            session: requirement,
+            source: "https://github.com/example/navigation/pull/42",
+            independent: true,
+            verdict: "clear",
+            openFindings: [],
+            decisionsRecorded: true,
+            head: report.revision.head,
+            target: report.revision.target,
+            mergeBase: report.revision.mergeBase,
+          })),
         })
       ).status,
     ).toBe("covered");
