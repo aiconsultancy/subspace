@@ -1952,19 +1952,19 @@ TLS, and setup derives the API's `DEVICE_TOKEN_AUDIENCE` and IRC sign-in
 settings from that name on every run. At the end of the first run that
 succeeds, setup prints the owner's first invite once, only when run
 interactively in a terminal, and keeps it nowhere; otherwise, and on every
-later run, it prints the command for one instead. Agent dispatch, demo data,
-`subspace-setup token`, `demo` and `register-fleet` need development sign-in
-and stop on such a fleet; its officers have plain names already, so
-`rename-officers` has nothing to rename. `subspace-setup register-fleet`
-registers a further fleet's from its `subspace-setup fleet-registration`
-output. `subspace-setup --fleet-api-url <https address>` sets the address
-(`--fleet-api-url tunnel` goes back to the tunnel's end). A further fleet's
-registration carries only an address given that way, or none while its Fleet
-API is off: every fleet's tunnel uses the same local ports, so the tunnel's
-loopback end belongs to the first fleet, and `register-fleet` refuses a
-loopback address for a further fleet. Without one, the API keeps the address
-it has. Setup gives the fleet's initiative no channels of its own: the
-standard channels belong to the fleet and its ships.
+later run, it prints the command for one instead. Agent dispatch goes through
+the officers' signed access. Demo data, `subspace-setup token`, `demo` and
+`register-fleet` need development sign-in and stop on such a fleet; its
+officers have plain names already, so `rename-officers` has nothing to rename.
+`subspace-setup register-fleet` registers a further fleet's from its
+`subspace-setup fleet-registration` output. `subspace-setup --fleet-api-url
+<https address>` sets the address (`--fleet-api-url tunnel` goes back to the
+tunnel's end). A further fleet's registration carries only an address given
+that way, or none while its Fleet API is off: every fleet's tunnel uses the
+same local ports, so the tunnel's loopback end belongs to the first fleet, and
+`register-fleet` refuses a loopback address for a further fleet. Without one,
+the API keeps the address it has. Setup gives the fleet's initiative no
+channels of its own: the standard channels belong to the fleet and its ships.
 
 For individually managed services, export the fleet's service metadata with
 `subspace-fleetctl service-metadata` and apply it on the API host with
@@ -2843,7 +2843,10 @@ gateway starts and has no refresh of its own, so use a long-lived token, or
 renew it and re-run the installer. `subspace-setup`, on an API with
 development sign-in, registers the agents first and mints the rear admiral's
 token for its account subject (by default `<account>@agents.example.com`) on
-each run; a development token lasts eight hours. The gateway's
+each run; a development token lasts eight hours. On a fleet set up for
+[workstation pairing](#subspace-api-registration), setup mints no token: the
+gateway signs dispatch's requests as the rear admiral's enrolled identity,
+with or without decision outcome DMs. The gateway's
 Linux user must be able to reach the API: `subspace-setup` lets it, and no
 agent, through to the API's main port. Agents reach the API only on its agent
 listener ([The API's agent listener](#the-apis-agent-listener)).

@@ -64,11 +64,11 @@ first invite once, and only when run interactively in a terminal: run with
 `--yes` or `--non-interactive`, or with its output in a log, it prints none
 and says how to get one. A coding agent passes `--yes`, so that the invite
 never reaches its transcript. Step 2 below says how to save it; later runs,
-even in a terminal, print only the command for a new one. Pass
-`--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
-demo data, so `--demo` is refused. An officer taken out of the roster keeps an
-active agent record, which setup names and an administrator deactivates, and a
-renamed ship gets a second record.
+even in a terminal, print only the command for a new one. Agent dispatch works
+as on other fleets, through the officers' signed access; demo data needs
+development sign-in, so `--demo` is refused. An officer taken out of the
+roster keeps an active agent record, which setup names and an administrator
+deactivates, and a renamed ship gets a second record.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
@@ -132,11 +132,9 @@ later. Configure that by hand, as above for an existing fleet.
 
 ```sh
 ./install.sh --remote azureuser@fleet-ssh.example.com --dry-run \
-  --no-agent-dispatch \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ./install.sh --remote azureuser@fleet-ssh.example.com \
-  --no-agent-dispatch \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
@@ -145,13 +143,14 @@ To run setup again on the VM, pass the same options to
 `sudo subspace-setup`:
 
 ```sh
-sudo subspace-setup --no-agent-dispatch \
+sudo subspace-setup \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
 On a fleet VM with a configured production API and no local `api` block in
-`fleet.json`, leave out the owner's flags:
+`fleet.json`, leave out the owner's flags, and pass `--no-agent-dispatch`, as
+guided agent dispatch there still needs development sign-in:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \

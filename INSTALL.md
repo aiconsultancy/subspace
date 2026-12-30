@@ -374,7 +374,9 @@ answer it now.
     private name and production sign-in: on a fresh VM setup sets the fleet
     up for workstation pairing and prints the owner's first invite; an
     existing fleet needs WorkOS, Entra or pairing configured first. It is
-    not available with development sign-in, so pass `--no-agent-dispatch`.
+    not available with development sign-in. Agent dispatch works on a new
+    paired fleet; on an existing fleet with production sign-in it does not,
+    so pass `--no-agent-dispatch` there.
     A new paired fleet also needs the owner's own `--admin-email` and their
     name, `--admin-name`, which do not change once setup has provisioned it.
     The invite gives administrator access, so setup prints it only when run
@@ -1327,9 +1329,9 @@ subnets in the user's virtual network. Run it only when the user asks.
      join the channels and mark who is the rear admiral and who is a captain;
    - turns on Stargate's Fleet API when the installed Stargate has it;
    - with agent dispatch on, gives the rear admiral's gateway a token for the
-     rear admiral's own agent record, gives Stargate's gateway user, and no
-     agent, access to the API's port, and switches dispatch on in the rear
-     admiral's gateway;
+     rear admiral's own agent record (a paired fleet's gateway signs as that
+     record instead), gives Stargate's gateway user, and no agent, access to
+     the API's port, and switches dispatch on in the rear admiral's gateway;
    - applies the lockdown, starts the TLS proxy if direct private access
      was selected, and runs the privacy audit. Direct private access
      requires production sign-in. On a new fleet, setup sets up workstation
