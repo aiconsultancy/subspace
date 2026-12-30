@@ -132,13 +132,33 @@ will appear in the pull request.
 
 ## 4. Embed them in the pull request
 
-Commit the cards, their specs and source captures with the change. In the
-pull request, embed each card under **Screenshots** and link its source
-captures, at URLs pinned to the full commit SHA, never to a branch:
+Commit the reviewed cards, specs and source captures, then push. Use the
+full head SHA of the pull request branch that contains those files. From
+the repository root, compare `git rev-parse HEAD` with the head on GitHub
+and check the exact paths and case with `git ls-tree -r --name-only HEAD`.
+If the captures came from an earlier commit, check that only evidence
+changed since then. Otherwise capture the current build again.
 
-```text
-https://github.com/<owner>/<repo>/blob/<full commit sha>/docs/changes/<slug>/evidence/review.png?raw=true
+Under **Screenshots**, embed each card and link each original capture.
+Replace `OWNER/REPO`, `SHA` and the example paths with the repository that
+holds the files, the full head SHA and the paths from the tree. Encode
+spaces as `%20`.
+
+```markdown
+![Updated navigation](https://github.com/OWNER/REPO/blob/SHA/docs/changes/navigation/evidence/review.png?raw=true)
+[Source capture](https://github.com/OWNER/REPO/blob/SHA/docs/changes/navigation/evidence/after.png)
 ```
+
+Use GitHub's `/blob/` URL with `?raw=true` for the image. Direct
+`raw.githubusercontent.com` links can fail in private repositories. Never
+paste a token, a temporary download URL or a branch name into the links.
+
+Save the description and open the pull request in a browser with access.
+Check that every card displays as an image and each source link opens the
+right capture. A Markdown preview or a successful issue upload cannot
+confirm this. If you cannot check the saved page, say that rendering is
+unverified. After a push, refresh the links, repeat the checks and update
+the same issue entry below.
 
 ## 5. Post the same cards as the issue's evidence
 
