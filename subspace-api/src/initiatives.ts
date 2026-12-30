@@ -45,7 +45,11 @@ export const shellInitiatives = (member: Member) => {
   return onBackend({
     postgres: (db) => listInitiativesPostgres(db, member, query, true),
     sqlite: ({ db }) => listInitiativesSqlite(db, member, query, true),
-  }).pipe(Effect.map(({ items, memberIds }) => (memberIds ? { items, memberIds } : undefined)));
+  }).pipe(
+    Effect.map(({ items, memberIds, nextCursor }) =>
+      memberIds && nextCursor === null ? { items, memberIds } : undefined,
+    ),
+  );
 };
 
 export const listInitiatives = (member: Member, query: typeof InitiativeQuery.Type) =>

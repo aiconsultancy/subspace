@@ -47,7 +47,7 @@ export function useProgressFor(keys: readonly string[]) {
   return useQueries({
     queries: keys.map((key) =>
       queryOptions({
-        queryKey: projectKeys.progress(key),
+        ...progressQuery(api, key),
         queryFn: async () => read(key),
       }),
     ),

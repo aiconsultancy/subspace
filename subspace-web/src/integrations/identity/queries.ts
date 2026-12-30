@@ -15,11 +15,19 @@ import type { Identity } from "./identity.ts";
 export function identityQuery(api: ApiClient) {
   return queryOptions({
     queryKey: identityKeys.all,
-    queryFn: async ({ client, signal }) =>
-      fetchIdentity(api, (items) => {
-        if (!signal.aborted && !client.getQueryState(initiativeArchiveKey))
+    queryFn: async ({ client, signal }) => {
+      const previous = client.getQueryState(initiativeArchiveKey);
+
+      return fetchIdentity(api, (items) => {
+        // Leave an independent refresh or a later access reset in control.
+        if (
+          !signal.aborted &&
+          previous?.fetchStatus !== "fetching" &&
+          client.getQueryState(initiativeArchiveKey) === previous
+        )
           client.setQueryData(initiativeArchiveKey, items);
-      }),
+      });
+    },
     staleTime: 60_000,
   });
 }
