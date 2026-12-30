@@ -2636,6 +2636,14 @@ def dispatch_uses_api(answers):
     return bool(answers.get("agentDispatch") or answers.get("decisionOutcomeDms"))
 
 
+def mints_dispatch_token(answers, registration):
+    """Whether a run mints the rear admiral a development token for agent dispatch, by its ApiMode's registration:
+    only through development sign-in, and only without decision outcome DMs, whose signing socket dispatch then
+    shares. A paired fleet's dispatch always signs as the enrolled rear admiral."""
+    return (registration == "development" and bool(answers.get("agentDispatch"))
+            and not answers.get("decisionOutcomeDms"))
+
+
 def new_fleet(saved):
     return not saved and not (INPUTS / "fleet.json").exists() and not (FLEET_ETC / "fleet.json").exists()
 
@@ -2791,10 +2799,8 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
     API settings it will have (planned_api_block, from the run's ApiMode, mode) and its Fleet API choice, with
     stand-ins for the tokens it will get."""
     block = planned_api_block(answers, mode)
-    # A paired fleet's dispatch signs its requests as the enrolled rear admiral: it never gets a token.
-    legacy_dispatch = (block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
-                       and mode.registration != "root")
-    dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
+    minted = mode is not None and mints_dispatch_token(answers, mode.registration)
+    dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if minted else ""
     history = (irc_history_settings() if real and answers["api"] and answers["irc"] == "local"
                and not external_database(answers) else None)
     return run_inputs(answers, members, secret_store, stargate, irc_ref or hashlib.sha1(b"dry-run").hexdigest(), block,
@@ -5364,7 +5370,7 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
                             "The local API did not return a fleet enrolment token.")
                     store_enrolment_token(grant)
                     enrolment = grant
-                if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
+                if mints_dispatch_token(answers, registration):
                     dispatch_token = rear_admiral_token(answers, records)
             elif registration == "root":
                 api_block, enrolment = provision_paired(answers, saved, checked, planned_api, bool(args.initiative))
