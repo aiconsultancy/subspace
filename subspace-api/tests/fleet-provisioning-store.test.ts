@@ -4,7 +4,9 @@ import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
+import { agentNameValues } from "../src/db/sqlite-agent-name";
 import * as sqlite from "../src/db/sqlite-schema";
+import { keyOnlySubject } from "../src/identity";
 import { BootstrapRefused } from "../src/pairing-owner";
 import {
   bootstrapFleetAccess,
@@ -12,6 +14,7 @@ import {
   replaceFleetServices,
   updateFleetAccess,
 } from "../src/stores/fleet-access";
+import { createProject } from "../src/projects";
 import { provisionFleet } from "../src/provisioning";
 import * as postgres from "../src/schema";
 import type { FleetProvisionInput } from "../src/stores/fleet-provisioning/contract";
@@ -44,6 +47,8 @@ type Snapshot = {
     agentShipId: string | null;
     agentFleetId: string | null;
     active: boolean;
+    deactivatedAt: number | null;
+    deactivatedById: string | null;
     version: number;
   }[];
   readonly initiatives: readonly { id: string; name: string; fleetId: string | null }[];
@@ -57,6 +62,18 @@ type Adapter = {
   readonly provision: (spec: FleetProvisionInput) => Effect.Effect<Provisioned, unknown>;
   readonly setDesktopUrl: (id: string) => Effect.Effect<void, unknown>;
   readonly deactivateOwner: (externalId: string) => Effect.Effect<void, unknown>;
+  /** An active crew agent of the result's fleet; with service, a service identity's row as well. */
+  readonly addCrew: (
+    result: Provisioned,
+    name: string,
+    service: boolean,
+  ) => Effect.Effect<void, unknown>;
+  /** Put an agent on another ship, as an administrator may, so two captains share it. */
+  readonly moveAgent: (
+    agentId: string,
+    shipId: string,
+    ship: string,
+  ) => Effect.Effect<void, unknown>;
   readonly snapshot: (externalId: string) => Effect.Effect<Snapshot, unknown>;
   readonly access: (
     result: Provisioned,
@@ -126,6 +143,21 @@ const agentNamed = (state: Snapshot, name: string) =>
 const shipNamed = (state: Snapshot, name: string) =>
   state.ships.find((ship) => ship.name === name)!;
 
+const crewRow = (result: Provisioned, name: string) => {
+  const id = crypto.randomUUID();
+  return {
+    id,
+    organisationId: result.organisationId,
+    subject: keyOnlySubject(id),
+    displayName: name,
+    agentRank: "crew" as const,
+    agentFleet: "example",
+    agentFleetId: result.fleetId,
+    agentModel: "example-model",
+    registeredById: result.ownerId,
+  };
+};
+
 const uniqueOrganisation = () => `org-${crypto.randomUUID().slice(0, 8)}`;
 
 const initialGrants = (result: Provisioned) => ({
@@ -191,6 +223,8 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
               agentShipId: u.agentShipId,
               agentFleetId: u.agentFleetId,
               active: Boolean(u.active),
+              deactivatedAt: u.deactivatedAt ? new Date(u.deactivatedAt).getTime() : null,
+              deactivatedById: u.deactivatedById,
               version: u.version,
             })),
         ),
@@ -251,6 +285,31 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
               eq(sqlite.users.role, "admin"),
             ),
           );
+      }),
+    addCrew: (result, name, service) =>
+      Effect.gen(function* () {
+        const row = crewRow(result, name);
+        yield* db.insert(sqlite.users).values({ ...row, ...agentNameValues({ name }) });
+        if (!service) return;
+        const [owner] = yield* db
+          .select()
+          .from(sqlite.users)
+          .where(eq(sqlite.users.id, result.ownerId));
+        const project = yield* provide(createProject(owner!, { key: "SVC", name: "Service" }));
+        yield* db.insert(sqlite.serviceAgents).values({
+          organisationId: result.organisationId,
+          userId: row.id,
+          projectId: project.id,
+          assigneeId: result.ownerId,
+          createdById: result.ownerId,
+        });
+      }),
+    moveAgent: (agentId, shipId, ship) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(sqlite.users)
+          .set({ agentShipId: shipId, agentShip: ship })
+          .where(eq(sqlite.users.id, agentId));
       }),
     snapshot,
   };
@@ -318,6 +377,8 @@ function postgresAdapter(url: string): Adapter {
                 agentShipId: u.agentShipId,
                 agentFleetId: u.agentFleetId,
                 active: u.active,
+                deactivatedAt: u.deactivatedAt ? new Date(u.deactivatedAt).getTime() : null,
+                deactivatedById: u.deactivatedById,
                 version: u.version,
               })),
           ),
@@ -384,6 +445,34 @@ function postgresAdapter(url: string): Adapter {
                 eq(postgres.users.role, "admin"),
               ),
             );
+        }),
+      ),
+    addCrew: (result, name, service) =>
+      Effect.gen(function* () {
+        const db = yield* Database;
+        const row = crewRow(result, name);
+        yield* db.insert(postgres.users).values(row);
+        if (!service) return;
+        const [owner] = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.id, result.ownerId));
+        const project = yield* createProject(owner!, { key: "SVC", name: "Service" });
+        yield* db.insert(postgres.serviceAgents).values({
+          organisationId: result.organisationId,
+          userId: row.id,
+          projectId: project.id,
+          assigneeId: result.ownerId,
+          createdById: result.ownerId,
+        });
+      }).pipe(Effect.provide(databaseLayer(url))),
+    moveAgent: (agentId, shipId, ship) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          yield* db
+            .update(postgres.users)
+            .set({ agentShipId: shipId, agentShip: ship })
+            .where(eq(postgres.users.id, agentId));
         }),
       ),
     snapshot,
@@ -526,25 +615,170 @@ const scenarios: Array<[string, (a: Adapter) => Effect.Effect<void, unknown>]> =
       }),
   ],
   [
-    "refuses a ship two captains would take, leaving every table as it was",
+    "renames a captain's ship only when no listed captain names it, and creates one otherwise",
+    (a) =>
+      Effect.gen(function* () {
+        const ids = (state: Snapshot) => ({
+          Vireo: shipNamed(state, "Vireo").id,
+          Ouzel: state.ships.find((ship) => ship.name === "Ouzel")?.id ?? "",
+        });
+        const shipOf = (state: Snapshot, name: string) =>
+          state.ships.find((ship) => ship.id === agentNamed(state, `example-${name}`).agentShipId)!;
+
+        // A name reused: vireo moves to a new ship, and ouzel takes vireo's old one.
+        const reused = a.organisation();
+        yield* a.provision(withCaptains(specFor(reused), [["vireo", "Vireo"]]));
+        const one = ids(yield* a.snapshot(reused));
+        yield* a.provision(
+          withCaptains(specFor(reused), [
+            ["vireo", "Gamma"],
+            ["ouzel", "Vireo"],
+          ]),
+        );
+        const reusedState = yield* a.snapshot(reused);
+        expect(shipOf(reusedState, "ouzel").id).toBe(one.Vireo);
+        expect(shipOf(reusedState, "vireo").name).toBe("Gamma");
+        expect(shipOf(reusedState, "vireo").id).not.toBe(one.Vireo);
+
+        // A chain: vireo takes ouzel's ship by its name, so ouzel gets a new one.
+        const chain = a.organisation();
+        const spec = specFor(chain);
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Ouzel"],
+          ]),
+        );
+        const two = ids(yield* a.snapshot(chain));
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Ouzel"],
+            ["ouzel", "Gamma"],
+          ]),
+        );
+        const chained = yield* a.snapshot(chain);
+        expect(shipOf(chained, "vireo").id).toBe(two.Ouzel);
+        expect(shipOf(chained, "ouzel").name).toBe("Gamma");
+        expect(shipNamed(chained, "Vireo").id).toBe(two.Vireo);
+
+        // Two captains on one ship: the one that keeps its name keeps it, the other gets a new ship.
+        const shared = a.organisation();
+        const sharedSpec = specFor(shared);
+        yield* a.provision(
+          withCaptains(sharedSpec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Ouzel"],
+          ]),
+        );
+        const start = yield* a.snapshot(shared);
+        yield* a.moveAgent(
+          agentNamed(start, "example-ouzel").id,
+          shipNamed(start, "Vireo").id,
+          "Vireo",
+        );
+        yield* a.provision(
+          withCaptains(sharedSpec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Kestrel"],
+          ]),
+        );
+        const split = yield* a.snapshot(shared);
+        expect(shipOf(split, "vireo").id).toBe(shipNamed(start, "Vireo").id);
+        expect(shipOf(split, "ouzel").name).toBe("Kestrel");
+        // Neither keeps the shared ship's name: the first renames it, the second gets a new one.
+        yield* a.moveAgent(
+          agentNamed(split, "example-ouzel").id,
+          shipNamed(start, "Vireo").id,
+          "Vireo",
+        );
+        yield* a.provision(
+          withCaptains(sharedSpec, [
+            ["vireo", "Heron"],
+            ["ouzel", "Wren"],
+          ]),
+        );
+        const both = yield* a.snapshot(shared);
+        expect(shipOf(both, "vireo")).toMatchObject({
+          id: shipNamed(start, "Vireo").id,
+          name: "Heron",
+        });
+        expect(shipOf(both, "ouzel").name).toBe("Wren");
+        expect(shipOf(both, "ouzel").id).not.toBe(shipNamed(start, "Vireo").id);
+      }),
+  ],
+  [
+    "clears the channel of every ship the roster vacates, and lets a new captain take a leaver's ship",
     (a) =>
       Effect.gen(function* () {
         const externalId = a.organisation();
         const spec = specFor(externalId);
-        yield* a.provision(withCaptains(spec, [["vireo", "Vireo"]]));
+        yield* a.provision(
+          withCaptains(spec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Ouzel"],
+          ]),
+        );
         const before = yield* a.snapshot(externalId);
-        const refusal = yield* Effect.flip(
-          a.provision(
-            withCaptains(spec, [
-              ["vireo", "Gamma"],
-              ["ouzel", "Vireo"],
-            ]),
-          ),
+        // Ouzel leaves and vireo moves onto its ship: vireo's old ship is vacated.
+        yield* a.provision({
+          ...withCaptains(spec, [["vireo", "Ouzel"]]),
+          deactivateMissing: true,
+        });
+        const moved = yield* a.snapshot(externalId);
+        expect(shipNamed(moved, "Vireo").channel).toBeNull();
+        expect(shipNamed(moved, "Ouzel")).toMatchObject({
+          id: shipNamed(before, "Ouzel").id,
+          channel: "#example-vireo",
+        });
+        expect(agentNamed(moved, "example-ouzel").active).toBe(false);
+
+        // A new captain takes the ship of one who leaves: it keeps its channel, the new one's.
+        const other = a.organisation();
+        const otherSpec = specFor(other);
+        yield* a.provision(
+          withCaptains(otherSpec, [
+            ["vireo", "Vireo"],
+            ["ouzel", "Ouzel"],
+          ]),
         );
-        expect((refusal as Error).message).toBe(
-          "Captains example-vireo and example-ouzel would both take ship Vireo: rename it in a run of its own first.",
-        );
-        expect(yield* a.snapshot(externalId)).toEqual(before);
+        const start = yield* a.snapshot(other);
+        yield* a.provision({
+          ...withCaptains(otherSpec, [
+            ["vireo", "Vireo"],
+            ["kestrel", "Ouzel"],
+          ]),
+          deactivateMissing: true,
+        });
+        const replaced = yield* a.snapshot(other);
+        expect(shipNamed(replaced, "Ouzel")).toMatchObject({
+          id: shipNamed(start, "Ouzel").id,
+          channel: "#example-kestrel",
+        });
+        expect(agentNamed(replaced, "example-ouzel").active).toBe(false);
+      }),
+  ],
+  [
+    "deactivates only this fleet's officers, crew and service identities untouched, and a replaced rear admiral",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const spec = withCaptains(specFor(externalId), [["vireo", "Vireo"]]);
+        const first = yield* a.provision(spec);
+        yield* a.addCrew(first, "example-crew", false);
+        yield* a.addCrew(first, "example-service", true);
+        const before = yield* a.snapshot(externalId);
+        yield* a.provision({
+          ...spec,
+          rearAdmiral: { name: "example-lyra", ircNick: "example-lyra", model: "example-model" },
+          deactivateMissing: true,
+        });
+        const after = yield* a.snapshot(externalId);
+        for (const name of ["example-crew", "example-service", "example-vireo"])
+          expect(agentNamed(after, name)).toEqual(agentNamed(before, name));
+        expect(agentNamed(after, "example-lyra").active).toBe(true);
+        const old = agentNamed(after, "example-atlas");
+        expect(old).toMatchObject({ active: false, deactivatedById: first.ownerId });
+        expect(typeof old.deactivatedAt).toBe("number");
       }),
   ],
   [

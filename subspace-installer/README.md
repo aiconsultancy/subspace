@@ -1887,9 +1887,8 @@ account subject, and changed only where they differ, so a re-run writes
 nothing. A renamed ship keeps its record. A captain removed from the roster
 has its agent record deactivated and its ship's channel cleared (the API
 cannot delete ships); add the captain back and its record is reactivated. A
-fleet set up for workstation pairing is provisioned as root instead, which
-finds ships by name: a renamed ship gets a second record, with the same
-channel, beside the first. It leaves a removed officer's agent record active
+fleet set up for workstation pairing is provisioned as root instead, which also
+keeps a renamed ship's record. It leaves a removed officer's agent record active
 and the captain's ship keeps its channel: setup names the officer, and an
 administrator deactivates the record. To bring back a captain removed and
 deactivated that way, an administrator reactivates the agent record first;

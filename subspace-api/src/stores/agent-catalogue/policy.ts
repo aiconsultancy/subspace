@@ -73,6 +73,17 @@ export const insertRegistration = (edits: AgentCatalogueEdits, fields: AgentInse
     return saved ?? (yield* Effect.fail(registrationChanged()));
   });
 
+/** The columns an agent's activation or deactivation sets, by the member who changes it. */
+export const activityFields = (active: boolean, byId: string) => ({
+  active,
+  deactivatedAt: active ? null : new Date(),
+  deactivatedById: active ? null : byId,
+});
+
+/** Deactivate an agent as the deactivate route does: its key credentials stay, refused while inactive. */
+export const deactivateAgent = (edits: AgentCatalogueEdits, agent: AgentRow, byId: string) =>
+  updateRegistration(edits, agent, activityFields(false, byId));
+
 export const updateRegistration = (
   edits: AgentCatalogueEdits,
   old: AgentRow,

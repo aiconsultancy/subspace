@@ -1,7 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
-import type { AgentCatalogueEdits, AgentRow } from "../agent-catalogue/contract";
+import type { AgentCatalogueEdits } from "../agent-catalogue/contract";
 import type { AuditFields } from "../audit/contract";
 import type { EnrolmentGrantInput } from "../../enrolment";
 import type { Member } from "../../identity";
@@ -77,11 +77,6 @@ export interface FleetProvisioningEdits {
   /** A fleet's ships, or null when the fleet is missing in the organisation. */
   readonly ships: (organisationId: string, fleetId: string) => Operation<readonly ShipRow[] | null>;
   readonly agents: AgentCatalogueEdits;
-  /** The fleet's active rear admirals and captains, for deactivateMissing. */
-  readonly fleetOfficers: (
-    organisationId: string,
-    fleetId: string,
-  ) => Operation<readonly AgentRow[]>;
   readonly initiative: (
     owner: Member,
     fleet: FleetRef,

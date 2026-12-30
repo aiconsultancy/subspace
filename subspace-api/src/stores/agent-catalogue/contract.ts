@@ -83,6 +83,8 @@ export interface NameClaim {
 export interface AgentCatalogueEdits {
   /** The agent of this name in the organisation, compared by the engine's name key. */
   readonly agentNamed: (organisationId: string, name: string) => Query<AgentHolder | undefined>;
+  /** The fleet's active rear admirals and captains: never its crew, service identities or people. */
+  readonly fleetOfficers: (organisationId: string, fleetId: string) => Query<readonly AgentRow[]>;
   /** Up to eight rows that hold one of the claim's names, nick or subject. */
   readonly claimants: (organisationId: string, claim: NameClaim) => Query<readonly NameHolder[]>;
   /** The record that retired a name, if another record did, so it may not be given to it. */

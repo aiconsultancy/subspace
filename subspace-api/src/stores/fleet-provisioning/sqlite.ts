@@ -1,7 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
-import * as sqlite from "../../db/sqlite-schema";
 import { agentEditsSqlite } from "../agent-catalogue/sqlite";
 import { insertEnrolmentTokenSqlite } from "../enrolment-tokens/sqlite";
 import { readFleetShips, sqliteRows } from "../fleet-reads/queries";
@@ -40,18 +38,6 @@ export function fleetProvisioningEditsSqlite(
     ships: (organisationId, fleetId) =>
       readFleetShips(sqliteRows(tx), canonical(organisationId), fleetId),
     agents: agentEditsSqlite(tx),
-    fleetOfficers: (organisationId, fleetId) =>
-      tx
-        .select()
-        .from(sqlite.users)
-        .where(
-          and(
-            eq(sqlite.users.organisationId, canonical(organisationId)),
-            eq(sqlite.users.agentFleetId, canonical(fleetId)),
-            inArray(sqlite.users.agentRank, ["rearAdmiral", "captain"]),
-            eq(sqlite.users.active, true),
-          ),
-        ),
     initiative: (owner, fleet, spec) => reconcileInitiativeWith(placement, owner, fleet, spec),
     projects: (organisationId, repositories) =>
       checkProjectsWith(placement, organisationId, repositories),

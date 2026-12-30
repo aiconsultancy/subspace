@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, type SQLWrapper, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { agentNameValues } from "../../db/sqlite-agent-name";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -86,6 +86,18 @@ export function agentEditsSqlite(tx: SqliteTransaction): AgentCatalogueEdits {
           ),
         )
         .pipe(Effect.map(([row]) => row)),
+    fleetOfficers: (organisationId, fleetId) =>
+      tx
+        .select()
+        .from(sqlite.users)
+        .where(
+          and(
+            eq(sqlite.users.organisationId, organisationId.toLowerCase()),
+            eq(sqlite.users.agentFleetId, fleetId.toLowerCase()),
+            inArray(sqlite.users.agentRank, ["rearAdmiral", "captain"]),
+            eq(sqlite.users.active, true),
+          ),
+        ),
     claimants: (organisationId, claim) =>
       tx
         .all<Omit<NameHolder, "active"> & { active: number }>(

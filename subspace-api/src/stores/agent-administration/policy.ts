@@ -159,9 +159,7 @@ function changeAgentIn(
     const saved = old
       ? yield* catalogue.updateRegistration(edits, old, {
           ...profile,
-          active,
-          deactivatedAt: active === undefined ? undefined : active ? null : new Date(),
-          deactivatedById: active === undefined ? undefined : active ? null : member.id,
+          ...(active === undefined ? {} : catalogue.activityFields(active, member.id)),
         })
       : yield* catalogue.insertRegistration(edits, {
           ...registration!,
