@@ -374,7 +374,10 @@ answer it now.
     private name and production sign-in: on a fresh VM setup sets the fleet
     up for workstation pairing and prints the owner's first invite; an
     existing fleet needs WorkOS, Entra or pairing configured first. It is
-    not available with development sign-in, so pass `--no-agent-dispatch`.
+    not available with development sign-in. Agent dispatch works on a fleet
+    that setup paired, reruns included, while `AUTH_PROVIDERS` is `pairing`
+    alone; on any other fleet with production sign-in, pass
+    `--no-agent-dispatch`.
     A new paired fleet also needs the owner's own `--admin-email` and their
     name, `--admin-name`, which do not change once setup has provisioned it.
     The invite gives administrator access, so setup prints it only when run
@@ -443,8 +446,9 @@ answer it now.
     Backlog or Todo issues in their ship channels when crew are available.
     Use `--no-assignment-requests` or `--no-ready-for-agents-offers` to disable
     either behavior independently. Dispatch needs a Subspace API and at
-    least one captain with crew. A hosted API uses the enrolled rear
-    admiral's signing socket. For a local API bearer token, see
+    least one captain with crew. A hosted API, and a fleet that setup paired
+    for workstations, use the enrolled rear admiral's signing socket. For a
+    local API bearer token, see
     [Agent dispatch](subspace-installer/README.md#agent-dispatch).
    **Production monitoring?** (off by default.) Ask whether to watch Sentry,
    Application Insights, Supabase, Datadog, or another provider. For each
@@ -1327,9 +1331,9 @@ subnets in the user's virtual network. Run it only when the user asks.
      join the channels and mark who is the rear admiral and who is a captain;
    - turns on Stargate's Fleet API when the installed Stargate has it;
    - with agent dispatch on, gives the rear admiral's gateway a token for the
-     rear admiral's own agent record, gives Stargate's gateway user, and no
-     agent, access to the API's port, and switches dispatch on in the rear
-     admiral's gateway;
+     rear admiral's own agent record (a paired fleet's gateway signs as that
+     record instead), gives Stargate's gateway user, and no agent, access to
+     the API's port, and switches dispatch on in the rear admiral's gateway;
    - applies the lockdown, starts the TLS proxy if direct private access
      was selected, and runs the privacy audit. Direct private access
      requires production sign-in. On a new fleet, setup sets up workstation

@@ -597,14 +597,73 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
                 # Recorded before its output was read: the API has provisioned the fleet.
                 self.assertEqual(self.saved()["provisioned"]["officers"], ["atlas", "ouzel"])
 
-    def test_agent_dispatch_is_refused_for_any_paired_fleet_before_anything_changes(self):
-        self.run_setup()
-        self.argv.remove("--no-agent-dispatch")
+    def test_a_paired_fleets_agent_dispatch_goes_through_signed_access(self):
+        # A captain with crew and a repository, which an offer's answer needs; dispatch on, decision DMs off and on.
+        self.argv[self.argv.index("--no-agent-dispatch")] = "--agent-dispatch"
+        self.argv += ["--repositories", "https://github.com/example/project.git", "--crew-claude", "1",
+                      "--crew-codex", "0", "--crew-names", "Ouzel=Rigel"]
+        for dms in ("--no-decision-outcome-dms", "--decision-outcome-dms"):
+            for network in (PAIRED_CHOICE, "off"):
+                with self.subTest(dms=dms, network=network):
+                    said, error, specs, checked = self.run_setup(dms, network=network)
+                    self.assertEqual(error, "stop here")
+                    self.assertEqual(len(specs), 1)
+                    # Never a development token: the rear admiral's gateway signs as its enrolled identity.
+                    self.assertEqual({config["agentDispatch"]["enabled"] for config in checked}, {True})
+                    for path in ("fleet.secrets.json", "fleet.json"):
+                        self.assertNotIn("rearAdmiralApiToken", (fleet_setup.INPUTS / path).read_text())
+                    installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
+                    self.assertTrue(installed["agentDispatch"]["enabled"])
+                    self.assertIs(installed["agentDispatch"].get("decisionOutcomeDms", False),
+                                  dms == "--decision-outcome-dms")
+                    self.assertTrue(installed["api"]["enrolment"])
+
+    def test_a_paired_fleet_is_provisioned_with_an_incident_dispatch_watch(self):
+        # The fleet's records leave out the watch, which needs agent dispatch, as they leave out dispatch itself.
+        watches = fleet_setup.INPUTS.parent / "watches.json"
+        watches.write_text(json.dumps([{"id": "web", "mode": "dispatch", "service": "web", "environment": "production",
+                    "source": {"type": "module", "path": "/opt/example/monitor.ts"},
+                    "subspace": {"projectId": "00000000-0000-4000-8000-0000000000b1", "tracker": "web-failures"}}]))
+        self.argv[self.argv.index("--no-agent-dispatch")] = "--agent-dispatch"
+        self.argv += ["--repositories", "https://github.com/example/project.git", "--crew-claude", "1",
+                      "--crew-codex", "0", "--crew-names", "Ouzel=Rigel", "--ready-for-agents-offers",
+                      "--incident-monitoring-config", str(watches)]
         for network in (PAIRED_CHOICE, "off"):
             with self.subTest(network=network):
-                said, error, specs, _ = self.run_setup("--agent-dispatch", network=network)
-                self.assertRegex(error, "pass --no-agent-dispatch")
-                self.assertEqual((specs, self.api_started), ([], False))
+                _, error, specs, checked = self.run_setup(network=network)
+                self.assertEqual((error, len(specs)), ("stop here", 1))
+                installed = fleet_setup.read_json(fleet_setup.INPUTS / "fleet.json")
+                self.assertEqual([watch["mode"] for watch in installed["incidentMonitoring"]], ["dispatch"])
+                self.assertEqual({cfg["incidentMonitoring"][0]["mode"] for cfg in checked}, {"dispatch"})
+
+    def test_other_fleets_on_a_private_network_still_refuse_dispatch(self):
+        # Pairing set up by hand, WorkOS, and a paired fleet whose api.env now names another provider too: only a
+        # fleet setup provisions as root has dispatch with private ingress, so the others are refused as before.
+        network = fleet_setup.private_network.Network.parse(PAIRED_CHOICE)
+        base = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": True, "allowPorts": [],
+                "organisation": "local", "privateNetwork": PAIRED_CHOICE}
+        production = "ENABLE_DEV_AUTH=false\nNODE_ENV=production\nDEVICE_TOKEN_AUDIENCE=https://fleet.example.com\n"
+        development = "AUTH_PROVIDERS=dev\nENABLE_DEV_AUTH=true\nNODE_ENV=development\n"
+        for answers, text in (({}, production + "AUTH_PROVIDERS=pairing\n"),
+                              ({}, production + "AUTH_PROVIDERS=workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"),
+                              ({"signIn": "pairing"},
+                               production + "AUTH_PROVIDERS=pairing,workos\nWORKOS_CLIENT_ID=client_EXAMPLE\n"),
+                              # Development sign-in, on a fleet setup never paired and on one it paired once.
+                              ({}, development), ({"signIn": "pairing"}, development),
+                              # A fleet setup did not pair is refused before its api.env is read, as always.
+                              ({}, "not an assignment\n")):
+            with self.subTest(text=text, answers=answers), \
+                    patch.object(fleet_setup.private_network.IngressPlan, "prepare") as prepare:
+                self.api_env(text)
+                with self.assertRaisesRegex(fleet_setup.SetupError, "^Guided agent dispatch still uses development "
+                                            "sign-in; pass --no-agent-dispatch.$"):
+                    fleet_setup.planned_private_ingress(network, {**base, **answers})
+                prepare.assert_not_called()
+        # A paired fleet's own passes.
+        self.api_env("ENABLE_DEV_AUTH=false\nNODE_ENV=production\nAUTH_PROVIDERS=pairing\n")
+        with patch.object(fleet_setup.private_network.IngressPlan, "prepare") as prepare, patch.object(fleet_setup, "say"):
+            fleet_setup.planned_private_ingress(network, {**base, "signIn": "pairing"})
+        prepare.assert_called_once()
 
     def test_a_removed_officer_is_named(self):
         captains = self.argv.index("Ouzel")
@@ -668,8 +727,7 @@ class PairingSetupTests(setup_stubs.OfflineStargateTest):
         self.assertTrue(printed.endswith(f"{INVITE}\n"))
         self.assertFalse(any(INVITE in line for line in said + kept))
         self.assertIn("the owner's invite, for aubrey@example.com", said[-1])  # The provisioned owner.
-        self.assertIn("agent dispatch is off: it needs development sign-in, which a fleet set up for workstation "
-                      "pairing has none of.", said)
+        self.assertIn("agent dispatch is off; 'subspace-setup --agent-dispatch' switches it on.", said)
         self.assertNotIn("Found owner", printed)  # Only the code, never the rest of auth:owner's output.
         # Officers take orders from --admin's account, which the closing lines say how to reach.
         self.assertIn("officers take orders only from the IRC account admiral, not the one the Subspace API gives the "
