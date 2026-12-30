@@ -201,7 +201,7 @@ impl Conversation {
     fn prepare_question(&mut self, prefix: String, window: &mut Window, cx: &mut Context<Self>) {
         self.show_messages(cx);
         self.draft.entity.update(cx, |input, cx| {
-            if input.text(cx).is_empty() {
+            if self.tray.is_empty() && input.text(cx).is_empty() {
                 input.set_text(&prefix, window, cx);
             }
             input.focus(window, cx);

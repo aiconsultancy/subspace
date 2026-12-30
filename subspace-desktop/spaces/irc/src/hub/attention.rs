@@ -31,19 +31,18 @@ pub(crate) fn channel_reply(action: &Action) -> bool {
     action.reference == "channel" && matches!(action.kind.as_str(), "question" | "approval")
 }
 
-impl Request {
-    fn reply(&self, board: &Irc, buffer: BufferKey, cx: &mut Context<Irc>) {
-        let request = self.clone();
-        crate::dock::with_window(board, cx, move |board, window, cx| {
-            let Some(host) = board.dock.open.get(&buffer) else {
-                return;
-            };
-            host.entity.update(cx, |conversation, cx| {
-                conversation.reply_to_request(&request, window, cx);
-            });
-        });
-    }
+/// A request ID is a tracker key, never an IRC message ID.
+pub(crate) fn thread_root(action: &Action) -> Option<&str> {
+    let root = action.thread_root_id.as_deref()?;
+    (channel_reply(action)
+        && (1..=128).contains(&root.len())
+        && root
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then_some(root)
+}
 
+impl Request {
     pub(crate) fn open(&self, board: &mut Irc, cx: &mut Context<Irc>) {
         self.open_from(board, None, cx);
     }
@@ -77,7 +76,7 @@ impl Request {
                 let Some(buffer) = buffer else { return };
                 crate::view::reveal(board, &buffer, cx);
                 if channel_reply(&self.action) {
-                    self.reply(board, buffer, cx);
+                    crate::reveal::reply(board, buffer, self.clone(), cx);
                     return;
                 }
             }

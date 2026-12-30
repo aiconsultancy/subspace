@@ -1,0 +1,21 @@
+{
+  "title": "Reply opens the original conversation",
+  "description": "The channel draft stays separate from the reply in Thread.",
+  "panels": [
+    {
+      "image": "reply-before.png",
+      "label": "Before"
+    },
+    {
+      "image": "reply-after.png",
+      "label": "After"
+    }
+  ],
+  "layout": "side-by-side",
+  "crop": [
+    244,
+    41,
+    1279,
+    868
+  ]
+}

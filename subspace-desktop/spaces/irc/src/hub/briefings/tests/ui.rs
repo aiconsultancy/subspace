@@ -297,6 +297,7 @@ fn shared_question_targets_the_origin_and_preserves_a_draft(cx: &mut gpui_kit::T
             let mut base = fixture(None);
             let question = &mut base.actions[0];
             question.id = id.into();
+            question.title = format!("Confirm the {id} change");
             question.reference = "channel".into();
             question.kind = "question".into();
             question.ship_id = Some("s-lark".into());
@@ -314,7 +315,7 @@ fn shared_question_targets_the_origin_and_preserves_a_draft(cx: &mut gpui_kit::T
         front.read_with(cx, |front, cx| {
             assert_eq!(
                 front.composer().read(cx).text(cx),
-                "/ask Regarding request first, "
+                "/ask Regarding “Confirm the first change”, "
             );
         });
         board.read_with(cx, |b, cx| {

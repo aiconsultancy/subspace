@@ -1,6 +1,6 @@
 //! Open the live request without changing its disposition.
 use super::{Conversation, ConversationEvent, Route};
-use crate::hub::attention::Request;
+use crate::hub::attention::{Request, thread_root};
 use crate::markup::Ref;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size, h_flex};
 use gpui_kit::{Context, Div, FontWeight, ParentElement as _, Styled as _};
@@ -18,11 +18,8 @@ pub(super) fn open_request(
     let (fleet, item) = (key.fleet.clone(), item.clone());
     let destination = destination(conversation, key, &item, cx);
     let label = match &destination {
-        Some(Destination::Reply) if !conversation.draft.entity.read(cx).text(cx).is_empty() => {
-            "Resume draft"
-        }
-        Some(Destination::Reply) => "Reply",
-        Some(Destination::Open(Ref::Channel(_))) => "Reply in channel",
+        Some(Destination::Reply) if thread_root(&item).is_some() => "Reply",
+        Some(Destination::Reply) => "Ask in channel",
         Some(Destination::Open(Ref::Decision(_))) => "View decision",
         Some(Destination::Open(Ref::PullRequest(_))) => "View pull request",
         Some(_) => "View issue",
@@ -70,8 +67,8 @@ fn destination(
         }
         let buffer = hub.request_buffer(&key.fleet, item, cx)?;
         return match buffer.target {
-            Target::Channel(name) if buffer.network == conversation.buffer.network => {
-                Some(Destination::Open(Ref::Channel(name)))
+            Target::Channel(_) if buffer.network == conversation.buffer.network => {
+                Some(Destination::Reply)
             }
             _ => None,
         };
@@ -83,32 +80,13 @@ fn destination(
 }
 
 impl Conversation {
-    pub(crate) fn reply_to_request(
+    pub(crate) fn ask_in_channel(
         &mut self,
-        request: &Request,
+        title: &str,
         window: &mut gpui_kit::Window,
         cx: &mut Context<Self>,
     ) {
-        let hub = self.hub.read(cx);
-        let action = &request.action;
-        if !hub
-            .requests(cx)
-            .iter()
-            .any(|(fleet, item)| *fleet == request.fleet && *item == action)
-            || hub.request_buffer(&request.fleet, action, cx).as_ref() != Some(&self.buffer)
-            || crate::compose::ask::agent(&self.roster, &self.buffer).is_none()
-        {
-            return;
-        }
-        self.prepare_question(
-            format!("/ask Regarding request {}, ", action.id),
-            window,
-            cx,
-        );
-        self.hub.update(cx, |hub, cx| {
-            hub.briefings.read(&request.fleet, action);
-            hub.briefings.save_receipts(cx);
-            cx.notify();
-        });
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.prepare_question(format!("/ask Regarding “{title}”, "), window, cx);
     }
 }
