@@ -5,11 +5,13 @@ import io
 import json
 import os
 from pathlib import Path
+import pty
 import shutil
 import signal
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import unittest
 
@@ -848,6 +850,48 @@ function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
                     self.assertEqual(result.returncode, 0, output)
                     self.assertIn(step, output)
                     self.assertNotIn(other, output)
+
+    def test_a_redirected_output_makes_setup_non_interactive(self):
+        # With a terminal for input but output going to a file or a pipe, setup runs non-interactively, so the
+        # owner's invite never reaches the log: as with --yes.
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for terminal_output in (True, False):
+                with self.subTest(powershell=powershell, terminal_output=terminal_output):
+                    fleet, profile = self.irc_fleet()
+                    (fleet / "irc-target").unlink()
+                    summary = (fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local")
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    record = self.work / "setup.args"
+                    record.unlink(missing_ok=True)
+                    terminals = [pty.openpty() for _ in range(2 if terminal_output else 1)]
+                    output = []
+
+                    def drain(fd):
+                        with suppress(OSError):
+                            while chunk := os.read(fd, 4096):
+                                output.append(chunk)
+                    readers = [threading.Thread(target=drain, args=(master,), daemon=True) for master, _ in terminals]
+                    for reader in readers:
+                        reader.start()
+                    out = terminals[1][1] if terminal_output else subprocess.PIPE
+                    run = subprocess.Popen([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                           env={**env, "SUBSPACE_DESKTOP_DIR": str(profile),
+                                                "FIXTURE_SETUP_ARGS": str(record)},
+                                           stdin=terminals[0][1], stdout=out, stderr=subprocess.STDOUT)
+                    for _, slave in terminals:
+                        os.close(slave)
+                    piped = run.communicate(timeout=60)[0] or b""
+                    for master, _ in terminals:
+                        os.close(master)
+                    text = (piped + b"".join(output)).decode(errors="replace")
+                    self.assertEqual(run.returncode, 0, text)
+                    self.assertEqual("--non-interactive" in record.read_text().split(), not terminal_output, text)
 
     def test_bash_does_not_ignore_extra_or_unterminated_binding_lines(self):
         fleet, profile = self.irc_fleet()

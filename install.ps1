@@ -58,7 +58,12 @@ $Background = $false; $SkillsFailed = $false; $DatabaseUrlFile = ''; $AgentsView
 function Die([string]$Message) { Write-Host "install: $Message" -ForegroundColor Red; exit 1 }
 function Say([string]$Message) { Write-Host "==> $Message" }
 function Note([string]$Message) { Write-Host "    $Message" }
-function Test-Interactive { -not $AssumeYes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected }
+# Input and output both a console, as install.sh's interactive requires -t 0 and -t 1: with output in a file or a
+# pipe, setup gets no terminal and runs non-interactively, so it never prints the owner's invite into it.
+function Test-Interactive {
+    -not $AssumeYes -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and
+        -not [Console]::IsOutputRedirected
+}
 function Confirm-Step([string]$Question) {
     if (-not (Test-Interactive)) { return $false }
     $answer = Read-Host "$Question [y/N]"
