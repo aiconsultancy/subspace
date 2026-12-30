@@ -18,8 +18,10 @@ over SSH. It:
    standard channels, a ship per captain and the rear admiral's and captains'
    agent records (lib/fleet_records.py);
 5. enables Stargate's Fleet API when the pinned Stargate has it, and agent
-   dispatch when asked (off by default), giving the rear admiral's gateway a
-   token for the rear admiral's own agent identity;
+   dispatch when asked (off by default), which acts as the rear admiral's own
+   agent identity: through its signed access on a fleet set up for
+   workstation pairing or with decision outcome DMs, otherwise with a
+   development token setup gives the rear admiral's gateway;
 6. locks the VM down (see lockdown.sh) and writes a non-secret summary that
    the host reads.
 
@@ -2636,6 +2638,14 @@ def dispatch_uses_api(answers):
     return bool(answers.get("agentDispatch") or answers.get("decisionOutcomeDms"))
 
 
+def mints_dispatch_token(answers, registration):
+    """Whether a run mints the rear admiral a development token for agent dispatch, by its ApiMode's registration:
+    only through development sign-in, and only without decision outcome DMs, whose signing socket dispatch then
+    shares. A paired fleet's dispatch always signs as the enrolled rear admiral."""
+    return (registration == "development" and bool(answers.get("agentDispatch"))
+            and not answers.get("decisionOutcomeDms"))
+
+
 def new_fleet(saved):
     return not saved and not (INPUTS / "fleet.json").exists() and not (FLEET_ETC / "fleet.json").exists()
 
@@ -2791,8 +2801,8 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
     API settings it will have (planned_api_block, from the run's ApiMode, mode) and its Fleet API choice, with
     stand-ins for the tokens it will get."""
     block = planned_api_block(answers, mode)
-    legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
-    dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
+    minted = mode is not None and mints_dispatch_token(answers, mode.registration)
+    dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if minted else ""
     history = (irc_history_settings() if real and answers["api"] and answers["irc"] == "local"
                and not external_database(answers) else None)
     return run_inputs(answers, members, secret_store, stargate, irc_ref or hashlib.sha1(b"dry-run").hexdigest(), block,
@@ -2858,8 +2868,6 @@ def select(answers, members, *, real, scratch, renaming=False):
     features = runtime.stargate_features(stargate.path)
     say(f"installing {stargate.describe()} from {stargate.repo}")
     mode = api_mode(answers)
-    require(not (mode and mode.registration == "root" and answers["agentDispatch"]), "Agent dispatch still needs "
-            "development sign-in, which a fleet set up for workstation pairing has none of: pass --no-agent-dispatch.")
     configure_decision_outcome_dms(answers, members[0]["id"], features, mode)
     store = Secrets(answers["slug"], answers.get("keyVault") if real else None, defer=True)
     hook = planned_irc_hook(answers, mode)
@@ -4156,9 +4164,11 @@ def fleet_records_for(config, private):
     """The fleet's validated config and its API records, as the installer will validate them.
 
     Agent dispatch is left out: its token is minted for the rear admiral's agent record, made from these records.
+    So is incident monitoring, which the records do not use and whose dispatch watches need agent dispatch.
     """
-    config = {key: value for key, value in config.items() if key != "agentDispatch"}
-    private = {key: value for key, value in private.items() if key != "rearAdmiralApiToken"}
+    config = {key: value for key, value in config.items() if key not in ("agentDispatch", "incidentMonitoring")}
+    private = {key: value for key, value in private.items()
+               if key not in ("rearAdmiralApiToken", "incidentMonitoringEnv")}
     try:
         cfg = runtime.validate(config, private, check_files=False)
         return cfg, fleet_records.check(cfg["slug"], fleet_records.roster(cfg))
@@ -5099,7 +5109,12 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                  if private_network.UNIT.is_file() else "")
     require(answers["api"] and answers["irc"] == "local" and answers["lockdown"],
             "--private-network requires an API and Ergo on this VM and lockdown enabled." + installed)
-    require(not answers["agentDispatch"], "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")
+    # Only a fleet setup paired (registration root), whose dispatch signs as the enrolled rear admiral, keeps
+    # dispatch with private ingress. signIn comes first, though paired() requires it too, so that every other fleet
+    # gets this refusal before api_mode reads its api.env, as it always has.
+    require(not answers["agentDispatch"] or (answers.get("signIn") == "pairing"
+                                             and api_mode(answers).registration == "root"),
+            "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")
     https, irc_tls = private_network.PORTS
     require(not (set(map(int, answers["allowPorts"])) & {https, irc_tls}),
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
@@ -5359,7 +5374,7 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
                             "The local API did not return a fleet enrolment token.")
                     store_enrolment_token(grant)
                     enrolment = grant
-                if answers["agentDispatch"] and not answers.get("decisionOutcomeDms"):
+                if mints_dispatch_token(answers, registration):
                     dispatch_token = rear_admiral_token(answers, records)
             elif registration == "root":
                 api_block, enrolment = provision_paired(answers, saved, checked, planned_api, bool(args.initiative))
@@ -5369,7 +5384,8 @@ def configure(args, staging, scratch, checked: Preflight, answers, saved, member
                 # Without development sign-in, setup writes no API settings, which dispatch needs.
                 require(not dispatch_uses_api(answers),
                         "Agent dispatch needs the API's registration in the fleet's inputs, which setup writes only while "
-                        "the API offers development sign-in. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
+                        "the API offers development sign-in, or on a fleet it set up for workstation pairing while "
+                        "AUTH_PROVIDERS is pairing alone. Pass --no-agent-dispatch and --no-decision-outcome-dms, "
                         "and configure api and agentDispatch for the fleet installer by hand (subspace-installer/README.md, "
                         "'Agent dispatch').")
 
@@ -5453,9 +5469,6 @@ def finish_setup(applied):
     root = applied.registration == "root"
     if answers["agentDispatch"]:
         say(f"agent dispatch is on: {DISPATCH_SUMMARY}.")
-    elif root:
-        say("agent dispatch is off: it needs development sign-in, which a fleet set up for workstation pairing has "
-            "none of.")
     else:
         say("agent dispatch is off; 'subspace-setup --agent-dispatch' switches it on.")
     if root and (address := paired_irc_address(answers)):
