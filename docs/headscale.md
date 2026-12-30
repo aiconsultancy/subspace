@@ -93,8 +93,8 @@ reach and valid certificates for the names Desktop uses. The two services
 can share an address. Use a production sign-in provider for the API. For an
 installer-managed API, see
 [direct private access](private-access.md#an-existing-private-network) for
-its SSO and listener requirements. Verify from the intended router that TCP
-443 and 6697 reach the correct listeners before enrolling it.
+its production sign-in and listener requirements. Verify from the intended
+router that TCP 443 and 6697 reach the correct listeners before enrolling it.
 
 On the coordinator, use the local CLI from a private administrator session.
 Create the two Headscale roles once. Create a short-lived, single-use key

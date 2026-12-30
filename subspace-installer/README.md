@@ -1975,9 +1975,10 @@ fleets containing only native Claude Agent SDK officers.
   installer's `dev:<organisation>` form. An operator turns the listener off
   with `--no-agent-listener` and back on with `--agent-listener`. Setup
   also turns it off when `NODE_ENV` is `production`,
-  where the API refuses it, and when development sign-in is off (WorkOS or
-  Entra); the agents then have no way into the API yet. While it is on, setup adds
-  `api.agentUrl: "http://127.0.0.1:3001"` to the fleet configuration.
+  where the API refuses it, and when development sign-in is off (production
+  sign-in: WorkOS, Entra or pairing); the agents then have no way into the
+  API yet. While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"`
+  to the fleet configuration.
 - **The lockdown** keeps port 3000 (the main listener, with development
   sign-in) and PostgreSQL operator-only, and admits to port 3001 only root,
   the operator and the officers' Linux users (`--port-user 3001:ss-<id>` for
@@ -2138,7 +2139,9 @@ uses for the API: `http://127.0.0.1:3000/` through the SSH tunnel, or
 `https://<private name>/` with [direct private access](../docs/private-access.md#an-existing-private-network).
 It is the API's own origin, so it needs no port, proxy or firewall rule of its
 own, and it signs in with the API's own providers: development sign-in through
-the loopback tunnel, WorkOS or Entra on the private network.
+the loopback tunnel, and WorkOS, Entra or
+[workstation pairing](../subspace-api/README.md#workstation-pairing) on the
+private network.
 
 The host installers send `subspace-web/` with the payload. Setup copies it to
 `/opt/subspace/subspace-web`, beside the API's Compose files in
@@ -2289,16 +2292,15 @@ limit outbound connections, from the API or from anyone else on the VM.
 ### An existing organisation
 
 Setup still acts through the API's development sign-in, which reaches only
-development organisations (`dev:<organisation>`), never WorkOS or Entra ones.
-In an existing database it signs in only as someone already there: it mints
-tokens with `DEV_TOKEN_EXISTING_ONLY=true`, so `auth:dev` refuses an
-`--organisation` or `--admin-email` that is not already in the database
-instead of creating it, and setup then stops unless the admin is an
-administrator of that organisation, before it writes anything. The one
-exception is a database with no organisation at all, a new tracker: the first
-sign-in creates the organisation, the admin as its administrator, its
-default `local` fleet and its `Local workspace` initiative, as on the API's
-own PostgreSQL.
+development organisations (`dev:<organisation>`), never WorkOS, Entra or pairing
+ones. In an existing database it signs in only as someone already there: it
+mints tokens with `DEV_TOKEN_EXISTING_ONLY=true`, so `auth:dev` refuses an
+`--organisation` or `--admin-email` that is not already in the database instead
+of creating it, and setup then stops unless the admin is an administrator of
+that organisation, before it writes anything. The one exception is a database
+with no organisation at all, a new tracker: the first sign-in creates the
+organisation, the admin as its administrator, its default `local` fleet and its
+`Local workspace` initiative, as on the API's own PostgreSQL.
 
 As that administrator, setup then creates or updates, as
 [Subspace API registration](#subspace-api-registration) describes:
@@ -2332,9 +2334,9 @@ run changes more: the schema, and the usernames of people who had none.
 The API on the VM keeps development sign-in on, on port 3000, which only root
 and the operator can reach. Its sign-in route can still create development
 organisations and people in the database for anyone who reaches it. If the
-database's people sign in with WorkOS or Entra, configure that in
-`/root/fleet/api.env` and set `ENABLE_DEV_AUTH=false`; setup then leaves the
-registration to you, as it does on its own PostgreSQL.
+database's people use production sign-in (WorkOS, Entra or pairing),
+configure that in `/root/fleet/api.env` and set `ENABLE_DEV_AUTH=false`;
+setup then leaves the registration to you, as it does on its own PostgreSQL.
 
 ### Upgrade, switching and uninstall
 

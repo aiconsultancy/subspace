@@ -376,7 +376,7 @@ if grep -qs '^ENABLE_DEV_AUTH=true' /root/fleet/api.env; then
     else
         fail 'Development sign-in is on but agents can reach the API. Re-run the installer, which isolates port 3000.'
     fi
-    warn 'Development sign-in is on: anyone who reaches the API can act as its administrator. Keep it single-operator or switch to WorkOS or Entra.'
+    warn 'Development sign-in is on: anyone who reaches the API can act as its administrator. Keep it single-operator or switch to WorkOS, Entra or pairing.'
 fi
 
 # 6b. The agent listener is the agents' only way into the API: its own port, without sign-in or admin routes.

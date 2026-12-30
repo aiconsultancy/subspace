@@ -38,19 +38,30 @@ those ports, including through a public tunnel.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
-MCP and REST tools, signed enrolment and dispatch) until setup supports SSO
-fleet registration. If you need those tools, keep your current sign-in and
-leave private ingress off. If you choose to proceed, pass
-`--accept-officer-tracker-access-loss` on the dry run and the real run that
-remove the block. This flag is not saved.
+MCP and REST tools, signed enrolment and dispatch) until setup supports
+fleet registration with production sign-in. If you need those tools, keep
+your current sign-in and leave private ingress off. If you choose to
+proceed, pass `--accept-officer-tracker-access-loss` on the dry run and the
+real run that remove the block. This flag is not saved.
 
-The API must already be configured for production WorkOS or Entra sign-in.
-Set `NODE_ENV=production`, `ENABLE_DEV_AUTH=false`, and `AUTH_PROVIDERS` to
-`workos`, `entra` or `workos,entra` in the VM's root-only `/root/fleet/api.env`,
-with the provider's settings from the [API guide](../subspace-api/README.md#external-sign-in).
-Keep `AGENT_PORT` empty. Provision the organisation and its members using
-the membership command in that guide. This version of setup does not
-automatically register a local SSO API's fleet or agents or seed demo data.
+The API must already be configured for production sign-in: WorkOS, Entra,
+pairing, or several of them. Set `NODE_ENV=production`, `ENABLE_DEV_AUTH=false`,
+and `AUTH_PROVIDERS` to a comma-separated list of `workos`, `entra` and
+`pairing` in the VM's root-only `/root/fleet/api.env`, with each
+provider's settings from the API guide's
+[external sign-in](../subspace-api/README.md#external-sign-in) and
+[workstation pairing](../subspace-api/README.md#workstation-pairing)
+sections. With `pairing`, also set `DEVICE_TOKEN_AUDIENCE` to the private
+name's own origin, `https://fleet.example.com` with no path or trailing
+slash, so that paired workstations sign their tokens for the address they
+use. Keep `AGENT_PORT` empty. The API guide's `WORKOS_SIGN_IN_ENABLED=false`
+has no effect on a VM that setup manages yet: its `compose.yaml` does not
+pass the setting on, and setup rewrites `api.override.yaml` on every run and
+names its Compose files explicitly, so a `compose.override.yaml` is not read
+either. WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`.
+This version of setup does not automatically
+register the fleet or agents of a local API with production sign-in, or seed
+its demo data.
 Turn off guided agent dispatch for this run. **Never serve the development
 API through a proxy**: reaching it is enough to act as its administrator.
 
@@ -95,6 +106,97 @@ API settings on the VM first. Remove 443 and 6697 from any existing
 for a routed ZTNA connector elsewhere, use `--access ssh --ssh-from` with
 the source allowed to administer the VM. It can differ from the client CIDR.
 
+Once setup has run and the lockdown is confirmed, the API is running and
+people can be given access. Run the API's commands in its container, with
+the Compose project setup uses:
+
+```sh
+sudo docker compose --project-name subspace-api --project-directory /opt/subspace/api \
+  --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
+  -f /root/fleet/api.override.yaml exec -u 0 -T api bun run …
+```
+
+With WorkOS, provision the organisation and its members with the API
+guide's [membership command](../subspace-api/README.md#the-membership-command),
+`auth:member`. Give it `--name`: Compose does not pass `WORKOS_API_KEY` on,
+so the command cannot look the name up. With Entra, do the same, or set
+`AUTO_REGISTER=entra` so that the API registers people at their first
+sign-in. Registration makes ordinary members, and a later step needs an
+organisation administrator: make the first one with
+`auth:member … --role admin`, or set `ENTRA_ADMIN_ROLE` to an app role they
+hold. Put `AUTO_REGISTER` and `ENTRA_ADMIN_ROLE` in `api.env` before setup
+runs, or run setup again after adding them.
+
+With pairing, [`auth:owner`](../subspace-api/README.md#the-first-owner)
+creates the organisation and its owner, an organisation administrator, and
+prints the owner's first invite. The owner pairs Subspace Desktop over the
+private network, on a workstation already connected to it:
+
+1. Point Desktop at the private name with a
+   [connection file](../subspace-desktop/docs/subspace/connection-file.md#use-an-existing-private-network),
+   `connection.json` in its settings folder (`~/.config/subspace/` on Linux;
+   the guide gives the macOS and Windows folders, and create the folder if
+   it is missing). `system` uses the operating system's network rather than
+   Desktop's embedded Headscale:
+
+   ```json
+   {
+     "api_url": "https://fleet.example.com",
+     "identity_provider": "pairing",
+     "pairing_transport": "system"
+   }
+   ```
+
+2. Put the invite beside it as `device-invite`, readable only by the owner.
+   The invite is the last line `auth:owner` prints, and Desktop accepts a
+   file that holds only that `spair1.` code. Piped from the VM over SSH, it
+   reaches only that file, never the screen or the shell's history. In a
+   POSIX shell, set `dir` to the settings folder from step 1, quoted: on
+   macOS, `dir="$HOME/Library/Application Support/subspace"`. The command
+   makes the folder first and keeps the output until `auth:owner` has
+   succeeded. Only then does it replace any earlier invite, removing it
+   first, since `umask` does not tighten an existing file and Desktop
+   refuses one others can read:
+
+   ```sh
+   dir="$HOME/.config/subspace"
+   mkdir -p "$dir" && (umask 077 &&
+     out=$(ssh azureuser@fleet-ssh.example.com "sudo docker compose \
+     --project-name subspace-api --project-directory /opt/subspace/api \
+     --env-file /root/fleet/api.env -f /opt/subspace/api/compose.yaml \
+     -f /root/fleet/api.override.yaml exec -u 0 -T api bun run auth:owner \
+     example --name 'Tamsin Pryor' --email tamsin@example.com") &&
+     rm -f "$dir/device-invite" &&
+     printf '%s\n' "$out" | tail -n 1 > "$dir/device-invite")
+   ```
+
+   This needs `sudo` without a password prompt on the VM. Otherwise log in
+   to the VM as yourself and run the quoted `sudo docker compose …
+   auth:owner …` command from above there, where `sudo` can ask for its
+   password. Your own shell writes the code to a file only you can read, and
+   only if the command succeeded:
+
+   ```sh
+   (umask 077 && rm -f ~/owner-invite &&
+     out=$(sudo docker compose … auth:owner …) &&
+     printf '%s\n' "$out" | tail -n 1 > ~/owner-invite)
+   ```
+
+   Then, on the workstation, with `dir` set as above, copy it into place and
+   delete it on the VM:
+
+   ```sh
+   mkdir -p "$dir" &&
+     scp -p azureuser@fleet-ssh.example.com:owner-invite "$dir/device-invite.new" &&
+     mv -f "$dir/device-invite.new" "$dir/device-invite" &&
+     ssh azureuser@fleet-ssh.example.com rm owner-invite
+   ```
+
+3. Open Subspace, quitting it first if it is running, before the invite
+   expires, 60 minutes later by default. It redeems the invite, keeps the
+   device key and deletes `device-invite`. Running `auth:owner` again
+   revokes the owner's earlier pending invites and prints a new one.
+
 The managed proxy listens on the one private address. It terminates TLS
 and opens connections to the API and Ergo's plain listener **on loopback**.
 Its unit retains `CAP_NET_RAW` for HAProxy's `interface` socket binding.
@@ -122,12 +224,16 @@ on the VM can bind the private listener address on port 6697. Workstation
 clients must verify the server's TLS certificate, as the agent skills do.
 
 On a workstation, use `https://fleet.example.com` in a Desktop build for
-your identity provider. For IRC, add `fleet.example.com:6697` with TLS on
+your identity provider, or pair Subspace Desktop with that address when the
+API uses pairing. For IRC, add `fleet.example.com:6697` with TLS on
 and the Ergo account and password supplied by the operator. No SSH local
-forward is needed. The [WorkOS agent skills](../agent-skills/README.md#hosted-api-with-workos)
-use the same HTTPS origin for MCP. For their API-issued IRC login, the
-registered fleet's IRC endpoint and `IRC_AUTH_SERVERS` must name
-`fleet.example.com:6697` and Ergo must use the [API sign-in hook](../subspace-irc/README.md#sign-in-through-the-subspace-api).
+forward is needed. The agent skills use the same HTTPS origin for MCP, with
+a [paired Desktop](../agent-skills/README.md#hosted-api-with-device-pairing),
+[WorkOS](../agent-skills/README.md#hosted-api-with-workos) or
+[Entra](../agent-skills/README.md#hosted-api-with-microsoft-entra). For their
+API-issued IRC login, the registered fleet's IRC endpoint and
+`IRC_AUTH_SERVERS` must name `fleet.example.com:6697` and Ergo must use the
+[API sign-in hook](../subspace-irc/README.md#sign-in-through-the-subspace-api).
 An organisation administrator creates or edits the API's fleet record with
 `ircHost: "fleet.example.com"`, `ircPort: 6697` and `ircTls: true`.
 On a single VM, the installer mounts the hook files and points Ergo at the
@@ -140,15 +246,21 @@ IRC_AUTH_ORGANISATION=workos:org_EXAMPLE
 IRC_AUTH_SERVERS=fleet.example.com:6697
 ```
 
-The current agent skills support WorkOS, not Entra. Network presence does
-not substitute for sign-in.
+`IRC_AUTH_ORGANISATION` names the provider and its organisation: a pairing
+organisation is written `pairing:example`, with the ID given to `auth:owner`,
+and an Entra one by its tenant UUID. Network presence does not substitute
+for sign-in.
 
 The same origin serves the web app: open `https://fleet.example.com/` in a
 browser. It is the API's own origin, so the app needs no CORS and no address
-of its own, and it signs in with the API's WorkOS or Entra settings, which it
-reads from `/config.json`. Register `https://fleet.example.com/auth/callback`
-as a redirect URI with the identity provider. Development sign-in is never
-offered on this route, because the API it proxies runs production sign-in.
+of its own, and it signs in with the API's own providers, which it reads
+from `/config.json`. With WorkOS or Entra, register
+`https://fleet.example.com/auth/callback` as a redirect URI with the
+identity provider. With pairing, a browser pairs with an invite, as
+[the web app guide](../subspace-web/README.md#signing-in) describes: Subspace
+Desktop's **Pair default browser**, or an invite from someone signed in
+elsewhere, entered on the sign-in page. Development sign-in is never offered
+on this route, because the API it proxies runs production sign-in.
 
 Test on a workstation on that route, with the tunnel closed:
 
@@ -329,7 +441,7 @@ the VM.
   answers anyone else with 403.
 - Serve the read-only views (dashboard, AgentsView). **Do not serve the
   Subspace API while development sign-in is on**: anyone who reached it could
-  act as its administrator. Switch the API to WorkOS or Entra first.
+  act as its administrator. Switch the API to WorkOS, Entra or pairing first.
 
 ```json
 "sites": [

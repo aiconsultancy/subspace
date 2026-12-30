@@ -75,6 +75,11 @@ class Network:
     def choice(self):
         return f"{self.name},{self.interface},{self.address},{self.clients}"
 
+    @property
+    def origin(self):
+        """The HTTPS origin workstations reach the API at: the device token audience with pairing."""
+        return f"https://{self.name}"
+
     def check_interface(self):
         links = json.loads(command("ip", "-j", "address", "show", "dev", self.interface))
         if not any(ip_address(item["local"]) == self.address
@@ -278,22 +283,33 @@ def command(*args, timeout=10, report_stderr=False):
     return result.stdout.strip()
 
 
-def require_sso(environment):
+def require_production_sign_in(environment, network):
+    """The API environment private ingress may serve: production sign-in only, and with pairing, device tokens for
+    this network's own origin. The audience follows the API's pairingAudience: DEVICE_TOKEN_AUDIENCE, or
+    AGENT_TOKEN_AUDIENCE while it is unset, trimmed, and only in the exact form of an origin."""
     providers = {value.strip() for value in environment.get("AUTH_PROVIDERS", "").split(",")}
-    if not providers <= {"workos", "entra"} or environment.get("NODE_ENV") != "production" or \
+    if not providers <= {"workos", "entra", "pairing"} or environment.get("NODE_ENV") != "production" or \
             environment.get("ENABLE_DEV_AUTH") != "false" or environment.get("AGENT_PORT"):
-        raise PrivateNetworkError("Private ingress requires WorkOS or Entra in production, with development sign-in "
-                                  "and the header-only agent listener off. Configure the API before enabling it.")
+        raise PrivateNetworkError("Private ingress requires WorkOS, Entra or pairing in production, with development "
+                                  "sign-in and the header-only agent listener off. Configure the API before "
+                                  "enabling it.")
+    if "pairing" not in providers:
+        return
+    audience = (environment.get("DEVICE_TOKEN_AUDIENCE", "").strip()
+                or environment.get("AGENT_TOKEN_AUDIENCE", "").strip())
+    if audience != network.origin:
+        raise PrivateNetworkError("With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be "
+                                  f"{network.origin}. Configure the API before enabling it.")
 
 
-def check_running_api():
+def check_running_api(network):
     # Check the running container, not just api.env: a failed Compose update may have left the old API serving.
     containers = command("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=subspace-api",
                          "--filter", "label=com.docker.compose.service=api").splitlines()
     if len(containers) != 1:
         raise PrivateNetworkError("Expected exactly one running installer-managed Subspace API container.")
     env = json.loads(command("docker", "inspect", "--format", "{{json .Config.Env}}", containers[0]))
-    require_sso(dict(line.split("=", 1) for line in env))
+    require_production_sign_in(dict(line.split("=", 1) for line in env), network)
 
 
 def check_certificate(network, cert, key):
@@ -406,7 +422,7 @@ def verify(choice):
     if not owns_account(*account_entries(), receipt):
         raise account_conflict(receipt)
     network.audit_firewall()
-    check_running_api()
+    check_running_api(network)
 
 
 def main(argv=None):

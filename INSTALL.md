@@ -370,10 +370,11 @@ answer it now.
     way the desktop's ports normally travel through the SSH tunnel. If
     workstations and the VM already share the organisation's ZTNA, VPN or
     routed network, offer [direct private HTTPS and IRC](docs/private-access.md#an-existing-private-network)
-    instead (`--private-network`). This requires configured production SSO
-    and a trusted certificate for the private name; it is not available with
-    the default development sign-in. Ask for any addresses that alone may
-    use SSH (`--ssh-from`). Keep the SSH route for administration.
+    instead (`--private-network`). This requires configured production
+    sign-in (WorkOS, Entra or pairing) and a trusted certificate for the
+    private name; it is not available with the default development sign-in.
+    Ask for any addresses that alone may use SSH (`--ssh-from`). Keep the
+    SSH route for administration.
     For self-hosted private access inside Desktop, use
     [embedded Headscale](docs/headscale.md). Ask whether the desktops and
     router can reach an existing coordinator or a private coordinator over
@@ -881,8 +882,8 @@ runs the API on the first fleet's VM. Install further fleets with
 installer registers each one on the first fleet's API: the fleet with its
 standard channels, a ship for each captain, the rear admiral's and captains'
 agent records and an initiative for it. That uses the first fleet's development sign-in, which the
-installer checks before changing anything; once that API uses WorkOS or Entra,
-register further fleets through its fleet, ship, agent and initiative
+installer checks before changing anything; once that API uses production
+sign-in, register further fleets through its fleet, ship, agent and initiative
 endpoints as an administrator instead, with the records described in the
 [installer README](subspace-installer/README.md#subspace-api-registration). A further fleet's own agents get no agent listener today, so they have no
 Subspace MCP server: the listener binds the first fleet VM's loopback, and the
@@ -1328,7 +1329,7 @@ subnets in the user's virtual network. Run it only when the user asks.
      local API, setup refuses this change unless you pass
      `--accept-officer-tracker-access-loss`: officers lose installer-managed
      tracker access (MCP and REST tools, signed enrolment and dispatch) until
-     setup supports SSO fleet registration.
+     setup supports fleet registration with production sign-in.
 4. Confirms the lockdown over a fresh SSH connection, then runs the audit
    again. If that connection fails, the change rolls itself back after three
    minutes to the last confirmed lockdown, and the installer stops with an
@@ -1575,8 +1576,10 @@ Development sign-in, which the desktop uses by default, trusts anyone who can
 reach the API's main port (3000) to act as anyone, administrator included.
 The lockdown keeps the agents' users away from that port, and the tunnel
 keeps everyone else away. For a team, switch the API and desktop to
-WorkOS or Entra (see the [API guide](subspace-api/README.md#external-sign-in))
-before sharing access.
+WorkOS or Entra (see the [API guide](subspace-api/README.md#external-sign-in)),
+or to [workstation pairing](subspace-api/README.md#workstation-pairing)
+together with [direct private access](docs/private-access.md#an-existing-private-network),
+since Desktop pairs only over HTTPS, before sharing access.
 
 The fleet's officers reach the API through Stargate's signing proxy by
 default on new installs. Setup registers the fleet and issues a short-lived
@@ -1601,8 +1604,8 @@ sign-in route, and that the main port stays closed to the agents. To turn
 the listener off and use the signing proxy, run setup with
 `--no-agent-listener`. An existing installation keeps its configured
 listener and preserves a previous opt-out on unattended runs. Switching
-the API to WorkOS or Entra (development sign-in off) turns the agent listener
-off too, and the fleet's agents then have no way into the API yet.
+the API to production sign-in (development sign-in off) turns the agent
+listener off too, and the fleet's agents then have no way into the API yet.
 
 ## Day to day
 

@@ -22,7 +22,7 @@ from engineer_install import SUDOERS_D as ENGINEER_SUDOERS_D  # noqa: E402
 import network  # noqa: E402
 import private_network  # noqa: E402
 import runtime  # noqa: E402
-from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate, check_running_api  # noqa: E402
+from private_network import IngressPlan, Network, PrivateNetworkError, check_certificate  # noqa: E402
 
 import setup_stubs  # noqa: E402
 
@@ -35,7 +35,66 @@ def setUpModule():
 
 CHOICE = "fleet.example.com,eth0,10.20.1.4,10.21.0.0/24"
 V6 = "fleet.example.com,example0,fd00:20::4,fd00:21::/64"
-SSO = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
+PRODUCTION = {"NODE_ENV": "production", "ENABLE_DEV_AUTH": "false", "AUTH_PROVIDERS": "workos", "AGENT_PORT": ""}
+OWN = "https://fleet.example.com"  # CHOICE's own HTTPS origin
+# Private ingress's two refusals, whole: the general conditions, and pairing's audience, never showing the value
+# found.
+GENERAL = (r"^Private ingress requires WorkOS, Entra or pairing in production, with development sign-in and the "
+           r"header-only agent listener off\. Configure the API before enabling it\.$")
+
+
+def audience_refusal(name):
+    return (rf"^With pairing, private ingress requires DEVICE_TOKEN_AUDIENCE to be https://{re.escape(name)}\. "
+            r"Configure the API before enabling it\.$")
+
+
+AUDIENCE = audience_refusal("fleet.example.com")
+# (changes to PRODUCTION, the refusal expected, or None to serve that API), for CHOICE's network.
+SIGN_IN = (
+    ({}, None), ({"AUTH_PROVIDERS": "entra"}, None), ({"AUTH_PROVIDERS": "workos,entra"}, None),
+    ({"AUTH_PROVIDERS": "workos", "DEVICE_TOKEN_AUDIENCE": "https://other.example.com"}, None),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}, None),
+    ({"AUTH_PROVIDERS": "entra,pairing", "DEVICE_TOKEN_AUDIENCE": OWN}, None),
+    ({"AUTH_PROVIDERS": " workos , entra , pairing ", "DEVICE_TOKEN_AUDIENCE": f" {OWN} "}, None),
+    # The API's own rule: AGENT_TOKEN_AUDIENCE is the device token audience while DEVICE_TOKEN_AUDIENCE is unset.
+    ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": OWN}, None),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": " ", "AGENT_TOKEN_AUDIENCE": OWN}, None),
+    ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": f"  {OWN} "}, None),
+    # Setup writes this audience for signed local fleets, and the API accepts plain HTTP on loopback: only this rule
+    # refuses it.
+    ({"AUTH_PROVIDERS": "pairing", "AGENT_TOKEN_AUDIENCE": "http://127.0.0.1:3000"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "https://other.example.com",
+      "AGENT_TOKEN_AUDIENCE": OWN}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing"}, AUDIENCE), ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": ""}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "https://other.example.com"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "https://fleet.example.com:8443"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "http://fleet.example.com"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": f"{OWN}/"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": "https://FLEET.example.com"}, AUDIENCE),
+    ({"AUTH_PROVIDERS": "dev,pairing", "DEVICE_TOKEN_AUDIENCE": OWN}, GENERAL), ({"AUTH_PROVIDERS": "dev"}, GENERAL),
+    ({"AUTH_PROVIDERS": "dev,pairing"}, GENERAL),  # the general conditions come first
+    ({"AUTH_PROVIDERS": "workos,dev"}, GENERAL), ({"AUTH_PROVIDERS": ""}, GENERAL),
+    ({"AUTH_PROVIDERS": " , "}, GENERAL),
+    ({"AUTH_PROVIDERS": "workos,"}, GENERAL), ({"AUTH_PROVIDERS": None}, GENERAL),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN, "AGENT_PORT": "3001"}, GENERAL),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN, "ENABLE_DEV_AUTH": "true"}, GENERAL),
+    ({"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN, "NODE_ENV": "development"}, GENERAL),
+    ({"AGENT_PORT": "3001"}, GENERAL), ({"ENABLE_DEV_AUTH": "true"}, GENERAL), ({"NODE_ENV": "development"}, GENERAL),
+)
+
+
+def sign_in_settings(changes):
+    return {key: value for key, value in {**PRODUCTION, **changes}.items() if value is not None}
+
+
+# api.env as an operator may write it: (DEVICE_TOKEN_AUDIENCE lines, the refusal expected or None). Compose gives the
+# API the unquoted value, without the comment, and an empty one falls back to AGENT_TOKEN_AUDIENCE.
+WRITTEN = (
+    ([f'DEVICE_TOKEN_AUDIENCE="{OWN}"'], None), ([f"DEVICE_TOKEN_AUDIENCE='{OWN}'"], None),
+    ([f"DEVICE_TOKEN_AUDIENCE={OWN} # private name"], None),
+    (['DEVICE_TOKEN_AUDIENCE=""', f"AGENT_TOKEN_AUDIENCE={OWN}"], None),
+    (['DEVICE_TOKEN_AUDIENCE="https://other.example.com"'], AUDIENCE),
+)
 
 
 class SetupTests(setup_stubs.OfflineStargateTest):
@@ -90,18 +149,65 @@ class SetupTests(setup_stubs.OfflineStargateTest):
             with self.assertRaisesRegex(fleet_setup.SetupError, "lockdown enabled"):
                 fleet_setup.planned_private_ingress(Network.parse(CHOICE), {**answers, "lockdown": False})
 
-    def test_startup_checks_the_actual_running_api_not_the_desired_env_file(self):
-        for changes, allowed in (({}, True), ({"AUTH_PROVIDERS": "entra"}, True),
-                                 ({"AUTH_PROVIDERS": "workos,dev"}, False), ({"AGENT_PORT": "3001"}, False),
-                                 ({"ENABLE_DEV_AUTH": "true"}, False), ({"NODE_ENV": "development"}, False)):
-            with self.subTest(changes=changes), patch("private_network.command", side_effect=[
-                "mock-id", json.dumps([f"{key}={value}" for key, value in {**SSO, **changes}.items()]),
-            ]):
-                if allowed:
-                    check_running_api()
+    def test_sign_in_rule(self):
+        for changes, refusal in SIGN_IN:
+            with self.subTest(changes=changes):
+                if refusal is None:
+                    private_network.require_production_sign_in(sign_in_settings(changes), Network.parse(CHOICE))
                 else:
-                    with self.assertRaises(PrivateNetworkError):
-                        check_running_api()
+                    with self.assertRaisesRegex(PrivateNetworkError, refusal):
+                        private_network.require_production_sign_in(sign_in_settings(changes), Network.parse(CHOICE))
+
+    def test_startup_checks_the_actual_running_api_not_the_desired_env_file(self):
+        paired = {"AUTH_PROVIDERS": "pairing", "DEVICE_TOKEN_AUDIENCE": OWN}
+        development = {"AUTH_PROVIDERS": "dev", "ENABLE_DEV_AUTH": "true", "NODE_ENV": "development"}
+        other = "other.example.com,eth0,10.20.1.4,10.21.0.0/24"
+        for settings, choice, refusal in (
+                (paired, CHOICE, None),
+                # verify passes the network it serves: the same API is refused for another name.
+                (paired, other, audience_refusal("other.example.com")),
+                # An old development API still running after a failed update is refused, whatever api.env says.
+                (development, CHOICE, GENERAL)):
+            with self.subTest(settings=settings, choice=choice), ExitStack() as stack:
+                stack.enter_context(patch("private_network.command", side_effect=[
+                    "mock-id", json.dumps([f"{key}={value}" for key, value in sign_in_settings(settings).items()]),
+                ]))
+                for name in ("account_receipt", "account_entries"):
+                    stack.enter_context(patch.object(private_network, name, return_value=()))
+                stack.enter_context(patch.object(private_network, "owns_account", return_value=True))
+                stack.enter_context(patch.object(Network, "audit_firewall"))
+                if refusal is None:
+                    private_network.verify(choice)
+                else:
+                    with self.assertRaisesRegex(PrivateNetworkError, refusal):
+                        private_network.verify(choice)
+
+    def test_plan_reads_the_audience_as_compose_gives_it_to_the_api(self):
+        answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": []}
+        for lines, refusal in WRITTEN:
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+                inputs = Path(directory) / "inputs"
+                inputs.mkdir()
+                text = "".join(f"{line}\n" for line in ["NODE_ENV=production", "ENABLE_DEV_AUTH=false",
+                                                         "AUTH_PROVIDERS=pairing", *lines])
+                (inputs / "api.env").write_text(text)
+                stack.enter_context(patch.object(fleet_setup, "INPUTS", inputs))
+                stack.enter_context(patch.object(fleet_setup, "FLEET_ETC", Path(directory) / "installed"))
+                prepare = stack.enter_context(patch.object(IngressPlan, "prepare"))
+                stack.enter_context(patch.object(fleet_setup, "say"))
+                if refusal is None:
+                    fleet_setup.planned_private_ingress(Network.parse(CHOICE), answers)
+                    prepare.assert_called_once()
+                    # api_up writes the operator's own text back, quotes and comment included.
+                    mode = fleet_setup.api_mode(answers)
+                    rendered = fleet_setup.render_api_env(mode.environment, signed=mode.signed,
+                                                          original=mode.original, pin_port=mode.pin_port)
+                    for line in lines:
+                        self.assertIn(f"\n{line}\n", f"\n{rendered}")
+                else:
+                    with self.assertRaisesRegex(PrivateNetworkError, refusal):
+                        fleet_setup.planned_private_ingress(Network.parse(CHOICE), answers)
+                    prepare.assert_not_called()
 
     def test_plan_requires_explicit_acknowledgement_for_an_installed_local_api_block(self):
         answers = {"api": True, "irc": "local", "lockdown": True, "agentDispatch": False, "allowPorts": []}
@@ -118,7 +224,7 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                 stack.enter_context(patch.object(fleet_setup, "INPUTS", inputs))
                 stack.enter_context(patch.object(fleet_setup, "FLEET_ETC", installed))
                 stack.enter_context(patch.object(private_network, "HAPROXY", binary))
-                stack.enter_context(patch.object(fleet_setup, "api_environment", return_value=(SSO, False)))
+                stack.enter_context(patch.object(fleet_setup, "api_environment", return_value=(PRODUCTION, False)))
                 interface = stack.enter_context(patch.object(Network, "check_interface"))
                 stack.enter_context(patch.object(fleet_setup, "secret_file", side_effect=["chain", "key"]))
                 stack.enter_context(patch.object(private_network, "check_certificate"))
