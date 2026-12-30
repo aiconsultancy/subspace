@@ -36,17 +36,16 @@ describe("useListLive", () => {
     });
 
     // Count only invalidations that can fetch active issue lists.
-    const keys = spy.mock.calls.map(([filter]) => filter?.queryKey);
+    const keys = spy.mock.calls
+      .filter(([filter]) => filter?.refetchType !== "none")
+      .map(([filter]) => filter?.queryKey)
+      .filter((key) => key?.[0] === "issues");
 
-    for (const prefix of [
+    expect(keys).toStrictEqual([
       issueKeys.lists,
-      issueKeys.counts,
       issueKeys.allTrackers,
-    ])
-      expect(keys.filter((key) => key === prefix)).toHaveLength(1);
-
-    expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.allTrackers });
-    expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.counts });
+      issueKeys.counts,
+    ]);
   });
 
   it("marks inactive lists stale while another page keeps the stream open", async () => {
