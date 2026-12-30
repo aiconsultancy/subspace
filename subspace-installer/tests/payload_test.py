@@ -824,6 +824,31 @@ function Get-CimInstance($ClassName, $Filter, $OperationTimeoutSec) {
                     network, = json.loads((profile / "irc/config.json").read_text())["networks"]
                     self.assertEqual((network["id"], network["host"]), ("fleet", "127.0.0.1"))
 
+    def test_the_closing_steps_follow_the_fleets_sign_in(self):
+        # A fleet set up for workstation pairing is reached by pairing Subspace Desktop, never development sign-in.
+        for powershell in (False, True):
+            if powershell and not (shutil.which("pwsh") and BSDTAR):
+                continue
+            if powershell:
+                self.powershell_host()
+            for sign_in, step, other in (("", "3. Run the desktop", "Pair the desktop"),
+                                         ("pairing", "3. Pair the desktop", "as the admin")):
+                with self.subTest(powershell=powershell, sign_in=sign_in):
+                    fleet, profile = self.irc_fleet()
+                    (fleet / "irc-target").unlink()
+                    summary = ((fleet / "summary.env").read_text().replace("IRC_MODE=remote", "IRC_MODE=local")
+                               + f"SUBSPACE_SIGN_IN={sign_in}\n")
+                    self.results_bundle({"summary.env": summary, "irc.password": "fixture password\n",
+                                         "audit.txt": "PASS fixture\n", "audit.exit": "0\n"})
+                    command, env = self.archive_command(powershell=powershell)
+                    result = subprocess.run([*command[:-3], "install", "--target", "fleet"], cwd=self.work,
+                                            env={**env, "SUBSPACE_DESKTOP_DIR": str(profile)},
+                                            capture_output=True, text=True, timeout=60)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertIn(step, output)
+                    self.assertNotIn(other, output)
+
     def test_bash_does_not_ignore_extra_or_unterminated_binding_lines(self):
         fleet, profile = self.irc_fleet()
         for text in ("example\nirc.example.com\n6697", "example\nirc.example.com\n6697\nextra", "example\nirc.example.com\n6697\n\n"):

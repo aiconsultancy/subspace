@@ -1409,7 +1409,12 @@ function Complete-Install {
     Note "   Codex:  .\install.ps1 providers login codex-device --target $Target"
     Note "   Check existing accounts with .\install.ps1 providers --target $Target."
     Note "2. Start the tunnel:   .\install.ps1 tunnel --target $Target --background"
-    Note '3. Run the desktop app (it signs in to 127.0.0.1:3000 as the admin).'
+    if ($s['SUBSPACE_SIGN_IN'] -ceq 'pairing') {
+        Note '3. Pair the desktop:   the owner pairs Subspace Desktop over the private network, as'
+        Note "   docs/private-access.md, 'An existing private network', describes."
+    } else {
+        Note '3. Run the desktop app (it signs in to 127.0.0.1:3000 as the admin).'
+    }
     Note "4. Check privacy:      .\install.ps1 audit --target $Target"
 }
 
