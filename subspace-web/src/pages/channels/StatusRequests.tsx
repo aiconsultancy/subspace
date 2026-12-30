@@ -1,53 +1,42 @@
-import { useState } from "react";
-
-import { Icon } from "@/components/patterns/Icon.tsx";
-import { Button } from "@/components/ui/button.tsx";
-
-import { RequestHeading } from "./RequestHeading.tsx";
 import { RequestLink } from "./RequestLink.tsx";
+import { requestSubject } from "./requests.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
 
-/** More requests than this fold behind "View all". */
-const inlineRequests = 3;
-
 export interface StatusRequestsProps {
-  /** In order; the status has already shown the first one. */
   readonly requests: readonly ChannelRequest[];
 }
 
-/** The requests after the first one. */
+/** Show every open request in priority order, including on Starbase. */
 export function StatusRequests({ requests }: StatusRequestsProps) {
-  const [expanded, setExpanded] = useState(false);
-  const others = requests.slice(1);
-  const folds = requests.length > inlineRequests;
+  if (requests.length === 0) return null;
 
   return (
-    <>
-      {folds ? (
-        <Button
-          variant="ghost"
-          className="-ml-3 self-start text-muted-foreground max-md:h-11"
-          aria-expanded={expanded}
-          onClick={() => {
-            setExpanded(!expanded);
-          }}
-        >
-          <Icon name="inbox" />
-          {expanded ? "Show fewer" : `View all (${requests.length})`}
-        </Button>
-      ) : null}
-      {!folds || expanded
-        ? others.map((request) => (
-            <div
-              key={request.id}
-              className="flex flex-col gap-2 border-t border-line pt-4"
-            >
-              <RequestHeading request={request} />
-              <RequestLink request={request} variant="outline" />
-            </div>
-          ))
-        : null}
-    </>
+    <section>
+      <h4 className="font-semibold text-primary">
+        Waiting on you · {requests.length}
+      </h4>
+      <ul className="divide-y divide-line">
+        {requests.map((request) => (
+          <li
+            key={request.id}
+            className="flex flex-col gap-2 py-2.5 last:pb-0 md:flex-row md:items-center md:gap-4"
+          >
+            <p className="min-w-0 flex-1 break-words">
+              {request.urgent ? (
+                <strong className="font-semibold text-primary">
+                  Urgent ·{" "}
+                </strong>
+              ) : null}
+              <span className="font-medium text-strong">{request.title}</span>{" "}
+              <span className="text-[13px] text-muted-foreground">
+                {requestSubject(request)}
+              </span>
+            </p>
+            <RequestLink request={request} />
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

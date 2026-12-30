@@ -1,11 +1,11 @@
+import { AskOfficer } from "./AskOfficer.tsx";
 import { coverageOf } from "./coverage.ts";
 import { NoStatus } from "./NoStatus.tsx";
 import { openRequests } from "./requests.ts";
-import { StatusAttention } from "./StatusAttention.tsx";
 import { StatusNews } from "./StatusNews.tsx";
-import { StatusOfficer } from "./StatusOfficer.tsx";
 import { StatusRequests } from "./StatusRequests.tsx";
 import { StatusSource } from "./StatusSource.tsx";
+import { StatusText } from "./StatusText.tsx";
 
 import type { ChannelStatus } from "@/integrations/channels/types.ts";
 import type { Channel, FleetChannels } from "./channels.ts";
@@ -18,7 +18,7 @@ export interface StatusSheetProps {
   readonly read: boolean;
 }
 
-/** A channel's status: who wrote it, what it needs from the person, and the news. */
+/** A channel's status: the officer's briefing, open requests and next step. */
 export function StatusSheet({
   fleet,
   channel,
@@ -37,24 +37,23 @@ export function StatusSheet({
 
   return (
     <article className="flex flex-col gap-5">
-      {current === null ? null : (
-        <StatusOfficer
-          briefing={current}
-          channel={channel}
-          checkedAt={status.checkedAt ?? undefined}
-          unchanged={coverage === "current" || coverage === "unconfirmed"}
-        />
-      )}
-      <div className="flex flex-col gap-3">
-        <StatusAttention coverage={coverage} requests={requests.length} />
-        <StatusNews
-          fleet={fleet}
-          channel={channel}
-          briefing={current}
-          lead={lead}
-        />
-      </div>
+      <StatusNews
+        channel={channel}
+        status={status}
+        coverage={coverage}
+        requestCount={requests.length}
+      />
       <StatusRequests requests={requests} />
+      {current === null ? null : (
+        <div className="flex flex-col items-start gap-3 empty:hidden">
+          <StatusText text={current.nextStep} />
+          <AskOfficer
+            fleet={fleet}
+            channel={channel}
+            revision={current.revision}
+          />
+        </div>
+      )}
       <StatusSource
         fleet={fleet}
         channel={channel}

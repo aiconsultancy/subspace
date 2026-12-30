@@ -234,8 +234,8 @@ export function officerRank(channel: Channel) {
 }
 
 /**
- * The channel that shows a request: its ship's, or Starbase when the ship's
- * status is off or leaves the request out.
+ * Open the asking ship when it carries the request, even before its first
+ * briefing. Fall back to Starbase for other requests.
  */
 export function requestChannel(
   { ships, starbase }: FleetChannels,
@@ -243,8 +243,7 @@ export function requestChannel(
 ) {
   const ship = ships.find(({ shipId }) => shipId === request.shipId);
 
-  return ship?.status?.enabled === true &&
-    ship.status.actions.some(({ id }) => id === request.id)
+  return ship?.status?.actions.some(({ id }) => id === request.id)
     ? ship
     : starbase;
 }

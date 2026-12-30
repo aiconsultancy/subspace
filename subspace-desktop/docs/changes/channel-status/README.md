@@ -7,6 +7,23 @@ The author’s role and channel glyph use the selected Fleet universe in
 both the current and historical views. Changing universe leaves identities
 and channel routes alone.
 
+## Waiting on you
+
+Read the officer’s headline and progress first. Every request appears below
+them, urgent first and then oldest first. Each row opens its own destination.
+The officer’s next step and Ask button follow the list. An assigned request
+can arrive before the first briefing. It counts once across the two channels
+and does not turn on message suppression by itself.
+
+[Compare the layouts](evidence/briefing-review.png) ·
+[Before](evidence/briefing-before.png) · [After](evidence/briefing-after.png)
+
+For this comparison only, add three synthetic NAV-2 questions to the two
+shared fixture requests on both revisions. Use the same IDs on Lark and
+Starbase. At 1280 × 900 check that the five destinations and Ask fit in the
+reading pane, with a count of five in Comms. The role and request order
+checks also run in Movies and Business.
+
 ## Fixture screenshots
 
 The merge and decision each appear once in Comms across both channels.

@@ -91,6 +91,15 @@ export async function omitCheckTime() {
   );
 }
 
+/** The last check has expired, but the API still returns the briefing. */
+export async function expireStatus() {
+  await changeStatus({
+    enabled: false,
+    confirmed: false,
+    freshness: "unverified",
+  });
+}
+
 /** Harbour's captain has never posted a status. */
 export async function forgetStatus() {
   await changeStatus({

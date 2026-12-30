@@ -193,7 +193,7 @@ commands are in the toolbar overflow. Use Back to return to the conversation.
 
 On a channel that publishes status, open **Status** for a short briefing,
 its author, the last update and your requests. Urgent requests come first.
-Up to three requests appear together. Use **View all** for longer lists.
+Find every open request under **Waiting on you**, followed by the next step.
 Open a decision, issue or pull request to act on it. For a channel question,
 use **Reply** in the originating channel. Check the draft before sending it.
 Each ship and Starbase shows its own unread requests. **Channels** and

@@ -88,6 +88,39 @@ describe("fleet requests in Needs you", () => {
     expect(targets(rows("Requests"))).toStrictEqual(asking);
   });
 
+  it("links to a ship with an expired check from both Needs you and Comms", async () => {
+    const ship = statusOf({
+      shipId: ships.skiff,
+      enabled: false,
+      confirmed: false,
+      freshness: "unverified",
+      actions: [
+        requestOf({ shipId: ships.skiff, title: "Keep the offline store?" }),
+      ],
+    });
+
+    server.use(
+      http.get(statusesPath(trainingFleet.id), () =>
+        HttpResponse.json({ items: [ship] }),
+      ),
+    );
+
+    const { router } = await openChannels("/");
+    const name = /Keep the offline store/u;
+    const target = `/channels/${trainingFleet.id}/${ships.skiff}`;
+
+    await expect(screen.findByRole("link", { name })).resolves.toHaveAttribute(
+      "href",
+      target,
+    );
+    await act(async () => router.navigate({ to: "/channels/comms" }));
+    await screen.findByRole("heading", { level: 2, name: "Comms" });
+    await expect(screen.findByRole("link", { name })).resolves.toHaveAttribute(
+      "href",
+      target,
+    );
+  });
+
   it("shows five and links to the rest in Comms", async () => {
     asks(
       exampleFleet.id,

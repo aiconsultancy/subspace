@@ -339,6 +339,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       expect((yield* read()).current?.phase).toBe("unavailable");
       yield* check(true);
       expect((yield* read()).current?.phase).toBe("started");
+      yield* verifyPersonalVisibility(f, officer, project.id, prerequisite.id);
     } finally {
       setSystemTime();
       yield* change(f.issue.id, f.issue.stateId, new Date());
@@ -348,6 +349,72 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       yield* alter(sql`delete from channel_statuses returning revision`);
       yield* alter(sql`delete from channel_requests returning channel_key`);
     }
+  });
+}
+
+// The prerequisite project starts outside this fleet. Its issue is assigned
+// to the recipient throughout each attempt, so only project visibility changes.
+function verifyPersonalVisibility(
+  f: ReturnType<typeof fixture>,
+  officer: Member,
+  projectId: string,
+  issueId: string,
+) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    const org = f.organisation.id;
+    const reader = {
+      ...f.owner,
+      id: crypto.randomUUID(),
+      subject: "scoped-reader",
+      role: "member" as const,
+    };
+    const ask = (assigneeId: string) =>
+      Effect.gen(function* () {
+        const view = yield* channelStatus(officer, fleet, {});
+        return yield* reconcileChannelStatus(officer, fleet, {
+          intervalMinutes: 240,
+          briefing: {
+            ...fence(view),
+            headline: "",
+            body: "",
+            nextStep: "",
+            confirmed: false,
+            issueReferences: ["LIB-1"],
+            actions: [
+              {
+                kind: "question",
+                id: crypto.randomUUID(),
+                title: "Can we release?",
+                reference: "LIB-1",
+                assigneeId,
+              },
+            ],
+          },
+        });
+      });
+    const grant = (id: string) =>
+      alter(sql`insert into project_memberships (organisation_id, project_id, user_id, role)
+        values (${org}, ${id}, ${reader.id}, 'viewer') returning user_id`);
+
+    yield* alter(sql`update issues set assignee_id=${f.owner.id} where id=${issueId} returning id`);
+    expect(yield* Effect.flip(ask(f.owner.id))).toMatchObject({ status: 400 });
+    yield* alter(
+      sql`update projects set initiative_id=${f.initiative.id} where id=${projectId} returning id`,
+    );
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.users).values(reader),
+      sqlite: ({ db }) => db.insert(sqlite.users).values(reader),
+    });
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+      values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
+    yield* grant(f.project.id);
+    yield* alter(sql`update issues set assignee_id=${reader.id} where id=${issueId} returning id`);
+    expect(yield* Effect.flip(ask(reader.id))).toMatchObject({ status: 400 });
+    yield* grant(projectId);
+    expect(yield* ask(reader.id)).toMatchObject({ changed: false });
+    yield* alter(sql`update issues set assignee_id=null where id=${issueId} returning id`);
+    yield* alter(sql`delete from users where id=${reader.id} returning id`);
   });
 }
 
@@ -379,9 +446,10 @@ function verifyBatch(owner: Member, admiral: Member) {
     const request = {
       id: crypto.randomUUID(),
       assigneeId: owner.id,
-      kind: "question" as const,
+      kind: "approval" as const,
       reference: "channel",
       title: "Confirm timing",
+      threadRootId: "starbase-root",
     };
     const result = yield* post({
       ...(yield* current()),
@@ -393,6 +461,13 @@ function verifyBatch(owner: Member, admiral: Member) {
       actions: [request],
     });
     expect(result).toMatchObject({ changed: false, nextDueAt: new Date(due).toISOString() });
+    expect((yield* channelStatus(owner, fleet, {})).actions).toContainEqual(
+      expect.objectContaining({
+        id: `request:starbase:${request.id}`,
+        shipId: null,
+        threadRootId: request.threadRootId,
+      }),
+    );
     yield* alter(
       sql`update channel_statuses set headline='Release checks passed.' where channel_key<>'starbase' returning revision`,
     );
@@ -409,6 +484,11 @@ function verifyBatch(owner: Member, admiral: Member) {
       issueReferences: [],
       resolve: [request.id],
     });
+    expect(
+      (yield* channelStatus(owner, fleet, {})).actions.some(
+        (a) => a.id === `request:starbase:${request.id}`,
+      ),
+    ).toBe(false);
     yield* alter(
       sql`update channel_statuses set next_due_at=${due} where channel_key='starbase' returning revision`,
     );
@@ -468,7 +548,12 @@ function verifyBatch(owner: Member, admiral: Member) {
     );
   });
 }
-function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
+function verifyOfficer(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  f: ReturnType<typeof fixture>,
+) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
     const shipId = captain.agentShipId!;
@@ -873,9 +958,121 @@ function verifyOfficer(owner: Member, admiral: Member, captain: Member) {
     const restored = yield* channelStatus(signed(captain), fleet, { shipId });
     expect(restored.actions.some((a) => a.title === manual.title)).toBe(true);
     expect((yield* channelStatus(signed(admiral), fleet, { shipId })).actions).toHaveLength(0);
-    yield* publish({ ...base, ...fence(restored), resolve: [manual.id] });
-    expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
+    yield* verifyIssueCorrection(f, owner, captain, manual, base);
     yield* alter(sql`delete from channel_requests returning channel_key`);
+  });
+}
+
+function verifyIssueCorrection(
+  f: ReturnType<typeof fixture>,
+  owner: Member,
+  captain: Member,
+  manual: NonNullable<Publication["actions"]>[number],
+  base: Pick<Publication, "headline" | "body" | "nextStep" | "confirmed" | "issueReferences">,
+) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    const shipId = f.ship.id;
+    const read = () => channelStatus(owner, fleet, { shipId });
+    const officer = () => channelStatus(signed(captain), fleet, { shipId }).pipe(Effect.map(fence));
+    const publish = (briefing: Publication) =>
+      reconcileChannelStatus(signed(captain), fleet, { briefing });
+    const other = { ...f.owner, id: crypto.randomUUID(), subject: "another-reader" };
+    const issue = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: 2,
+      identifier: "WEB-2",
+      assigneeId: owner.id,
+    };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.users).values(other),
+      sqlite: ({ db }) => db.insert(sqlite.users).values(other),
+    });
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(issue),
+      sqlite: ({ db }) => db.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) }),
+    });
+    const others = Array.from({ length: 4 }, (_, i) => ({
+      ...manual,
+      id: crypto.randomUUID(),
+      title: `Confirm step ${i + 1}`,
+    }));
+    const approval = {
+      ...manual,
+      kind: "approval" as const,
+      id: crypto.randomUUID(),
+      reference: issue.identifier,
+      title: "Approve the rollout",
+    };
+    yield* publish({
+      ...base,
+      ...(yield* officer()),
+      issueReferences: ["WEB-1", issue.identifier],
+      actions: [...others, approval],
+    });
+    expect((yield* read()).issueReferences).toEqual(["WEB-1"]);
+    expect((yield* read()).actions.some((a) => a.title === approval.title)).toBe(true);
+    yield* publish({ ...base, ...(yield* officer()), resolve: [approval.id] });
+    const before = yield* read();
+    expect(before.current?.headline).toBe(base.headline);
+    expect(before.actions.filter((a) => a.kind === "question")).toHaveLength(5);
+    const corrected = { ...manual, id: crypto.randomUUID(), reference: issue.identifier };
+    const correction = {
+      ...(yield* officer()),
+      headline: "",
+      body: "",
+      nextStep: "",
+      confirmed: false,
+      issueReferences: [issue.identifier],
+      resolve: [manual.id],
+      actions: [corrected],
+    };
+    const reject = (changes: Partial<Publication>, status = 400) =>
+      Effect.gen(function* () {
+        expect(yield* Effect.flip(publish({ ...correction, ...changes }))).toMatchObject({
+          status,
+        });
+      });
+    yield* reject({ resolve: [], actions: [{ ...corrected, id: manual.id }] }, 409);
+    yield* reject({ issueReferences: [] });
+    yield* reject({ actions: [] });
+    yield* reject({ actions: [{ ...corrected, threadRootId: "thread-1" }] });
+    yield* reject({
+      issueReferences: ["channel"],
+      actions: [{ ...corrected, reference: "channel" }],
+    });
+    yield* reject({ actions: [{ ...corrected, assigneeId: other.id }] });
+    yield* reject({ headline: "WEB-2 needs review." });
+    yield* reject({
+      issueReferences: ["WEB-99"],
+      actions: [{ ...corrected, reference: "WEB-99" }],
+    });
+    yield* alter(sql`update issues set archived_at=created_at where id=${issue.id} returning id`);
+    yield* reject({});
+    yield* alter(sql`update issues set archived_at=null where id=${issue.id} returning id`);
+    expect((yield* read()).actions).toEqual(before.actions);
+
+    const receipt = yield* publish(correction);
+    expect(receipt).toMatchObject({ changed: false, revision: before.current?.revision });
+    expect(yield* publish(correction)).toEqual(receipt);
+    const page = yield* read();
+    expect(page.current).toEqual(before.current);
+    expect(page.confirmed).toBe(false);
+    expect(page.issueReferences).toEqual(["WEB-1"]);
+    const retained = (a: (typeof page.actions)[number]) => a.title !== manual.title;
+    expect(page.actions.filter(retained)).toEqual(before.actions.filter(retained));
+    expect(page.actions.filter((a) => !retained(a)).map((a) => a.reference)).toEqual([
+      issue.identifier,
+    ]);
+    yield* publish({
+      ...base,
+      ...(yield* officer()),
+      resolve: [corrected.id, ...others.map((a) => a.id)],
+    });
+    expect((yield* read()).actions.some((a) => a.title === manual.title)).toBe(false);
+    yield* alter(sql`delete from issues where id=${issue.id} returning id`);
+    yield* alter(sql`delete from users where id=${other.id} returning id`);
   });
 }
 
@@ -1007,6 +1204,16 @@ function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
         actions,
         resolve,
       });
+    // The question can cite the recipient's own issue. That same key
+    // cannot authorise a merge, even when the open PR is linked to it.
+    yield* alter(sql`update issues set assignee_id=${owner.id} returning id`);
+    expect(
+      yield* Effect.flip(changeRequests([{ ...question(), reference: "WEB-1" }, merge])),
+    ).toMatchObject({ status: 400 });
+    yield* alter(sql`update issues set assignee_id=${captain.id} returning id`);
+    expect(
+      yield* Effect.flip(changeRequests([{ ...merge, threadRootId: "thread-2" }])),
+    ).toMatchObject({ status: 400 });
     yield* changeRequests([merge, ...questions]);
     const [stored] = yield* alter<{ requests: string }>(
       sql`select requests from channel_requests where channel_key=${shipId}`,
@@ -1547,7 +1754,7 @@ test("SQLite scopes officers and reconciles each channel independently", async (
           ...sqliteIssueActivity(db, () => Effect.void),
         }),
       );
-      yield* verifyOfficer(owner!, ra!, captain!).pipe(
+      yield* verifyOfficer(owner!, ra!, captain!, f).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -1896,7 +2103,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           });
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
-          yield* verifyOfficer(owner!, ra!, captain!);
+          yield* verifyOfficer(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);

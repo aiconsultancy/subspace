@@ -1277,7 +1277,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertEqual([m["account"] for m in members], ["atlas", "ouzel", "vireo"])
         # Crew have no IRC accounts; without repositories they have no worktrees either.
         self.assertEqual(set(secrets["ircPasswords"]), {"admiral"})
-        self.assertEqual(config["crew"], {"claude": {"count": 2, "model": "claude-opus-5-5"},
+        self.assertEqual(config["crew"], {"claude": {"count": 2, "model": "claude-opus-5-6"},
                                           "codex": {"count": 2, "model": "gpt-6.2-sol"}})
         self.assertEqual(config["repositories"], [])
         # Setup names no channels: the installer makes the standard set, with a separate command channel.
@@ -1673,11 +1673,11 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         self.assertNotIn("harness", config)
         self.assertEqual(answers["officerModels"], {"captain": {}, "rearAdmiral": {}})
         self.assertEqual(self.officers(config, secrets),
-                         [("claude", "claude-fable-5-2", "high")] + [("claude", "claude-opus-5-5", "xhigh")] * 4)
+                         [("claude", "claude-fable-5-2", "high")] + [("claude", "claude-opus-5-6", "xhigh")] * 4)
         roster = validate(config, secrets, check_files=False)["members"]
         for captain in roster[1:]:
             self.assertEqual([(worker["family"], worker["model"]) for worker in captain["crew"]],
-                             [("claude", "claude-opus-5-5")] * 2 + [("codex", "gpt-6.2-sol")] * 2)
+                             [("claude", "claude-opus-5-6")] * 2 + [("codex", "gpt-6.2-sol")] * 2)
         rerun = self.rerun(answers, config)
         self.assertEqual(rerun["captains"], captains)
         self.assertEqual(fleet_setup.fleet_config(rerun, members, "a" * 40, public_stargate().pin(), hook={})["crew"], config["crew"])
@@ -1848,7 +1848,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         self.assertEqual(rebuilt["harness"], {"type": "opencode"})
         self.assertEqual(self.officers(rebuilt, secrets), [("claude", "claude-fable-5-2", "high"),
-                                                           ("claude", "claude-opus-5-5", "xhigh")])
+                                                           ("claude", "claude-opus-5-6", "xhigh")])
         for option, value, message in (("--captain-effort", "extreme", "--captain-effort must be one of low, medium"),
                                        ("--rear-admiral-model", "claude-opus-5-5#xhigh", "--rear-admiral-model must be "
                                         "a model ID")):
@@ -1871,7 +1871,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             rebuilt = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
         # The captains return to their default; the rear admiral and the crew keep what they ran.
         self.assertEqual(self.officers(rebuilt, secrets), [("codex", "gpt-6.2-sol", None),
-                                                           ("claude", "claude-opus-5-5", "xhigh")])
+                                                           ("claude", "claude-opus-5-6", "xhigh")])
         self.assertEqual(rebuilt["harness"], {"type": "opencode",
                                               "rearAdmiral": {"family": "codex", "model": "gpt-6.2-sol"}})
         self.assertEqual(rebuilt["crew"], config["crew"])
@@ -1913,7 +1913,7 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             direct = self.rerun(answers, config, "--captain-model", "", "--rear-admiral-model", "")
         self.assertEqual((output.getvalue(), direct["officerModels"]), ("", moved["officerModels"]))
         self.assertEqual(self.officers(fleet_setup.fleet_config(moved, members, "a" * 40, public_stargate().pin(), hook={}), secrets),
-                         [("claude", "claude-fable-5-2", "high"), ("claude", "claude-opus-5-5", "xhigh")])
+                         [("claude", "claude-fable-5-2", "high"), ("claude", "claude-opus-5-6", "xhigh")])
         # A fleet whose fleet.json already names the officers' model keeps that instead.
         config["harness"] = {"type": "opencode", "family": "codex", "model": "gpt-6.2-sol"}
         again = self.rerun(answers, config)
@@ -2016,6 +2016,116 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
         fleet_setup.write_json(fleet_setup.INPUTS / "fleet.json", {"captains": [{"id": "ouzel"}, {"id": "vireo"}],
                                                                   "repositories": [{"id": "project"}]})
         answers_for(base[:6])
+
+    def test_human_crew_prompt_defaults_off_and_asks_only_count_and_names(self):
+        args = fleet_setup.parse_args(["--operator", "operator", "--name", "Example Film", "--universe", "movies",
+                                       "--repositories", "https://github.com/example/project.git"])
+        def answer(label):
+            if label.startswith("Add a human-controlled ship"):
+                return "y"
+            if label.startswith("How many human-controlled crew"):
+                return "2"
+            if label.startswith("Names for the 2 crew"):
+                return "Rigel,Deneb"
+            return ""
+
+        with patch.object(fleet_setup.sys.stdin, "isatty", return_value=True), patch.object(fleet_setup.pwd, "getpwnam"):
+            with patch("builtins.input", return_value=""):
+                default = fleet_setup.gather(args, {})
+                self.assertNotIn("crewOverrides", default)
+            with patch("builtins.input", side_effect=answer):
+                chosen = fleet_setup.gather(args, {})
+                rear, captains = fleet_setup.check_answers(chosen)
+                members = fleet_setup.roster(chosen, rear, captains)
+                self.assertEqual(len(captains), len(default["captains"]) + 1)
+                self.assertTrue(members[-1]["humanControlled"])
+                self.assertEqual(members[-1]["crewNames"], {"codex-1": "Rigel", "codex-2": "Deneb"})
+
+    def test_human_crew_above_ten_keeps_claude_first_slot_order_on_rerun(self):
+        names = ",".join(f"Pilot-{number}" for number in range(1, 13))
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", "--human-crew", f"Ouzel={names}"]
+        answers, _, config, _, _ = self.generate(args)
+        captain = config["captains"][0]
+        self.assertEqual(captain["crewNames"]["claude-1"], "Pilot-1")
+        self.assertEqual(captain["crewNames"]["codex-1"], "Pilot-3")
+        self.assertEqual(captain["crewNames"]["codex-10"], "Pilot-12")
+        again = self.rerun(answers, config)
+        self.assertEqual(fleet_setup.roster(again, "atlas", ["ouzel"])[1], captain)
+
+    def test_human_crew_keeps_mixed_crew_and_rename_keeps_ids_on_rerun(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", *CREW]
+        answers, _, config, secrets, _ = self.generate([*base, "--human-crew", "Vireo=Pilot,Nova"])
+        mixed, liaison = config["captains"]
+        mixed["crewScheduling"] = {"claude-1": "human", "claude-2": "shared"}
+        self.assertNotIn("humanControlled", mixed)
+        self.assertEqual(liaison["crew"], {"claude": {"count": 0}, "codex": {"count": 2}})
+        liaison["crew"]["codex"]["model"] = "gpt-6.2-sol"
+        liaison["crewScheduling"] = {"codex-1": "human"}
+        cfg = validate(config, secrets, check_files=False)
+        self.assertEqual([w["scheduling"] for w in cfg["members"][2]["crew"]], ["human", "human"])
+        again = self.rerun(answers, config, "--crew-codex", "0")
+        renamed = fleet_setup.rename_crew(again, "Vireo=Pilot,Polaris")
+        for key, value in renamed.items():
+            again.setdefault(key, {}).update(value)
+        members = fleet_setup.roster(again, "atlas", ["ouzel", "vireo"])
+        built = fleet_setup.fleet_config(again, members, "a" * 40, public_stargate().pin(), hook={})
+        ordinary, human = built["captains"]
+        self.assertEqual(ordinary["crewScheduling"], mixed["crewScheduling"])
+        self.assertNotIn("humanControlled", ordinary)
+        self.assertTrue(human["humanControlled"])
+        self.assertEqual(human["crew"], liaison["crew"])
+        self.assertEqual(human["crewScheduling"], liaison["crewScheduling"])
+        self.assertEqual(human["crewIds"], {"codex-1": "pilot", "codex-2": "nova"})
+        self.assertEqual(human["crewNames"]["codex-2"], "Polaris")
+        with self.assertRaisesRegex(fleet_setup.SetupError, "every installed slot"):
+            self.rerun(answers, config, "--human-crew", "Vireo=Pilot")
+
+    def test_converting_installed_crew_preserves_sessions_and_rejects_reordering(self):
+        args = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel", "--no-demo",
+                "--repositories", "https://github.com/example/project.git", *CREW]
+        answers, _, config, secrets, _ = self.generate(args)
+        captain = config["captains"][0]
+        captain["crewIds"] = {"claude-1": "original-worker"}
+        captain["crewScheduling"] = {"codex-1": "human"}
+        captain["crew"] = {"codex": {"model": "gpt-6.2-sol"}}
+
+        def options(manifest):
+            cfg = validate(manifest, secrets, check_files=False)
+            return runtime.crew_options(cfg, cfg["members"][1], Path("/home/ouzel"), 4097, "ses_fixture")
+
+        before = options(config)
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Keep installed crew names"):
+            self.rerun(answers, config, "--human-crew", "Ouzel=Deneb,Rigel,Mira,Sirius")
+        chosen = self.rerun(answers, config, "--human-crew", CREW[1])
+        def rebuilt():
+            members = fleet_setup.roster(chosen, "atlas", ["ouzel"])
+            return fleet_setup.fleet_config(chosen, members, "a" * 40, public_stargate().pin(), hook={})
+
+        enabled = rebuilt()
+        after = options(enabled)
+        self.assertTrue(after["team"].pop("humanControlled"))
+        self.assertFalse(after["completionWake"])
+        after["completionWake"] = True
+        for worker in after["team"]["crew"]:
+            self.assertEqual(worker.pop("scheduling"), "human")
+        before["team"]["crew"][2].pop("scheduling")
+        self.assertEqual(after, before)
+        chosen = self.rerun(chosen, enabled)
+        chosen["crewOverrides"]["ouzel"]["humanControlled"] = False
+        self.assertEqual(options(rebuilt()), options(config))
+
+    def test_human_crew_option_checks_repositories_and_distinct_names(self):
+        base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel"]
+        with self.assertRaisesRegex(fleet_setup.SetupError, "repository"):
+            answers_for([*base, "--human-crew", "Ouzel=Pilot"])
+        with self.assertRaisesRegex(fleet_setup.SetupError, "Name this crew once"):
+            answers_for([*base, "--repositories", "https://github.com/example/project.git",
+                         "--human-crew", "Ouzel=Pilot", "--crew-names", "Ouzel=Nova"])
+        for value in ("Ouzel=", "Ouzel=Pilot,", "Ouzel=Pilot,pilot", "Ouzel=Atlas"):
+            with self.subTest(value=value), self.assertRaises(fleet_setup.SetupError):
+                answers_for([*base, "--repositories", "https://github.com/example/project.git", "--human-crew", value])
 
     def test_saved_crew_names_follow_the_roster_and_installed_crew_keep_their_ids(self):
         base = ["--name", "Example Fleet", "--rear-admiral", "Atlas", "--captains", "Ouzel, Vireo", "--no-demo",
@@ -2373,8 +2483,8 @@ class SetupInputsTests(setup_stubs.OfflineStargateTest):
             "serviceTokenClientId": "nova@agents.example.com"})
         self.assertEqual([(row["name"], row["ship"], row["channel"], row["ircNick"], row["defaultModel"])
                           for row in registration["captains"]],
-                         [("lark", "Lark", "#lark", "lark", "claude-opus-5-5"),
-                          ("vireo", "Vireo", "#vireo", "vireo", "claude-opus-5-5")])
+                         [("lark", "Lark", "#lark", "lark", "claude-opus-5-6"),
+                          ("vireo", "Vireo", "#vireo", "vireo", "claude-opus-5-6")])
         self.assertNotIn("Password", fleet_setup.json.dumps(registration))
         # Its Fleet API is off, so the bundle says it has no address.
         self.assertIsNone(registration["fleetApiUrl"])

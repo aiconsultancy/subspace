@@ -205,9 +205,24 @@ fn activation_requires_an_enabled_route(cx: &mut gpui_kit::TestAppContext) {
         assert!(!h.silent_line(&line(801), cx));
         let mut disabled = confirmed();
         disabled.enabled = false;
+        disabled.current = None;
+        disabled.freshness = "empty".into();
+        let mut base = disabled.clone();
+        base.ship_id = None;
         h.briefings
-            .apply([("aurora".into(), Ok(vec![disabled]))].into());
+            .apply([("aurora".into(), Ok(vec![disabled, base]))].into());
         assert!(!h.silent_line(&line(802), cx));
+        let rooms = [channel("#aurora-lark"), channel("#aurora-starbase")];
+        assert_eq!(h.request_count(cx), 1);
+        for room in &rooms {
+            let (messages, tags) = h.message_counts(room, cx);
+            assert_eq!(h.channel_counts(room, cx), Some((messages + 1, tags)));
+        }
+        h.briefings.read_all();
+        assert_eq!(h.request_count(cx), 0);
+        for room in &rooms {
+            assert_eq!(h.channel_counts(room, cx), Some(h.message_counts(room, cx)));
+        }
     });
 }
 

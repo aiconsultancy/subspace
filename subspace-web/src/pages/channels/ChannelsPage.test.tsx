@@ -23,12 +23,12 @@ describe("Channels", () => {
     await waitFor(() => {
       expect(router.state.location.pathname).toBe(channelPath("starbase"));
     });
-    await findHeadline("Back off before reconnecting the update stream");
+    await findHeadline("The customer portal comes first until 18 December.");
   });
 
   it("lists each fleet's channels with what they need from the person", async () => {
     const { container } = await openChannels(channelPath(ships.beacon));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
 
     const list = within(screen.getByRole("navigation", { name: "Channels" }));
     expect(list.getByRole("link", { name: /^Comms/u })).toHaveAccessibleName(
@@ -109,14 +109,14 @@ describe("Channels", () => {
   it("includes inherited fleets once and never guesses a shared channel’s initiative", async () => {
     const user = userEvent.setup();
     await openChannels(channelPath(ships.beacon));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
     await user.click(await screen.findByRole("button", { name: "Payments" }));
     expect(
       main().getAllByRole("region", { name: "Example fleet" }),
     ).toHaveLength(1);
     expect(main().queryByRole("region", { name: "Training fleet" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Mobile client" }));
-    await findHeadline("Rotate agent API tokens every 30 days");
+    await findHeadline("Changing plan works, and waits for three answers.");
     expect(main().queryByRole("button", { name: /Switch to/u })).toBeNull();
     expect(
       main().getByRole("region", { name: "Training fleet" }),
@@ -188,7 +188,7 @@ describe("Channels", () => {
     await user.click(main().getByRole("button", { name: "Try again" }));
 
     await expect(
-      findHeadline("Back off before reconnecting the update stream"),
+      findHeadline("The customer portal comes first until 18 December."),
     ).resolves.toBeVisible();
   });
 

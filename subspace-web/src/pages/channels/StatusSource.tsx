@@ -18,7 +18,7 @@ export interface StatusSourceProps {
   readonly fleet: FleetChannels;
   readonly channel: Channel;
   readonly briefing: ChannelBriefing | null;
-  /** The request the status leads with. */
+  /** The first request, used to identify the asking ship on Starbase. */
   readonly lead: ChannelRequest | undefined;
 }
 

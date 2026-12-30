@@ -78,7 +78,17 @@ not in this plugin.
 
    If the folder already holds a Subspace checkout, ask before updating it
    with `git -C <folder> pull --ff-only`.
-3. **Follow `INSTALL.md`.** Read `<folder>/INSTALL.md` from start to end
+3. **Include human-controlled crew in the setup questions.** With
+   repositories, ask “Do you want a human-controlled ship for direct
+   OpenCode sessions?” Default to **no**. If yes, ask only how many crew
+   (1 to 20) and their names. Check the count and names, choose a unique
+   liaison name and show it in the plan. Pass the list once, for example
+   `--human-crew 'Liaison=Pilot,Nova'`. Do not include those slots in
+   `--crew-names` or ask about individual scheduling. People direct these
+   sessions. The captain observes progress and blockers and relays messages
+   during existing turns. Keep existing rosters on reruns unless asked to
+   change them.
+4. **Follow `INSTALL.md`.** Read `<folder>/INSTALL.md` from start to end
    before you run anything, then follow it, starting with its note for
    coding agents: ask every question at once, confirm the plan once, then
    run the installer to the end. Run its commands from `<folder>`, with
@@ -88,7 +98,7 @@ not in this plugin.
    use `--local` (with `--demo` for the demo data), not the local demo
    (`--local-demo`): the local demo's services are reachable only through
    Subspace Desktop's own network, so this agent could not connect to it.
-4. **Answer the question about local agent skills.** This plugin is the
+5. **Answer the question about local agent skills.** This plugin is the
    form those skills take in this agent, so the answer to `INSTALL.md`'s
    question includes this agent; ask about the person's other agents as
    usual. If the person moves their agents, it also includes every agent
@@ -113,7 +123,7 @@ not in this plugin.
    server reads. In Codex it registers the server with `codex mcp`.
    `INSTALL.md` says when this computer also needs the `--setup` from "Sign
    in and save the settings" first, such as for a hosted API.
-5. **Then connect.** If the person kept their agents where they are, this
+6. **Then connect.** If the person kept their agents where they are, this
    agent stays connected to that API: stop here. Otherwise, when the
    installer and the steps `INSTALL.md` lists after it are done, go to
    "Connect the client". Unless the fleet uses a hosted API, start the
@@ -121,7 +131,7 @@ not in this plugin.
    `./install.sh tunnel --target <target> --background`, or
    `.\install.ps1 tunnel --target <target> --background` on Windows.
 
-6. **Check hosted Stargate reads.** For a hosted fleet, follow
+7. **Check hosted Stargate reads.** For a hosted fleet, follow
    `<folder>/docs/headscale.md` under “Stargate web reads”. Match the
    installed HTTPS origin to the trusted Stargate registration on the API
    host. Check that the API host can reach that origin over the private

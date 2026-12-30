@@ -39,10 +39,6 @@ export function attentionLabel(coverage: Coverage, requests: number) {
       return requests === 0 ? "Nothing needed from you" : null;
     }
 
-    case "empty": {
-      return "Waiting for the first briefing";
-    }
-
     case "stale": {
       return "Status overdue";
     }
@@ -51,6 +47,7 @@ export function attentionLabel(coverage: Coverage, requests: number) {
       return "Status unverified";
     }
 
+    case "empty":
     case "pending":
     case "unconfirmed": {
       return null;

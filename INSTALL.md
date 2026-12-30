@@ -314,16 +314,24 @@ answer it now.
    [Add private repositories later](subspace-installer/README.md#add-private-repositories-later)).
    **Default: no repositories, so no crew yet.** With repositories, also ask
    question 21, about the toolchains they need.
-5. **Crew per captain** (**2 Claude, 2 Codex**; 0 to 10 each,
+   - **Add a human-controlled ship?** Default to **no**. With repositories,
+     offer this choice in every theme. If yes, ask how many crew (1 to 20)
+     and their names. Check that the names are unique and match the count.
+     Choose a unique liaison name and include it in the plan, for example
+     `--human-crew 'Liaison=Pilot,Nova'`. Setup adds this captain. Omit these
+     crew from `--crew-names`. People work directly through OpenCode. The
+     captain observes verified progress and blockers and relays messages
+     during normal turns. No separate reports or per-slot choices.
+5. **Crew per ordinary captain** (**2 Claude, 2 Codex**; 0 to 10 each,
    `--crew-claude`, `--crew-codex`). Explain that crew run inside their
    captain's OpenCode server as the captain's Linux user: they share the
    captain's files, credentials and GitHub App, commit as the captain, and
    have no IRC accounts. The user talks to the captain, who delegates to its
    crew. A captain's crew roster is fixed once the fleet first starts, so
    settle the counts now. Ask which model each kind of crew member uses.
-   The defaults are **`claude-opus-5-5` and `gpt-6.2-sol`** and the models
+   The defaults are **`claude-opus-5-6` and `gpt-6.2-sol`** and the models
    can change later with `--crew-claude-model` and `--crew-codex-model`.
-   Captains use `claude-opus-5-5` at reasoning effort `xhigh` and the rear
+   Captains use `claude-opus-5-6` at reasoning effort `xhigh` and the rear
    admiral `claude-fable-5-2` at `high`, which needs a Claude account. If the
    user has only a ChatGPT account, choose models it serves, for example
    `--captain-model gpt-5.4 --rear-admiral-model gpt-5.4`.
@@ -820,6 +828,11 @@ In PowerShell, quote every comma-separated list, as `--captains 'Ouzel,Vireo'`
 above, or `--toolchains 'node@22.11.0,pnpm@9.12.3' --system-packages
 'zsh,clang'`: PowerShell otherwise reads one as an array. (`install.ps1`
 joins such an array with commas again, but other commands may not.)
+
+For the optional human-controlled ship, also pass
+`--human-crew 'Liaison=Pilot,Nova'`. Later runs keep it. See
+[Human-controlled ships](subspace-installer/README.md#human-controlled-ships)
+before converting an existing crew.
 
 Add the user's repositories as `--repositories URL,URL` (HTTPS Git URLs,
 optionally `ID=URL`), their crew counts as `--crew-claude N --crew-codex N`,
@@ -1347,9 +1360,9 @@ forwards that port to the VM for the login. The proxy restarts afterwards and
 the agents come online. CLIProxyAPI also supports `antigravity`, `kimi`,
 `kimi-ai`, `xai`, `devin` and `meta` accounts.
 
-The default models are `claude-opus-5-5` at reasoning effort `xhigh` for
+The default models are `claude-opus-5-6` at reasoning effort `xhigh` for
 captains, `claude-fable-5-2` at `high` for the rear admiral, and
-`claude-opus-5-5` and `gpt-6.2-sol` for Claude-family and Codex-family crew.
+`claude-opus-5-6` and `gpt-6.2-sol` for Claude-family and Codex-family crew.
 OpenCode automatically compacts Opus and Sol at 800,000 tokens and Fable at
 750,000 tokens by default.
 The default crew use a Claude account and a Codex account. Once an account

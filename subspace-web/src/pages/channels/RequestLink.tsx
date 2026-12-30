@@ -5,6 +5,8 @@ import { answeredInChannel, requestTarget } from "./requests.ts";
 
 import type { ChannelRequest } from "@/integrations/channels/types.ts";
 
+const placement = "self-start max-md:h-11 md:self-center";
+
 const labels = {
   decision: "View decision",
   issue: "View issue",
@@ -15,20 +17,14 @@ const labels = {
  * Opens what a request is about. Opening never answers or clears it. A
  * question answered in the channel has no record to open, and so no button.
  */
-export function RequestLink({
-  request,
-  variant,
-}: {
-  readonly request: ChannelRequest;
-  readonly variant: "default" | "outline";
-}) {
+export function RequestLink({ request }: { readonly request: ChannelRequest }) {
   if (answeredInChannel(request)) return null;
 
   const target = requestTarget(request);
 
   if (target === null)
     return (
-      <Button disabled variant={variant} className="self-start">
+      <Button disabled variant="outline" className={placement}>
         Request unavailable
       </Button>
     );
@@ -39,8 +35,8 @@ export function RequestLink({
       refKey={target.key}
       revision={null}
       className={buttonVariants({
-        variant,
-        className: "self-start max-md:h-11",
+        variant: "outline",
+        className: placement,
       })}
     >
       {labels[target.kind]}

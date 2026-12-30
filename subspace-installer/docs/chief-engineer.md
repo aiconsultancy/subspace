@@ -90,7 +90,7 @@ Optional settings:
 
 - `channel`: where it reports, the fleet's Starbase channel by default;
 - `checkIntervalSeconds`: 60 to 86,400, default 300;
-- `model`: `claude-proxy/claude-opus-5-5#xhigh` by default, or another
+- `model`: `claude-proxy/claude-opus-5-6#xhigh` by default, or another
   `claude-proxy/` or `openai-proxy/` model with an optional `#effort`;
 - `deploymentRepository`: see
   [A private deployment repository](#a-private-deployment-repository);

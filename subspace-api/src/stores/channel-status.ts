@@ -492,11 +492,23 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     })
       .flat()
       .map(
-        ({ id, shipId, kind, reference, title, assigneeId, urgent, createdAt, reviewerLogin }) => ({
+        ({
+          id,
+          shipId,
+          kind,
+          reference,
+          threadRootId,
+          title,
+          assigneeId,
+          urgent,
+          createdAt,
+          reviewerLogin,
+        }) => ({
           id: member.agentRank ? id : `request:${shipId ?? "starbase"}:${id}`,
           shipId,
           kind,
           reference,
+          ...(threadRootId ? { threadRootId } : {}),
           title,
           urgent: urgent ?? false,
           createdAt,
@@ -845,6 +857,7 @@ export function reconcile(
           org,
           fleet,
           readers: sources.readers,
+          personalTargets: sources.personalTargets,
           origin: sources.requestOwner(member.id),
           decisions: source.decisions,
           work: source.work,
@@ -861,7 +874,7 @@ export function reconcile(
       next = {
         ...maintenance,
         observed: observed(source),
-        dependencies: source.authoredDependencies(write.issueReferences),
+        dependencies: source.authoredDependencies(maintenance.issueReferences),
       };
     }
     if (privateWrite) {

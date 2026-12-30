@@ -16,13 +16,12 @@ export function compareRequests(left: ChannelRequest, right: ChannelRequest) {
 
 /**
  * What these channels need from the person, in order. A request shows on
- * its ship and on Starbase under one ID, and counts once. A channel whose
- * status is off asks nothing.
+ * its ship and on Starbase under one ID, and counts once. Requests can arrive
+ * before the first briefing.
  */
 export function openRequests(statuses: readonly ChannelStatus[]) {
   const byId = new Map(
     statuses
-      .filter((status) => status.enabled)
       .flatMap((status) => status.actions)
       .map((request) => [request.id, request]),
   );
@@ -35,10 +34,12 @@ export function requestCount(count: number) {
   return `${count} ${count === 1 ? "request" : "requests"}`;
 }
 
+const pullRequestActions = { review: "Review", merge: "Merge" };
+
 const tags: Partial<Record<string, string>> = {
   decision: "Your decision",
-  review: "Review requested",
-  merge: "Merge requested",
+  review: `${pullRequestActions.review} requested`,
+  merge: `${pullRequestActions.merge} requested`,
   approval: "Approval requested",
   question: "Your answer",
 };
@@ -55,6 +56,17 @@ export function answeredInChannel({ kind, reference }: ChannelRequest) {
   return (
     reference === "channel" && (kind === "question" || kind === "approval")
   );
+}
+
+/** Status only needs the action to distinguish review and merge on the same PR. */
+export function requestSubject(request: ChannelRequest) {
+  if (answeredInChannel(request)) return "In channel";
+
+  const { kind, reference } = request;
+
+  return kind === "review" || kind === "merge"
+    ? `${pullRequestActions[kind]} · ${reference}`
+    : reference;
 }
 
 export interface RequestTarget {

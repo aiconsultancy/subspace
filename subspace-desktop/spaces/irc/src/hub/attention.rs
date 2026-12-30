@@ -117,10 +117,11 @@ impl Hub {
     }
 
     pub(crate) fn channel_counts(&self, key: &BufferKey, cx: &App) -> Option<(usize, usize)> {
-        if !self.quiet(key, cx) {
+        let page = self.briefing(key, cx);
+        if page.is_none() && !self.quiet(key, cx) {
             return None;
         }
-        let requests = self.briefing(key, cx).map_or(0, |(route, status)| {
+        let requests = page.map_or(0, |(route, status)| {
             self.requests(cx)
                 .into_iter()
                 .filter(|(fleet, action)| {
@@ -135,6 +136,14 @@ impl Hub {
     }
 
     pub(crate) fn message_counts(&self, key: &BufferKey, cx: &App) -> (usize, usize) {
+        // A request can arrive before the first briefing. Until the route
+        // is enabled, its Messages tab and buffer retain ordinary IRC counts.
+        if !self.quiet(key, cx) {
+            return self
+                .state
+                .buffer(key)
+                .map_or((0, 0), |b| (b.unread, b.highlights));
+        }
         let messages = self
             .state
             .buffer(key)

@@ -6506,6 +6506,7 @@ export interface components {
                 kind: "question" | "approval" | "merge" | "review";
                 title: string;
                 reference: string;
+                threadRootId?: string | null;
                 /** Format: uuid */
                 assigneeId: string;
                 urgent?: boolean | null;
@@ -6532,6 +6533,7 @@ export interface components {
             reviewerLogin?: string | null;
             kind: string;
             reference: string;
+            threadRootId?: string;
             title: string;
             urgent: boolean;
             createdAt: string;

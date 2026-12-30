@@ -61,7 +61,7 @@ def fleet_job_status(person):
 
 def officer_tools(cfg):
     features = stargate_features(cfg)
-    require_feature(cfg, features, "channel_status", "independent_status_fleet", "crew_scheduling",
+    require_feature(cfg, features, "channel_status", "independent_status_fleet", "human_controlled", "crew_scheduling",
                             "morning_summary", "summary_active", "summary_inactive", "signed_publication")
     runtime.require_officer_tool_sources(cfg, features)
 
@@ -1497,7 +1497,7 @@ class FleetPolicyTests(unittest.TestCase):
         crew = cfg["members"][1]["crew"]
         self.assertEqual([worker["id"] for worker in crew], ["claude-1", "claude-2", "codex-1", "codex-2"])
         self.assertEqual({worker["family"]: worker["model"] for worker in crew},
-                         {"claude": "claude-opus-5-5", "codex": "gpt-6.2-sol"})
+                         {"claude": "claude-opus-5-6", "codex": "gpt-6.2-sol"})
         self.assertEqual(crew[0]["agent"], "ouzel-crew-claude-1")
         self.assertEqual(crew[0]["branch"], "crew/example-fleet-ouzel-claude-1")
         self.assertEqual(cfg["members"][0]["crew"], [])
@@ -1572,7 +1572,7 @@ class FleetPolicyTests(unittest.TestCase):
         self.assertEqual(options["captainSessionID"], "ses_fixture")
         team = options["team"]
         # The captain's default model with its reasoning effort, as OpenCode's model#variant.
-        self.assertEqual(team["captain"], {"id": "ouzel", "agent": "build", "model": "claude-proxy/claude-opus-5-5#xhigh"})
+        self.assertEqual(team["captain"], {"id": "ouzel", "agent": "build", "model": "claude-proxy/claude-opus-5-6#xhigh"})
         self.assertEqual(team["modelProviders"], ["claude-proxy", "openai-proxy"])
         self.assertEqual(team["historyAPI"], {"url": "http://127.0.0.1:4097",
                                               "headersEnv": {"authorization": "OPENCODE_AUTHORIZATION"}})
@@ -3031,6 +3031,216 @@ class AgentDispatchTests(unittest.TestCase):
                 with self.assertRaisesRegex(Invalid, "crewScheduling requires a compatible"):
                     officer_tools(cfg)
 
+    def test_human_ship_is_a_liaison_on_existing_turns_only(self):
+        self.enable()
+        self.config["captainTools"] = "delegate"
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 1}, "codex": {"count": 1}},
+                       crewNames={"claude-1": "Pilot", "codex-1": "Nova"}, crewIds={"codex-1": "old-id"})
+        cfg = validate(self.config, self.secrets)
+        person = cfg["members"][1]
+        home = Path("/home/ouzel")
+        options = runtime.crew_options(cfg, person, home, 4097, "ses_fixture")
+        self.assertTrue(options["team"]["humanControlled"])
+        self.assertFalse(options["completionWake"])
+        self.assertEqual([(w["id"], w["scheduling"]) for w in options["team"]["crew"]],
+                         [("pilot", "human"), ("old-id", "human")])
+        self.assertIn("liaison only", runtime.captain_tools_line(cfg))
+        with feature("assignment_requests", True), feature("morning_summary", False):
+            source = stargate_features(cfg)
+            block, _ = runtime.agent_dispatch_settings(cfg, source)
+            self.assertEqual(block["humanDirectedCaptains"], ["example-ouzel"])
+            self.assertNotIn(runtime.DISPATCH_GRANT, runtime.captain_permissions(cfg, source, person))
+        with patch.object(stargate_fixture, "stargate_path", return_value=Path("/nonexistent")):
+            with self.assertRaisesRegex(Invalid, "humanControlled requires a compatible"):
+                officer_tools(cfg)
+
+        cfg["api"]["channelStatus"] = {"enabled": True}
+        cfg["api"]["enrolment"] = True
+        cfg["impeccable"] = True
+        cfg["captainReviewPeers"] = {"accounts": ["example-peer"], "channel": "#reviews"}
+        docs = roles.role_documents(cfg, person, None, home)
+        self.assertIn("liaison", docs["instructions"])
+        self.assertIn("subspace-request briefing", docs["instructions"])
+        self.assertIn("fleet-session-history", docs["skills"]["fleet-captain"])
+        self.assertIn('"op":"ensure"', docs["skills"]["fleet-captain"])
+        self.assertIn("Check every open request", docs["skills"]["fleet-captain"])
+        self.assertIn("human operator", docs["skills"]["fleet-crew"])
+        self.assertIn("Take direction only from", docs["crew"]["old-id"])
+        self.assertNotIn("Take assignments only from", docs["crew"]["pilot"])
+        self.assertNotIn("Closing Subspace issues", docs["instructions"])
+        self.assertNotIn("Ask captains on other fleets", docs["instructions"])
+        self.assertNotIn(roles.DELEGATE_GUIDANCE, docs["instructions"])
+        workspace = roles.workspace_documents(cfg, person, home / "workspace", home)["AGENTS.md"]
+        self.assertIn("liaison only", workspace)
+        self.assertNotIn("Assign them work", workspace)
+        rear = roles.role_documents(cfg, cfg["members"][0], None, home)
+        self.assertIn("Human-controlled ships (ouzel)", rear["instructions"])
+        self.assertIn("Never send them work", rear["skills"]["fleet-rear-admiral"])
+
+    def test_ordinary_captains_cannot_message_a_liaison_as_a_peer(self):
+        self.config["captainPeerMessages"] = True
+        self.config["captains"].extend([
+            {"id": "vireo", "name": "Vireo", "account": "example-vireo"},
+            {"id": "wren", "name": "Wren", "account": "example-wren", "humanControlled": True,
+             "crew": {"claude": {"count": 0}, "codex": {"count": 1}}, "crewNames": {"codex-1": "Pilot"}},
+        ])
+        self.secrets.update(officer_secrets("example-vireo", "example-wren"))
+        cfg = validate(self.config, self.secrets)
+        _, captain, peer, liaison = cfg["members"]
+        pins = {person["id"]: f"ses_{person['id']}" for person in (captain, peer, liaison)}
+        control = runtime.fleet_control(cfg, captain, pins["ouzel"], None, Path("/gateway"), pins)
+        self.assertEqual([target["id"] for target in control["targets"]], ["vireo"])
+        self.assertIsNone(runtime.fleet_control(cfg, liaison, pins["wren"], None, Path("/gateway"), pins))
+        grants = runtime.captain_permissions(cfg, stargate_features(cfg), captain)
+        self.assertEqual(fixture.opencode_decision(grants, "fleet_peer_message", ["wren"]), "deny")
+        self.assertEqual(fixture.opencode_decision(grants, "fleet_peer_message", ["vireo"]), "allow")
+        docs = roles.role_documents(cfg, captain, None, Path("/home/ouzel"))
+        for text in (docs["instructions"], docs["skills"]["fleet-captain"]):
+            self.assertIn("Human-controlled ships (wren)", text)
+            self.assertIn("message them as peers", text)
+
+    def test_liaison_permissions_keep_writable_app_and_crew_tools_out_of_captain_control(self):
+        self.enable()
+        self.config["githubPolicy"] = {"captainMergeRepositories": ["example/project"],
+                                       "crewSignedPublicationRepositories": ["example/project"]}
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"},
+                       githubApp={"appId": 1, "installationId": 2, "clientId": "fixture-client",
+                                  "botLogin": "fixture[bot]", "botId": 3, "contents": "write"})
+        override = {
+            "permissions": [{"action": action, "resource": "*", "effect": "allow"} for action in ("*", "shell", "edit")],
+            "extraPermissions": [{"action": "stargate_model", "resource": "effort", "effect": "allow"},
+                                 {"action": "read", "resource": "private.txt", "effect": "deny"}],
+        }
+        for mode, harness in (("standard", {}), ("delegate", {}), ("standard", override), ("delegate", override)):
+            with self.subTest(mode=mode, explicit=bool(harness)):
+                self.config["captainTools"] = mode
+                captain["harness"] = harness
+                cfg = validate(self.config, self.secrets, check_files=False)
+                person = cfg["members"][1]
+                self.assertNotIn("mergeCheckouts", person)
+                self.assertNotIn("signedPublicationRepos", person)
+                self.assertEqual(roles.github_officer_operations(cfg, person, pr_close=True),
+                                 ["check", "pr-status", "review-context"])
+                source = stargate_features(cfg)
+                cfg["api"].update(enrolment=True, channelStatus={"enabled": True})
+                cfg["agentsview"] = {"enabled": True, "readerUrl": "https://view.example.com"}
+                with patch.object(runtime, "irc_checkins", return_value=True):
+                    pinned = runtime.captain_permissions(cfg, source, person, flint=True)
+                for rules in [pinned, runtime.harness_permissions(cfg, source, person, flint=True)]:
+                    for command in ["git commit -m work", "git push", "make test", "subspace-github gh pr review 4",
+                                    "subspace-github gh pr merge 4", "subspace-request --method POST /api/v1/issues",
+                                    *(f"subspace-github-officer {op} --repo project" for op in
+                                      ("push", "publish", "branch-create", "merge", "pr-create", "pr-edit", "pr-close"))]:
+                        self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "deny", command)
+                    for action, resource in [("edit", "file.ts"), ("stargate_model", "effort"),
+                                             ("stargate_timer", "irc"), ("fleet_timer", "irc"), ("fleet_answer_offer", "*"),
+                                             ("subspace_subspace_update_issue", "*"), ("stargate_crew_publish", "*")]:
+                        self.assertEqual(fixture.opencode_decision(rules, action, [resource]), "deny", action)
+                    for command in ("git status", "subspace-github-officer pr-status --repo project",
+                                    "subspace-request briefing", "subspace-request briefing --input -"):
+                        self.assertEqual(fixture.opencode_decision(rules, "shell", [command]), "allow", command)
+                    self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "allow")
+                    self.assertEqual(fixture.opencode_decision(rules, "read", [".env"]), "deny")
+                    if harness:
+                        self.assertEqual(fixture.opencode_decision(rules, "read", ["private.txt"]), "deny")
+                unpinned = runtime.harness_permissions(cfg, source, person, flint=True)
+                for op in ("inbox", "send"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_mail", [op]), "allow")
+                    self.assertEqual(fixture.opencode_decision(unpinned, "stargate_mail", [op]), "deny")
+                self.assertEqual(fixture.opencode_decision(pinned, "stargate_mail", ["*"]), "deny")
+                for op in ("roster", "inspect", "ensure", "workspace", "status"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_crew", [op]), "allow", op)
+                for op in ("task", "abort", "dispatch", "stash", "send"):
+                    self.assertEqual(fixture.opencode_decision(pinned, "stargate_crew", [op]), "deny", op)
+                options = runtime.crew_options(cfg, person, Path("/home/ouzel"), 4097, "ses_fixture")
+                self.assertEqual(options["team"]["crew"][0]["permissionProfile"], "coding")
+                with patch.object(runtime, "write") as write:
+                    runtime.configure_github_officer_tools(cfg, source, {"ouzel": Path("/home/ouzel")})
+                policy = json.loads(write.call_args_list[0].args[1])["ss-ouzel"]
+                self.assertFalse(policy["directPublication"])
+                self.assertNotIn("mergeCheckout", policy["repos"]["project"])
+
+    def test_liaison_keeps_ordered_read_exceptions_and_operator_prompts(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"}, harness={"permissions": [
+                           {"action": "*", "resource": "*", "effect": "deny"},
+                           {"action": "edit", "resource": "*", "effect": "ask"},
+                           {"action": "read", "resource": "docs/*", "effect": "deny"},
+                           {"action": "read", "resource": "docs/public/*", "effect": "allow"},
+                           {"action": "read", "resource": "docs/public/private/*", "effect": "ask"},
+                           {"action": "stargate_mail", "resource": "send", "effect": "ask"}],
+                           "extraPermissions": [{"action": "stargate_mail", "resource": "inbox", "effect": "ask"}]})
+        cfg = validate(self.config, self.secrets)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(rules, "edit", ["main.ts"]), "deny")
+        for path, effect in [("docs/public/guide", "allow"), ("docs/notes", "deny"),
+                             ("docs/public/.env", "deny"), ("docs/public/private/notes", "ask")]:
+            self.assertEqual(fixture.opencode_decision(rules, "read", [path]), effect)
+        for op in ("inbox", "send"):
+            self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", [op]), "ask")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_crew", ["roster"]), "allow")
+
+    def test_liaison_protects_credentials_after_inherited_read_prompts(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"})
+        cfg = validate(self.config, self.secrets)
+        starter = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(starter, "read", [".env.example"]), "allow")
+        self.config["harness"] = {"captain": {"extraPermissions": [
+            {"action": "read", "resource": "*", "effect": "ask"}]}}
+        for policy in ({}, {"permissions": [{"action": "read", "resource": "*", "effect": "allow"}]}):
+            captain["harness"] = policy
+            cfg = validate(self.config, self.secrets)
+            rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+            self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "ask")
+            for path in (".env", "docs/.env.local", "cert.pem", "sign.key"):
+                self.assertEqual(fixture.opencode_decision(rules, "read", [path]), "deny", path)
+
+    def test_liaison_retains_only_scoped_reads_from_a_replacement_policy(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"}, harness={"permissions": [
+                           {"action": "read", "resource": "docs/*", "effect": "allow"},
+                           {"action": "shell", "resource": "*", "effect": "allow"},
+                           {"action": "stargate_mail", "resource": "send", "effect": "deny"}]})
+        cfg = validate(self.config, self.secrets)
+        rules = runtime.captain_permissions(cfg, stargate_features(cfg), cfg["members"][1])
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["docs/guide.md"]), "allow")
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["docs/.env"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "read", ["main.ts"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "shell", ["git commit"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", ["send"]), "deny")
+        self.assertEqual(fixture.opencode_decision(rules, "stargate_mail", ["inbox"]), "allow")
+
+    def test_human_control_needs_both_stargate_markers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder)
+            team = source / "src/coordination/crew/team.ts"
+            team.parent.mkdir(parents=True)
+            version = "export const HUMAN_CONTROLLED_CREW_VERSION = 1;"
+            flag = "humanControlled: Schema.optional(Schema.Boolean)"
+            for text in (version, flag, version + "\n" + flag):
+                team.write_text(text)
+                self.assertEqual(setup_stubs.tree_features(source).has("human_controlled"), "\n" in text)
+
+    def test_human_ship_rejects_bad_flag_missing_slots_names_shared_and_no_repository(self):
+        captain = self.config["captains"][0]
+        captain.update(humanControlled=True, crew={"claude": {"count": 0}, "codex": {"count": 1}},
+                       crewNames={"codex-1": "Pilot"})
+        for changes in ({"humanControlled": "true"}, {"crewNames": {}}, {"harness": {"permissions": None}},
+                        {"crewNames": {}, "crew": {"claude": {"count": 0}, "codex": {"count": 0}}},
+                        {"crewScheduling": {"codex-1": "shared"}}):
+            with self.subTest(changes=changes), patch.dict(captain, changes), self.assertRaises(Invalid):
+                validate(self.config, self.secrets)
+        self.config["repositories"] = []
+        with self.assertRaisesRegex(Invalid, "humanControlled requires a repository"):
+            validate(self.config, self.secrets)
+
     def test_reserved_captain_does_not_enable_dispatch(self):
         captain = self.config["captains"][0]
         captain["crew"] = {"claude": {"count": 1}, "codex": {"count": 0}}
@@ -3202,6 +3412,29 @@ class AgentDispatchTests(unittest.TestCase):
                 self.assertIn("On delivery failure", text)
                 self.assertIn("baseRevision", text)
                 self.assertIn("workVersion", text)
+                self.assertIn("Lead with the current situation in headline", text)
+                self.assertIn("State your next step in nextStep", text)
+                self.assertIn("Waiting on others", text)
+                self.assertIn("link the exact issue where the person can act", text)
+                self.assertIn("Answer a ping briefly in its thread", text)
+                self.assertIn("verify and reconfirm the briefing before yielding", text)
+                self.assertIn("Check every manual question and approval you own", text)
+                self.assertIn("Include channel requests", text)
+                self.assertIn("verified answered, withdrawn, obsolete or superseded", text)
+                self.assertIn("For duplicates or superseded requests", text)
+                self.assertIn("Verify the survivor before resolving", text)
+                self.assertIn("Do not recreate a request just to refresh it", text)
+                self.assertEqual("Leave ship requests to their captains" in text, person["role"] == "rear_admiral")
+                self.assertIn("Keep uncertain requests open", text)
+                self.assertIn("Never wake anyone for this check", text)
+                self.assertIn("Let source events clear decisions, merges and reviews", text)
+                self.assertNotIn("Use resolve only for verified manual answers", text)
+                self.assertIn("escalate to the responsible officer", text)
+                self.assertIn("Omit keys outside your assigned work", text)
+                self.assertIn("Only submit empty text with confirmed false if you have a valid action or resolution", text)
+                self.assertIn("issue assigned to that recipient", text)
+                self.assertIn("never as a shared citation or PR source", text)
+                self.assertIn("corrected reference in the same submission", text)
                 self.assertIn("You own Starbase" if person["role"] == "rear_admiral" else
                               "You own the ship briefing", text)
             if person["role"] == "rear_admiral":
@@ -4096,7 +4329,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
                                 ("mira", "Mira", "codex-1", True), ("sirius", "Sirius", "codex-2", True)])
         plan = "\n".join(runtime.names_plan(cfg))
         self.assertIn("Captain Ouzel: ouzel, channel #ouzel", plan)
-        self.assertIn("crew: Rigel (Claude 1, claude-opus-5-5); Deneb (Claude 2, claude-opus-5-5)", plan)
+        self.assertIn("crew: Rigel (Claude 1, claude-opus-5-6); Deneb (Claude 2, claude-opus-5-6)", plan)
         for names, message in (({"claude-1": "rigel"}, "same name as captain ouzel's Rigel"),
                                ({"claude-1": "Ouzel"}, "has an officer's name"),
                                ({"claude-1": "ATLAS"}, "has an officer's name")):
@@ -4110,7 +4343,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
         cfg = validate(self.config, self.secrets)
         self.assertEqual([worker["name"] for worker in cfg["members"][2]["crew"]],
                          ["Claude 1", "Claude 2", "Codex 1", "Codex 2"])
-        self.assertIn("Claude 1 (Claude 1, claude-opus-5-5) [slot name]", "\n".join(runtime.names_plan(cfg)))
+        self.assertIn("Claude 1 (Claude 1, claude-opus-5-6) [slot name]", "\n".join(runtime.names_plan(cfg)))
 
     def test_a_new_captains_crew_are_named_in_a_plain_fleet(self):
         self.config["captains"][1].pop("crewNames")
@@ -4207,7 +4440,7 @@ class PlainNamesTests(setup_stubs.OfflineStargateTest):
             self.assertIn(f"- {names[0]} (`claude-1`, Claude family, slot claude-1", documents["instructions"])
             self.assertEqual(sorted(documents["crew"]), slots)
             self.assertIn(names[0], documents["crew"]["claude-1"])
-        self.assertIn("Captain Pavo: pavo, channel #pavo\n    crew: Merlin (Claude 1, claude-opus-5-5, ID claude-1); ",
+        self.assertIn("Captain Pavo: pavo, channel #pavo\n    crew: Merlin (Claude 1, claude-opus-5-6, ID claude-1); ",
                       "\n".join(runtime.names_plan(cfg)))
         # A name on two ships is refused, naming both, as is an officer's name.
         for captain, slot, name, message in (
@@ -4870,7 +5103,7 @@ class RepositoryAccessTests(setup_stubs.OfflineStargateTest):
 
 
 class OfficerModelTests(setup_stubs.OfflineStargateTest):
-    """Captains default to Claude Opus 5.5 at xhigh effort and the rear admiral to Claude Fable 5.2 at high."""
+    """Captains default to Claude Opus 5.6 at xhigh effort and the rear admiral to Claude Fable 5.2 at high."""
 
     def config(self, harness=None):
         config = example_config()
@@ -4887,18 +5120,18 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
                 for person in cfg["members"]}
 
     def test_each_role_has_its_default_and_the_example_names_it(self):
-        defaults = {"atlas": ("claude", "claude-fable-5-2", "high"), "ouzel": ("claude", "claude-opus-5-5", "xhigh"),
-                    "vireo": ("claude", "claude-opus-5-5", "xhigh")}
+        defaults = {"atlas": ("claude", "claude-fable-5-2", "high"), "ouzel": ("claude", "claude-opus-5-6", "xhigh"),
+                    "vireo": ("claude", "claude-opus-5-6", "xhigh")}
         self.assertEqual(self.harnesses(self.config()), defaults)
         self.assertEqual(self.harnesses(example_config() | {"captains": self.config()["captains"]}), defaults)
         cfg = validate(self.config(), officer_secrets("example-vireo"))
         self.assertEqual([runtime.harness_model(person["harness"]) for person in cfg["members"]],
-                         ["claude-proxy/claude-fable-5-2#high", "claude-proxy/claude-opus-5-5#xhigh",
-                          "claude-proxy/claude-opus-5-5#xhigh"])
+                         ["claude-proxy/claude-fable-5-2#high", "claude-proxy/claude-opus-5-6#xhigh",
+                          "claude-proxy/claude-opus-5-6#xhigh"])
         self.assertEqual(runtime.session_model(cfg["members"][1]["harness"]),
-                         {"providerID": "claude-proxy", "id": "claude-opus-5-5", "variant": "xhigh"})
+                         {"providerID": "claude-proxy", "id": "claude-opus-5-6", "variant": "xhigh"})
         self.assertEqual(runtime.models_line(cfg),
-                         "Models: atlas on claude-fable-5-2 at high effort; ouzel and vireo on claude-opus-5-5 "
+                         "Models: atlas on claude-fable-5-2 at high effort; ouzel and vireo on claude-opus-5-6 "
                          "at xhigh effort. The model proxy needs a claude account for them.")
 
     def test_the_fleet_then_the_role_then_the_officer_override_the_default(self):
@@ -4914,10 +5147,10 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             "atlas": ("claude", "claude-fable-5-2", "max"), "ouzel": ("codex", "gpt-6.2-sol", "high"),
             "vireo": ("claude", "claude-sonnet-5-5", None)})
         # The same model keeps its role's effort; a Claude Agent SDK captain takes it too.
-        config["captains"][1].update(harness={"type": "claude-sdk", "model": "claude-opus-5-5"},
+        config["captains"][1].update(harness={"type": "claude-sdk", "model": "claude-opus-5-6"},
                                      crew={"claude": {"count": 0}, "codex": {"count": 0}})
         config["harness"] = {"type": "opencode"}
-        self.assertEqual(self.harnesses(config)["vireo"], ("claude", "claude-opus-5-5", "xhigh"))
+        self.assertEqual(self.harnesses(config)["vireo"], ("claude", "claude-opus-5-6", "xhigh"))
 
     def test_a_hand_written_model_goes_to_its_own_family_and_renders_as_before(self):
         # Before the role defaults every officer was Codex, so a harness that named only a model, as the old
@@ -4933,12 +5166,12 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
         config["captains"][1]["harness"] = {"model": "gpt-6.2-sol"}
         config["rearAdmiral"]["harness"] = {"model": "claude-sonnet-5-5"}
         self.assertEqual(self.harnesses(config), {
-            "atlas": ("claude", "claude-sonnet-5-5", None), "ouzel": ("claude", "claude-opus-5-5", "xhigh"),
+            "atlas": ("claude", "claude-sonnet-5-5", None), "ouzel": ("claude", "claude-opus-5-6", "xhigh"),
             "vireo": ("codex", "gpt-6.2-sol", None)})
         # A harness that names only a family: codex runs its default as before; claude runs the role's Claude
         # default, which is what the role defaults to anyway, rather than claude-sonnet-5-5.
         self.assertEqual(set(self.harnesses(self.config({"family": "codex"})).values()), {("codex", "gpt-5.4", None)})
-        self.assertEqual(self.harnesses(self.config({"family": "claude"}))["ouzel"], ("claude", "claude-opus-5-5", "xhigh"))
+        self.assertEqual(self.harnesses(self.config({"family": "claude"}))["ouzel"], ("claude", "claude-opus-5-6", "xhigh"))
         # A model and a family that disagree are refused, whichever way round.
         for harness, family in (({"family": "claude", "model": "gpt-5.4"}, "claude"),
                                 ({"family": "codex", "model": "claude-opus-5-5"}, "codex")):
@@ -5005,11 +5238,13 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
             catalogue = runtime.model_provider(cfg, harness["family"], [harness["model"]])["models"]
             self.assertEqual(catalogue[harness["model"]]["capabilities"]["input"], ["text", "image", "pdf"])
 
-    def test_new_officer_models_accept_images_without_implying_pdf_support(self):
+    def test_newer_officer_models_declare_the_inputs_they_accept(self):
         cfg = validate(self.config(), officer_secrets("example-vireo"))
-        for family, model in (("claude", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")):
-            entry = runtime.model_provider(cfg, family, [model])["models"][model]
-            self.assertEqual(entry["capabilities"]["input"], ["text", "image"])
+        for family, model, inputs in (("claude", "claude-opus-5-6", ["text", "image", "pdf"]),
+                                      ("codex", "gpt-6.3-astra", ["text", "image"])):
+            with self.subTest(model):
+                entry = runtime.model_provider(cfg, family, [model])["models"][model]
+                self.assertEqual(entry["capabilities"]["input"], inputs)
 
     def test_known_model_limits_set_the_expected_compaction_trigger(self):
         cfg = validate(self.config(), officer_secrets("example-vireo"))
@@ -5054,7 +5289,7 @@ class OfficerModelTests(setup_stubs.OfflineStargateTest):
                 main(verb)
             message = str(refused.exception)
             self.assertIn("signed in to codex accounts only, which cannot serve claude-fable-5-2 (claude account) and "
-                          "claude-opus-5-5 (claude account), the models of atlas, ouzel and vireo", message)
+                          "claude-opus-5-6 (claude account), the models of atlas, ouzel and vireo", message)
             self.assertIn("providers login claude", message)
             self.assertIn("--captain-model and --rear-admiral-model", message)
             self.assertNotIn("access_token", message)

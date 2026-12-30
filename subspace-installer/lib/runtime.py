@@ -63,7 +63,7 @@ import officer_code
 import roles
 from roles import API_SKILL_MISSING, add_request_guidance, default_permissions
 from roles import github_officer_operations, provision_role, role_documents
-from roles import provision_workspace, workspace_documents
+from roles import provision_workspace, workspace_documents, workspace_reads
 import screenshots
 import suco
 import sessions
@@ -164,7 +164,7 @@ FAMILIES = {"claude": "claude-sonnet-5-5", "codex": "gpt-5.4"}
 # rearAdmiral blocks override them.
 OFFICER_DEFAULTS = {
     "rear_admiral": {"family": "claude", "model": "claude-fable-5-2", "effort": "high"},
-    "captain": {"family": "claude", "model": "claude-opus-5-5", "effort": "xhigh"},
+    "captain": {"family": "claude", "model": "claude-opus-5-6", "effort": "xhigh"},
 }
 # The Engineer repairs with a captain's default model unless engineer.model names another.
 ENGINEER_DEFAULT_MODEL = OFFICER_DEFAULTS["captain"]
@@ -181,6 +181,7 @@ LONG_CONTEXT_MODELS = {
 OPENCODE_PDF_MODELS = {
     ("claude", "claude-fable-5-2"),
     ("claude", "claude-opus-5-5"),
+    ("claude", "claude-opus-5-6"),
     ("claude", "claude-sonnet-5-5"),
     ("codex", "gpt-6.2-sol"),
 }
@@ -412,7 +413,7 @@ def stargate_source(value, default_ref, label, *, ref_label="stargate.ref"):
 def member(value):
     require(not isinstance(value, dict) or "crewGitHubApps" not in value,
             "Remove crewGitHubApps: crew run as their captain and commit and push with the captain's githubApp.")
-    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling serviceTokenClientId sessionRoot slack memory", ["id", "name"])
+    value = fields(value, "fleet member", "id name account channel git githubApp harness crew crewNames crewIds crewScheduling humanControlled serviceTokenClientId sessionRoot slack memory", ["id", "name"])
     fleet_member_id(value["id"], "member ID")
     require(not value["id"].startswith("fleet-"), "Member IDs cannot start with fleet-.")
     require(value["id"] != SENTRY_TOKEN[0], "The medical member ID is reserved for integration credentials.")
@@ -1702,6 +1703,46 @@ EFFECTIVE_INPUT_PATHS = {
 }
 
 
+def liaison_policy(person):
+    """Resolve the captain's read-only policy once, independently of the workers' coding sessions."""
+    person.update(directPublication=False, completionWake=False)
+    harness = person["harness"]
+    explicit = harness["permissions"]
+    worktrees = STATE / "agents" / person["id"] / "worktrees"
+    base = workspace_reads("captain", None, worktrees=worktrees)
+    # OpenCode uses the last matching rule. Keep the operator's ordering,
+    # including ask rules. A leading deny-all supplies the starter default.
+    reads = {"read", "glob", "grep", "skill", "external_directory"}
+    deny = base[0]
+    protected = [r for r in base if r["action"] == "read" and r["effect"] == "deny"]
+
+    def restricted(rule):
+        # A request for approval must never turn a forbidden write into an option.
+        if rule["effect"] == "ask" and rule["action"] not in reads | {"stargate_mail"}:
+            return {**rule, "effect": "deny"}
+        return rule
+
+    restrictions = []
+    if explicit:
+        defaults = [r for r in base if r["action"] in reads and r["effect"] == "allow"]
+        base = [deny]
+        for index, rule in enumerate(explicit):
+            if index == 0 and rule == deny and len(explicit) > 1:
+                continue
+            if rule == {"action": "*", "resource": "*", "effect": "allow"}:
+                restrictions.extend(defaults)
+            elif rule["effect"] != "allow" or rule["action"] in reads:
+                restrictions.append(restricted(rule))
+    base.extend({"action": "shell", "resource": command, "effect": "allow"}
+                for command in ("git status", "git status --short", "git log -1", "git diff --stat"))
+    restrictions.extend(restricted(rule) for rule in harness["extraPermissions"] if rule["effect"] != "allow")
+    # Inherited read prompts must not override a credential denial. Keep
+    # the standard .env.example exception only on the unmodified read policy.
+    if explicit or any(r["action"] == "read" and r["effect"] == "ask" for r in restrictions):
+        restrictions.extend(protected)
+    harness.update(operatorRulesFrom=len(base), permissions=[*base, *restrictions], extraPermissions=[])
+
+
 def validate(config, credentials, check_files=True, installed=None, checkout_rows=None, engine_rows=None):
     cfg = config
     context = fleet_context(cfg)
@@ -1709,7 +1750,7 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(isinstance(cfg["captains"], list), "Captains must be an array.")
     officers = [member(person) for person in [cfg["rearAdmiral"], *cfg["captains"]]]
     officer_names(officers, naming)
-    require(not {"crew", "crewNames", "crewIds", "crewScheduling"} & officers[0].keys(), "Only captains may declare crew.")
+    require(not {"crew", "crewNames", "crewIds", "crewScheduling", "humanControlled"} & officers[0].keys(), "Only captains may declare crew.")
     require("sessionRoot" not in officers[0], "Only captains take sessionRoot: the rear admiral works in its "
             "reference checkout of the first repository.")
     api = context.api
@@ -1770,6 +1811,11 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
                 and all(mode in ("human", "shared") for mode in scheduling.values()),
                 "crewScheduling must map enabled slots to human or shared.")
         require(not scheduling or repositories, "crewScheduling requires a repository.")
+        if boolean(person.get("humanControlled", False)):
+            require(repositories, "humanControlled requires a repository.")
+            require(slots and crew_names.keys() == slots, "humanControlled requires named crew in every slot.")
+            require("shared" not in scheduling.values(), "humanControlled cannot include shared crew.")
+            scheduling = dict.fromkeys(slots, "human")
         crew_ids = person.get("crewIds", {})
         require(isinstance(crew_ids, dict) and crew_ids.keys() <= slots
                 and all(isinstance(value, str) and re.fullmatch(CREW_ID, value) for value in crew_ids.values()),
@@ -1985,9 +2031,13 @@ def validate(config, credentials, check_files=True, installed=None, checkout_row
     require(not any(repo["private"] for repo in repositories.values()) or len(applications) == len(agents),
             "Private repositories require a distinct GitHub App for the rear admiral and every captain.")
     for person in agents:
-        # A captain with crew delegates coding regardless of harness permissions. A captain without crew keeps
-        # the standard policy.
+        if person.get("humanControlled"):
+            liaison_policy(person)
+            if peer_messages or (dispatch and dispatch["enabled"]):
+                fleet_ipc_policy(person["harness"]["permissions"], f"Captain {person['id']}'s harness.permissions")
+            continue
         delegate = person["role"] == "captain" and captain_tools == "delegate" and bool(person["crew"])
+        person.update(directPublication=not delegate, completionWake=True)
         if delegate:
             person["delegatesCoding"] = True
         if (person["role"] == "captain" and (app := person.get("githubApp"))
@@ -2573,7 +2623,7 @@ def configure_github_officer_tools(cfg, source, homes):
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],
             "contents": app.get("contents", "write") if person["role"] == "captain" else "read",
-            "directPublication": not person.get("delegatesCoding"),
+            "directPublication": person.get("directPublication", False),
             "protectedBranches": cfg.get("protectedBranches", []),
             "repos": repos,
         }
@@ -2794,6 +2844,8 @@ STARGATE_FEATURES = {
     "peer_messages": Feature("plugins/opencode/fleet/plugin.ts", "options.peerMessages"),
     "slack_participants": Feature("src/transports/slack/participants.ts", "isDecisionParticipant"),
     "slack_decision_relay": Feature("src/chat/questions/slack-decision-questions.ts", "STARGATE_SLACK_DECISION_RELAY_TOKEN"),
+    "human_controlled": Feature("src/coordination/crew/team.ts", "export const HUMAN_CONTROLLED_CREW_VERSION = 1;",
+                                also=(("src/coordination/crew/team.ts", "humanControlled:"),)),
     "crew_scheduling": Feature(COMPOSITION, "humanDirectedCaptains",
                                also=(("src/coordination/crew/team.ts", "scheduling: Schema.optional"),)),
     "decision_dms": Feature(COMPOSITION, "decisionOutcomeDms: Schema.optional", (SCHEMA,), (
@@ -2907,6 +2959,8 @@ def stargate_requirements(cfg):
         Requirement(bool(crew_mismatches), "crew_names_free",
                     "This Stargate crew plugin requires a crew member's name to match its ID.",
                     f"Affected crew: {', '.join(crew_mismatches)}. See crewIds in the installer README, 'Crew names'."),
+        Requirement(any(p.get("humanControlled") for p in members), "human_controlled",
+                    "humanControlled requires a compatible Stargate revision."),
         Requirement(any("scheduling" in w for p in members for w in p.get("crew", [])), "crew_scheduling",
                     "crewScheduling requires a compatible Stargate revision."),
         Requirement(any(p.get("signedPublicationRepos") for p in members), "signed_publication",
@@ -2987,6 +3041,41 @@ def agent_socket_directories(cfg, owners):
     return [agent_socket(person["id"]).parent for person in cfg["members"]]
 
 
+def liaison_permissions(cfg, person, *, pinned=False):
+    """Allow evidence reads and signed briefing updates. Keep the shared worker coding profile separate."""
+    harness = person["harness"]
+    own = harness["operatorRulesFrom"]
+    rules = harness["permissions"][:own]
+    if pinned:
+        # The crew plugin checks op as the resource. Ensure provisions a session without prompting it.
+        rules.extend({"action": "stargate_crew", "resource": op, "effect": "allow"}
+                     for op in ("roster", "inspect", "workspace", "status", "ensure"))
+        # Human ships use the passive inbox. The gateway never prompts a session for delivery.
+        rules.extend({"action": "stargate_mail", "resource": op, "effect": "allow"}
+                     for op in ("inbox", "send"))
+        rules.append({"action": "stargate_history", "resource": "*", "effect": "allow"})
+    if officer_history_enabled(cfg):
+        rules.append({"action": f"{agentsview.MCP}_*", "resource": "*", "effect": "allow"})
+    if enrolled(cfg) and cfg["api"].get("channelStatus"):
+        rules.extend({"action": "shell", "resource": command, "effect": "allow"}
+                     for command in ("subspace-request briefing", "subspace-request briefing --input -"))
+    if enrolled(cfg) and suco.enabled(cfg, person):
+        rules.extend(suco.grants(suco.catalogue(cfg["sucoReads"])))
+    if enrolled(cfg) or subspace_mcp_url(cfg):
+        rules.extend({"action": f"{SUBSPACE_MCP}_subspace_{name}", "resource": "*", "effect": "allow"}
+                     for name in ("whoami", "get_issue", "get_decision", "list_issues", "list_decisions",
+                                  "list_comments", "list_issue_pull_requests", "list_issue_activity"))
+    rules.extend({"action": "shell", "resource": f"subspace-github-officer {operation} *", "effect": "allow"}
+                 for operation in github_officer_operations(cfg, person))
+    return [*rules, *harness["permissions"][own:]]
+
+
+def captain_peers(cfg, person):
+    """The same peer list controls both message grants and the gateway's routing table."""
+    return [peer for peer in cfg["members"] if peer["crew"] and peer["id"] != person["id"]
+            and not peer.get("humanControlled")]
+
+
 def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     """The officer's harness policy, plus the Subspace API's MCP tools when the agent listener or a hosted API is
     configured, and with a hosted API the officer's REST command (SUBSPACE_REQUEST).
@@ -2996,6 +3085,8 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
     the starter policy and before the operator's own rules (operatorRulesFrom): the last matching rule wins, so
     any operator rule that matches the command, such as a deny of `subspace-*`, decides.
     """
+    if person.get("humanControlled"):
+        return liaison_permissions(cfg, person)
     permissions = person["harness"]["permissions"]
     if permissions is None:
         return permissions
@@ -3018,7 +3109,7 @@ def harness_permissions(cfg, source, person, starter_grants=(), *, flint=False):
         ))
     if cfg.get("captainPeerMessages") and person["crew"]:
         commands.extend({"action": "fleet_peer_message", "resource": peer["id"], "effect": "allow"}
-                        for peer in cfg["members"] if peer["crew"] and peer["id"] != person["id"])
+                        for peer in captain_peers(cfg, person))
         if review := cfg.get("captainReviewPeers"):
             commands.extend({"action": "fleet_peer_message", "resource": account, "effect": "allow"}
                             for account in review["accounts"])
@@ -3068,6 +3159,8 @@ def irc_checkins(cfg, source):
 def captain_permissions(cfg, source, person, *, flint=False):
     """The captain root's stored grants: its harness policy plus the crew tools when it hosts crew, and the
     dispatch answer tool when agent dispatch is on."""
+    if person.get("humanControlled"):
+        return liaison_permissions(cfg, person, pinned=True)
     if not person["crew"]:
         return harness_permissions(cfg, source, person, flint=flint)
     grants = list(CREW_EFFORT_GRANTS)
@@ -3101,6 +3194,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
         "team": {
             "captain": {"id": person["id"], "agent": sessions.CAPTAIN_AGENT,
                         "model": harness_model(harness)},
+            **({"humanControlled": True} if person.get("humanControlled") else {}),
             "historyScope": "team",
             "toolAccess": "curated",
             # The plugin reads crew history through this captain's own authenticated loopback engine.
@@ -3117,7 +3211,7 @@ def crew_options(cfg, person, home, engine_port, session_id, captain_directory=N
             } for worker in person["crew"]],
         },
         "captainSessionID": session_id,
-        "completionWake": True,
+        "completionWake": person["completionWake"],
     }
     if cfg["usageGuard"]["enabled"]:
         options["usageGuardFile"] = str(usage_guard_file())
@@ -3326,11 +3420,10 @@ def fleet_control(cfg, person, pin, rear_session, gateway_home, pins=None):
         rear = cfg["members"][0]
         targets.append({"id": rear["id"], "account": rear["account"], "role": "rear_admiral",
                         "channel": person["channel"], "sessionID": rear_session})
-    if cfg.get("captainPeerMessages") and pins:
+    if cfg.get("captainPeerMessages") and pins and not person.get("humanControlled"):
         targets.extend({"id": peer["id"], "account": peer["account"], "role": "captain",
                         "channel": peer["channel"], "sessionID": pins[peer["id"]]}
-                       for peer in cfg["members"][1:] if peer["id"] != person["id"] and peer["crew"]
-                       and pins.get(peer["id"]))
+                       for peer in captain_peers(cfg, person) if pins.get(peer["id"]))
         # Stargate requires a session key on all targets. Peer messages use only the authenticated
         # account and channel. Never import another gateway's OpenCode session into local dispatch.
         if review := cfg.get("captainReviewPeers"):
@@ -3894,7 +3987,7 @@ def irc_officer(cfg, source, person, registration):
     medical = cfg["medical"]
     if medical and medical["target"] and medical["target"]["id"] == person["id"]:
         peers = [medical["account"], *peers[:49]]
-    if role == "captain" and person["crew"] and (review := cfg.get("captainReviewPeers")):
+    if role == "captain" and person["crew"] and not person.get("humanControlled") and (review := cfg.get("captainReviewPeers")):
         peers.extend(review["accounts"])
         channels.append(review["channel"])
     decision_sender = None
@@ -4681,11 +4774,13 @@ def models_line(cfg):
 
 def captain_tools_line(cfg):
     """--dry-run: which captains code and which delegate coding to their crew (captainTools)."""
-    captains = cfg["members"][1:]
+    liaisons = [p["id"] for p in cfg["members"][1:] if p.get("humanControlled")]
+    note = f" Human-controlled crew (liaison only): {', '.join(liaisons)}." if liaisons else ""
+    captains = [p for p in cfg["members"][1:] if not p.get("humanControlled")]
     if not captains:
-        return None
+        return note.strip() or None
     if cfg["captainTools"] == "standard":
-        return "Captain tools: standard. Captains edit, commit and run builds and tests themselves."
+        return "Captain tools: standard. Captains edit, commit and run builds and tests themselves." + note
     delegates = [person["id"] for person in captains if person.get("delegatesCoding")]
     solo = [person["id"] for person in captains if not person.get("delegatesCoding")]
     line = "Captain tools: delegate."
@@ -4695,7 +4790,7 @@ def captain_tools_line(cfg):
     if solo:
         line += (f" {', '.join(solo)} {'has no crew, so keeps' if len(solo) == 1 else 'have no crew, so keep'} "
                  "the standard policy.")
-    return line
+    return line + note
 
 
 def policy_lines(cfg, source):
@@ -5884,7 +5979,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
         documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, features=source)
-        if enrolled(cfg):
+        if enrolled(cfg) and not person.get("humanControlled"):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
             ["runuser", "-u", user, "--", str(APP / "lib/runtime.py"), "role"],

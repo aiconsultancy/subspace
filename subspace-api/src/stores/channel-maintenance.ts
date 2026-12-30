@@ -4,6 +4,7 @@ import {
   channelAdmin,
   channelRecipient,
   digest,
+  type channelStatusSources,
   pullBinding,
   type SourceTx,
 } from "../channel-status-sources";
@@ -13,11 +14,13 @@ import type { Observations } from "./briefing-cutoff";
 import { postgresRows, sqliteRows } from "./fleet-reads/queries";
 
 const limit = Schema.isMaxLength(32);
+export const ThreadRootId = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9_-]{1,128}$/u));
 const inputAction = Schema.Struct({
   id: Uuid,
   kind: Schema.Literals(["question", "approval", "merge", "review"]),
   title: Line(200),
   reference: Line(256),
+  threadRootId: Schema.optionalKey(Schema.NullOr(ThreadRootId)),
   assigneeId: Uuid,
   urgent: Schema.optional(Schema.Boolean),
   reviewerLogin: Schema.optional(
@@ -202,6 +205,7 @@ export function prepare(
     org,
     fleet,
     readers,
+    personalTargets,
     origin,
     decisions,
     work,
@@ -214,6 +218,7 @@ export function prepare(
     origin: string;
     decisions: readonly { identifier: string }[];
     readers: Map<string, Set<string>> | null;
+    personalTargets: Effect.Success<ReturnType<typeof channelStatusSources>>["personalTargets"];
     work: readonly Task[];
     authoredPulls: readonly Pull[];
     capacityPulls: readonly Pull[];
@@ -226,7 +231,11 @@ export function prepare(
 ) {
   return Effect.gen(function* () {
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
-    const references = new Set(input.issueReferences);
+    const updates = input.actions ?? [];
+    const tasks = new Map(work.map((issue) => [issue.reference, issue]));
+    const shared = input.issueReferences.filter((ref) => tasks.has(ref));
+    const references = new Set(shared);
+    const personal = input.issueReferences.filter((ref) => !tasks.has(ref));
     const text = [input.headline, input.body, input.nextStep].join(" ");
     const pullReferences = new Set((text.match(pullCitation) ?? []).map((r) => r.toLowerCase()));
     const prose = text.replace(pullCitation, "");
@@ -241,22 +250,23 @@ export function prepare(
       !fits(input) ||
       decisionKeys.some((k) => !decisions.some((d) => d.identifier === k)) ||
       restrictedProse.test(prose) ||
-      (input.actions ?? []).some((a) => restrictedProse.test(a.title)) ||
+      updates.some((a) => restrictedProse.test(a.title)) ||
       pullReferences.size !== new Set(citedPulls.map((p) => p.reference)).size ||
       (!input.headline.trim() &&
         (input.confirmed ||
           input.headline ||
           input.body ||
           input.nextStep ||
-          !(input.actions?.length || input.resolve?.length))) ||
-      references.size !== input.issueReferences.length ||
+          !(updates.length || input.resolve?.length))) ||
+      new Set(input.issueReferences).size !== input.issueReferences.length ||
       cited.some((ref) => !references.has(ref)) ||
-      input.issueReferences.some((ref) => !work.some((i) => i.reference === ref))
+      personal.some(
+        (ref) => ref === "channel" || !updates.some((a) => !isPull(a) && a.reference === ref),
+      )
     )
       return yield* invalid();
     // A PR can be cited through several issues. Deduplicate by the full binding.
     const citationKeys = new Set([...decisionKeys, ...citedPulls.map(pullBinding)]);
-    const updates = input.actions ?? [];
     const resolve = (input.resolve ?? []).map((id) => id.toLowerCase());
     const ids = [...updates.map((a) => a.id.toLowerCase()), ...resolve];
     if (new Set(ids).size !== ids.length) return yield* invalid();
@@ -295,6 +305,7 @@ export function prepare(
       )
     )
       return yield* invalid();
+    const targets = yield* personalTargets(personal);
     // A closure can be reversed and an approval can expire. Only a merge is final.
     const actions = new Map(
       saved
@@ -315,6 +326,8 @@ export function prepare(
       const id = action.id.toLowerCase();
       const assigneeId = action.assigneeId.toLowerCase();
       const previous = actions.get(id);
+      // Older officers omit the root when refreshing an existing request.
+      const threadRootId = action.threadRootId ?? previous?.threadRootId ?? undefined;
       admitsRequest ||= previous === undefined;
       if (
         previous &&
@@ -322,9 +335,12 @@ export function prepare(
           previous.kind !== action.kind ||
           previous.assigneeId !== assigneeId ||
           previous.reference !== action.reference ||
+          (previous.threadRootId && previous.threadRootId !== threadRootId) ||
           previous.reviewerLogin !== action.reviewerLogin)
       )
         return yield* conflict();
+      if (threadRootId !== undefined && (action.reference !== "channel" || isPull(action)))
+        return yield* invalid();
       if (action.reviewerLogin !== undefined && action.kind !== "review") return yield* invalid();
       let issue: string | null = action.reference === "channel" ? null : action.reference;
       let pullId: string | undefined;
@@ -337,18 +353,25 @@ export function prepare(
         issue = link.issue;
         pullId = link.id;
         citationKeys.add(pullBinding(link));
-      } else if (issue !== null && !references.has(issue)) return yield* invalid();
-      const allowed = restricted.get(assigneeId);
-      if (issue && allowed && !work.some((t) => t.reference === issue && allowed.has(t.projectId)))
-        return yield* invalid();
+      }
+      let issueId: string | null = null;
+      if (issue !== null) {
+        const target = references.has(issue)
+          ? tasks.get(issue)
+          : targets.find((t) => t.reference === issue && t.assigneeId === assigneeId);
+        const allowed = restricted.get(assigneeId);
+        if (!target || (allowed && !allowed.has(target.projectId))) return yield* invalid();
+        issueId = target.id;
+      }
       actions.set(id, {
         ...action,
+        threadRootId,
         id,
         assigneeId,
         origin,
         issue,
         pullId,
-        issueId: issue ? work.find((i) => i.reference === issue)!.id : null,
+        issueId,
         createdAt: previous?.createdAt ?? new Date(now).toISOString(),
       });
     }
@@ -364,7 +387,7 @@ export function prepare(
         request: digest(input),
         authored: true,
         confirmedAt: input.confirmed ? revision : null,
-        issueReferences: input.issueReferences,
+        issueReferences: shared,
         citations: [...citationVersions].filter(([key]) => citationKeys.has(key)),
       },
       actions: [...actions.values()],

@@ -3988,8 +3988,11 @@ a shared project hides the earlier briefings until a new publication
 and excludes those older revisions from history.
 
 - `GET /api/v1/fleets/{fleetId}/channel-statuses` returns the fleet view.
-  A null `shipId` means Starbase. Before the first successful publication
-  the channel reports `enabled: false`. Keep using the transcript in that case.
+  A null `shipId` means Starbase. Show the officer’s `headline` and `body`,
+  then all the reader’s live requests, followed by `nextStep`. Use the
+  registered reference for each link. Never infer a target from the title.
+  Requests remain visible even when `enabled` is false, including before
+  the first briefing and after the last check expires.
 - `GET /api/v1/fleets/{fleetId}/channel-status` returns Starbase with up
   to 20 previous revisions, newest first. Supply `shipId` for one ship and
   pass `nextBefore` as `before` for older entries. History covers 30 days.
@@ -4070,6 +4073,25 @@ Do not retry with text from a narrower project. To deliver an action
 without publishing shared prose, send empty strings for all three fields
 and `"confirmed": false`. Private requests do not create public revisions.
 
+A `question` or `approval` can also target an unarchived issue assigned to
+its human recipient. Both the officer and the recipient must be able to
+see its project in this fleet. Include the key in `issueReferences` and
+the action’s `reference`. A key accepted only for a personal request cannot
+support a shared citation or a pull request. It stays out of the shared
+briefing’s issue list. The API checks the assignment when you register
+or edit the request. Reassigning the issue later leaves the request open
+for the original recipient. Resolve it explicitly when it no longer applies.
+
+To correct a mislinked question during the current turn, verify the issue
+and recipient on a fresh signed read. Send one private update with empty
+`headline`, `body` and `nextStep` and `"confirmed": false`. Include the
+correct key in `issueReferences`, put the old ID in `resolve` and register
+the question for the same recipient with a fresh UUID and the correct
+`reference` in `actions`. Check the receipt. This preserves the public
+revision and advances the write cursor, clearing the previous confirmation.
+Confirm the current briefing when the turn finishes. Automatic clearance
+for decisions, merges and reviews is unchanged.
+
 - Reuse each request UUID for edits. An edit cannot change its recipient,
   kind, target or reviewer. Omitting a request preserves it. Supply up
   to 32 references, action updates and resolution IDs per write. Each
@@ -4079,6 +4101,13 @@ and `"confirmed": false`. Private requests do not create public revisions.
 - Decisions come directly from Subspace. Use `question` or `approval`
   with a cited issue key or the literal `channel`. Add their IDs to
   `briefing.resolve` when the work turn confirms resolution.
+  For a `channel` question or approval raised in IRC, include the original
+  message’s `msgid` as `threadRootId` when known (1–128 ASCII letters,
+  digits, hyphens or underscores). Open that thread only in the originating
+  channel, even from Starbase. An update may supply a missing root. Omitting
+  it or sending `null` keeps the existing root. Changing it returns 409. If no
+  thread can be verified, offer **Ask in channel** with the request text
+  and preserve any draft.
 - Use `merge` and `review` independently for a synced pull request
   actively linked to a cited issue. Closing or merging it clears both.
   Subscribe the signed GitHub webhook to pull request reviews and supply
