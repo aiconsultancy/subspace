@@ -57,10 +57,11 @@ class CargoInputs(unittest.TestCase):
             (root / "desktop/app").mkdir(parents=True)
             (root / "desktop/Cargo.toml").write_text('[workspace]\n[patch.crates-io]\nx = { path = "../vendor/x" }\n')
             (root / "desktop/app/Cargo.toml").write_text('[package]\nname = "app"\n[dependencies]\n'
-                                                       'lib = { path = "../../lib" }\nown = { path = "../own" }\n')
+                                                       'lib = { path = "../../lib" }\nown = { path = "../own" }\n'
+                                                       '[dev-dependencies]\nfixture = { path = "../../fixture" }\n')
             manifests = [PurePosixPath("desktop/Cargo.toml"), PurePosixPath("desktop/app/Cargo.toml")]
             self.assertEqual(outside_paths(root, "desktop", manifests[:1]), ["vendor/x"])
-            self.assertEqual(outside_paths(root, "desktop", manifests), ["lib", "vendor/x"])
+            self.assertEqual(outside_paths(root, "desktop", manifests), ["fixture", "lib", "vendor/x"])
 
 
 if __name__ == "__main__":

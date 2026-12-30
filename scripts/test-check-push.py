@@ -67,6 +67,14 @@ class CheckPush(unittest.TestCase):
             ("subspace-framework", ("mise", "run", "check")),
         ])
 
+    def test_rustqual_configuration_runs_the_quality_check(self):
+        for path in ("subspace-framework/rustqual.toml", "subspace-framework/rustqual-baseline.json"):
+            with self.subTest(path=path):
+                self.assertEqual(self.checks(path), [
+                    ("subspace-framework", ("mise", "run", "check")),
+                    ("subspace-framework", ("mise", "run", "quality")),
+                ])
+
     def test_agent_skills(self):
         self.assertEqual(self.checks("agent-skills/bin/subspace_token.mjs", "agent-skills/README.md"), [
             ("agent-skills", ("mise", "exec", "node@22", "--", "node", "--test", "tests/*.test.mjs")),
