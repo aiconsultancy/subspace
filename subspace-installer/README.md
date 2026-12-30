@@ -1975,9 +1975,10 @@ fleets containing only native Claude Agent SDK officers.
   installer's `dev:<organisation>` form. An operator turns the listener off
   with `--no-agent-listener` and back on with `--agent-listener`. Setup
   also turns it off when `NODE_ENV` is `production`,
-  where the API refuses it, and when development sign-in is off (WorkOS or
-  Entra); the agents then have no way into the API yet. While it is on, setup adds
-  `api.agentUrl: "http://127.0.0.1:3001"` to the fleet configuration.
+  where the API refuses it, and when development sign-in is off (production
+  sign-in: WorkOS, Entra or pairing); the agents then have no way into the
+  API yet. While it is on, setup adds `api.agentUrl: "http://127.0.0.1:3001"`
+  to the fleet configuration.
 - **The lockdown** keeps port 3000 (the main listener, with development
   sign-in) and PostgreSQL operator-only, and admits to port 3001 only root,
   the operator and the officers' Linux users (`--port-user 3001:ss-<id>` for
@@ -2291,16 +2292,15 @@ limit outbound connections, from the API or from anyone else on the VM.
 ### An existing organisation
 
 Setup still acts through the API's development sign-in, which reaches only
-development organisations (`dev:<organisation>`), never WorkOS or Entra ones.
-In an existing database it signs in only as someone already there: it mints
-tokens with `DEV_TOKEN_EXISTING_ONLY=true`, so `auth:dev` refuses an
-`--organisation` or `--admin-email` that is not already in the database
-instead of creating it, and setup then stops unless the admin is an
-administrator of that organisation, before it writes anything. The one
-exception is a database with no organisation at all, a new tracker: the first
-sign-in creates the organisation, the admin as its administrator, its
-default `local` fleet and its `Local workspace` initiative, as on the API's
-own PostgreSQL.
+development organisations (`dev:<organisation>`), never WorkOS, Entra or pairing
+ones. In an existing database it signs in only as someone already there: it
+mints tokens with `DEV_TOKEN_EXISTING_ONLY=true`, so `auth:dev` refuses an
+`--organisation` or `--admin-email` that is not already in the database instead
+of creating it, and setup then stops unless the admin is an administrator of
+that organisation, before it writes anything. The one exception is a database
+with no organisation at all, a new tracker: the first sign-in creates the
+organisation, the admin as its administrator, its default `local` fleet and its
+`Local workspace` initiative, as on the API's own PostgreSQL.
 
 As that administrator, setup then creates or updates, as
 [Subspace API registration](#subspace-api-registration) describes:
