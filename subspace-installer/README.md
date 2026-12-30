@@ -1922,23 +1922,26 @@ network](../docs/private-access.md#an-existing-private-network), whose
 alone), unless it uses an existing PostgreSQL. Setup sends the same fleet,
 channels, ships and officers, with the owner (`--admin-email`, which must be a
 real address, and `--admin-name`) and the initiative, to the API's
-`auth:provision-fleet` as root, last before the installer, and keeps the
-officers' enrolment grant it returns in the secrets directory only. The
-fleet's record gives workstations IRC at the private name, port 6697 with TLS.
+`auth:provision-fleet` as root, and keeps the officers' enrolment grant it
+returns in the secrets directory only. Once that has succeeded
+(`"provisioned": true`), setup refuses another `--organisation`,
+`--admin-email` or `--admin-name`. The fleet's record gives workstations IRC
+at the private name, port 6697 with TLS, and setup derives the API's
+`DEVICE_TOKEN_AUDIENCE` and IRC sign-in settings from that name on every run.
 At the end of the first run that succeeds, setup prints the owner's first
-invite once and keeps it nowhere; later runs print the command for a new one
-instead. Agent dispatch, `subspace-setup token`, `demo` and `register-fleet`
-need development sign-in and stop on such a fleet; its officers have plain
-names already, so `rename-officers` has nothing to rename. `subspace-setup
-register-fleet` registers a further fleet's from its `subspace-setup
-fleet-registration` output. `subspace-setup --fleet-api-url <https address>`
-sets the address (`--fleet-api-url tunnel` goes back to the tunnel's end). A
-further fleet's registration carries only an address given that way, or none
-while its Fleet API is off: every fleet's tunnel uses the same local ports, so
-the tunnel's loopback end belongs to the first fleet, and `register-fleet`
-refuses a loopback address for a further fleet. Without one, the API keeps the
-address it has. Setup gives the fleet's initiative no channels of its own: the
-standard channels belong to the fleet and its ships.
+invite once, to a terminal only, and keeps it nowhere; other runs print the
+command for one instead. Agent dispatch, demo data, `subspace-setup token`,
+`demo` and `register-fleet` need development sign-in and stop on such a fleet;
+its officers have plain names already, so `rename-officers` has nothing to
+rename. `subspace-setup register-fleet` registers a further fleet's from its
+`subspace-setup fleet-registration` output. `subspace-setup --fleet-api-url
+<https address>` sets the address (`--fleet-api-url tunnel` goes back to the
+tunnel's end). A further fleet's registration carries only an address given
+that way, or none while its Fleet API is off: every fleet's tunnel uses the
+same local ports, so the tunnel's loopback end belongs to the first fleet, and
+`register-fleet` refuses a loopback address for a further fleet. Without one,
+the API keeps the address it has. Setup gives the fleet's initiative no
+channels of its own: the standard channels belong to the fleet and its ships.
 
 For individually managed services, export the fleet's service metadata with
 `subspace-fleetctl service-metadata` and apply it on the API host with
@@ -1964,9 +1967,14 @@ fleet, moving it from the other fleet; the dry run says so first. Only a run
 with `--initiative` moves an initiative: if another fleet takes the fleet's
 recorded initiative later, a run without it leaves the initiative there,
 says so and registers none for this fleet, and `subspace-fleetctl register`
-likewise assigns only an initiative of no fleet. A hosted API's
-administrators keep its records, as do those of an API without development
-sign-in, so setup prints the request for one of them to make instead
+likewise assigns only an initiative of no fleet. For a fleet set up for
+workstation pairing, the API's provisioning makes these checks: an
+initiative it cannot find, or the recorded one now in another fleet, stops
+the run before any tracker record changes, keeping the recorded one, and
+`--initiative` adds this fleet to the initiative beside any other. A hosted
+API's administrators keep its records, as do those of an API whose fleet
+setup does not register, so setup prints the request for one of them to make
+instead
 (`PUT /api/v1/initiatives/<id>/fleet` with the fleet's UUID, the `id` that
 `GET /api/v1/fleets/<slug>` returns), whether or not it can read the tracker.
 A project that lists none of the fleet's repositories is not checked.

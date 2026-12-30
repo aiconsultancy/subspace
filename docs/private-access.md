@@ -39,21 +39,25 @@ those ports, including through a public tunnel.
 **A new fleet** on a fresh VM, on the API's own PostgreSQL, is set up for
 workstation pairing unless a `/root/fleet/api.env` you wrote first sets
 `AUTH_PROVIDERS`. Setup gives the API `AUTH_PROVIDERS=pairing`,
-`ENABLE_DEV_AUTH=false`, `NODE_ENV=production` and a `DEVICE_TOKEN_AUDIENCE`
-of the private name's origin, keeping any other settings in `api.env`. It
-registers the fleet, its channels, ships and officers and its initiative as
-root, with no development sign-in, gives the officers signed access, and
-records the choice in `answers.json` as `"signIn": "pairing"`. The fleet's
-record gives workstations IRC at the private name, port 6697 with TLS. The
-organisation is `local` unless `--organisation` names another. Its owner, an
-organisation administrator, is `--admin-email`, which must be the owner's
-own address, and `--admin-name`, by default the part of the address before
-the @: neither changes later. At the end of the first run that succeeds,
-setup prints the owner's first invite once (step 2 below says how to save
-it); later runs print the command for a new one. Pass `--no-agent-dispatch`:
-agent dispatch still needs development sign-in. Demo data is not seeded. An
-officer taken out of the roster keeps an active agent record, which setup
-names and an administrator deactivates.
+`ENABLE_DEV_AUTH=false` and `NODE_ENV=production`, keeping any other settings
+in `api.env`. It registers the fleet, its channels, ships and officers and its
+initiative as root, with no development sign-in, gives the officers signed
+access, and records the choice in `answers.json` as `"signIn": "pairing"`. On
+every run it sets `DEVICE_TOKEN_AUDIENCE` to the private name's origin and the
+API's IRC sign-in settings to the private name, and the fleet's record gives
+workstations IRC there, port 6697 with TLS, so a new private name needs only a
+rerun. The organisation is `local` unless `--organisation` names another. Its
+owner, an organisation administrator, is `--admin-email`, which must be the
+owner's own address, and `--admin-name`, by default the part of the address
+before the @. Until a run has provisioned the fleet, a rerun can correct them;
+after that, setup refuses a different organisation, address or name before it
+changes anything. At the end of the first run that succeeds, setup prints the
+owner's first invite once, and only to a terminal: run by a coding agent, or
+with its output in a log, it prints none and says how to get one. Step 2 below
+says how to save it; later runs print the command for a new one. Pass
+`--no-agent-dispatch`: agent dispatch still needs development sign-in, as does
+demo data, so `--demo` is refused. An officer taken out of the roster keeps an
+active agent record, which setup names and an administrator deactivates.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace
@@ -78,13 +82,11 @@ paired workstations sign their tokens for the address they use. Keep
 effect on a VM that setup manages yet: its `compose.yaml` does not pass the
 setting on, and setup rewrites `api.override.yaml` on every run and names its
 Compose files explicitly, so a `compose.override.yaml` is not read either.
-WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`. Setup
-refuses an audience the API would not start with, such as one with a trailing
-slash, before it changes anything. Apart from a new paired fleet, setup does
-not register the fleet or agents of a local API with production sign-in, or
-seed its demo data. Turn off guided agent dispatch for this run. **Never serve
-the development API through a proxy**: reaching it is enough to act as its
-administrator.
+WorkOS tokens stay accepted while `workos` is in `AUTH_PROVIDERS`. Apart
+from a new paired fleet, setup does not register the fleet or agents of a
+local API with production sign-in, or seed its demo data. Turn off guided
+agent dispatch for this run. **Never serve the development API through a
+proxy**: reaching it is enough to act as its administrator.
 
 Install the distribution's `haproxy` package on the VM. Subspace uses a
 separate unit and does not use or reconfigure the package's own proxy
@@ -109,8 +111,8 @@ does not renew the certificate. Replace the two files and rerun setup to
 pick up a renewal. The privacy audit warns if the installed certificate
 expires within 30 days.
 
-For example, on a fresh VM, or a fleet VM with a configured production API
-and no local `api` block in `fleet.json`:
+For example, on a fresh VM, run in a terminal so that the owner's invite is
+printed:
 
 ```sh
 sudo subspace-setup --dry-run --no-agent-dispatch \
@@ -118,6 +120,17 @@ sudo subspace-setup --dry-run --no-agent-dispatch \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 sudo subspace-setup --no-agent-dispatch \
   --admin-email tamsin@example.com --admin-name 'Tamsin Pryor' \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+```
+
+The same command runs that fleet again. On a fleet VM with a configured
+production API and no local `api` block in `fleet.json`, leave out the
+owner's flags:
+
+```sh
+sudo subspace-setup --dry-run --no-agent-dispatch \
+  --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
+sudo subspace-setup --no-agent-dispatch \
   --private-network fleet.example.com,eth0,10.20.1.4,10.21.0.0/24
 ```
 
