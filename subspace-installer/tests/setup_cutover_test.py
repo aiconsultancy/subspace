@@ -28,6 +28,7 @@ setup = stargate_fixture.load_setup()
 runtime = setup.runtime
 run_plan = setup.installer_plan
 real_irc_source = setup.irc_source  # setup_stubs replaces it while this module's tests run.
+NETWORK = setup.private_network.Network.parse("fleet.example.com,eth0,10.20.1.4,10.21.0.0/24")
 
 
 def setUpModule():
@@ -357,11 +358,13 @@ class SetupCutoverTest(SourcePreflightCase):
 
         before = list(self.inputs.iterdir())
         argv = [arg for arg in self.argv if arg != "--no-api"]
+        # A new fleet on a private network, so set up for workstation pairing: it needs its owner's address.
         args = setup.parse_args([*argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
-                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+                                 "--irc-auth", "password", "--no-decision-outcome-dms",
+                                 "--admin-email", "aubrey@example.com"])
         ingress = SimpleNamespace(quiesce=unittest.mock.Mock())
         with patch.object(setup, "installer_prepare", side_effect=change_registry), \
-                patch.object(setup.private_network.Network, "parse", return_value=object()), \
+                patch.object(setup.private_network.Network, "parse", return_value=NETWORK), \
                 patch.object(setup, "planned_private_ingress", return_value=ingress), \
                 patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
                 patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \
@@ -409,11 +412,13 @@ class SetupCutoverTest(SourcePreflightCase):
             return checked
 
         argv = [arg for arg in self.argv if arg != "--no-api"]
+        # A new fleet on a private network, so set up for workstation pairing: it needs its owner's address.
         args = setup.parse_args([*argv, "--stargate-repo", REPO, "--stargate-ref", self.commit,
-                                 "--irc-auth", "password", "--no-decision-outcome-dms"])
+                                 "--irc-auth", "password", "--no-decision-outcome-dms",
+                                 "--admin-email", "aubrey@example.com"])
         ingress = SimpleNamespace(quiesce=unittest.mock.Mock())
         with patch.object(setup, "installer_prepare", side_effect=reserve), \
-                patch.object(setup.private_network.Network, "parse", return_value=object()), \
+                patch.object(setup.private_network.Network, "parse", return_value=NETWORK), \
                 patch.object(setup, "planned_private_ingress", return_value=ingress), \
                 patch.object(setup, "api_up") as api, patch.object(setup, "gateway_cutover") as gateway, \
                 patch.object(setup, "installer_apply") as apply, setup_stubs.host_commands(setup), \

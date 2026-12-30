@@ -224,8 +224,8 @@ class SetupTests(setup_stubs.OfflineStargateTest):
                 stack.enter_context(patch.object(fleet_setup, "INPUTS", inputs))
                 stack.enter_context(patch.object(fleet_setup, "FLEET_ETC", installed))
                 stack.enter_context(patch.object(private_network, "HAPROXY", binary))
-                stack.enter_context(patch.object(fleet_setup, "api_mode",
-                                                 return_value=SimpleNamespace(environment=PRODUCTION, pairing=False)))
+                stack.enter_context(patch.object(fleet_setup, "api_mode", return_value=SimpleNamespace(
+                    environment=PRODUCTION, registration="operator")))
                 interface = stack.enter_context(patch.object(Network, "check_interface"))
                 stack.enter_context(patch.object(fleet_setup, "secret_file", side_effect=["chain", "key"]))
                 stack.enter_context(patch.object(private_network, "check_certificate"))
