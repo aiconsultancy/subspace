@@ -2791,7 +2791,9 @@ def planned_run_inputs(answers, members, secret_store, stargate: stargate_source
     API settings it will have (planned_api_block, from the run's ApiMode, mode) and its Fleet API choice, with
     stand-ins for the tokens it will get."""
     block = planned_api_block(answers, mode)
-    legacy_dispatch = block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
+    # A paired fleet's dispatch signs its requests as the enrolled rear admiral: it never gets a token.
+    legacy_dispatch = (block and answers.get("agentDispatch") and not answers.get("decisionOutcomeDms")
+                       and mode.registration != "root")
     dispatch = runtime.PLANNED_TOKENS["rearAdmiralApiToken"] if legacy_dispatch else ""
     history = (irc_history_settings() if real and answers["api"] and answers["irc"] == "local"
                and not external_database(answers) else None)
@@ -2858,8 +2860,6 @@ def select(answers, members, *, real, scratch, renaming=False):
     features = runtime.stargate_features(stargate.path)
     say(f"installing {stargate.describe()} from {stargate.repo}")
     mode = api_mode(answers)
-    require(not (mode and mode.registration == "root" and answers["agentDispatch"]), "Agent dispatch still needs "
-            "development sign-in, which a fleet set up for workstation pairing has none of: pass --no-agent-dispatch.")
     configure_decision_outcome_dms(answers, members[0]["id"], features, mode)
     store = Secrets(answers["slug"], answers.get("keyVault") if real else None, defer=True)
     hook = planned_irc_hook(answers, mode)
@@ -5099,7 +5099,10 @@ def planned_private_ingress(network, answers, *, accept_officer_tracker_access_l
                  if private_network.UNIT.is_file() else "")
     require(answers["api"] and answers["irc"] == "local" and answers["lockdown"],
             "--private-network requires an API and Ergo on this VM and lockdown enabled." + installed)
-    require(not answers["agentDispatch"], "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")
+    # Only a fleet setup paired, whose dispatch goes through signed officer access, may have dispatch here.
+    require(not answers["agentDispatch"] or (answers.get("signIn") == "pairing"
+                                             and api_mode(answers).registration == "root"),
+            "Guided agent dispatch still uses development sign-in; pass --no-agent-dispatch.")
     https, irc_tls = private_network.PORTS
     require(not (set(map(int, answers["allowPorts"])) & {https, irc_tls}),
             f"Private ingress sets its own firewall policy for TCP {https} and {irc_tls}. Remove them from --allow-port.")
@@ -5453,9 +5456,6 @@ def finish_setup(applied):
     root = applied.registration == "root"
     if answers["agentDispatch"]:
         say(f"agent dispatch is on: {DISPATCH_SUMMARY}.")
-    elif root:
-        say("agent dispatch is off: it needs development sign-in, which a fleet set up for workstation pairing has "
-            "none of.")
     else:
         say("agent dispatch is off; 'subspace-setup --agent-dispatch' switches it on.")
     if root and (address := paired_irc_address(answers)):
