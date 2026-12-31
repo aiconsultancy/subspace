@@ -678,7 +678,6 @@ function checkCommittedReplies(
   normal: SelectedDatabaseValue,
   intervene: ReplyIntervention,
   deactivate: Effect.Effect<unknown>,
-  remove: Effect.Effect<unknown>,
 ) {
   return Effect.gen(function* () {
     const run = Effect.provideService(SelectedDatabase, normal);
@@ -731,25 +730,17 @@ function checkCommittedReplies(
     );
     expect(Exit.isFailure(failed) && Cause.squash(failed.cause)).toBe(unexpected);
 
-    const gone = yield* editIssue(member, ids.blocker, {
-      version: 2,
-      title: "Edited before deletion",
-    }).pipe(Effect.provideService(SelectedDatabase, intervene(remove)));
-    expect(gone).toMatchObject({ title: "Edited before deletion", version: 3 });
-
-    const hidden = yield* editIssue(member, ids.standalone, {
-      version: 1,
-      title: "Edited before access was lost",
-    }).pipe(Effect.provideService(SelectedDatabase, intervene(deactivate)));
-    expect(hidden).toMatchObject({
-      projectId: ids.src,
-      title: "Edited before access was lost",
-      version: 2,
-    });
+    const refused = yield* outcome(
+      editIssue(member, ids.standalone, {
+        version: 1,
+        title: "Edited before access was lost",
+      }).pipe(Effect.provideService(SelectedDatabase, intervene(deactivate))),
+    );
+    expect(refused).toMatchObject({ error: { status: 403 } });
   });
 }
 
-test("SQLite acknowledges the committed write across a later edit or lost access", () =>
+test("SQLite replies with its own write after a later edit, and refuses lost access", () =>
   withSqlite((db, path) =>
     Effect.gen(function* () {
       yield* seedSqlite(db);
@@ -775,7 +766,6 @@ test("SQLite acknowledges the committed write across a later edit or lost access
           .set({ active: false })
           .where(eq(sqlite.users.id, ids.member))
           .pipe(Effect.orDie),
-        other.delete(sqlite.issues).where(eq(sqlite.issues.id, ids.blocker)).pipe(Effect.orDie),
       );
     }),
   ));
@@ -859,10 +849,6 @@ test.skipIf(!testDatabase)(
               .update(postgres.users)
               .set({ active: false })
               .where(eq(postgres.users.id, ids.member))
-              .pipe(Effect.orDie),
-            db
-              .delete(postgres.issues)
-              .where(eq(postgres.issues.id, ids.blocker))
               .pipe(Effect.orDie),
           );
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),

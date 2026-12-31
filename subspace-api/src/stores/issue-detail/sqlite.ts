@@ -38,13 +38,13 @@ import {
 } from "../initiative-access/sqlite";
 import { visibleProjectFilter } from "../initiative-access/query";
 import {
-  completeIssueReply,
   issueDetailDto,
   issueDetailRelationsLimit,
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
 
+/** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
 export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
   activity: SqliteIssueActivity,
   member: Member,
@@ -61,16 +61,12 @@ export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: str
       return { result, row };
     }),
   );
-  const issue = yield* completeIssueReply(
-    row,
-    sqliteReadSnapshot(
-      activity.db.transaction((tx) =>
-        Effect.gen(function* () {
-          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          const { detail } = yield* loadDetail(tx, actor, result.id, result.id, row);
-          return detail;
-        }),
-      ),
+  const { detail: issue } = yield* sqliteReadSnapshot(
+    activity.db.transaction((tx) =>
+      Effect.gen(function* () {
+        const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+        return yield* loadDetail(tx, actor, result.id, result.id, row);
+      }),
     ),
   );
   return { result, issue };

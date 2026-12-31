@@ -64,7 +64,6 @@ import {
   issueTimelineSqlite,
 } from "./stores/issue-comments/sqlite";
 import {
-  completeIssueReply,
   issueDetailDto,
   issueDetailRelationsLimit,
   linkedRelationPage,
@@ -149,6 +148,7 @@ export function detailFrom(db: Db, member: Member, id: string) {
   return Effect.map(loadDetail(db, member, id, id), ({ detail }) => detail);
 }
 
+/** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
 export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: string }, E>(
   db: Db,
   member: Member,
@@ -164,17 +164,13 @@ export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: s
       return { result, row };
     }),
   );
-  const issue = yield* completeIssueReply(
-    row,
-    db.transaction(
-      (tx) =>
-        Effect.gen(function* () {
-          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-          const { detail } = yield* loadDetail(tx, actor, result.id, result.id, row);
-          return detail;
-        }),
-      { isolationLevel: "repeatable read", accessMode: "read only" },
-    ),
+  const { detail: issue } = yield* db.transaction(
+    (tx) =>
+      Effect.gen(function* () {
+        const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+        return yield* loadDetail(tx, actor, result.id, result.id, row);
+      }),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
   );
   return { result, issue };
 });
