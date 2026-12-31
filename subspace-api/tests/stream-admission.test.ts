@@ -57,17 +57,18 @@ const checkAdmission = Effect.gen(function* () {
   };
   let admission: ReturnType<(typeof UpdateHub)["Service"]["subscribe"]> = "accepted";
   let statements = 0;
-  let admittedProjects: ReadonlySet<string> = new Set();
+  let admitted: Parameters<(typeof UpdateHub)["Service"]["subscribe"]>[0];
   const open = (references: readonly string[], badges = true) =>
     subscribe(references, badges).pipe(
       Effect.provide(notificationsLayer),
       Effect.provideService(CurrentMember, member),
       Effect.provideService(UpdateHub, {
         subscribe: (subscriber) => {
-          admittedProjects = subscriber.projects;
+          admitted = subscriber;
           return admission;
         },
         remove: () => {},
+        readEvent: (_event, _authority, read) => read,
       }),
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
@@ -88,7 +89,7 @@ const checkAdmission = Effect.gen(function* () {
         statements = 0;
         const refs = projects.slice(0, size).map(({ key }) => key.toLowerCase());
         expect((yield* open(refs)).status).toBe(200);
-        expect(admittedProjects.size).toBe(size);
+        expect(admitted!.projects?.size).toBe(size);
         counts.push(statements);
       }
       expect(counts[0]).toBeLessThanOrEqual(counts[1]!);
@@ -98,7 +99,7 @@ const checkAdmission = Effect.gen(function* () {
     expect((yield* open([first.key, first.key.toLowerCase(), first.id.toUpperCase()])).status).toBe(
       200,
     );
-    expect([...admittedProjects]).toEqual([first.id]);
+    expect([...admitted!.projects!]).toEqual([first.id]);
     const rejects = (refs: string[], badges = true) => Effect.flip(open(refs, badges));
     expect(yield* rejects(["MISSING"])).toMatchObject({
       status: 404,

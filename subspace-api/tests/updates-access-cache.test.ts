@@ -10,7 +10,7 @@ import {
   type Access,
   type IssueChange,
   readAccessVersionOnBackend,
-  type StreamSubscriber,
+  type Subscriber,
   subscriberChangesStream,
   type Update,
   visibleIssueOnBackend,
@@ -40,7 +40,7 @@ describe("SSE subscriber access caching", () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
+        const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
           projects: new Set([VISIBLE_PROJECT]),
@@ -119,7 +119,7 @@ describe("SSE subscriber access caching", () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
+        const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
           projects: new Set([VISIBLE_PROJECT]),
@@ -199,7 +199,7 @@ describe("SSE subscriber access caching", () => {
       const events = await Effect.runPromise(
         Effect.gen(function* () {
           const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-          const subscriber: StreamSubscriber = {
+          const subscriber: Subscriber = {
             organisationId: ORG,
             memberId: USER,
             badges: true,
@@ -239,9 +239,6 @@ describe("SSE subscriber access caching", () => {
                 return currentAccess;
               }),
             (update) => Effect.succeed(update.data),
-            undefined,
-            true,
-            () => Effect.die("revoked fleet badge rendered"),
           );
 
           // An event was already queued when the operator lost access.
@@ -267,13 +264,12 @@ describe("SSE subscriber access caching", () => {
             projectId: VISIBLE_PROJECT,
             data: issueChange({ version: 3, parentIdentifier: null }),
           });
-          Queue.endUnsafe(queue);
-
-          const delivered = yield* Stream.runCollect(stream);
-          // Once for the stale queued event that saw accessRevision advance, and once for the
-          // preserved "accessChanged" hint re-enqueued after clearing the queue.
-          expect(accessReads).toBe(2);
-          expect(subscriber.projects.size).toBe(0);
+          const delivered = yield* stream.pipe(Stream.take(1), Stream.runCollect);
+          expect(accessReads).toBe(1);
+          // The stale payloads were dropped and the access hint remains available for a fresh read.
+          expect(yield* Queue.take(queue).pipe(Effect.timeout("2 seconds"))).toBe("accessChanged");
+          expect(Queue.sizeUnsafe(queue)).toBe(0);
+          expect(subscriber.projects?.size).toBe(0);
           return delivered;
         }),
       );
@@ -288,7 +284,7 @@ describe("SSE subscriber access caching", () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
+        const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
           projects: new Set([VISIBLE_PROJECT]),
@@ -353,7 +349,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         expect(accessReads).toBe(1);
-        expect(subscriber.projects.size).toBe(0);
+        expect(subscriber.projects?.size).toBe(0);
         return received;
       }),
     );
@@ -462,7 +458,7 @@ describe("SSE subscriber access caching", () => {
             ]);
 
             const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-            const subscriber: StreamSubscriber = {
+            const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
               projects: new Set([VISIBLE_PROJECT]),
@@ -557,7 +553,7 @@ describe("SSE subscriber access caching", () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
+        const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
           projects: new Set([VISIBLE_PROJECT]),
@@ -605,7 +601,7 @@ describe("SSE subscriber access caching", () => {
 
         const delivered = yield* Stream.runCollect(stream);
         expect(accessReads).toBe(1);
-        expect(subscriber.projects.size).toBe(0);
+        expect(subscriber.projects?.size).toBe(0);
         return delivered;
       }),
     );
@@ -617,7 +613,7 @@ describe("SSE subscriber access caching", () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
         const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
+        const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
           projects: new Set([VISIBLE_PROJECT]),
@@ -681,7 +677,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         expect(accessReads).toBe(1);
-        expect(subscriber.projects.size).toBe(0);
+        expect(subscriber.projects?.size).toBe(0);
         return received;
       }),
     );
@@ -701,7 +697,7 @@ describe("SSE subscriber access caching", () => {
             const activity = sqliteIssueActivity(db, () => Effect.void);
             const selected = { backend: "sqlite" as const, ...activity };
             const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-            const subscriber: StreamSubscriber = {
+            const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
               projects: new Set([VISIBLE_PROJECT]),
@@ -832,7 +828,7 @@ describe("SSE subscriber access caching", () => {
             });
 
             const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-            const subscriber: StreamSubscriber = {
+            const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
               projects: new Set([VISIBLE_PROJECT]),
@@ -980,7 +976,7 @@ describe("SSE subscriber access caching", () => {
             ]);
 
             const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-            const subscriber: StreamSubscriber = {
+            const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
               projects: new Set([VISIBLE_PROJECT]),

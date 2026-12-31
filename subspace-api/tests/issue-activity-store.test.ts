@@ -7,9 +7,14 @@ import type { Done } from "effect/Cause";
 import { Statement } from "effect/sql";
 import { Client } from "pg";
 import { Database, databaseLayer } from "../src/db";
-import type { SelectedDatabase } from "../src/db/selected";
+import { onBackend, SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
 import * as sqlite from "../src/db/sqlite-schema";
-import { openReadonlySqlite, parseAbsolutePath, type SqliteDatabase } from "../src/db/sqlite";
+import {
+  openSqlite,
+  openReadonlySqlite,
+  parseAbsolutePath,
+  type SqliteDatabase,
+} from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import { CurrentMember } from "../src/identity";
 import { addActivity, createComment } from "../src/issues";
@@ -23,6 +28,7 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
+import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { notificationsLayer } from "../src/stores/notifications/layer";
 import {
   IssueChangeSource,
@@ -369,6 +375,336 @@ async function newSubscriber(
   const queue = await Effect.runPromise(Queue.dropping<Update, Done>(8));
   return { organisationId, memberId, projects: new Set(projects), accessRevision: 0, queue };
 }
+
+const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
+
+function liveFrames(member: (typeof CurrentMember)["Service"], project: Project) {
+  return subscribe([project.key], true).pipe(
+    Effect.provideService(CurrentMember, member),
+    Effect.map(({ body }) => {
+      if (body._tag !== "Stream") throw new Error("Expected an event stream.");
+      return body.stream.pipe(Stream.decodeText);
+    }),
+  );
+}
+
+function liveMembers(fixture: Fixture) {
+  return onBackend({
+    postgres: (db) =>
+      db.select().from(postgres.users).where(eq(postgres.users.organisationId, fixture.org)),
+    sqlite: ({ db }) =>
+      db.select().from(sqlite.users).where(eq(sqlite.users.organisationId, fixture.org)),
+  }).pipe(
+    Effect.map((members) => {
+      const member = (id: string): (typeof CurrentMember)["Service"] => ({
+        ...members.find((row) => row.id === id)!,
+        roleSource: "provisioned",
+        tokenGrant: null,
+        tokenExpiresAt: Math.floor(Date.now() / 1000) + 60,
+      });
+      return { author: member(fixture.actor), viewer: member(fixture.assignee) };
+    }),
+  );
+}
+
+function withLiveHub<A, E, R>(
+  exercise: (deliver: (payload: string) => Effect.Effect<void>) => Effect.Effect<A, E, R>,
+) {
+  return Effect.gen(function* () {
+    const deliveries = yield* Queue.unbounded<string, Done>();
+    const online = yield* Deferred.make<void>();
+    const source = IssueChangeSource.of({
+      open: () =>
+        Effect.succeed(
+          Stream.fromEffect(Deferred.succeed(online, void 0)).pipe(
+            Stream.drain,
+            Stream.concat(Stream.fromQueue(deliveries)),
+          ),
+        ),
+    });
+    return yield* Deferred.await(online).pipe(
+      Effect.andThen(exercise((payload) => Queue.offer(deliveries, payload).pipe(Effect.asVoid))),
+      Effect.provide(updateHubLayer({ perUser: 24, total: 32 })),
+      Effect.provideService(IssueChangeSource, source),
+      Effect.provide(notificationsLayer),
+    );
+  }).pipe(Effect.timeout("5 seconds"));
+}
+
+function withPostgresLive<A, E>(
+  exercise: (
+    fixture: Fixture,
+    notices: Queue.Queue<string>,
+  ) => Effect.Effect<A, E, Scope.Scope | SelectedDatabase>,
+) {
+  return withPostgres((db) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedPostgres(db);
+      const actual = yield* (yield* IssueChangeSource).open();
+      const notices = yield* Queue.unbounded<string>();
+      yield* Stream.runForEach(actual, (payload) => Queue.offer(notices, payload)).pipe(
+        Effect.forkScoped,
+      );
+      return yield* exercise(fixture, notices);
+    }).pipe(Effect.scoped, Effect.provide(postgresChangeSourceLayer())),
+  );
+}
+
+const sqliteLiveDatabase = (
+  db: SqliteDatabase,
+  notices: Queue.Queue<string>,
+): SelectedDatabaseValue => ({
+  backend: "sqlite",
+  ...sqliteIssueActivity(db, (payload) => Queue.offer(notices, payload).pipe(Effect.asVoid)),
+});
+
+function nextComment(notices: Queue.Queue<string>, fixture: Fixture) {
+  return Queue.take(notices).pipe(
+    Effect.repeat({
+      until: (payload) => {
+        const change = parseChange(payload);
+        return change.issueId === fixture.issue && change.action === "commentCreated";
+      },
+    }),
+  );
+}
+
+function expectComment(frame: string, notice: string) {
+  const { auditId } = parseChange(notice);
+  expect(auditId).toBeString();
+  expect(frame).toStartWith("event: issueChanged\n");
+  expect(frame).toContain(`"auditId":"${auditId}"`);
+}
+
+const checkLiveAdmission = (
+  fixture: Fixture,
+  notices: Queue.Queue<string>,
+  writer: SelectedDatabaseValue,
+) =>
+  withLiveHub((deliver) =>
+    Effect.gen(function* () {
+      const { author } = yield* liveMembers(fixture);
+      const hub = yield* UpdateHub;
+      const observerQueue = yield* Queue.dropping<Update, Done>(8);
+      const observer: Subscriber = {
+        organisationId: fixture.org,
+        memberId: "observer",
+        projects: new Set([fixture.home.id, fixture.other.id]),
+        accessRevision: 0,
+        queue: observerQueue,
+      };
+      yield* Effect.acquireRelease(
+        Effect.sync(() => expect(hub.subscribe(observer)).toBe("accepted")),
+        () => Effect.sync(() => hub.remove(observer)),
+      );
+
+      const opening = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const admission = yield* liveFrames(author, fixture.home).pipe(
+        Effect.provideService(Statement.CurrentTransformer, (statement) =>
+          // The mode query has established the snapshot before the member query runs.
+          statement.compile()[0].includes('from "users"')
+            ? Deferred.succeed(opening, void 0).pipe(
+                Effect.andThen(Deferred.await(resume)),
+                Effect.as(statement),
+              )
+            : Effect.succeed(statement),
+        ),
+        Effect.flatMap((frames) => frames.pipe(Stream.take(2), Stream.runCollect)),
+        Effect.scoped,
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(opening);
+      yield* createComment(author, fixture.issue, { body: "A comment during admission" }).pipe(
+        Effect.provideService(SelectedDatabase, writer),
+      );
+      const notice = yield* nextComment(notices, fixture);
+      yield* deliver(
+        JSON.stringify({ ...parseChange(notice), projectId: fixture.other.id, auditId: id() }),
+      );
+      yield* deliver(notice);
+      // The hub handled both notices while the opening snapshot was paused.
+      expect(yield* Queue.take(observerQueue)).toMatchObject({ projectId: fixture.other.id });
+      expect(yield* Queue.take(observerQueue)).toMatchObject({ projectId: fixture.home.id });
+      yield* Deferred.succeed(resume, void 0);
+      const [ready, frame] = yield* Fiber.join(admission);
+      expect(ready).toBe(liveReady);
+      expectComment(frame!, notice);
+    }).pipe(Effect.scoped),
+  );
+
+test("queues a committed project event during SQLite stream admission", () =>
+  withSqlite((db, path) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      const writer = sqliteLiveDatabase(yield* openSqlite(path), notices);
+      yield* checkLiveAdmission(fixture, notices, writer).pipe(
+        Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)),
+      );
+    }),
+  ));
+
+test.skipIf(!testDatabase)(
+  "queues a committed project event during PostgreSQL stream admission",
+  () =>
+    withPostgresLive((fixture, notices) =>
+      Effect.flatMap(SelectedDatabase, (writer) => checkLiveAdmission(fixture, notices, writer)),
+    ),
+);
+
+test.skipIf(!testDatabase)(
+  "a slow stream rechecks access after another tab delivers the same event",
+  () =>
+    withPostgresLive((fixture, notices) =>
+      withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const db = yield* SelectedDatabase;
+          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+          const { author, viewer } = yield* liveMembers(fixture);
+          const initiativeId = id();
+          yield* db.db.insert(postgres.initiatives).values({
+            id: initiativeId,
+            organisationId: fixture.org,
+            name: "Example initiative",
+            ownerId: fixture.actor,
+          });
+          yield* db.db
+            .update(postgres.organisations)
+            .set({ initiativeAccessMode: "scoped" })
+            .where(eq(postgres.organisations.id, fixture.org));
+          yield* db.db
+            .update(postgres.projects)
+            .set({ initiativeId })
+            .where(eq(postgres.projects.id, fixture.home.id));
+          yield* db.db.insert(postgres.initiativeMemberships).values({
+            organisationId: fixture.org,
+            initiativeId,
+            userId: fixture.assignee,
+            role: "viewer",
+          });
+
+          const slow = yield* liveFrames(viewer, fixture.home);
+          const fast = yield* liveFrames(viewer, fixture.home);
+          yield* createComment(author, fixture.issue, { body: "An example comment" });
+          const notice = yield* nextComment(notices, fixture);
+          yield* deliver(notice);
+          const [, comment] = yield* fast.pipe(Stream.take(2), Stream.runCollect);
+          expectComment(comment!, notice);
+          // Keep the access notice on the database listener. The slow tab relies on its own read.
+          yield* db.db
+            .delete(postgres.initiativeMemberships)
+            .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+          const [ready, frame] = yield* slow.pipe(Stream.take(2), Stream.runCollect);
+          expect(ready).toBe(liveReady);
+          expect(frame).toBe("event: accessChanged\ndata: null\n\n");
+        }).pipe(Effect.scoped),
+      ),
+    ),
+);
+
+const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
+  withLiveHub((deliver) =>
+    Effect.gen(function* () {
+      const selected = yield* SelectedDatabase;
+      const { author } = yield* liveMembers(fixture);
+      const read =
+        selected.backend === "postgres" ? postgresRows(selected.db) : sqliteRows(selected.db);
+      const fleetId = id();
+      yield* read(sql`insert into fleets (id, organisation_id, slug, name)
+        values (${fleetId}, ${fixture.org}, 'example', 'Example fleet')`);
+      let statements = 0;
+      const count: Statement.Transformer = (statement) =>
+        Effect.sync(() => {
+          statements++;
+          return statement;
+        });
+      const totals: number[][] = [];
+      for (const connections of [1, 5, 20]) {
+        yield* Effect.gen(function* () {
+          const tabs = yield* Effect.forEach(Array.from({ length: connections }), () =>
+            Effect.gen(function* () {
+              const frames = yield* Queue.unbounded<string>();
+              yield* liveFrames(author, fixture.home).pipe(
+                Effect.flatMap((stream) =>
+                  Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)),
+                ),
+                Effect.provideService(Statement.CurrentTransformer, count),
+                Effect.scoped,
+                Effect.forkScoped,
+              );
+              expect(yield* Queue.take(frames)).toBe(liveReady);
+              return frames;
+            }),
+          );
+          const comment = (body: string) =>
+            createComment(author, fixture.issue, { body }).pipe(
+              Effect.provideService(Statement.CurrentTransformer, count),
+              Effect.andThen(nextComment(notices, fixture)),
+            );
+          statements = 0;
+          const first = yield* comment("An example comment");
+          yield* deliver(first);
+          for (const frames of tabs) expectComment(yield* Queue.take(frames), first);
+          const commentStatements = statements;
+
+          statements = 0;
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: author.id }));
+          for (const frames of tabs)
+            expect(yield* Queue.take(frames)).toStartWith("event: notificationsChanged\n");
+          const inboxStatements = statements;
+
+          statements = 0;
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, fleetId }));
+          for (const frames of tabs)
+            expect(yield* Queue.take(frames)).toBe(
+              `event: channelStatusChanged\ndata: {"fleetId":"${fleetId}","count":0}\n\n`,
+            );
+          totals.push([commentStatements, inboxStatements, statements]);
+
+          if (connections === 5) {
+            const second = yield* comment("The first of two queued comments");
+            const third = yield* comment("The second of two queued comments");
+            expect(parseChange(second).auditId).not.toBe(parseChange(third).auditId);
+            yield* deliver(second);
+            yield* deliver(third);
+            for (const frames of tabs) {
+              expectComment(yield* Queue.take(frames), second);
+              expectComment(yield* Queue.take(frames), third);
+            }
+          }
+        }).pipe(Effect.scoped);
+      }
+      return totals;
+    }),
+  );
+
+function expectSharedStatements(totals: number[][], shareComments: boolean) {
+  const [one, five, twenty] = totals;
+  expect(five!.slice(1)).toEqual(one!.slice(1));
+  expect(twenty!.slice(1)).toEqual(one!.slice(1));
+  const comment = one![0]!;
+  expect(five![0]).toBe(comment + (shareComments ? 0 : 4));
+  expect(twenty![0]).toBe(comment + (shareComments ? 0 : 19));
+}
+
+test.skipIf(!testDatabase)(
+  "shares PostgreSQL comment and badge reads across a member's streams",
+  async () => expectSharedStatements(await withPostgresLive(countLiveStatements), true),
+);
+
+test("shares SQLite badge reads across a member's streams", async () => {
+  const totals = await withSqlite((db) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      return yield* countLiveStatements(fixture, notices).pipe(
+        Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)),
+      );
+    }),
+  );
+  expectSharedStatements(totals, false);
+});
 
 describe("the shared issue activity input", () => {
   test("keeps the actor, source and relay conversion in one place", () => {
@@ -1070,156 +1406,6 @@ describe("the SQLite issue activity store", () => {
 });
 
 describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
-  test("shares stream access per member and batch while a revocation notice is delayed", async () => {
-    await withPostgres((db) =>
-      Effect.gen(function* () {
-        const fixture = yield* seedPostgres(db);
-        const initiativeId = id();
-        yield* db.insert(postgres.initiatives).values({
-          id: initiativeId,
-          organisationId: fixture.org,
-          name: "Example initiative",
-          ownerId: fixture.actor,
-        });
-        yield* db
-          .update(postgres.organisations)
-          .set({ initiativeAccessMode: "scoped" })
-          .where(eq(postgres.organisations.id, fixture.org));
-        yield* db
-          .update(postgres.projects)
-          .set({ initiativeId })
-          .where(eq(postgres.projects.id, fixture.home.id));
-        yield* db.insert(postgres.initiativeMemberships).values({
-          organisationId: fixture.org,
-          initiativeId,
-          userId: fixture.assignee,
-          role: "viewer",
-        });
-        const members = yield* db
-          .select()
-          .from(postgres.users)
-          .where(eq(postgres.users.organisationId, fixture.org));
-        const author = members.find((member) => member.id === fixture.actor)!;
-        const viewer = {
-          ...members.find((member) => member.id === fixture.assignee)!,
-          roleSource: "provisioned" as const,
-          tokenGrant: null,
-          tokenExpiresAt: Math.floor(Date.now() / 1000) + 60,
-        };
-        const actual = yield* (yield* IssueChangeSource).open();
-        const commentNotices = yield* Queue.unbounded<string>();
-        yield* Stream.runForEach(actual, (payload) => {
-          const change = parseChange(payload);
-          return change.issueId === fixture.issue && change.action === "commentCreated"
-            ? Queue.offer(commentNotices, payload).pipe(Effect.asVoid)
-            : Effect.void;
-        }).pipe(Effect.forkScoped);
-
-        const deliveries = yield* Queue.unbounded<string, Done>();
-        const online = yield* Deferred.make<void>();
-        const source = IssueChangeSource.of({
-          open: () =>
-            Effect.succeed(
-              Stream.fromEffect(Deferred.succeed(online, void 0)).pipe(
-                Stream.drain,
-                Stream.concat(Stream.fromQueue(deliveries)),
-              ),
-            ),
-        });
-        yield* Effect.gen(function* () {
-          yield* Deferred.await(online);
-          let statements = 0;
-          let streamAccessReads = 0;
-          const count =
-            (stream: boolean): Statement.Transformer =>
-            (statement) =>
-              Effect.sync(() => {
-                statements++;
-                if (stream && statement.compile()[0].includes('"initiative_access_mode"')) {
-                  streamAccessReads++;
-                }
-                return statement;
-              });
-          const open = (frames: number) =>
-            Effect.gen(function* () {
-              const ready = yield* Deferred.make<void>();
-              const firstBatch = yield* Deferred.make<void>();
-              const received: string[] = [];
-              const fibre = yield* subscribe([fixture.home.key], false).pipe(
-                Effect.flatMap(({ body }) => {
-                  if (body._tag !== "Stream") return Effect.die("Expected an event stream.");
-                  return body.stream.pipe(
-                    Stream.decodeText,
-                    Stream.take(frames),
-                    Stream.runForEach((event) => {
-                      received.push(event);
-                      if (received.length === 1) return Deferred.succeed(ready, void 0);
-                      if (received.length === 3) return Deferred.succeed(firstBatch, void 0);
-                      return Effect.succeed(false);
-                    }),
-                    Effect.as(received),
-                  );
-                }),
-                Effect.provideService(CurrentMember, viewer),
-                Effect.provideService(Statement.CurrentTransformer, count(true)),
-                Effect.scoped,
-                Effect.forkScoped,
-              );
-              yield* Deferred.await(ready);
-              return { fibre, firstBatch };
-            });
-          const comment = (body: string) =>
-            createComment(author, fixture.issue, { body }).pipe(
-              Effect.provideService(Statement.CurrentTransformer, count(false)),
-              Effect.andThen(Queue.take(commentNotices)),
-            );
-          const totals: number[] = [];
-          for (const connections of [0, 1, 5, 20]) {
-            const readers = yield* Effect.forEach(Array.from({ length: connections }), () =>
-              open(2),
-            );
-            statements = 0;
-            yield* Queue.offer(deliveries, yield* comment("An example comment"));
-            for (const { fibre } of readers) {
-              const [ready, event] = yield* Fiber.join(fibre);
-              expect(ready).toContain("event: ready");
-              expect(event).toContain('"action":"commentCreated"');
-            }
-            totals.push(statements);
-          }
-          expect(totals[1]).toBeGreaterThan(totals[0]!);
-          expect(totals.slice(1)).toEqual(Array(3).fill(totals[1]));
-
-          const readers = yield* Effect.forEach([1, 2], () => open(4));
-          streamAccessReads = 0;
-          const first = yield* comment("First queued comment");
-          const second = yield* comment("Second queued comment");
-          yield* Queue.offerAll(deliveries, [first, second]);
-          // Wait for this batch's access snapshot to finish before committing the revocation.
-          for (const { firstBatch } of readers) yield* Deferred.await(firstBatch);
-          yield* db.transaction((tx) =>
-            tx
-              .delete(postgres.initiativeMemberships)
-              .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId)),
-          );
-          // Forward the later comment without forwarding the accessChanged notice.
-          yield* Queue.offer(deliveries, yield* comment("A comment after revocation"));
-          for (const { fibre } of readers) {
-            const [, before, alsoBefore, after] = yield* Fiber.join(fibre);
-            expect(before).toContain('"action":"commentCreated"');
-            expect(alsoBefore).toContain('"action":"commentCreated"');
-            expect(after).toBe("event: accessChanged\ndata: null\n\n");
-          }
-          expect(streamAccessReads).toBe(2);
-        }).pipe(
-          Effect.provide(updateHubLayer({ perUser: 24, total: 32 })),
-          Effect.provideService(IssueChangeSource, source),
-          Effect.provide(notificationsLayer),
-        );
-      }).pipe(Effect.scoped, Effect.provide(postgresChangeSourceLayer())),
-    );
-  }, 30_000);
-
   test("addActivity keeps the audit, inbox and post-commit event behaviour", async () => {
     await withPostgres((db, url) =>
       Effect.gen(function* () {

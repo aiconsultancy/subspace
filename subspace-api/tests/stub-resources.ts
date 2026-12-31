@@ -19,7 +19,11 @@ export function stubResources(db: (typeof Database)["Service"]): Resources {
     Layer.mergeAll(auditReaderLayer, notificationsLayer, fleetReadsLayer).pipe(
       Layer.provideMerge(Layer.succeed(SelectedDatabase, { backend: "postgres", db })),
     ),
-    Layer.succeed(UpdateHub, { subscribe: () => "offline", remove: () => {} }),
+    Layer.succeed(UpdateHub, {
+      subscribe: () => "offline",
+      remove: () => {},
+      readEvent: (_event, _authority, read) => read,
+    }),
     Layer.succeed(Storage, {
       put: unexpectedBlobAccess,
       get: unexpectedBlobAccess,
