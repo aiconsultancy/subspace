@@ -86,13 +86,27 @@ describe("live badge cache", () => {
   });
 
   it("checks a silent officer's lease before the normal reconciliation", () => {
-    const checkedAt = new Date(Date.now() - 150_000).toISOString();
+    const readAt = Date.now();
+    const checkedAt = new Date(readAt - 150_000).toISOString();
 
-    expect(
-      statusInterval([{ checkedAt, freshness: "current" }], 120_000),
-    ).toBeLessThanOrEqual(30_000);
-    expect(
-      statusInterval([{ checkedAt, freshness: "unverified" }], 120_000),
-    ).toBe(120_000);
+    const due = (freshness: "current" | "unverified") =>
+      statusInterval([{ checkedAt, freshness }], 120_000, readAt);
+
+    vi.useFakeTimers({ now: readAt });
+
+    try {
+      expect(due("current")).toBe(30_000);
+      expect(due("unverified")).toBe(120_000);
+
+      // A render at any later moment must not postpone either read.
+      vi.setSystemTime(readAt + 25_000);
+      expect(due("current")).toBe(5000);
+      expect(due("unverified")).toBe(95_000);
+
+      vi.setSystemTime(readAt + 31_000);
+      expect(due("current")).toBe(1000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
