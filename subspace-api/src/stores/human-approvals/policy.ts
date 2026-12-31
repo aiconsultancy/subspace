@@ -194,16 +194,15 @@ function hasApprovedFrontendDesignWith(
   });
 }
 
-export function requireFrontendDesignWith(
+function requireFrontendDesignWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
   nextLabels: readonly string[],
-  lockEvidence = true,
 ) {
   return Effect.gen(function* () {
     const currentLabels = yield* store.issueLabelIds(issue.id);
     if (!(yield* hasFrontendLabelWith(store, [...nextLabels, ...currentLabels]))) return;
-    if (!(yield* hasApprovedFrontendDesignWith(store, issue, lockEvidence)))
+    if (!(yield* hasApprovedFrontendDesignWith(store, issue, true)))
       return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
   });
 }

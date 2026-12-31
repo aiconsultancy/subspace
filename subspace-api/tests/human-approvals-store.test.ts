@@ -8,7 +8,6 @@ import { describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { approveDesign, approveDocument, requestDesignChanges } from "../src/decision-constants";
-import { frontendDesignApprovalRequired } from "../src/frontend-design";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
 import type { SqliteDatabase } from "../src/db/sqlite";
@@ -27,6 +26,7 @@ import type { AnswerArguments } from "../src/mcp-apps/contract";
 import * as postgres from "../src/schema";
 import {
   clearHumanApprovalReadinessWith,
+  frontendDesignApprovalRequired,
   requireHumanApprovalsWith,
   type ApprovalItemValue,
 } from "../src/stores/human-approvals/policy";
