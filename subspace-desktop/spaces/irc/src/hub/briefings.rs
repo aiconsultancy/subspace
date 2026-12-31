@@ -10,6 +10,7 @@ use subspace_api_client::{
     channel_status::{Action, ChannelStatus},
 };
 use subspace_client_irc::{BufferKey, Target};
+mod pace;
 mod polling;
 mod receipts;
 pub(crate) use polling::tick;
@@ -20,7 +21,6 @@ use crate::hub::Hub;
 /// Buffer target IDs start at one. Zero opens Comms, even before IRC connects.
 pub(crate) const COMMS_TARGET: u64 = 0;
 const MAX_OFFLINE: Duration = Duration::from_secs(600);
-const REFRESH: Duration = Duration::from_secs(15);
 #[cfg(test)]
 mod tests;
 
@@ -121,6 +121,8 @@ fn coverage(read_ok: bool, status: &ChannelStatus) -> Coverage {
 }
 
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
+type Reads = BTreeMap<String, Result<Vec<ChannelStatus>, Error>>;
+use pace::Pace;
 use receipts::Receipt;
 
 #[derive(Default)]
@@ -132,9 +134,10 @@ pub(crate) struct Feed {
     // Retain only activation while an offline snapshot expires.
     enabled: BTreeMap<String, HashSet<Option<String>>>,
     reconnected: HashSet<String>,
-    refresh_requested: bool,
+    pace: Pace,
     receipts: BTreeMap<String, Receipt>,
-    checked: Option<Instant>,
+    /// When each fleet's last read ended, whatever came of it.
+    checked: BTreeMap<String, Instant>,
     confirmed: BTreeMap<String, Instant>,
     fetch: Option<Task<()>>,
 }
@@ -170,36 +173,20 @@ pub(crate) fn history_page(
 
 /// A transport failure may retain a same-reader snapshot. Refusals,
 /// invalid replies, unsupported routes and lost sessions must evict it.
-fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> Items {
-    reads
-        .into_iter()
-        .filter_map(|(fleet, result)| {
-            let values = match result {
-                Ok(values) => values,
-                Err(error) if transient(&error) => previous.get(&fleet)?.clone(),
-                Err(_) => return None,
-            };
-            Some((fleet, values))
-        })
-        .collect()
+/// A fleet that was not read keeps what it had.
+fn refresh(previous: &Items, reads: Reads) -> Items {
+    let mut items = previous.clone();
+    for (fleet, read) in reads {
+        match read {
+            Ok(values) => _ = items.insert(fleet, values),
+            Err(error) if transient(&error) => {}
+            Err(_) => _ = items.remove(&fleet),
+        }
+    }
+    items
 }
 
 impl Feed {
-    /// Coalesce bursts. A signal received during a read schedules one more read.
-    pub(crate) fn source_changed(&mut self) {
-        self.refresh_requested = true;
-    }
-
-    fn refresh_due(&self, now: Instant) -> bool {
-        let delay = if self.refresh_requested {
-            Duration::from_secs(1)
-        } else {
-            REFRESH
-        };
-        self.checked
-            .is_none_or(|t| now.saturating_duration_since(t) >= delay)
-    }
-
     fn display_coverage(&self, fleet: &str, connected: bool, status: &ChannelStatus) -> Coverage {
         match coverage(!self.failed_reads.contains(fleet), status) {
             Coverage::Current if !connected || self.awaiting_snapshot.contains(fleet) => {
@@ -217,7 +204,7 @@ impl Feed {
                 .as_ref()
                 .is_some_and(|s| s.fleets.iter().any(|f| f == fleet))
         {
-            self.checked = None;
+            self.checked.remove(fleet);
             self.awaiting_snapshot.insert(fleet.into());
             if self.fetch.is_some() {
                 self.reconnected.insert(fleet.into());
@@ -234,71 +221,51 @@ impl Feed {
         self.items.remove(fleet).is_some()
     }
 
-    fn apply(&mut self, mut reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+    /// Takes in one read of some or all fleets; the others keep what they had.
+    fn apply(&mut self, mut reads: Reads) -> bool {
+        let now = Instant::now();
+        let mut first = false;
+        for fleet in reads.keys() {
+            first |= self.checked.insert(fleet.clone(), now).is_none();
+        }
         // A pre-reconnect result cannot introduce requests or announcements.
         // Honour access refusals, but retain the previous view on stale success.
         reads.retain(|fleet, result| result.is_err() || !self.reconnected.contains(fleet));
-        let failed = reads
-            .iter()
-            .filter(|(_, read)| read.is_err())
-            .map(|(fleet, _)| fleet.clone())
-            .collect();
-
-        let changed = self.failed_reads != failed || !self.awaiting_snapshot.is_empty();
-        let prior_failed = std::mem::replace(&mut self.failed_reads, failed);
+        let prior_failed = self.failed_reads.clone();
+        let awaited = !self.awaiting_snapshot.is_empty();
         for (fleet, read) in &reads {
-            match read {
-                Ok(list) => {
-                    let routes = list
-                        .iter()
-                        .filter(|s| s.enabled)
-                        .map(|s| s.ship_id.clone())
-                        .collect();
-                    self.enabled.insert(fleet.clone(), routes);
-                }
-                Err(error) if !transient(error) => {
+            self.record(fleet, read, now);
+        }
+        let result = refresh(&self.items, reads);
+        self.confirmed.retain(|fleet, _| result.contains_key(fleet));
+        let changed = first || awaited || self.failed_reads != prior_failed || self.items != result;
+        self.items = result;
+        let reconnected = std::mem::take(&mut self.reconnected);
+        self.checked.retain(|fleet, _| !reconnected.contains(fleet));
+        changed || !reconnected.is_empty()
+    }
+
+    fn record(&mut self, fleet: &str, read: &Result<Vec<ChannelStatus>, Error>, now: Instant) {
+        match read {
+            Ok(list) => {
+                let routes = list
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.ship_id.clone())
+                    .collect();
+                self.enabled.insert(fleet.to_owned(), routes);
+                self.failed_reads.remove(fleet);
+                self.awaiting_snapshot.remove(fleet);
+                self.confirmed.insert(fleet.to_owned(), now);
+                self.pace.landed(fleet, list, chrono::Utc::now());
+            }
+            Err(error) => {
+                self.failed_reads.insert(fleet.to_owned());
+                if !transient(error) {
                     self.enabled.remove(fleet);
                 }
-                _ => {}
             }
         }
-        self.record_success(&reads);
-        let mut result = refresh(&self.items, reads);
-        for fleet in &self.reconnected {
-            if !self.failed_reads.contains(fleet)
-                && let Some(previous) = self.items.get(fleet)
-            {
-                result.insert(fleet.clone(), previous.clone());
-            }
-        }
-        self.confirmed.retain(|fleet, _| result.contains_key(fleet));
-        let installed = self.install(result);
-        if !self.reconnected.is_empty() {
-            self.checked = None;
-            self.failed_reads
-                .extend(prior_failed.intersection(&self.reconnected).cloned());
-            self.reconnected.clear();
-            return true;
-        }
-        installed || changed
-    }
-
-    fn record_success(&mut self, reads: &BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) {
-        for (fleet, result) in reads {
-            if result.is_ok() {
-                self.awaiting_snapshot.remove(fleet);
-                self.confirmed.insert(fleet.clone(), Instant::now());
-            }
-        }
-    }
-
-    fn install(&mut self, result: Items) -> bool {
-        let first = self.checked.replace(Instant::now()).is_none();
-        if first || self.items != result {
-            self.items = result;
-            return true;
-        }
-        false
     }
 
     fn expire(&mut self, now: Instant) -> bool {
@@ -308,8 +275,11 @@ impl Feed {
     }
 
     fn drop_expired(&mut self, now: Instant) {
-        self.confirmed
-            .retain(|_, at| now.saturating_duration_since(*at) < MAX_OFFLINE);
+        let mut confirmed = std::mem::take(&mut self.confirmed);
+        confirmed.retain(|fleet, at| {
+            self.announced(fleet) || now.saturating_duration_since(*at) < MAX_OFFLINE
+        });
+        self.confirmed = confirmed;
         self.items
             .retain(|fleet, _| self.confirmed.contains_key(fleet));
     }
@@ -321,10 +291,13 @@ impl Feed {
             .zip(new.as_ref())
             .filter(|(old, next)| old.account == next.account && old.actor == next.actor)
         else {
+            // Nothing but what is on screen outlives the reader.
+            let views = std::mem::take(&mut self.pace.views);
             *self = Feed {
                 scope: new,
                 ..Feed::default()
             };
+            self.pace.views = views;
             return;
         };
         if old.selection != next.selection || old.fleets != next.fleets {
@@ -335,9 +308,10 @@ impl Feed {
             self.enabled.clear();
         }
         self.reconnected.clear();
+        self.pace.restart();
         self.scope = new;
         self.fetch = None;
-        self.checked = None;
+        self.checked.clear();
     }
 
     fn follows(&self, hub: &Hub, cx: &App) -> bool {
@@ -345,7 +319,7 @@ impl Feed {
             .as_ref()
             .is_some_and(|s| s.revision == hub.initiatives.catalog.read(cx).revision())
             && self.valid(hub, cx)
-            && !self.refresh_due(Instant::now())
+            && self.due(Instant::now()).is_empty()
     }
 
     fn valid(&self, hub: &Hub, cx: &App) -> bool {
@@ -396,9 +370,7 @@ impl Hub {
     }
 
     pub(crate) fn briefing_pending(&self, buffer: &BufferKey, cx: &App) -> bool {
-        if self.briefings.checked.is_some()
-            || (!self.is_running() && self.briefings.fetch.is_none())
-        {
+        if !self.is_running() && self.briefings.fetch.is_none() {
             return false;
         }
         let Target::Channel(name) = &buffer.target else {
@@ -407,7 +379,8 @@ impl Hub {
         let Some(place) = route(&self.roster(&buffer.network, cx), name) else {
             return false;
         };
-        !self.briefings.items.contains_key(&place.fleet)
+        !self.briefings.checked.contains_key(&place.fleet)
+            && !self.briefings.items.contains_key(&place.fleet)
             && Scope::read(self, cx).is_some_and(|scope| scope.fleets.contains(&place.fleet))
     }
 

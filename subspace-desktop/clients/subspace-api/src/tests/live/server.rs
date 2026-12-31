@@ -192,6 +192,11 @@ impl Peer {
         self.chunk(b"event: ready\ndata: null\n\n");
     }
 
+    /// Ready on the person's own stream, of an API that announces badges.
+    pub(crate) fn announcing(&mut self) {
+        self.chunk(b"event: ready\ndata: {\"badges\":true}\n\n");
+    }
+
     pub(crate) fn close(mut self) {
         self.chunk(b"");
     }

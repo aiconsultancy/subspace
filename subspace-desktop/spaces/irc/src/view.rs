@@ -92,7 +92,13 @@ pub(crate) fn new(window: &mut Window, cx: &mut Context<Irc>) -> Irc {
 }
 
 fn observe_workspace(window: &mut Window, cx: &mut Context<Irc>) -> Vec<Subscription> {
+    let view = cx.entity_id();
     vec![
+        cx.on_release(move |board, cx| {
+            if let Some(hub) = &board.hub {
+                hub.update(cx, |hub, _| hub.briefings.show(view, false));
+            }
+        }),
         cx.observe_window_activation(window, |board, window, cx| {
             board.window_active = window.is_window_active();
             publish_visible(board, cx);
@@ -197,8 +203,13 @@ pub(crate) fn publish_visible(board: &mut Irc, cx: &mut Context<Irc>) {
     } else {
         Vec::new()
     };
+    let (view, active) = (cx.entity_id(), board.active);
     if let Some(hub) = board.hub.clone() {
-        hub.update(cx, |hub, cx| hub.set_visible(visible, shown, cx));
+        hub.update(cx, |hub, cx| {
+            // Another window may have the focus while this one is read.
+            hub.briefings.show(view, active);
+            hub.set_visible(visible, shown, cx);
+        });
     }
 }
 

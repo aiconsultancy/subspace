@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::{
     Backend, Client, Error,
     backend::Feature,
-    live::{Record, Updates, follow_updates},
+    live::{News, Record, Updates, follow_updates},
 };
 
 pub use crate::live::DocumentChanged;
@@ -42,11 +42,11 @@ impl Client {
     }
 }
 
-fn document_update(record: Record) -> Option<DocumentUpdate> {
-    match record {
-        Record::Ready => Some(DocumentUpdate::Resumed),
-        Record::DocumentChanged(hint) => Some(DocumentUpdate::Changed(hint)),
-        Record::AccessChanged => Some(DocumentUpdate::AccessChanged),
+fn document_update(news: News) -> Option<DocumentUpdate> {
+    match news {
+        News::Open { resumed: true, .. } => Some(DocumentUpdate::Resumed),
+        News::Hint(Record::DocumentChanged(hint)) => Some(DocumentUpdate::Changed(hint)),
+        News::Hint(Record::AccessChanged) => Some(DocumentUpdate::AccessChanged),
         _ => None,
     }
 }

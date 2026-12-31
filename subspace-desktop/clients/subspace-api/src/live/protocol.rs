@@ -117,13 +117,29 @@ enum DocumentAction {
     Other,
 }
 
+/// The fleet whose channel statuses changed. The count that comes with it is
+/// not enough here: a person is told of each request, so all are read again.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ChannelStatusChanged {
+    pub(crate) fleet_id: String,
+}
+
+/// What `ready` says, which is nothing on an API without badges.
+#[derive(Default, Deserialize)]
+struct Ready {
+    #[serde(default)]
+    badges: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
-    Ready,
+    Ready { badges: bool },
     AccessChanged,
     Changed(IssueChanged),
     DecisionChanged(DecisionChanged),
     DocumentChanged(DocumentChanged),
+    ChannelStatusChanged(ChannelStatusChanged),
     Other,
 }
 
@@ -195,7 +211,11 @@ impl Records {
             return Ok(None);
         };
         match self.name.as_str() {
-            "ready" => Ok(Some(Record::Ready)),
+            "ready" => {
+                let ready: Option<Ready> = serde_json::from_slice(data).unwrap_or_default();
+                let badges = ready.unwrap_or_default().badges;
+                Ok(Some(Record::Ready { badges }))
+            }
             "accessChanged" => Ok(Some(Record::AccessChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))
@@ -205,6 +225,9 @@ impl Records {
                 .map_err(|_| LiveError::Protocol),
             "documentChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::DocumentChanged(hint)))
+                .map_err(|_| LiveError::Protocol),
+            "channelStatusChanged" => serde_json::from_slice(data)
+                .map(|hint| Some(Record::ChannelStatusChanged(hint)))
                 .map_err(|_| LiveError::Protocol),
             _ => Ok(Some(Record::Other)),
         }

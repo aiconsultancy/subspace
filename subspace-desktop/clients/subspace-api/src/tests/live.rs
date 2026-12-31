@@ -1,6 +1,7 @@
 //! The desktop issue feed against loopback HTTP: authentication, event
 //! framing, reconnection, project scope and the reads that hints trigger.
 mod catalogue;
+mod channel_statuses;
 mod decisions;
 mod documents;
 mod during_load;
@@ -163,7 +164,7 @@ async fn reads_fragmented_events_and_multiple_events_in_one_chunk() {
         .as_bytes(),
     );
     peer.close();
-    assert!(matches!(stream.next().await, Ok(Record::Ready)));
+    assert!(matches!(stream.next().await, Ok(Record::Ready { .. })));
     assert!(matches!(stream.next().await, Ok(Record::Other)));
     assert!(matches!(stream.next().await, Ok(Record::AccessChanged)));
     assert!(matches!(stream.next().await, Ok(Record::Changed(hint)) if hint.version == 2));
@@ -177,7 +178,7 @@ async fn malformed_hint_ends_the_stream() {
     let mut peer = server.peer();
     peer.ready();
     peer.chunk(b"event: issueChanged\ndata: {broken}\n\n");
-    assert!(matches!(stream.next().await, Ok(Record::Ready)));
+    assert!(matches!(stream.next().await, Ok(Record::Ready { .. })));
     assert_eq!(stream.next().await.err(), Some(LiveError::Protocol));
 }
 

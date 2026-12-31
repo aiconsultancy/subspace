@@ -7,6 +7,18 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{Backoff, Http, LiveError, Record, STABLE, connect, http_client};
 use crate::Client;
 
+/// What a follower hears of its stream.
+pub(crate) enum News {
+    /// The stream is open: `resumed` after a drop, and announcing `badges`.
+    Open {
+        resumed: bool,
+        badges: bool,
+    },
+    Hint(Record),
+    /// The stream dropped. It is opened again after a pause.
+    Lost,
+}
+
 /// Live hints delivered by a background stream. Dropping it stops the stream.
 pub struct Updates<T> {
     events: UnboundedReceiver<T>,
@@ -30,7 +42,7 @@ impl<T> Updates<T> {
 pub(crate) fn follow_updates<T: Send + 'static>(
     client: &Client,
     projects: BTreeSet<String>,
-    update: fn(Record) -> Option<T>,
+    update: fn(News) -> Option<T>,
 ) -> Option<Updates<T>> {
     let (sender, events) = unbounded_channel();
     let client = client.clone();
@@ -58,7 +70,7 @@ async fn follow<T>(
     client: &Client,
     projects: &BTreeSet<String>,
     sender: &UnboundedSender<T>,
-    update: fn(Record) -> Option<T>,
+    update: fn(News) -> Option<T>,
 ) {
     let Ok(http) = http_client(client) else {
         return;
@@ -75,7 +87,10 @@ async fn follow<T>(
     loop {
         let mut ready_at = None;
         let Err(error) = follower.session(opened_before, &mut ready_at).await;
-        if final_error(error) || client.account_changed() {
+        if final_error(error)
+            || client.account_changed()
+            || ready_at.is_some() && follower.forward(News::Lost).is_err()
+        {
             return;
         }
         opened_before |= ready_at.is_some();
@@ -92,7 +107,7 @@ struct Follower<'a, T> {
     client: &'a Client,
     projects: &'a BTreeSet<String>,
     sender: &'a UnboundedSender<T>,
-    update: fn(Record) -> Option<T>,
+    update: fn(News) -> Option<T>,
 }
 
 impl<T> Follower<'_, T> {
@@ -102,24 +117,19 @@ impl<T> Follower<'_, T> {
         ready_at: &mut Option<Instant>,
     ) -> Result<Infallible, LiveError> {
         let mut stream = connect(self.http, self.client, self.projects).await?;
-        stream.ready().await?;
+        let badges = stream.ready().await?;
         *ready_at = Some(Instant::now());
-        if resumed {
-            self.forward(Record::Ready)?;
-        }
+        self.forward(News::Open { resumed, badges })?;
         loop {
-            let record = stream.next().await?;
-            if !matches!(record, Record::Ready) {
-                self.forward(record)?;
-            }
+            self.forward(News::Hint(stream.next().await?))?;
         }
     }
 
-    fn forward(&self, record: Record) -> Result<(), LiveError> {
+    fn forward(&self, news: News) -> Result<(), LiveError> {
         if self.client.account_changed() {
             return Err(LiveError::Unauthorized);
         }
-        if let Some(update) = (self.update)(record) {
+        if let Some(update) = (self.update)(news) {
             self.sender.send(update).map_err(|_| LiveError::Closed)?;
         }
         Ok(())

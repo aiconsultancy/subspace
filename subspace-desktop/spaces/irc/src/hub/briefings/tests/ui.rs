@@ -63,6 +63,34 @@ fn managed_copies_stay_quiet_during_incomplete_coverage(cx: &mut gpui_kit::TestA
 }
 
 #[gpui_kit::test]
+fn announced_statuses_are_read_by_age_only_while_channels_shows(cx: &mut gpui_kit::TestAppContext) {
+    use std::time::{Duration, Instant};
+    use subspace_api_client::channel_status::ChannelUpdate;
+    use subspace_framework::dashboard::Dashboard as _;
+
+    let (board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
+    let now = Instant::now();
+    let (soon, later) = (now + Duration::from_secs(5), now + Duration::from_secs(500));
+    hub.update(cx, |hub, cx| {
+        let fleets = ["aurora".to_owned()];
+        hub.briefings.scope = Scope::read(hub, cx);
+        assert_eq!(hub.briefings.due(now), fleets);
+        hub.briefings
+            .apply([("aurora".into(), Ok(vec![fixture(None)]))].into());
+        let announced = fleets.clone().into();
+        hub.briefings
+            .hear(ChannelUpdate::Announcing, announced, now);
+        hub.briefings.pace.begin(&fleets);
+        assert!(hub.briefings.due(soon).is_empty());
+        assert_eq!(hub.briefings.due(later), fleets);
+    });
+    board.update_in(cx, |board, window, cx| board.deactivate(window, cx));
+    hub.read_with(cx, |hub, _| assert!(hub.briefings.due(later).is_empty()));
+    board.update_in(cx, |board, window, cx| board.activate(window, cx));
+    hub.read_with(cx, |hub, _| assert_eq!(hub.briefings.due(soon), ["aurora"]));
+}
+
+#[gpui_kit::test]
 fn command_progress_follows_fleet_activation(cx: &mut gpui_kit::TestAppContext) {
     use crate::{
         fixtures::{channel, message},
@@ -262,15 +290,18 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     use crate::{fixtures::channel, tests::initiatives::fleet::ship};
+    use std::time::{Duration, Instant};
     let (board, hub, cx) = ship(cx);
     let front = board.read_with(cx, |b, _| {
         b.dock.open[&channel("#aurora-lark")].entity.clone()
     });
+    let soon = Instant::now() + Duration::from_secs(5);
     let before = hub.update(cx, |h, cx| {
         h.briefings.scope = Scope::read(h, cx);
         h.briefings
             .apply([("aurora".into(), Ok(vec![fixture(Some("s-lark"))]))].into());
-        h.briefings.refresh_requested = false;
+        h.briefings.pace.begin(&["aurora".into()]);
+        assert!(h.briefings.due(soon).is_empty());
         h.sent().len()
     });
     front.update(cx, |view, cx| {
@@ -279,7 +310,7 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(
         assert!(view.reading_status(cx));
     });
     hub.read_with(cx, |h, _| {
-        assert!(h.briefings.refresh_requested);
+        assert_eq!(h.briefings.due(soon), ["aurora"]);
         assert_eq!(h.sent().len(), before);
     });
 }

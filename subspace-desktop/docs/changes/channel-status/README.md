@@ -79,18 +79,26 @@ Opening a link never resolves it. Each new snapshot replaces the action list
 independently of the narrative revision, so resolving a decision cannot
 remove an outstanding merge.
 
-Channels polls `GET /api/v1/fleets/{id}/channel-statuses` every 15 seconds
-while running with verified fleet memberships. Live issue and decision hints
-in the subscribed projects, stream reconnects, opening Status and local pull
-request changes bring the next read forward. Channels coalesces bursts within one second.
-Changes outside those feeds appear on the next successful poll. It maps the selected
+While it runs with verified fleet memberships, Channels follows
+`GET /api/v1/updates?badges=true` and reads
+`GET /api/v1/fleets/{id}/channel-statuses` for a fleet when the API announces
+that its statuses changed. It reads every fleet when that stream opens, when
+access changes, when a person opens or returns to Channels or opens Status, and
+on live issue and decision hints in the subscribed projects and local pull
+request changes. Bursts within one second share a read. While Channels is in
+front, a fleet is also read again before the first of its officers is overdue,
+at least every two minutes: an officer that stops renewing announces nothing.
+Behind another Space nothing is read by age. The API announces the fleets a
+person operates (`GET /api/v1/me/fleets`). One they only observe is read every
+15 seconds, and so is every fleet after a failed read, while the stream is down
+and with an API that does not announce statuses. The web app reads the fleets a person operates by the same rules. Channels maps the selected
 initiative’s fleet IDs and captain ship IDs to unique roster channels.
 The shared channel has no ship ID. Command and audit stay on Messages.
 A disabled, missing or unsupported route leaves the transcript available.
 
 A transient failure keeps the last successful projection for that reader
 and marks it unverified for up to ten minutes from the last successful
-read. A refusal, account change or loss of verified membership removes
+read, or from when the stream that vouched for it dropped. A refusal, account change or loss of verified membership removes
 access to the projection. No briefing or request body
 is written to the transcript or its local cache. History reads use
 `GET /api/v1/fleets/{id}/channel-status` with an optional ship ID and

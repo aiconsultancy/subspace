@@ -1,8 +1,9 @@
-//! Refresh once per selected fleet and notify only on newly actionable changes.
-use super::{COMMS_TARGET, Hub, Scope};
-use gpui_kit::{AppContext as _, AsyncApp, Context, WeakEntity};
+//! Read the fleets that are due and notify only on newly actionable changes.
+use super::{COMMS_TARGET, Hub, Reads, Scope};
+use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use std::{collections::BTreeMap, time::Instant};
-use subspace_api_client::{Client, Error, channel_status::ChannelStatus};
+use subspace_api_client::channel_status::{ASK_AGAIN, ChannelUpdate};
+use subspace_api_client::{Client, Error};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
 pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
@@ -20,12 +21,18 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     }
     let Some(scope) = scope else { return };
     let feed = &mut hub.briefings;
-    if feed.fetch.is_some() {
+    feed.pace.stream.get_or_insert_with(|| listen(cx));
+    let fleets = feed.due(Instant::now());
+    if feed.fetch.is_some() || fleets.is_empty() {
         return;
     }
-    feed.refresh_requested = false;
+    feed.pace.begin(&fleets);
     feed.fetch = Some(cx.spawn(async move |this, cx| {
-        let result = poll_fleets(&this, &scope, cx).await;
+        let mut reads = read_fleets(&this, &scope, &fleets, cx).await;
+        // Fleets are left out only when the account is gone.
+        for fleet in fleets {
+            reads.entry(fleet).or_insert(Err(Error::SignInNeeded));
+        }
         _ = this.update(cx, |hub, cx| {
             if hub.briefings.scope.as_ref() != Some(&scope) {
                 return;
@@ -34,7 +41,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
             if Scope::read(hub, cx).as_ref() != Some(&scope) {
                 return;
             }
-            if hub.briefings.apply(result) {
+            if hub.briefings.apply(reads) {
                 announce(hub, cx);
                 cx.notify();
             }
@@ -42,16 +49,51 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     }));
 }
 
-async fn poll_fleets(
+/// Follows what the API announces for as long as the reader stays the same.
+/// While it refuses to, the fleets are read on a clock.
+fn listen(cx: &mut Context<Hub>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        loop {
+            let client = cx.background_spawn(async { Client::new() }).await;
+            if let Ok(client) = client
+                && let Some(mut updates) = client.follow_channel_statuses()
+            {
+                while let Some(update) = updates.next().await {
+                    hear(&this, &client, update, cx).await;
+                }
+                hear(&this, &client, ChannelUpdate::Lost, cx).await;
+            }
+            cx.background_executor().timer(ASK_AGAIN).await;
+        }
+    })
+}
+
+async fn hear(this: &WeakEntity<Hub>, client: &Client, update: ChannelUpdate, cx: &mut AsyncApp) {
+    let announced = match update {
+        ChannelUpdate::Announcing | ChannelUpdate::AccessChanged => {
+            let client = client.clone();
+            let read = cx.background_spawn(async move { client.announced_fleets() });
+            // Without an answer every fleet stays on the clock.
+            read.await.unwrap_or_default()
+        }
+        ChannelUpdate::Changed(_) | ChannelUpdate::Lost => Default::default(),
+    };
+    _ = this.update(cx, |hub, _| {
+        hub.briefings.hear(update, announced, Instant::now());
+    });
+}
+
+async fn read_fleets(
     this: &WeakEntity<Hub>,
     scope: &Scope,
+    fleets: &[String],
     cx: &mut AsyncApp,
-) -> BTreeMap<String, Result<Vec<ChannelStatus>, Error>> {
+) -> Reads {
     let mut result = BTreeMap::new();
     let Some(client) = cx.background_spawn(async { Client::new().ok() }).await else {
         return result;
     };
-    for fleet in &scope.fleets {
+    for fleet in fleets {
         let reader = client.clone();
         let id = fleet.clone();
         let read = cx

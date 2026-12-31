@@ -5,7 +5,7 @@ mod protocol;
 
 pub(crate) use backoff::{Backoff, STABLE};
 pub use follow::Updates;
-pub(crate) use follow::follow_updates;
+pub(crate) use follow::{News, follow_updates};
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
@@ -30,6 +30,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(40);
 /// does meanwhile, so they get the same limit: a shorter one dropped the
 /// stream under them on a busy machine.
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long after an API refused the person's own stream it is asked again:
+/// an older one does until it is replaced.
+pub const ASK_AGAIN: Duration = Duration::from_secs(300);
 
 /// Failures carry no URLs, credentials or response text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -190,6 +193,8 @@ async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, Li
     }
 }
 
+/// Opens the stream of `projects`. Without any, it is the person's own
+/// stream: their access, and the badge counts an API that has them announces.
 pub(crate) async fn connect(
     http: &Http,
     client: &Client,
@@ -200,10 +205,14 @@ pub(crate) async fn connect(
     {
         return Err(LiveError::Refused);
     }
-    let query: Vec<_> = projects
-        .iter()
-        .map(|key| ("project".to_owned(), key.clone()))
-        .collect();
+    let query: Vec<_> = if projects.is_empty() {
+        vec![("badges".to_owned(), "true".to_owned())]
+    } else {
+        projects
+            .iter()
+            .map(|key| ("project".to_owned(), key.clone()))
+            .collect()
+    };
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
@@ -294,14 +303,16 @@ pub(crate) struct EventStream {
 }
 
 impl EventStream {
-    pub(crate) async fn ready(&mut self) -> Result<(), LiveError> {
+    /// Waits until the stream is open; true when it also announces badges.
+    pub(crate) async fn ready(&mut self) -> Result<bool, LiveError> {
         tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 match self.next().await? {
-                    Record::Ready => return Ok(()),
+                    Record::Ready { badges } => return Ok(badges),
                     Record::Changed(_)
                     | Record::DecisionChanged(_)
-                    | Record::DocumentChanged(_) => {
+                    | Record::DocumentChanged(_)
+                    | Record::ChannelStatusChanged(_) => {
                         return Err(LiveError::Protocol);
                     }
                     Record::AccessChanged | Record::Other => {}
