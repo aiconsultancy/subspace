@@ -143,30 +143,33 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
     expect(await status.json()).toMatchObject({ repositoryCount: 1, pullRequestCount: 1 });
 
     const abort = new AbortController();
-    const delivery = {
+    // More deliveries than the pool has connections.
+    const deliveries = Array.from({ length: 12 }, (_, index) => ({
       ...deployment,
-      deployment_status: { ...deployment.deployment_status, id: 702 },
-    };
+      deployment_status: { ...deployment.deployment_status, id: 702 + index },
+    }));
     await database.client.query("begin");
     try {
       await database.client.query("select id from organisations for update");
-      const request = webhook("deployment_status", delivery, true, abort.signal).catch(
-        (error: unknown) => error,
+      const requests = deliveries.map((delivery) =>
+        webhook("deployment_status", delivery, true, abort.signal).catch((error: unknown) => error),
       );
       await lockWaiters(database.client, 1);
+      await Bun.sleep(250);
+      expect((await github.call("/api/v1/projects", admin)).status).toBe(200);
       abort.abort();
-      expect(await request).toMatchObject({ name: "AbortError" });
+      for (const request of requests) expect(await request).toMatchObject({ name: "AbortError" });
     } finally {
       await database.client.query("rollback");
     }
 
     for (let attempt = 0; attempt < 100; attempt++) {
       const { rowCount } = await database.client.query(
-        "select 1 from github_deployment_statuses where status_id = 702",
+        "select 1 from github_deployment_statuses where status_id >= 702",
       );
-      if (rowCount === 1) return;
+      if (rowCount === deliveries.length) return;
       await Bun.sleep(25);
     }
-    throw new Error("The disconnected deployment status was not saved");
+    throw new Error("The disconnected deployment statuses were not all saved");
   });
 });

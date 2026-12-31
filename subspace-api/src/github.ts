@@ -1,6 +1,6 @@
 import { NoRelay } from "./crew";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { Context, Effect, Option, Redacted, Schema } from "effect";
+import { Context, Effect, Option, Redacted, Schema, Semaphore } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import { type Database, withExtendedStatementTimeout } from "./db";
@@ -504,6 +504,9 @@ export const githubHandlers = (
       ),
     );
 
+/** One event waits for a lock at a time, so that waiting events cannot take every connection. */
+const webhookSlot = Semaphore.makeUnsafe(1);
+
 function saveWebhook({
   type,
   body,
@@ -553,7 +556,7 @@ function saveWebhook({
         );
       yield* recordDeploymentEvent(event.value, organisationId);
     }
-  }).pipe(Effect.uninterruptible);
+  }).pipe(webhookSlot.withPermit, Effect.uninterruptible);
 }
 
 export const githubEventHandlers = (
