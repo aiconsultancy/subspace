@@ -22,6 +22,8 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       const lab = await api.project("LAB", research.id, api.admin.id);
       // Their only access is to this project.
       await api.grant("projects", lab.id, api.waiting, "viewer");
+      const sibling = await api.project("OPS", research.id, api.admin.id);
+      await api.grant("projects", sibling.id, api.viewer, "viewer");
     }, 60_000);
     afterAll(() => api?.close());
 
@@ -42,6 +44,13 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       for (const other of ["LAB", "NONE"])
         expect(await people(`projectKeys=NAV&projectKeys=${other}`, api.viewer)).toEqual(seen);
       expect(await people("projectKeys=LAB", api.viewer)).toEqual([]);
+    });
+
+    test("a grant to one project lists its people and nobody of the project beside it", async () => {
+      expect(await people("projectKeys=OPS")).toContain(api.viewer.id);
+      const lab = [api.admin.id, api.waiting.id].toSorted();
+      for (const query of ["project=LAB", "projectKeys=LAB", "projectKeys=LAB&projectKeys=OPS"])
+        expect((await people(query, api.waiting)).toSorted(), query).toEqual(lab);
     });
 
     test("a cursor continues only its own projects, and one kind of scope is named", async () => {

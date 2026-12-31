@@ -52,13 +52,22 @@ async function database(engine: Engine) {
   if (engine === "postgres") {
     const { client, drop, url } = await isolatedDatabase("documents");
     const run = async (sql: string) => (await client.query(sql)).rows as Record<string, unknown>[];
-    // This process serves the API too, so only another process can commit before it goes on.
+    // This process serves the API too, so only another process can commit before it goes on. The
+    // wait stops the test's own timer, so a commit that a lock holds up needs a limit here. The API
+    // call that waits for it gives up after ten seconds too.
     const runNow = (sql: string) => {
-      const { success, stderr } = Bun.spawnSync([process.execPath, "-e", commitScript], {
-        cwd: import.meta.dir,
-        env: { ...process.env, COMMIT_URL: url, COMMIT_SQL: sql },
-      });
-      if (!success) throw new Error(`The other process failed: ${stderr.toString()}`);
+      const { success, exitCode, signalCode, exitedDueToTimeout, stderr } = Bun.spawnSync(
+        [process.execPath, "-e", commitScript],
+        {
+          cwd: import.meta.dir,
+          env: { ...process.env, COMMIT_URL: url, COMMIT_SQL: sql },
+          timeout: 10_000,
+          killSignal: "SIGKILL",
+        },
+      );
+      if (success) return;
+      const reason = exitedDueToTimeout ? "timed out" : `exited with ${signalCode ?? exitCode}`;
+      throw new Error(`The other process ${reason}: ${stderr.toString()}`);
     };
     return { drop, url, env: none, run, runNow };
   }

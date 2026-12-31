@@ -5,6 +5,7 @@ import { testDatabase } from "./entra-stack";
 import { statementTracer } from "./statement-tracer";
 
 type Issue = { id: string; identifier: string };
+type Me = { accessStatus: string; directory?: { items: { name: string }[] } };
 
 /** What each part of one load of a caller's access reads: the mode, then their grants. */
 const accessMode = '"initiative_access_mode"';
@@ -12,6 +13,11 @@ const initiativeGrants = 'from "initiatives" left join "initiative_memberships"'
 const projectGrants = 'from "project_memberships"';
 /** A read of the caller's initiatives alone, which scoped access already has in their grants. */
 const memberInitiatives = 'from "initiative_memberships"';
+
+function expectWaiting(me: Me) {
+  expect(me.accessStatus).toBe("waitingForInitiative");
+  expect(me.directory).toBeUndefined();
+}
 
 for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`access loads on ${engine}`, () => {
@@ -102,15 +108,12 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
 
     test("the identity with its directory", async () => {
       const path = "/me?includeDirectory=true";
-      type Me = { accessStatus: string; directory?: { items: { name: string }[] } };
       for (const by of [api.admin, api.viewer]) {
         const me = await loadsAccessOnce<Me>(path, by);
         expect(me.directory?.items.map(({ name }) => name)).toEqual(["Work"]);
         expect(statements.filter((sql) => sql.includes(memberInitiatives))).toEqual([]);
       }
-      const waiting = await loadsAccessOnce<Me>(path, api.waiting);
-      expect(waiting.accessStatus).toBe("waitingForInitiative");
-      expect(waiting.directory).toBeUndefined();
+      expectWaiting(await loadsAccessOnce<Me>(path, api.waiting));
     });
 
     test("a document by its ID or key, of either kind", async () => {
@@ -146,27 +149,40 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         values ('${api.organisationId}', '${cycle.projectId}', '${cycle.id}',
           '${child.id}', 'completed', 'Done', 'completed')`);
 
-      const refused = {
-        "/issues?project=NAV": 404,
-        "/me?includeDirectory=true": 200,
-        [`/documents/${page.id}`]: 404,
-        [`/issue-cycles/${cycle.id}/trackers`]: 404,
-        [`/issue-cycles/${cycle.id}/results`]: 404,
-      };
-      for (const [path, status] of Object.entries(refused)) {
+      /** Removes the viewer's access during one read, and answers the next. */
+      async function readAfterRemoval<T>(path: string, status: number) {
         const before = await api.call(200, path, api.viewer);
-        // New names would show in an answer that kept the old access but read its data later.
-        afterGrants = () =>
-          api.runNow(`delete from initiative_memberships where user_id = '${api.viewer.id}';
-            update initiatives set name = name || '.';
-            update issues set title = title || '.';
-            update project_document_revisions set title = title || '.'`);
-        const during = await api.call(200, path, api.viewer);
+        let failure: unknown;
+        afterGrants = () => {
+          try {
+            // New names would show in an answer that kept the old access but read its data later.
+            api.runNow(`delete from initiative_memberships where user_id = '${api.viewer.id}';
+              update initiatives set name = name || '.';
+              update issues set title = title || '.';
+              update project_document_revisions set title = title || '.'`);
+          } catch (error) {
+            failure = error;
+          }
+        };
+        const during = await api.call(200, path, api.viewer).finally(() => {
+          // Thrown here, as the API would hide it and a long wait fails the read as well.
+          if (failure) throw failure;
+        });
         expect(afterGrants, path).toBeUndefined();
         expect(during, path).toEqual(before);
-        expect(await api.call(status, path, api.viewer), path).not.toEqual(before);
+        const next = await api.call<T>(status, path, api.viewer);
         await api.grant("initiatives", work.id, api.viewer, "viewer");
+        return next;
       }
+      for (const path of [
+        "/issues?project=NAV",
+        `/documents/${page.id}`,
+        `/documents/${plan.id}`,
+        `/issue-cycles/${cycle.id}/trackers`,
+        `/issue-cycles/${cycle.id}/results`,
+      ])
+        await readAfterRemoval(path, 404);
+      expectWaiting(await readAfterRemoval<Me>("/me?includeDirectory=true", 200));
     }, 30_000);
   });
 }
