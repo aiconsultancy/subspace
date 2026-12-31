@@ -37,7 +37,12 @@ export type UserListQuery = Page & {
 
 export type ProjectInventory = {
   readonly project: (org: string, reference: string) => Query<ProjectLookup | null>;
-  readonly projectsByKey: (org: string, keys: string[]) => Query<readonly ProjectScopeTarget[]>;
+  /** The projects of these upper-case keys that the policy lets the caller see. */
+  readonly projectsByKey: (
+    org: string,
+    keys: string[],
+    policy: InitiativePolicy | null,
+  ) => Query<readonly ProjectScopeTarget[]>;
   readonly states: (org: string, projectId: string) => Query<readonly StateRow[]>;
   readonly users: (org: string, q?: string) => Query<readonly UserRow[]>;
   readonly cycleCount: (org: string, scope: CycleScope) => Query<readonly { total: number }[]>;
@@ -176,7 +181,7 @@ export function listUsersInScopeWith(
         : undefined;
     if (lookup === null) return yield* Effect.fail(problem(404, "Project not found."));
     const project = lookup?.project;
-    const keys = mode === "scoped" ? query.projectKeys?.map((key) => key.toUpperCase()) : undefined;
+    const keys = query.projectKeys?.map((key) => key.toUpperCase());
     const scope =
       mode === "scoped" && (project || keys || !isAdministrator(member))
         ? yield* authorisation.load(member, undefined, mode)
@@ -185,13 +190,12 @@ export function listUsersInScopeWith(
       return yield* Effect.fail(problem(404, "Project not found."));
     if (query.decisionAssignees && project?.archivedAt)
       return yield* pageUsers([], org, query, project.id);
-    if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
-    // A project that the caller cannot see adds nobody, as if it did not exist.
+    if (scope?.waiting && !project && !keys) return yield* Effect.fail(waitingForInitiative());
+    // A key adds the people that `project` would list for it, or nobody where that is not found.
     const projects = keys
-      ? (yield* inventory.projectsByKey(org, keys)).filter(
-          (row) => isAdministrator(member) || visibleProject(scope, row),
-        )
+      ? yield* inventory.projectsByKey(org, keys, isAdministrator(member) ? null : scope)
       : project && [project];
+    if (projects?.length === 0) return yield* pageUsers([], org, query);
     const users = yield* inventory.users(org, query.q);
     const rows = users.filter(
       (person) =>

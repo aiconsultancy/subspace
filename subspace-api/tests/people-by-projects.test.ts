@@ -58,5 +58,21 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       ])
         await api.call(400, `${path}&${scope}`);
     });
+
+    // Last, because it archives a project and changes the access mode.
+    test("an archived project adds its people and an unknown key nobody, in both modes", async () => {
+      await api.post("/projects/LAB/archive", {});
+      for (const mode of ["organisation", "scoped"]) {
+        await api.run(`update organisations set initiative_access_mode = '${mode}'`);
+        const archived = await people("project=LAB");
+        expect(archived, mode).toContain(api.waiting.id);
+        expect(await people("projectKeys=LAB"), mode).toEqual(archived);
+        expect(await people("projectKeys=NONE&projectKeys=LAB"), mode).toEqual(archived);
+        expect(await people("projectKeys=NONE"), mode).toEqual([]);
+      }
+      await api.run("delete from project_memberships");
+      await api.call(404, "/users?project=LAB", api.waiting);
+      expect(await people("projectKeys=LAB", api.waiting)).toEqual([]);
+    });
   });
 }

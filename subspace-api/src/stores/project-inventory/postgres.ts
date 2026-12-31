@@ -1,6 +1,7 @@
 import { directorySearch, postgresLiteralSearch } from "../../db/literal-search";
 import { and, count, eq, inArray } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
+import { visibleProjectFilter } from "../../initiative-policy";
 import { cycles, projects, states, users } from "../../schema";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { cycleMatches, cycleQuery } from "./cycles";
@@ -12,11 +13,17 @@ export function projectInventoryPostgres(
 ): ProjectInventory {
   return {
     project: (org, reference) => lookupProjectPostgres(db, org, reference, filters.policy),
-    projectsByKey: (org, keys) =>
+    projectsByKey: (org, keys, policy) =>
       db
         .select({ id: projects.id, initiativeId: projects.initiativeId })
         .from(projects)
-        .where(and(eq(projects.organisationId, org), inArray(projects.key, keys))),
+        .where(
+          and(
+            eq(projects.organisationId, org),
+            inArray(projects.key, keys),
+            visibleProjectFilter(policy, projects.id, projects.initiativeId),
+          ),
+        ),
     states: (org, projectId) =>
       db
         .select()
