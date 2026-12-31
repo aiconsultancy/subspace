@@ -245,7 +245,6 @@ function editsPostgres(
     ...reviewQueries(member, postgresInitiativeAuthorisation(tx), (statement) =>
       tx.execute(statement, "objects"),
     ),
-    ...favouriteEdits(member, (statement) => tx.execute(statement, "objects")),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -325,7 +324,13 @@ export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
               ),
             )
             .for("no key update");
-          return yield* withActor(tx, member, work);
+          const authorisation = postgresInitiativeAuthorisation(tx);
+          const actor = yield* authorisation.currentActor(member);
+          const policy = yield* authorisation.scoped(actor);
+          return yield* work({
+            documents: projectDocumentReadsPostgres(tx, actor, policy).documents,
+            ...favouriteEdits(actor, (statement) => tx.execute(statement, "objects")),
+          });
         }),
       ),
   };

@@ -897,7 +897,7 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
     const database = await (await import("./entra-stack")).isolatedDatabase("inbox_lock");
     const backend = await postgresBackend(database);
     try {
-      const { ids, grace } = await backend.seed();
+      const { ids, ada, grace } = await backend.seed();
       await database.client.query("begin");
       try {
         await database.client.query("select id from organisations where id = $1 for share", [
@@ -910,12 +910,25 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
             const store = postgresNotificationStore(db);
             const marked = yield* markNotificationWith(store, grace, ids.g1, true);
             expect(marked.isRead).toBe(true);
-            expect(yield* markAllNotificationsWith(store, grace)).toEqual({ count: 0 });
+            const bulk = yield* Effect.all(
+              [markAllNotificationsWith(store, ada), markAllNotificationsWith(store, ada)],
+              { concurrency: 2 },
+            );
+            expect(bulk.map(({ count }) => count).sort()).toEqual([0, 4]);
             expect(yield* chooseSubscriptionWith(store, grace, ids.nav1, false)).toMatchObject({
               issueId: ids.nav1,
               subscribed: false,
             });
-          }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+          }).pipe(Effect.provide(databaseLayer(database.url, 2))),
+        );
+        expect(await unreadIds(backend, ada)).toEqual([]);
+        const audits = await auditRows(backend, ada, { entityType: "NotificationInbox" });
+        expect(audits).toHaveLength(2);
+        expect(new Map(audits.map(({ projectId, changes }) => [projectId, changes.count]))).toEqual(
+          new Map([
+            [ids.navProject, 3],
+            [ids.opsProject, 1],
+          ]),
         );
       } finally {
         await database.client.query("rollback");

@@ -5,7 +5,7 @@ import { documentFieldProblem } from "../../core-documents/fields";
 import type { DocumentPosition } from "../../core-documents/schemas";
 import type { Member } from "../../identity";
 import { allocateRankIn, siblingPlace } from "../sibling-ranks";
-import type { ProjectDocumentEdits, ProjectDocumentStore } from "./contract";
+import type { FavouriteEdits, ProjectDocumentStore } from "./contract";
 import { findDocument, requireDocument } from "./documents";
 
 const table = sql`document_favourites`;
@@ -19,7 +19,7 @@ export function favouriteEdits(
   run: <A extends Record<string, unknown>>(
     statement: SQL,
   ) => Effect.Effect<A[], EffectDrizzleQueryError>,
-): Pick<ProjectDocumentEdits, "setFavourite" | "removeFavourite"> {
+): Omit<FavouriteEdits, "documents"> {
   const where = sql`organisation_id = ${organisationId} and user_id = ${userId}`;
   return {
     setFavourite: (id, place) =>
