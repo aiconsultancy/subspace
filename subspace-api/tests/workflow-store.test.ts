@@ -11,6 +11,7 @@ import type { SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
+import { editIssue } from "../src/issues";
 import * as postgres from "../src/schema";
 import {
   sqliteIssueActivity,
@@ -83,6 +84,7 @@ type Published = { readonly action: string; readonly stateId: string | null };
 type Notice = { readonly issueId: string; readonly action: string };
 type IssueSeed = {
   readonly number: number;
+  readonly project?: "other";
   readonly stateId: string;
   readonly type?: "issue" | "tracker";
   readonly parentId?: string;
@@ -93,6 +95,8 @@ type Backend = {
   readonly members: Record<Role, Member>;
   readonly states: Record<StateKey, string>;
   readonly web: string;
+  readonly otherStates: { readonly todo: string; readonly doing: string };
+  readonly renameIssue: (member: Member, issueId: string) => Effect.Effect<unknown, unknown>;
   readonly seedIssue: (row: IssueSeed) => Effect.Effect<string, unknown>;
   readonly seedDocument: (issueId: string, reference: string) => Effect.Effect<void, unknown>;
   readonly setApprovalTypes: (types: readonly string[]) => Effect.Effect<void, unknown>;
@@ -188,6 +192,8 @@ function fixture() {
   const org = id();
   const people = { admin: id(), editor: id() };
   const web = id();
+  const other = id();
+  const otherStates = { todo: id(), doing: id() };
   const states = Object.fromEntries(stateKeys.map((key) => [key, id()])) as Record<
     StateKey,
     string
@@ -196,6 +202,8 @@ function fixture() {
     org,
     people,
     web,
+    other,
+    otherStates,
     states,
     organisations: [{ id: org, provider: "dev" as const, externalId: `workflow-${org}` }],
     users: [
@@ -214,20 +222,22 @@ function fixture() {
       },
     ],
     projectRows: [
-      {
-        id: web,
-        organisationId: org,
-        key: "WEB",
-        name: "Web",
-        leadId: people.admin,
-        createdByUserId: people.admin,
-        defaultStateId: states.todo,
-      },
-    ],
-    stateRows: stateKeys.map((key) => ({
-      id: states[key],
+      { id: web, key: "WEB", name: "Web", defaultStateId: states.todo },
+      { id: other, key: "OPS", name: "Operations", defaultStateId: otherStates.todo },
+    ].map((project) => ({
+      ...project,
       organisationId: org,
-      projectId: web,
+      leadId: people.admin,
+      createdByUserId: people.admin,
+    })),
+    stateRows: [
+      ...stateKeys.map((key) => ({ id: states[key], projectId: web, key })),
+      { id: otherStates.todo, projectId: other, key: "todo" as const },
+      { id: otherStates.doing, projectId: other, key: "doing" as const },
+    ].map(({ id, projectId, key }) => ({
+      id,
+      organisationId: org,
+      projectId,
       name: stateName[key],
       type: stateType[key],
       position: key === "waiting" ? 1 : 0,
@@ -313,6 +323,11 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
       members,
       states: data.states,
       web,
+      renameIssue: (member, issueId) =>
+        editIssue(member, issueId, { version: 1, title: "Renamed issue" }).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "sqlite", ...activity }),
+        ),
+      otherStates: data.otherStates,
       seedIssue: (row) => {
         const issueId = id();
         return db
@@ -320,9 +335,9 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
           .values({
             id: issueId,
             organisationId: data.org,
-            projectId: web,
+            projectId: row.project === "other" ? data.other : web,
             number: row.number,
-            identifier: `WEB-${row.number}`,
+            identifier: `${row.project === "other" ? "OPS" : "WEB"}-${row.number}`,
             ...issueTextValues({ title: `Issue ${row.number}`, summary: "Example summary" }),
             type: row.type ?? "issue",
             stateId: row.stateId,
@@ -384,7 +399,7 @@ function sqliteBackend(db: SqliteDatabase, path: string) {
             isDefault: sqlite.states.isDefault,
           })
           .from(sqlite.states)
-          .where(eq(sqlite.states.organisationId, data.org))
+          .where(and(eq(sqlite.states.organisationId, data.org), eq(sqlite.states.projectId, web)))
           .orderBy(sqlite.states.position),
       project: () =>
         db
@@ -441,6 +456,11 @@ function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
       members,
       states: data.states,
       web,
+      renameIssue: (member, issueId) =>
+        editIssue(member, issueId, { version: 1, title: "Renamed issue" }).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        ),
+      otherStates: data.otherStates,
       seedIssue: (row) => {
         const issueId = id();
         return db
@@ -448,9 +468,9 @@ function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
           .values({
             id: issueId,
             organisationId: data.org,
-            projectId: web,
+            projectId: row.project === "other" ? data.other : web,
             number: row.number,
-            identifier: `WEB-${row.number}`,
+            identifier: `${row.project === "other" ? "OPS" : "WEB"}-${row.number}`,
             title: `Issue ${row.number}`,
             summary: "Example summary",
             type: row.type ?? "issue",
@@ -524,7 +544,9 @@ function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
             isDefault: postgres.states.isDefault,
           })
           .from(postgres.states)
-          .where(eq(postgres.states.organisationId, data.org))
+          .where(
+            and(eq(postgres.states.organisationId, data.org), eq(postgres.states.projectId, web)),
+          )
           .orderBy(postgres.states.position),
       project: () =>
         db
@@ -677,6 +699,13 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
         const { admin } = b.members;
         const { states } = b;
         const tracker = yield* b.seedIssue({ number: 1, stateId: states.todo, type: "tracker" });
+        const outerTracker = yield* b.seedIssue({
+          number: 1,
+          project: "other",
+          stateId: b.otherStates.todo,
+          type: "tracker",
+        });
+        yield* b.seedIssue({ number: 3, stateId: states.waiting, parentId: outerTracker });
         const child = yield* b.seedIssue({ number: 2, stateId: states.waiting, parentId: tracker });
 
         expect(
@@ -689,12 +718,33 @@ function cases(run: (use: (backend: Backend) => Effect.Effect<void, unknown>) =>
           estimate: null,
         });
         expect(yield* b.issue(tracker)).toMatchObject({ stateId: states.doing, version: 2 });
+        expect(yield* b.issue(outerTracker)).toMatchObject({
+          stateId: b.otherStates.doing,
+          version: 2,
+        });
         expect(yield* b.activity(child)).toEqual(["issue.changed"]);
         expect(yield* b.activity(tracker)).toEqual(["issue.state-derived"]);
         expect((yield* b.events(child)).map(({ action }) => action)).toEqual(["issueUpdated"]);
         expect((yield* b.events(tracker)).map(({ action }) => action)).toEqual(["issueUpdated"]);
         expect(yield* b.audits()).toEqual(["issueWorkflowStateDeleted"]);
         expect((yield* b.stateRows()).map(({ id }) => id)).not.toContain(states.waiting);
+
+        const staleTracker = yield* b.seedIssue({
+          number: 2,
+          project: "other",
+          stateId: b.otherStates.todo,
+          type: "tracker",
+        });
+        const alreadyMoved = yield* b.seedIssue({
+          number: 4,
+          stateId: states.doing,
+          parentId: staleTracker,
+        });
+        yield* b.renameIssue(admin, alreadyMoved);
+        expect(yield* b.issue(staleTracker)).toMatchObject({
+          stateId: b.otherStates.doing,
+          version: 2,
+        });
       }),
     ));
 

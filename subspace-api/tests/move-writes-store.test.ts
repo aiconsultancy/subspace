@@ -736,7 +736,7 @@ test.skipIf(!testDatabase)(
 );
 
 test.skipIf(!testDatabase)(
-  "bulk issue writes batch statements and title edits skip tracker lookups",
+  "bulk issue writes batch statements and title edits check each parent once",
   async () => {
     const database = await isolatedDatabase("issue_write_statements");
     try {
@@ -810,8 +810,8 @@ test.skipIf(!testDatabase)(
 
           const count = (queries: readonly string[], pattern: RegExp) =>
             queries.filter((sql) => pattern.test(sql)).length;
-          // The edit loads the issue once. An ancestor walk would look it up again.
-          expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(1);
+          // The edit loads the issue and checks its parent once, so older trackers can still recover.
+          expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(2);
           expect(cycle.result.added).toBe(4);
           expect(count(cycle.queries, /^update "issues"/i)).toBe(1);
           expect(count(cycle.queries, /^insert into "issue_activity"/i)).toBe(1);

@@ -18,6 +18,7 @@ export type WorkflowIssue = Pick<
   typeof issues.$inferSelect,
   | "id"
   | "projectId"
+  | "parentId"
   | "type"
   | "version"
   | "readyForAgents"

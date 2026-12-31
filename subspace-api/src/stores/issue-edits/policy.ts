@@ -340,18 +340,12 @@ export function editIssueWith(
         : undefined,
       move,
     );
-    if (
-      updated.stateId !== issue.stateId ||
-      updated.type !== issue.type ||
-      updated.parentId !== issue.parentId ||
-      relations?.duplicateOf !== undefined ||
-      move
-    )
-      yield* refreshTrackerStates(store.trackers(actor), [
-        updated.id,
-        updated.parentId,
-        issue.parentId,
-      ]);
+    // Refresh the ancestors even on ordinary edits so older stale trackers can recover.
+    // A non-tracker's own row cannot change during derivation and is already loaded.
+    yield* refreshTrackerStates(store.trackers(actor), [
+      updated.type === "tracker" ? updated.id : updated.parentId,
+      updated.parentId === issue.parentId ? null : issue.parentId,
+    ]);
     if (
       (issue.type === "tracker" || updated.type === "tracker") &&
       (issue.title !== updated.title || issue.type !== updated.type)
