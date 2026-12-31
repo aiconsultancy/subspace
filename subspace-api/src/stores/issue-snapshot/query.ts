@@ -64,7 +64,8 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
 
   /**
    * What takes one row for each issue, in one statement: its comments, to-dos and open blockers,
-   * and each parent that the reader can see. An issue without any has no row.
+   * and each parent that the reader can see. An issue without any has no row. The parents are bound
+   * one by one: with a JSON list, SQLite walks every issue that a scoped member can see.
    */
   const counts = (
     includeIds: ReferenceIds,
@@ -107,7 +108,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       union all
       select ${issues.id}, 'parent', 1, 0
       from ${issues}
-      where ${visibleIssue} and ${includeIds(issues.id, parents)}
+      where ${visibleIssue} and ${inArray(issues.id, [...parents])}
     `;
   };
 
