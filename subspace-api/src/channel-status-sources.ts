@@ -9,6 +9,7 @@ import { problem } from "./problems";
 import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
 import { effectiveFleetRole, readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
+import { approvalLifetimeMs } from "./stores/pull-reviews";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
 import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
 import { visibleProject, type InitiativePolicy } from "./stores/initiative-access/policy";
@@ -229,7 +230,7 @@ function pullSources(
   }>(sql`
   select u.agent_ship_id as "shipId", i.identifier as issue, i.id as "issueId", p.repository || '#' || p.number as reference,
     p.id,p.state,p.head_sha as head,p.github_updated_at as "updatedAt",r.login,r.verdict,f.failure,
-    case when r.verdict='approved' and r.observed_at<=${Date.now() - 180_000} then 1 else 0 end as "approvalExpired"
+    case when r.verdict='approved' and r.observed_at<=${Date.now() - approvalLifetimeMs} then 1 else 0 end as "approvalExpired"
   from issues i left join users u on u.organisation_id=i.organisation_id and u.id=i.assignee_id
   join issue_pull_request_links l on l.organisation_id=i.organisation_id and l.issue_id=i.id and l.active
   join github_pull_requests p on p.organisation_id=i.organisation_id and p.id=l.pull_request_id
