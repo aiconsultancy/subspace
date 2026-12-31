@@ -452,6 +452,36 @@ const groupViews = (names: ReadonlyMap<string, string>) => (page: Groups) =>
 
 const orders = ["manual", "priority", "created", "activity"] as const;
 
+const unplanned = [
+  "OWN-3",
+  "OWN-6",
+  "OWN-7",
+  "OWN-8",
+  "OWN-9",
+  "OWN-10",
+  "OWN-11",
+  "OWN-12",
+  "OWN-13",
+];
+const cycleCases: [tokens: string[], global: string[], project?: string[]][] = [
+  [["none"], unplanned],
+  [["unplanned"], unplanned],
+  [["current"], ["OWN-1"]],
+  [["next"], ["OWN-2", "ALT-101"]],
+  [["previous"], ["OWN-4", "ALT-102"]],
+  [[ids.cycles.c3], ["OWN-1"]],
+  [[ids.cycles.a2], ["ALT-101"]],
+  [[ids.cycles.c3.toUpperCase()], []],
+  [["1"], [], ["OWN-15"]],
+  [["01"], []],
+  [["unknown"], []],
+  [
+    ["none", "unplanned", "current", "next", "previous", ids.cycles.c1, "5"],
+    ["OWN-1", "OWN-2", "OWN-3", "OWN-4", ...unplanned.slice(1), "OWN-15", "ALT-101", "ALT-102"],
+    ["OWN-1", "OWN-2", "OWN-3", "OWN-4", ...unplanned.slice(1), "OWN-14", "OWN-15"],
+  ],
+];
+
 const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknown }[] = [
   {
     name: "visible issues in manual order",
@@ -742,43 +772,14 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
       "ALT-102",
     ],
   },
-  { name: "current cycle", query: { order: "manual", cycle: ["current"] }, expected: ["OWN-1"] },
-  {
-    name: "next cycle is the earliest upcoming per project",
-    query: { order: "manual", cycle: ["next"] },
-    expected: ["OWN-2", "ALT-101"],
-  },
-  {
-    name: "previous cycle is the latest closed per project",
-    query: { order: "manual", cycle: ["previous"] },
-    expected: ["OWN-4", "ALT-102"],
-  },
-  {
-    name: "next cycle within a project",
-    query: { order: "manual", cycle: ["next"], project: "own" },
-    expected: ["OWN-2"],
-  },
-  { name: "cycle number needs a project", query: { order: "manual", cycle: ["3"] }, expected: [] },
-  {
-    name: "cycle number within a project",
-    query: { order: "manual", cycle: ["3"], project: "own" },
-    expected: ["OWN-1"],
-  },
-  {
-    name: "cycle id",
-    query: { order: "manual", cycle: [ids.cycles.c3] },
-    expected: ["OWN-1"],
-  },
-  {
-    name: "cycle id in uppercase",
-    query: { order: "manual", cycle: [ids.cycles.c3.toUpperCase()] },
-    expected: [],
-  },
-  {
-    name: "unplanned cycle",
-    query: { order: "manual", cycle: ["unplanned"] },
-    expected: ["OWN-3", "OWN-6", "OWN-7", "OWN-8", "OWN-9", "OWN-10", "OWN-11", "OWN-12", "OWN-13"],
-  },
+  ...cycleCases.flatMap(([cycle, global, project]) => [
+    { name: `cycles ${cycle}`, query: { order: "manual" as const, cycle }, expected: global },
+    {
+      name: `cycles ${cycle} within a project`,
+      query: { order: "manual" as const, cycle, project: "own" },
+      expected: project ?? global.filter((issue) => issue.startsWith("OWN-")),
+    },
+  ]),
   {
     name: "subscribed issues",
     query: { order: "manual", subscribed: true },
@@ -1160,22 +1161,40 @@ test("SQLite issue lists and groups match the fixed fixture", async () => {
   expect(run.results).toEqual(expected);
 });
 
-test("SQLite uses the cycle index for both unplanned cycle filters", () =>
+test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numbers", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
       yield* insertSqlite(db, fixture());
       const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
-      for (const cycle of ["none", "unplanned"]) {
-        const { where } = yield* issueConditionsSqlite(db, member!, { cycle: [cycle] });
+      const filters = [
+        ["none", undefined],
+        ["unplanned", undefined],
+        ["none", "own"],
+        ["unplanned", "own"],
+        [ids.cycles.c3, "own"],
+        ["3", "own"],
+      ] as const;
+      const scans = [];
+      for (const [cycle, project] of filters) {
+        const { where } = yield* issueConditionsSqlite(db, member!, { cycle: [cycle], project });
         const plan = yield* db.all<{ detail: string }>(
           sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
         );
-        expect(plan.map(({ detail }) => detail)).toContainEqual(
-          expect.stringContaining(
+        scans.push({
+          cycle,
+          project,
+          access: plan.find(({ detail }) => /\b(?:SCAN|SEARCH) issues\b/u.test(detail))?.detail,
+        });
+      }
+      expect(scans).toEqual(
+        filters.map(([cycle, project]) => ({
+          cycle,
+          project,
+          access: expect.stringContaining(
             "issues_organisation_cycle_idx (organisation_id=? AND cycle_id=?)",
           ),
-        );
-      }
+        })),
+      );
     }),
   ));
 

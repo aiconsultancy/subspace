@@ -39,7 +39,6 @@ type Tables =
 type IssueQueryBindings = {
   tables: Pick<typeof postgres, Tables> | Pick<typeof sqlite, Tables>;
   calendar: Record<"id" | "organisationId" | "projectId" | "state" | "number", AnyColumn>;
-  cycleNumber: SQLWrapper;
   stateName: SQLWrapper;
   search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
@@ -137,16 +136,29 @@ export function issueWhere(
     );
   const cycleFilter = (values: readonly string[]) => {
     const cycleIds = values.filter(isCanonicalLowerUuid);
+    const numbers = projectId ? values.filter((value) => /^(?:0|-?[1-9][0-9]*)$/u.test(value)) : [];
+    const matchingCycles = or(
+      numbers.length ? inArray(sql`cast(${cycles.number} as text)`, numbers) : undefined,
+      values.includes("current") ? eq(cycles.state, "current") : undefined,
+      values.includes("next") ? adjacent("upcoming") : undefined,
+      values.includes("previous") ? adjacent("closed") : undefined,
+    );
     return (
       or(
-        cycleIds.length ? inArray(cycles.id, cycleIds) : undefined,
-        projectId ? inArray(bindings.cycleNumber, values) : undefined,
+        cycleIds.length ? inArray(issues.cycleId, cycleIds) : undefined,
+        matchingCycles
+          ? inArray(
+              issues.cycleId,
+              sql`(select ${cycles.id} from ${cycles} where ${and(
+                eq(cycles.organisationId, org),
+                projectId ? eq(cycles.projectId, projectId) : undefined,
+                matchingCycles,
+              )})`,
+            )
+          : undefined,
         values.includes("none") || values.includes("unplanned")
           ? isNull(issues.cycleId)
           : undefined,
-        values.includes("current") ? eq(cycles.state, "current") : undefined,
-        values.includes("next") ? adjacent("upcoming") : undefined,
-        values.includes("previous") ? adjacent("closed") : undefined,
       ) ?? sql`false`
     );
   };
