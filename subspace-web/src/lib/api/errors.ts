@@ -83,7 +83,7 @@ export class ApiError extends Error {
     return this.problem?.errors ?? {};
   }
 
-  /** The record's version now, for `versionConflict`; null otherwise. */
+  /** The record's version now for `versionConflict`, or the saved one for `savedNotRead`. */
   public get currentVersion() {
     return this.problem?.currentVersion ?? null;
   }

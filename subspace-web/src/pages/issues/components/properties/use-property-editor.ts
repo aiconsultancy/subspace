@@ -134,24 +134,29 @@ export function usePropertyEditor(
         if (!scope.current) return;
         const problem = toApiError(error);
         const conflict = problem.kind === "versionConflict";
+        const lostAnswer = problem.kind === "savedNotRead";
         setState((panel) => {
           const edit = panel.editing;
 
           if (edit?.pending !== request) return panel;
 
-          if (
-            problem.kind === "savedNotRead" &&
-            sameDraft(edit.draft, request.draft)
-          )
+          if (lostAnswer && sameDraft(edit.draft, request.draft))
             return close(edit.field);
+
+          let message = writeProblem(problem, "issue");
+
+          if (conflict)
+            message =
+              "Someone else changed this issue. Check their changes before saving again.";
+          else if (lostAnswer)
+            message =
+              "Your earlier choice was saved, but this one was not. Check the issue before saving it.";
 
           return {
             editing: {
               ...edit,
               pending: null,
-              error: conflict
-                ? "Someone else changed this issue. Check their changes before saving again."
-                : writeProblem(problem, "issue"),
+              error: message,
               conflict: problem.currentVersion,
               attempt: edit.attempt + 1,
             },

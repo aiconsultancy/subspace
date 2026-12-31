@@ -388,9 +388,7 @@ describe("the Properties panel", () => {
       "Low",
     );
     await within(panel).findByRole("button", { name: "Edit priority" });
-    await waitFor(() => {
-      expect(panel).toHaveTextContent("Low");
-    });
+    expect(panel).toHaveTextContent("Low");
     expect(writes).toHaveLength(1);
   });
 
@@ -413,7 +411,7 @@ describe("the Properties panel", () => {
     release();
 
     await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
-      "PLAT-31 was saved, but it could not be read back.",
+      "Your earlier choice was saved, but this one was not.",
     );
     const save = within(panel).getByRole("button", { name: "Save priority" });
     await waitFor(() => {

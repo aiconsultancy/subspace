@@ -1,6 +1,6 @@
 /** Queries and set-ups the issue pages' tests share. */
 import { screen } from "@testing-library/react";
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import {
@@ -78,7 +78,7 @@ export function loseAnswer(
         {
           type: "urn:subspace:problem:saved-not-read",
           status: 500,
-          detail: `${savedIssue} was saved, but it could not be read back.`,
+          detail: `${savedIssue} was saved, but it could not be read back. Open it instead of sending this again.`,
           savedIssue,
           currentVersion,
         },
@@ -88,6 +88,15 @@ export function loseAnswer(
   );
 
   return writes;
+}
+
+/** Makes each read of an issue take a moment, so that not waiting for it shows. */
+export function slowRead(key: string) {
+  server.use(
+    http.get(`*/issues/${key}`, async () => {
+      await delay(200);
+    }),
+  );
 }
 
 /** The groups' names, in order, without their counts. */

@@ -192,36 +192,28 @@ function cacheSaved(
  */
 export function useEditIssue(key: string, pageKey = key) {
   const { api, queryClient, accessResets } = useServices();
-  const references = [...new Set([key, pageKey])];
-
-  const refreshRelated = async ({ id, projectKey }: IssueDetail) =>
-    Promise.all([
-      queryClient.invalidateQueries({ queryKey: issueKeys.activity(id) }),
-      queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
-      queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
-      refreshAfterIssueWrite(queryClient, [projectKey]),
-    ]);
 
   return useSessionMutation(accessResets, {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
-      for (const reference of references)
+      for (const reference of new Set([key, pageKey]))
         cacheSaved(queryClient, reference, issue);
-      await refreshRelated(issue);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: issueKeys.activity(issue.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
+        queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
+        refreshAfterIssueWrite(queryClient, [issue.projectKey]),
+      ]);
     },
     onError: async (error) => {
       if (!isApiError(error, "savedNotRead")) return;
 
-      const edited = queryClient.getQueryData<IssueDetail>(
-        issueKeys.detail(pageKey),
-      );
-
-      for (const reference of references)
-        void queryClient.invalidateQueries({
-          queryKey: issueKeys.detail(reference),
-        });
-
-      if (edited) await refreshRelated(edited);
+      // The issue, its activity and its relations have different keys here.
+      // The next edit needs the saved version, so wait until it was read.
+      await queryClient.invalidateQueries({ queryKey: issueKeys.details });
+      await refreshAfterIssueWrite(queryClient, [projectOf(key)]);
     },
   });
 }
