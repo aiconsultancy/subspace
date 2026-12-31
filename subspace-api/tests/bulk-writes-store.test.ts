@@ -1,17 +1,18 @@
 import { expect, test } from "bun:test";
 import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
 import { listAudit } from "../src/audit";
+import { mintDevToken } from "../src/auth";
 import { addCycleIssues } from "../src/cycles";
 import { databaseLayer } from "../src/db";
 import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import { createIssue, editIssue, getIssue, issueTimeline } from "../src/issues";
-import { encodeInboxCursor } from "../src/paging";
+import { activityCursorOrder, encodeInboxCursor } from "../src/paging";
 import * as postgres from "../src/schema";
 import { AuditReader, type AuditStore } from "../src/stores/audit/contract";
 import { postgresAuditStore } from "../src/stores/audit/postgres";
@@ -20,7 +21,7 @@ import { issueActivityInput } from "../src/stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "../src/stores/issue-activity/postgres";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { add as addTodos, reorder } from "../src/todos";
-import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { id, ids, seedPostgres, seedSqlite } from "./issue-write-fixture";
 import { withSqlite } from "./local-sqlite";
 
@@ -206,25 +207,78 @@ function checkActivityOrder(
       data: { todoId: newestFirst[0] },
     });
 
-    // The second row in the old ascending-ID order was the anchor of a two-row page.
-    const oldAnchor = timelineRows.at(-2)!;
-    const anchor = { createdAt: new Date(oldAnchor.occurredAt), id: oldAnchor.id };
-    const legacyTimeline = encodeInboxCursor(
-      { org: member.organisationId, timeline: batchIssue, kind },
-      anchor,
-    );
-    const legacyAudit = encodeInboxCursor(
-      { org: member.organisationId, member: member.id, ...auditFilter },
-      anchor,
-    );
-    const invalidCursor = { status: 400, detail: "The cursor is invalid for these filters." };
-    expect(yield* Effect.flip(timeline(2, legacyTimeline))).toMatchObject(invalidCursor);
-    expect(yield* Effect.flip(audit(2, legacyAudit))).toMatchObject(invalidCursor);
+    return timelineRows;
   });
 }
 
+type ActivityRow = { id: string; occurredAt: string };
+const olderTime = new Date("2026-01-01T00:00:00.000Z");
+
+async function checkLegacyCursors(
+  database: { path: string } | { url: string },
+  member: Member,
+  rows: ActivityRow[],
+) {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  const token = await mintDevToken(key, member.subject, member.organisationId);
+  const api = await startApi(
+    "url" in database ? database.url : undefined,
+    {
+      AUTH_PROVIDERS: "dev",
+      ENABLE_DEV_AUTH: "true",
+      ...("path" in database && {
+        DATABASE_BACKEND: "sqlite",
+        SQLITE_DATABASE_PATH: database.path,
+      }),
+    },
+    undefined,
+    undefined,
+    key,
+  );
+  try {
+    // The last two IDs now have an older timestamp. The old first page splits the newer tie.
+    const older = rows.slice(-2).map(({ id }) => ({ id, occurredAt: olderTime.toISOString() }));
+    const tied = rows.slice(0, -2);
+    const oldPage = tied.slice(-2).reverse();
+    const remaining = [...tied.slice(0, -2), ...older];
+    const kind = "item.created";
+    const action = "issueTodoAdded";
+    for (const [path, scope] of [
+      [`/issues/${batchIssue}/activity?kind=${kind}`, { timeline: batchIssue, kind }],
+      [
+        `/audit?entityId=${batchIssue}&action=${action}`,
+        { member: member.id, entityId: batchIssue, action: [action] },
+      ],
+    ] as const) {
+      const filter = { org: member.organisationId, ...scope };
+      const getPage = async (cursor: string, limit: number) => {
+        const response = await api.call(
+          `/api/v1${path}&limit=${limit}&cursor=${encodeURIComponent(cursor)}`,
+          token,
+        );
+        const body = await response.json();
+        expect(response.status, JSON.stringify(body).slice(0, 300)).toBe(200);
+        return body as { items: ActivityRow[]; nextCursor: string | null };
+      };
+      const cursorAfter = (filter: object, { id, occurredAt }: ActivityRow) =>
+        encodeInboxCursor(filter, { id, createdAt: new Date(occurredAt) });
+      const migrated = await getPage(cursorAfter(filter, oldPage[1]!), remaining.length - 1);
+      expect(migrated.nextCursor).toBe(
+        cursorAfter({ ...filter, order: activityCursorOrder }, older[0]!),
+      );
+      const last = await getPage(migrated.nextCursor!, 2);
+      expect(last.nextCursor).toBeNull();
+      expect([...migrated.items, ...last.items].map(({ id }) => id)).toEqual(
+        remaining.map(({ id }) => id),
+      );
+    }
+  } finally {
+    await api.close();
+  }
+}
+
 test("SQLite batches issue writes and preserves timeline and audit order", () =>
-  withSqlite((connection) =>
+  withSqlite((connection, path) =>
     Effect.gen(function* () {
       const statements: string[] = [];
       const db = yield* SqliteDrizzle.make().pipe(
@@ -285,10 +339,20 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
         .set({ occurredAt: time })
         .where(eq(sqlite.auditLogs.action, "issueTodoAdded"));
 
-      yield* checkActivityOrder(member, selected, sqliteAuditStore(db), [
+      const rows = yield* checkActivityOrder(member, selected, sqliteAuditStore(db), [
         ...todoIds,
         ...singleTodos,
       ]);
+      const olderIds = rows.slice(-2).map(({ id }) => id);
+      yield* db
+        .update(sqlite.issueActivity)
+        .set({ createdAt: olderTime })
+        .where(inArray(sqlite.issueActivity.id, olderIds));
+      yield* db
+        .update(sqlite.auditLogs)
+        .set({ occurredAt: olderTime })
+        .where(inArray(sqlite.auditLogs.id, olderIds));
+      yield* Effect.promise(() => checkLegacyCursors({ path }, member, rows));
     }),
   ));
 
@@ -342,10 +406,20 @@ test.skipIf(!testDatabase)(
               return added;
             }),
           );
-          yield* checkActivityOrder(member, selected, postgresAuditStore(db), [
+          const rows = yield* checkActivityOrder(member, selected, postgresAuditStore(db), [
             ...todoIds,
             ...singleTodos,
           ]);
+          const olderIds = rows.slice(-2).map(({ id }) => id);
+          yield* db
+            .update(postgres.issueActivity)
+            .set({ createdAt: olderTime })
+            .where(inArray(postgres.issueActivity.id, olderIds));
+          yield* db
+            .update(postgres.auditLogs)
+            .set({ occurredAt: olderTime })
+            .where(inArray(postgres.auditLogs.id, olderIds));
+          yield* Effect.promise(() => checkLegacyCursors(database, member, rows));
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );
     } finally {

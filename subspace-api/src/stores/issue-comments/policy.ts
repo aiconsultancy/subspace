@@ -19,8 +19,8 @@ import {
   cursorAfter,
   encodeInboxCursor,
   page,
+  readActivityCursor,
   readAscendingCursor,
-  readInboxCursor,
 } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
@@ -252,7 +252,7 @@ export function issueTimelineWith(
       timeline: issue.id,
       kind: query.kind,
     };
-    const after = yield* readInboxCursor(scope, query.cursor);
+    const after = yield* readActivityCursor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const rows = yield* store.timeline(issue.id, { after, limit: limit + 1, kind: query.kind });
     const pagedItems = rows.slice(0, limit);

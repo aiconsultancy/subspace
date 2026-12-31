@@ -90,7 +90,10 @@ export function commentQueries(
         after && afterTime
           ? or(
               lt(timelineMilliseconds, afterTime),
-              and(eq(timelineMilliseconds, afterTime), lt(issueActivity.id, after.id)),
+              and(
+                eq(timelineMilliseconds, afterTime),
+                (after.legacy ? gt : lt)(issueActivity.id, after.id),
+              ),
             )
           : undefined,
       );

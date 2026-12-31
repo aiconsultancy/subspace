@@ -2,6 +2,7 @@ import {
   and,
   desc,
   eq,
+  gt,
   gte,
   inArray,
   isNotNull,
@@ -65,7 +66,10 @@ export function auditSelection(
         filter.from ? gte(logs.occurredAt, filter.from) : undefined,
         filter.to ? lte(logs.occurredAt, filter.to) : undefined,
         after && afterTime
-          ? or(lt(milliseconds, afterTime), and(eq(milliseconds, afterTime), lt(logs.id, after.id)))
+          ? or(
+              lt(milliseconds, afterTime),
+              and(eq(milliseconds, afterTime), (after.legacy ? gt : lt)(logs.id, after.id)),
+            )
           : undefined,
       ),
       orderBy: [desc(milliseconds), desc(logs.id)],

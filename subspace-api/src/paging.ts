@@ -65,9 +65,8 @@ function encodeScopedCursor(scope: string, key: string) {
 export const cursorAfter = (filter: object, key: string) =>
   encodeScopedCursor(cursorScope(filter), key);
 
-export type InboxCursorAnchor = { createdAt: Date; id: string };
+export type InboxCursorAnchor = { createdAt: Date; id: string; legacy?: boolean };
 
-// Cursors from ascending ID ties would skip or repeat rows when paging in descending ID order.
 export const activityCursorOrder = "id-desc";
 
 /** A sort key that puts earlier times first, with the ID as the tie-breaker. */
@@ -129,6 +128,22 @@ export function readInboxCursor(filter: object, cursor?: string) {
     }
     return Effect.fail(problem(400, "The cursor is invalid for these filters."));
   });
+}
+
+export function readActivityCursor(
+  scope: { order: string; [key: string]: unknown },
+  cursor?: string,
+) {
+  return readInboxCursor(scope, cursor).pipe(
+    Effect.catch(() => {
+      const { order: _order, ...legacyScope } = scope;
+      // A tie larger than a page can repeat rows after the order changes, but skips none.
+      return Effect.map(
+        readInboxCursor(legacyScope, cursor),
+        (after) => after && { ...after, legacy: true },
+      );
+    }),
+  );
 }
 
 export function cursorTime(column: SQLWrapper) {

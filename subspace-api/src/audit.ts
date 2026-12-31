@@ -10,7 +10,7 @@ import {
   waitingForInitiative,
 } from "./stores/initiative-access/policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { activityCursorOrder, encodeInboxCursor, readInboxCursor } from "./paging";
+import { activityCursorOrder, encodeInboxCursor, readActivityCursor } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import {
   type AuditActor,
@@ -109,7 +109,7 @@ export function listAuditWith(
       from: input.from?.epochMilliseconds,
       to: input.to?.epochMilliseconds,
     };
-    const after = yield* readInboxCursor(scope, input.cursor);
+    const after = yield* readActivityCursor(scope, input.cursor);
     const limit = input.limit ?? 50;
     const rows = yield* store.select({
       organisationId: member.organisationId,
