@@ -4,11 +4,17 @@ import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import type { Member } from "./identity";
 import { endpointErrors } from "./problems";
-import { decisionRequestCounts, type SourceTx } from "./channel-status-sources";
+import { channelRequestSources, type SourceTx } from "./channel-status-sources";
 import { readMyFleets } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { sql } from "drizzle-orm";
-import { decodeLedger, OfficerBriefing, ThreadRootId } from "./stores/channel-maintenance";
+import {
+  decodeLedger,
+  OfficerBriefing,
+  requestId,
+  requestStatus,
+  ThreadRootId,
+} from "./stores/channel-maintenance";
 import { Timestamp, Uuid } from "./validation";
 import { readChannel, readFleet, reconcile } from "./stores/channel-status";
 
@@ -115,38 +121,48 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
       .filter((item) => item.role !== "observer" && (!only || item.id === only))
       .map((item) => item.id);
     if (!fleets.length) return { items: [] };
-    const ledgers = yield* read<{ fleet: string; requests: string }>(sql`
-      select fleet_id as fleet,requests from channel_requests where organisation_id=${member.organisationId}
-      and fleet_id in (${sql.join(
+    const ledgers = yield* read<{ fleet: string; channel: string; requests: string }>(sql`
+      select r.fleet_id as fleet, r.channel_key as channel, r.requests
+      from channel_requests r where r.organisation_id=${member.organisationId}
+      and r.fleet_id in (${sql.join(
         fleets.map((id) => sql`${id}`),
         sql`,`,
-      )})`);
-    const addressed = new Set(
-      ledgers
-        .filter((row) => decodeLedger(row.requests).actions.some((a) => a.assigneeId === member.id))
-        .map((row) => row.fleet),
+      )})
+      and (r.channel_key='starbase' or exists (
+        select 1 from ships s where s.organisation_id=r.organisation_id
+          and s.fleet_id=r.fleet_id and cast(s.id as text)=r.channel_key
+      ))`);
+    const asks = ledgers.flatMap(({ fleet, channel, requests }) =>
+      decodeLedger(requests)
+        .actions.filter((ask) => ask.assigneeId === member.id)
+        .map((ask) => ({ fleet, channel, ask })),
     );
-    const counts = yield* decisionRequestCounts(
+    const savedIds = [...new Set(asks.flatMap(({ ask }) => ask.issueId ?? []))];
+    const { decisions, fleetProjects, bindings, linked } = yield* channelRequestSources(
       tx,
       member,
-      fleets.filter((id) => !addressed.has(id)),
+      fleets,
+      savedIds,
     );
-    // Officer asks depend on live issue and pull request bindings. Use the
-    // authoritative disposition rules only for fleets with asks for this reader.
-    for (const fleet of addressed) {
-      const statuses = yield* readFleet(tx, member, fleet).pipe(
-        Effect.catch((error) =>
-          "status" in error && error.status === 404
-            ? Effect.succeed({ items: [] })
-            : Effect.fail(error),
-        ),
-      );
-      counts.set(
-        fleet,
-        new Set(statuses.items.flatMap((item) => item.actions.map((action) => action.id))).size,
-      );
-    }
-    return { items: fleets.map((fleetId) => ({ fleetId, count: counts.get(fleetId) ?? 0 })) };
+    const asksByFleet = Map.groupBy(asks, ({ fleet }) => fleet);
+    return {
+      items: fleets.map((fleetId) => {
+        const scope = fleetProjects.get(fleetId);
+        if (!scope) return { fleetId, count: 0 };
+        const actions = new Set(decisions.filter((d) => scope.has(d.projectId)).map((d) => d.id));
+        const bound = bindings.filter((b) => scope.has(b.projectId));
+        const issueIds = new Set(bound.map((b) => b.id));
+        const sources = {
+          bindings: bound,
+          linked: linked.filter((pull) => issueIds.has(pull.issueId)),
+        };
+        for (const { channel, ask } of asksByFleet.get(fleetId) ?? []) {
+          const status = requestStatus(ask, sources);
+          if (status === "open" || status === "uncertain") actions.add(requestId(channel, ask.id));
+        }
+        return { fleetId, count: actions.size };
+      }),
+    };
   });
 }
 

@@ -154,6 +154,24 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   return links.some((p) => isClosed(p, a)) ? "satisfied" : "open";
 }
 
+export function requestStatus(
+  a: SavedAsk,
+  {
+    bindings,
+    linked,
+  }: {
+    bindings: readonly { id: string; reference: string }[];
+    linked: readonly Pull[];
+  },
+) {
+  return a.issue && !bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
+    ? "unverified"
+    : disposition(a, linked);
+}
+
+export const requestId = (shipId: string | null, id: string) =>
+  `request:${shipId ?? "starbase"}:${id}`;
+
 export type RequestLedger = {
   actions: SavedAsk[];
   // Digest of what readers saw at the last check. A renewal announces a change.

@@ -106,6 +106,22 @@ function common(projects: readonly Project[], readers: Map<string, Set<string>>)
 export const channelAdmin = sql`(u.role='admin' and coalesce(u.token_role,'admin')='admin')`;
 export const channelRecipient = sql`(f.all_members_observer or g.role is not null or ${channelAdmin})`;
 
+function canReadChannelProjects(
+  actor: Member,
+  policy: InitiativePolicy,
+  fleet: string,
+  routes: ReadonlyMap<string, string[]>,
+  projects: readonly Project[],
+) {
+  return (
+    policy.mode !== "scoped" ||
+    projects.length > 0 ||
+    [...routes.keys()].some((id) => policy.grants.has(id)) ||
+    (actor.agentRank && actor.agentFleetId === fleet) ||
+    isAdministrator(actor)
+  );
+}
+
 function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: string) {
   return Effect.gen(function* () {
     const org = actor.organisationId;
@@ -124,13 +140,7 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
         and initiative_id in (${ids([...routes.keys()])}) order by id`)
       : [];
     const visible = projects.filter((p) => visibleProject(policy, p));
-    if (
-      policy.mode === "scoped" &&
-      !visible.length &&
-      ![...routes.keys()].some((id) => policy.grants.has(id)) &&
-      !(actor.agentRank && actor.agentFleetId === fleet) &&
-      !isAdministrator(actor)
-    )
+    if (!canReadChannelProjects(actor, policy, fleet, routes, visible))
       return yield* Effect.fail(problem(404, "Channel unavailable."));
     if (policy.mode !== "scoped" || !projects.length)
       return {
@@ -209,7 +219,7 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
 function pullSources(
   tx: SourceTx,
   org: string,
-  fleet: string,
+  fleet: string | null,
   projects: Project[],
   savedIds: string[],
 ) {
@@ -377,12 +387,23 @@ export function describeWork(items: readonly Outcome[], previousPublication?: nu
   };
 }
 
-/** Count each answerable decision once per routed fleet. Ship assignment
- * only affects placement within a fleet, so the batch needs no ship filter. */
-export function decisionRequestCounts(tx: SourceTx, member: Member, fleets: string[]) {
+function requestBindings(tx: SourceTx, org: string, projects: Project[], savedIds: string[]) {
+  if (!savedIds.length || !projects.length) return Effect.succeed([]);
+  const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  return read<{ id: string; projectId: string; reference: string }>(sql`
+    select id, project_id as "projectId", identifier as reference from issues
+    where organisation_id=${org} and archived_at is null and id in (${ids(savedIds)})
+      and project_id in (${ids(projects.map((p) => p.id))})`);
+}
+
+/** Load only what the fleet badge shares with the page's actions. */
+export function channelRequestSources(
+  tx: SourceTx,
+  member: Member,
+  fleets: string[],
+  savedIds: string[],
+) {
   return Effect.gen(function* () {
-    const counts = new Map<string, number>();
-    if (!fleets.length) return counts;
     const auth =
       tx.backend === "postgres"
         ? postgresInitiativeAuthorisation(tx.db)
@@ -391,18 +412,24 @@ export function decisionRequestCounts(tx: SourceTx, member: Member, fleets: stri
     const policy = yield* auth.load(actor);
     const routes = fleets.map((fleet) => ({ fleet, routes: routedInitiatives(policy, fleet) }));
     const initiatives = [...new Set(routes.flatMap((route) => [...route.routes.keys()]))];
-    if (!initiatives.length) return counts;
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
-    const projects =
-      yield* read<Project>(sql`select id,initiative_id as "initiativeId" from projects
-      where organisation_id=${actor.organisationId} and archived_at is null and initiative_id in (${ids(initiatives)})`);
+    const projects = initiatives.length
+      ? yield* read<Project>(sql`select id,initiative_id as "initiativeId" from projects
+        where organisation_id=${actor.organisationId} and archived_at is null and initiative_id in (${ids(initiatives)})`)
+      : [];
     const visible = projects.filter((project) => visibleProject(policy, project));
-    const decisions = yield* requests(tx, actor, policy, visible, null);
-    const byProject = new Map(visible.map((project) => [project.id, project.initiativeId]));
+    const fleetProjects = new Map<string, Set<string>>();
     for (const { fleet, routes: scope } of routes) {
-      counts.set(fleet, decisions.filter((d) => scope.has(byProject.get(d.projectId)!)).length);
+      const inFleet = visible.filter((project) => scope.has(project.initiativeId));
+      if (canReadChannelProjects(actor, policy, fleet, scope, inFleet))
+        fleetProjects.set(fleet, new Set(inFleet.map((project) => project.id)));
     }
-    return counts;
+    const decisions = yield* requests(tx, actor, policy, visible, null);
+    const bindings = yield* requestBindings(tx, actor.organisationId, visible, savedIds);
+    const linked = bindings.length
+      ? yield* pullSources(tx, actor.organisationId, null, visible, savedIds)
+      : [];
+    return { fleetProjects, decisions, bindings, linked };
   });
 }
 
@@ -473,12 +500,7 @@ export function channelStatusSources(
         : yield* work(tx, actor.organisationId, fleet, visible);
     // Keep scheduling metadata out of live officer write tokens.
     const authorised = visibleWork.map(({ sortAt: _sortAt, ...row }) => row);
-    const bindings =
-      savedIds.length && visible.length
-        ? yield* read<{ id: string; reference: string }>(
-            sql`select id,identifier as reference from issues where organisation_id=${actor.organisationId} and archived_at is null and id in (${ids(savedIds)}) and project_id in (${ids(visible.map((p) => p.id))})`,
-          )
-        : [];
+    const bindings = yield* requestBindings(tx, actor.organisationId, visible, savedIds);
     const linked = visible.length
       ? yield* pullSources(tx, actor.organisationId, fleet, visible, savedIds)
       : [];

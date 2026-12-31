@@ -324,6 +324,56 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>, owner: Member) {
   });
 }
 
+function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member) {
+  return Effect.gen(function* () {
+    const org = owner.organisationId;
+    const fleets = [f.fleet.id];
+    for (let i = 1; i < 5; i++) {
+      const fleet = crypto.randomUUID();
+      yield* alter(sql`insert into fleets (id, organisation_id, slug, name)
+        values (${fleet}, ${org}, ${`fleet-${i}`}, ${`Fleet ${i}`}) returning id`);
+      yield* alter(sql`insert into initiative_fleets (organisation_id, initiative_id, fleet_id)
+        values (${org}, ${f.initiative.id}, ${fleet}) returning fleet_id`);
+      fleets.push(fleet);
+    }
+    let previous = 0;
+    let withoutAsks = 0;
+    for (const count of [0, 1, 2, 5]) {
+      for (const fleet of fleets.slice(previous, count)) {
+        const requests: RequestLedger = {
+          actions: [
+            {
+              id: crypto.randomUUID(),
+              assigneeId: owner.id,
+              kind: "question",
+              reference: "channel",
+              title: "Which date?",
+              origin: "fixture",
+              issueId: null,
+              issue: null,
+              createdAt: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        };
+        yield* alter(sql`insert into channel_requests (organisation_id, fleet_id, channel_key, requests)
+          values (${org}, ${fleet}, 'starbase', ${JSON.stringify(requests)}) returning fleet_id`);
+      }
+      const { result, statements } = yield* measured(channelRequestCounts(owner));
+      for (const fleet of fleets) {
+        const page = yield* channelStatuses(owner, fleet);
+        const actions = new Set(page.items.flatMap((item) => item.actions.map((a) => a.id)));
+        expect(result.items.find((item) => item.fleetId === fleet)?.count).toBe(actions.size);
+      }
+      if (count === 0) withoutAsks = statements.length;
+      else expect(statements).toHaveLength(withoutAsks);
+      previous = count;
+    }
+    yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
+    for (const fleet of fleets.slice(1))
+      yield* alter(sql`delete from fleets where id=${fleet} returning id`);
+  });
+}
+
 const moveIssue = (id: string, stateId: string, updatedAt: Date) =>
   onBackend({
     postgres: (db) =>
@@ -753,6 +803,12 @@ function verifyOfficer(
       });
     // Before publication a private request and turn start must leave the
     // public page empty, even when the response is lost and retried.
+    const expectBadge = () =>
+      Effect.gen(function* () {
+        const page = yield* starbase();
+        const badge = yield* channelRequestCounts(owner, fleet);
+        expect(badge.items).toEqual([{ fleetId: fleet, count: page.actions.length }]);
+      });
     const empty = yield* read();
     // No officer ledger yet. The batched decision path must count this ask.
     expect(
@@ -936,6 +992,7 @@ function verifyOfficer(
       yield* reconcileChannelStatus(signed(captain), fleet, {});
       expect((yield* read()).actions).toHaveLength(4);
       expect((yield* read()).freshness).toBe("unverified");
+      yield* expectBadge();
       yield* refresh();
       expect((yield* read()).actions).toHaveLength(3);
       setSystemTime(submittedAt + 5 * minute);
@@ -958,6 +1015,7 @@ function verifyOfficer(
       freshness: "unverified",
     });
     expect((yield* starbase()).current).toBeNull();
+    yield* expectBadge();
     expect((yield* read()).actions.map((a) => a.kind).sort()).toEqual(["decision", "question"]);
     yield* alter(sql`update issue_pull_request_links set active=true returning issue_id`);
     yield* alter(
@@ -1022,6 +1080,7 @@ function verifyOfficer(
     yield* observe("closed", sha, true, new Date(now + 2 * minute).toISOString());
     expect((yield* read()).confirmed).toBe(false);
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
+    yield* expectBadge();
     yield* pollGitHubPass(pollState, owner.organisationId, {
       async pulls() {
         throw new Error("offline");
@@ -2149,7 +2208,7 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         projectId: f.project.id,
         repository: "example/app",
       });
-      yield* verifyApprovalBatch(f, owner!).pipe(
+      yield* Effect.andThen(verifyApprovalBatch(f, owner!), verifyFleetCounts(f, owner!)).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2516,6 +2575,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             repository: "example/app",
           });
           yield* verifyApprovalBatch(f, owner!);
+          yield* verifyFleetCounts(f, owner!);
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
