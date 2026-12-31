@@ -183,7 +183,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: parent.version,
         description: "Delivery plans",
       });
-      expect(updated).toMatchObject({ version: parent.version + 1, description: "Delivery plans" });
+      expect(updated).toMatchObject({ version: parent.version + 1 });
+      expect(updated).not.toHaveProperty("description");
       await call(
         "subspace_update_initiative",
         { initiativeId: parent.id, version: updated.version, parentId: child.id },

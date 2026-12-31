@@ -454,7 +454,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
         args,
         stack.lead,
       );
-      expect(document).toMatchObject({ content: "First\nline", documentType: { id: type.id } });
+      expect(document).toMatchObject({ title: "From MCP", version: 1 });
+      expect(await stack.tool("subspace_get_document", { document: document.id })).toMatchObject({
+        content: "First\nline",
+        documentType: { id: type.id },
+      });
       await pin(document.id, agent);
       expect(ids(await pinned(agent))).toEqual([document.id]);
       expect(ids(await pinned(stack.lead))).toEqual([]);

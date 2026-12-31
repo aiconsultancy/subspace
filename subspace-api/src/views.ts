@@ -120,6 +120,7 @@ const View = Schema.Struct({
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
+export { View as IssueView };
 const ViewListItem = Schema.Struct({
   ...View.fields,
   issueCount: Schema.Struct({ value: Schema.Int, atLeast: Schema.Boolean }),

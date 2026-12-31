@@ -1,11 +1,12 @@
-import { Effect, Schema } from "effect";
-import { DecisionCommentInput } from "./decision-comments";
-import { OnBehalf } from "./decision-provenance";
+import { Effect, Schema, Struct } from "effect";
+import { DecisionComment, DecisionCommentInput } from "./decision-comments";
+import { AnswerProvenance, OnBehalf } from "./decision-provenance";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
   countDecisions,
   createDecision,
+  DecisionDetail,
   DecisionEdit,
   DecisionRef,
   getDecision,
@@ -26,6 +27,31 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
 const project = { project: Ref };
+const decisionReceipt = {
+  receipt: Schema.Struct({
+    ...Struct.pick(DecisionDetail.fields, [
+      "id",
+      "identifier",
+      "title",
+      "status",
+      "version",
+      "revisionNumber",
+      "projectId",
+      "assigneeId",
+      "primaryIssueId",
+      "canAnswer",
+      "selectedOptionId",
+      "chatExpiresAt",
+    ]),
+    answerProvenance: Schema.optional(
+      Schema.NullOr(
+        Schema.Struct(
+          Struct.pick(AnswerProvenance.fields, ["channel", "agentModel", "evidenceKind"]),
+        ),
+      ),
+    ),
+  }),
+};
 
 export const decisionTools = {
   subspace_list_decisions: tool(
@@ -64,6 +90,18 @@ export const decisionTools = {
     false,
     Schema.Struct({ ...decision, ...DecisionCommentInput.fields }),
     (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),
+    {
+      receipt: Schema.Struct(
+        Struct.pick(DecisionComment.fields, [
+          "id",
+          "decisionId",
+          "parentCommentId",
+          "version",
+          "kind",
+          "needsAttention",
+        ]),
+      ),
+    },
   ),
   subspace_get_recorded_decision_response: tool(
     "Read the private response to a decision you recorded as a fleet officer: the person's alternative answer, comment and full answer provenance, whose evidence can quote them. Other MCP decision reads leave out the alternative answer, comment and evidence.",
@@ -94,17 +132,16 @@ export const decisionTools = {
     (member, { project, ...input }) =>
       Effect.gen(function* () {
         const found = yield* readSelectedProject(member, project);
-        return yield* createDecision(member, { ...input, projectId: found.project.id }).pipe(
-          Effect.map(withoutPrivateResponse),
-        );
+        return yield* createDecision(member, { ...input, projectId: found.project.id });
       }),
+    decisionReceipt,
   ),
   subspace_update_decision: tool(
     "Edit a proposed decision.",
     false,
     Schema.Struct({ ...decision, changes: DecisionEdit }),
-    (member, { decisionId, changes }) =>
-      changeDecision(member, decisionId, changes).pipe(Effect.map(withoutPrivateResponse)),
+    (member, { decisionId, changes }) => changeDecision(member, decisionId, changes),
+    decisionReceipt,
   ),
   subspace_set_decision_status: tool(
     'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
@@ -118,9 +155,8 @@ export const decisionTools = {
       }),
     ),
     (member, { decisionId, onBehalf, ...input }) =>
-      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
-        Effect.map(withoutPrivateResponse),
-      ),
+      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }),
+    decisionReceipt,
   ),
   subspace_withdraw_decision: tool(
     "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",
@@ -131,7 +167,8 @@ export const decisionTools = {
         status: "withdrawn",
         version,
         withdrawalReason: reason,
-      }).pipe(Effect.map(withoutPrivateResponse)),
+      }),
+    decisionReceipt,
   ),
   subspace_list_decision_revisions: tool(
     "List immutable decision revisions.",

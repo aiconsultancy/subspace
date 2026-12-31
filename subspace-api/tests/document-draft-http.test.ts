@@ -178,10 +178,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const created = await invoke("subspace_create_document", args);
       expect(created.status).toBe(200);
       const result = (await created.json()) as {
-        result: { structuredContent: { id: string; content: string } };
+        result: { structuredContent: { id: string; revision: number } };
       };
-      const { id: document, content: stored } = result.result.structuredContent;
-      expect(stored).toBe(content);
+      const { id: document, revision } = result.result.structuredContent;
+      expect(revision).toBe(1);
+      expect(await call(200, `/documents/${document}/revisions/1`)).toMatchObject({ content });
       const edit = { document, baseRevision: 1, content: "界".repeat(200_000) };
       const updated = await invoke("subspace_update_document", edit);
       expect(updated.status).toBe(200);

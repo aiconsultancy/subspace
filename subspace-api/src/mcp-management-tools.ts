@@ -7,6 +7,7 @@ import {
   CreateInitiative,
   InitiativeVersion,
   InitiativeFleetAssignments,
+  InitiativeDetail,
   InitiativeProjectsQuery,
   InitiativeQuery,
   UpdateInitiative,
@@ -27,7 +28,7 @@ import {
   updateInitiative,
 } from "./initiatives";
 import { tool } from "./mcp-tool";
-import { assignProject, createProject, ProjectAssignment, ProjectInput } from "./projects";
+import { assignProject, createProject, Project, ProjectAssignment, ProjectInput } from "./projects";
 import { Ref, Uuid } from "./validation";
 import { deleteState, DeleteState } from "./workflow";
 
@@ -47,6 +48,35 @@ const NewProject = Schema.Struct({
 });
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";
+const initiativeReceipt = {
+  receipt: Schema.Struct(
+    Struct.pick(InitiativeDetail.fields, [
+      "id",
+      "name",
+      "status",
+      "version",
+      "ownerId",
+      "parentId",
+      "archived",
+      "fleetIds",
+    ]),
+  ),
+};
+const projectReceipt = {
+  receipt: Schema.Struct(
+    Struct.pick(Project.fields, [
+      "id",
+      "key",
+      "name",
+      "status",
+      "version",
+      "initiativeId",
+      "leadId",
+      "archived",
+      "defaultStateId",
+    ]),
+  ),
+};
 
 function projectRepositoryTool(mode: "add" | "remove", description: string) {
   return tool(description, false, projectRepository, (member, { project, ...input }) =>
@@ -78,12 +108,14 @@ export const managementTools = {
     false,
     CreateInitiative,
     createInitiative,
+    initiativeReceipt,
   ),
   subspace_update_initiative: tool(
     `Update an initiative's details or parent at its current version. ${initiativeSettings}`,
     false,
     Schema.Struct({ ...initiativeField, ...UpdateInitiative.fields }),
     (member, { initiativeId, ...input }) => updateInitiative(member, initiativeId, input),
+    initiativeReceipt,
   ),
   subspace_archive_initiative: tool(
     `Archive an initiative at its current version. Its branch becomes read-only. ${initiativeSettings}`,
@@ -91,6 +123,7 @@ export const managementTools = {
     initiativeVersion,
     (member, { initiativeId, ...input }) =>
       updateInitiative(member, initiativeId, { ...input, archived: true }),
+    initiativeReceipt,
   ),
   subspace_unarchive_initiative: tool(
     `Restore an initiative at its current version. Restore archived ancestors first. ${initiativeSettings}`,
@@ -98,6 +131,7 @@ export const managementTools = {
     initiativeVersion,
     (member, { initiativeId, ...input }) =>
       updateInitiative(member, initiativeId, { ...input, archived: false }),
+    initiativeReceipt,
   ),
   subspace_update_initiative_channel_configuration: tool(
     "Set channel text or change direct membership at the current initiative version. Requires a human organisation administrator.",
@@ -110,18 +144,21 @@ export const managementTools = {
     false,
     Schema.Struct({ ...initiativeField, ...InitiativeFleetAssignments.fields }),
     (member, { initiativeId, ...input }) => assignFleet(member, initiativeId, input),
+    initiativeReceipt,
   ),
   subspace_create_project: tool(
     "Create a project in an active or planned initiative, or pass a null initiativeId for none. The key must be unused. leadId defaults to you. Returns the project's UUID, key and version for later calls. Set review requirements afterwards with subspace_set_review_requirements. Requires a human organisation administrator in scoped mode, or any person in organisation mode.",
     false,
     NewProject,
     createProject,
+    projectReceipt,
   ),
   subspace_set_project_initiative: tool(
     "Place a project in an initiative at its current version. A null initiativeId clears the placement where permitted. Requires a human organisation administrator in scoped mode, or the project lead or an administrator in organisation mode.",
     false,
     Schema.Struct({ ...projectField, ...ProjectAssignment.fields }),
     (member, { project, ...input }) => assignProject(member, project, input),
+    projectReceipt,
   ),
   subspace_list_initiative_repositories: tool(
     "Read a visible initiative's repository catalogue and checkout policy.",

@@ -288,6 +288,12 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
   one state of each type. Fleet agents must ask a human lead or administrator
   to change workflow states, even if the tools appear in their catalogue.
 
+Write tools that return a receipt give you the reference and the current
+version or revision for your next write. Use the corresponding read tool
+when you need the full issue, decision, comment or document. After a
+project document write, read the project version before creating another
+document in that project.
+
 ## Finding work
 
 - **Your queue**: `subspace_list_my_queue` lists open issues assigned to you

@@ -345,11 +345,11 @@ describe("MCP Apps over the API", () => {
     error?: { code: number; message: string; data?: unknown };
   };
   /** Who sends a request: the member's token, and the session ID it carries, or none for null. */
-  type Caller = { token?: string; session?: string | null };
+  type Caller = { token?: string; session?: string | null; protocol?: string };
   const send = (
     method: string,
     body?: Record<string, unknown>,
-    { token = owner, session = card }: Caller = {},
+    { token = owner, session = card, protocol = "2025-11-25" }: Caller = {},
   ) =>
     fetch(`http://127.0.0.1:${bound}/mcp`, {
       method,
@@ -357,7 +357,7 @@ describe("MCP Apps over the API", () => {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-11-25",
+        "MCP-Protocol-Version": protocol,
         ...(session === null ? {} : { "Mcp-Session-Id": session }),
       },
       body: body && JSON.stringify(body),
@@ -564,6 +564,13 @@ describe("MCP Apps over the API", () => {
     });
     expect(created.isError).toBe(false);
     const { identifier } = created.structuredContent;
+    expect(created.structuredContent).toMatchObject({
+      identifier,
+      title: "Retry IRC reconnects",
+      version: 1,
+    });
+    expect(created.structuredContent).not.toHaveProperty("children");
+    expect(JSON.parse(created.content[0]!.text)).toEqual(created.structuredContent);
 
     const shown = await tool<Envelope>("subspace_show", { view: "issue", issue: identifier });
     expect(shown.isError).toBe(false);
@@ -583,6 +590,14 @@ describe("MCP Apps over the API", () => {
     });
     const read = await tool("subspace_get_issue", { issue: identifier });
     expect(shown.structuredContent.result).toEqual(read.structuredContent);
+    expect(JSON.parse(read.content[0]!.text)).toEqual(read.structuredContent);
+    const legacy = await tool(
+      "subspace_get_issue",
+      { issue: identifier },
+      { protocol: "2025-03-26" },
+    );
+    expect(legacy.content).toEqual(read.content);
+    expect(legacy).not.toHaveProperty("structuredContent");
 
     const queue = await tool<Envelope>("subspace_show", { view: "queue", limit: 5 });
     expect(queue.structuredContent.query).toEqual({ view: "queue", limit: 5 });
@@ -598,6 +613,42 @@ describe("MCP Apps over the API", () => {
     expect(listed.isError).toBe(false);
     expect(listed.structuredContent.result.items).toHaveLength(1);
     expect(listed.content[0]!.text).toStartWith("Issues:\n");
+  });
+
+  test("an issue update returns the current version without echoing the issue text", async () => {
+    const catalogue = (await rpc("tools/list")).result as {
+      tools: { name: string; outputSchema?: { required?: string[] } }[];
+    };
+    expect(
+      catalogue.tools.find(({ name }) => name === "subspace_update_issue")?.outputSchema?.required,
+    ).toContain("version");
+    const description = "Technical notes for this issue. ".repeat(1000).trim();
+    const created = await tool<{ identifier: string; version: number }>("subspace_create_issue", {
+      project: "EXA",
+      title: "Receipt size fixture",
+      summary: "Check that an edit gives the next version.",
+      description,
+    });
+    const { identifier, version } = created.structuredContent;
+    const updated = await tool<{ version: number }>("subspace_update_issue", {
+      issue: identifier,
+      changes: { version, priority: 2 },
+    });
+    expect(updated.structuredContent).toMatchObject({
+      identifier,
+      priority: 2,
+      version: version + 1,
+    });
+    expect(updated.structuredContent).not.toHaveProperty("description");
+    expect(JSON.parse(updated.content[0]!.text)).toEqual(updated.structuredContent);
+    expect(Buffer.byteLength(JSON.stringify(updated))).toBeLessThan(1600);
+    const next = await tool("subspace_update_issue", {
+      issue: identifier,
+      changes: { version: updated.structuredContent.version, priority: 3 },
+    });
+    expect(next.structuredContent).toMatchObject({ priority: 3, version: version + 2 });
+    const read = await tool("subspace_get_issue", { issue: identifier });
+    expect(read.structuredContent.description).toBe(description);
   });
 
   test("subspace_show refuses fields of another view and keeps the caller's access", async () => {

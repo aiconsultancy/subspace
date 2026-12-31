@@ -24,6 +24,8 @@ type ToolOptions = {
   readonly advertisedSchema?: Schema.Decoder<unknown>;
   /** For a tool of the MCP Apps view: who may call it, the model, the view or both. */
   readonly view?: ViewVisibility;
+  /** Select the fields the caller needs after a successful write. */
+  readonly receipt?: Schema.Decoder<unknown>;
 };
 
 export function tool<S extends Schema.Decoder<unknown>, A, E>(
@@ -31,12 +33,15 @@ export function tool<S extends Schema.Decoder<unknown>, A, E>(
   readOnly: boolean,
   schema: S,
   run: (member: Member, args: S["Type"]) => Effect.Effect<A, E, ToolServices>,
-  { advertisedSchema = schema, view }: ToolOptions = {},
+  { advertisedSchema = schema, receipt, view }: ToolOptions = {},
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
+  const output = receipt && Schema.toJsonSchemaDocument(receipt, { onExcessProperty: "error" });
+  const toReceipt = receipt && Schema.decodeUnknownSync(receipt);
   return {
-    description,
+    description: receipt ? `${description} Returns a write receipt.` : description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
+    outputSchema: output && { ...output.schema, type: "object", $defs: output.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
     view,
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
@@ -44,7 +49,10 @@ export function tool<S extends Schema.Decoder<unknown>, A, E>(
         Schema.decodeUnknownEffect(schema, { onExcessProperty: "error" })(input).pipe(
           Effect.mapError(() => problem(400, "Check the tool argument fields and types.")),
         ),
-        (args) => handleDb(run(member, args)),
+        (args) => {
+          const result = handleDb(run(member, args));
+          return toReceipt ? Effect.map(result, toReceipt) : result;
+        },
       ),
   };
 }

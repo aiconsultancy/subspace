@@ -396,7 +396,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const entry = await add(issue, "  Exit button  ", fields);
       const target = { issue: id, evidenceId: entry.id };
       expect(entry).toMatchObject({
-        ...fields,
+        pullRequestUrl: fields.pullRequestUrl,
         title: "Exit button",
         issueId: id,
         commitSha: "abcdef0",
@@ -404,7 +404,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         canEdit: true,
       });
       const listing = await list(id);
-      expect(listing).toEqual({ items: [entry], nextCursor: null });
+      expect(listing).toEqual({ items: [{ ...entry, note }], nextCursor: null });
       expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toEqual({
         ...listing,
         guardedActorId: expect.any(String),
@@ -414,7 +414,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         version: entry.version,
         note: null,
       });
-      expect(updated).toMatchObject({ note: null, version: entry.version + 1 });
+      expect(updated).toMatchObject({ version: entry.version + 1 });
+      expect(updated).not.toHaveProperty("note");
+      expect((await list(id)).items[0]?.note).toBeNull();
       expect(
         await refusal(
           "update_issue_evidence",
@@ -438,8 +440,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const upload = await stage(captain);
       expect((await list(issue, captain)).items).toEqual(
         expect.arrayContaining([
-          { ...humanEntry, canEdit: false },
-          { ...fleetEntry, canEdit: true },
+          { ...humanEntry, note: "**On behalf of Rowan (Example 1):** Verified.", canEdit: false },
+          { ...fleetEntry, note: null, canEdit: true },
         ]),
       );
       await refusal("update_issue_evidence", { ...human, title: "Unauthorised" }, 403, captain);
@@ -463,7 +465,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       expect(humanEdit.updatedBy).toEqual(humanEntry.createdBy);
       await value("remove_issue_evidence", { ...fleet, version: humanEdit.version });
-      expect((await list(issue)).items).toEqual([humanEntry]);
+      expect((await list(issue)).items).toEqual([
+        { ...humanEntry, note: "**On behalf of Rowan (Example 1):** Verified." },
+      ]);
       await refusal("list_issue_evidence", { issue }, 404, outsider);
     });
 
@@ -975,7 +979,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       const replay = await add(issue, "Copy first", { idempotencyKey, uploads: [reference] });
       expect(replay).toEqual(winner!);
-      expect((await list(issue)).items).toEqual([winner!]);
+      expect((await list(issue)).items).toEqual([{ ...winner!, note: null }]);
       expect(await reservations(id)).toMatchObject([{ evidence_id: null, state: "deleted" }]);
       expect(await api.blobNames()).toEqual(blobs);
     });
@@ -1009,7 +1013,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         removeMediaIds: [],
       });
       expect(unchanged).toEqual(updated);
-      expect((await list(issue)).items).toEqual([updated]);
+      expect((await list(issue)).items).toEqual([{ ...updated, note: null }]);
       expect(await reservations(id)).toEqual(saved);
       expect(await activity(id)).toEqual(after);
     });
@@ -1118,7 +1122,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(failed.isError).toBe(true);
       expect(writes).toHaveBeenCalledTimes(2);
       writes.mockRestore();
-      expect((await list(issue, captain)).items).toEqual([entry]);
+      expect((await list(issue, captain)).items).toEqual([{ ...entry, note: null }]);
       expect(await activity(id)).toEqual(before);
       expect(await api.blobNames()).toEqual(blobs);
 

@@ -52,19 +52,19 @@ const textResult = (text: ToolText, isError: boolean) => ({
   structuredContent: text.structuredContent,
   isError,
 });
-/** Any other value as JSON text, and as structured content when it is an object. */
-const jsonResult = (data: unknown, isError: boolean) => ({
+/** Keep the JSON text fallback for every client and include structured objects where supported. */
+const jsonResult = (data: unknown, isError: boolean, textOnly: boolean) => ({
   content: [{ type: "text", text: JSON.stringify(data) }],
-  ...(typeof data === "object" && data !== null && !Array.isArray(data)
+  ...(!textOnly && typeof data === "object" && data !== null && !Array.isArray(data)
     ? { structuredContent: data }
     : {}),
   isError,
 });
 /** A tool's value or failure as an MCP tool result, by the kind of value it is. */
-function toolResult(data: unknown, isError = false) {
+function toolResult(data: unknown, isError = false, textOnly = false) {
   if (data instanceof MediaImage) return imageResult(data);
   if (data instanceof ToolText) return textResult(data, isError);
-  return jsonResult(data, isError);
+  return jsonResult(data, isError, textOnly);
 }
 const call = Schema.decodeUnknownResult(
   Schema.Struct({
@@ -229,10 +229,11 @@ function dispatch(
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
         .filter(([name]) => served(name))
-        .map(([name, { description, inputSchema, annotations, view }]) => ({
+        .map(([name, { description, inputSchema, outputSchema, annotations, view }]) => ({
           name,
           description,
           inputSchema,
+          outputSchema,
           annotations,
           _meta: view && viewToolMeta(bundle, view),
         }));
@@ -258,9 +259,14 @@ function dispatch(
     const result = yield* tool
       .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
       .pipe(Effect.provideService(McpAppTools, appTools), Effect.result);
+    // The March protocol predates structured results. Newer clients can read either field.
+    const textOnly =
+      tool.annotations.readOnlyHint && request.headers["mcp-protocol-version"] === "2025-03-26";
     return jsonResponse(
       id,
-      Result.isSuccess(result) ? toolResult(result.success) : toolResult(result.failure, true),
+      Result.isSuccess(result)
+        ? toolResult(result.success, false, textOnly)
+        : toolResult(result.failure, true),
     );
   });
 }

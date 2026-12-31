@@ -22,7 +22,7 @@ export const DecisionCommentInput = Schema.Struct({
   body: CommentInput.fields.body,
   parentCommentId: CommentInput.fields.parentCommentId,
 });
-const DecisionComment = Schema.Struct({
+export const DecisionComment = Schema.Struct({
   kind: Schema.Literals(discussionKinds),
   needsAttention: Schema.Boolean,
   id: Uuid,

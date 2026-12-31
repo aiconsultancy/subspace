@@ -689,31 +689,35 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const doc = await stack.create(nav, "By tool", "Sail north. Sail south.");
       const document = doc.id;
       const passage = { revisionNumber: 1, quote: "Sail south." };
-      const root = await tool<Comment>(
+      const root = await tool<{ id: string }>(
         "subspace_create_document_comment",
         { document, body: "Why south?", passage },
         contributor,
       );
-      expect(root.passage).toMatchObject({ ...passage, before: "Sail north. " });
-      const reply = await tool<Comment>("subspace_create_document_comment", {
+      const reply = await tool<{ id: string }>("subspace_create_document_comment", {
         document,
         body: "For the wind.",
         parentCommentId: root.id,
       });
       const list = (args: object) =>
         tool<Page<Comment>>("subspace_list_document_comments", { document, ...args }, viewer);
-      expect(await list({})).toMatchObject({ items: [{ id: root.id, replyCount: 1 }] });
-      expect(await list({ rootId: root.id })).toEqual({
-        items: [reply],
+      expect(await list({})).toMatchObject({
+        items: [{ id: root.id, replyCount: 1, passage: { ...passage, before: "Sail north. " } }],
+      });
+      expect(await list({ rootId: root.id })).toMatchObject({
+        items: [{ id: reply.id, parentCommentId: root.id, body: "For the wind." }],
         nextCursor: null,
-      } as never);
+      });
       const comment = { document, commentId: reply.id };
       expect(
         await tool<Comment>("subspace_edit_document_comment", {
           ...comment,
           body: "For the tide.",
         }),
-      ).toMatchObject({ body: "For the tide.", version: 2 });
+      ).toMatchObject({ version: 2 });
+      expect(await list({ rootId: root.id })).toMatchObject({
+        items: [{ id: reply.id, body: "For the tide.", version: 2 }],
+      });
       expect(
         await tool<Comment>("subspace_set_document_comment_resolution", {
           document,
@@ -723,7 +727,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ).toMatchObject({ resolved: true });
       expect(
         await tool<Comment>("subspace_delete_document_comment", { ...comment, version: 2 }),
-      ).toMatchObject({ body: "" });
+      ).toMatchObject({ id: reply.id, deletedAt: expect.any(String) });
       await tool("subspace_create_document_comment", { document, body: "Hi" }, viewer, 403);
       await tool("subspace_edit_document_comment", { ...comment, body: "Hi" }, admin, 409);
     });

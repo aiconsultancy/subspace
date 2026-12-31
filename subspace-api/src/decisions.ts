@@ -159,6 +159,7 @@ const Detail = Schema.Struct({
   ...DecisionSnapshot.fields,
   answerChanges: AnswerHistory,
 }).annotate({ identifier: "DecisionDetail" });
+export { Detail as DecisionDetail };
 const filterText = Schema.optional(Schema.String.check(Schema.isPattern(/^[^\0]*$/u)));
 const queryStatus = Schema.String.pipe(
   Schema.decodeTo(Status, {

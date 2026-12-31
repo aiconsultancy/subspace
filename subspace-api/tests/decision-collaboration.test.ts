@@ -466,9 +466,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           decisionId: proposed.identifier,
           body,
         })) as Comment;
-        expect(root).toMatchObject({ body, version: 1, replyCount: 0 });
+        expect(root).toMatchObject({ version: 1 });
         const item = `${discussion}/${root.id}`;
-        expect(await json(200, reader, item)).toMatchObject(root);
+        expect(await json(200, reader, item)).toMatchObject({ ...root, body, replyCount: 0 });
         expect(await notices(maker, proposed)).toMatchObject([
           { type: "mentioned", decisionId: proposed.id, commentId: root.id, issueId: null },
         ]);

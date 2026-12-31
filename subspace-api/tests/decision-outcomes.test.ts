@@ -287,9 +287,10 @@ test.skipIf(!testDatabase)(
       expect(mcpResult).toMatchObject({
         isError: false,
         structuredContent: {
+          identifier: asked.identifier,
           status: "accepted",
           selectedOptionId: "all",
-          acceptedByUserId: owner,
+          version: 2,
           answerProvenance: {
             channel: recorded.channel,
             agentModel: recorded.agentModel,
@@ -304,6 +305,7 @@ test.skipIf(!testDatabase)(
       ).toMatchObject({
         status: "accepted",
         answerNotes: "Asked in my local session.",
+        acceptedByUserId: owner,
         madeByUserId: owner,
         answerProvenance: recorded,
       });
