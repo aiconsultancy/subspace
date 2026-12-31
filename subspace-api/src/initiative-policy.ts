@@ -45,7 +45,6 @@ export const usersInInitiativeScope = (
   rows: ReadonlyMap<string, InitiativeScopeNode>,
   people: readonly Member[],
   initiativeIds: ReadonlySet<string>,
-  unplacedProject = false,
   contributor = false,
   projects: readonly { id: string; initiativeId: string | null }[] = [],
 ) =>
@@ -54,7 +53,6 @@ export const usersInInitiativeScope = (
     rows,
     people,
     initiativeIds,
-    unplacedProject,
     contributor,
     projects,
   );

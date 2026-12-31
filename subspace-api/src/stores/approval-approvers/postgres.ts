@@ -94,7 +94,6 @@ export function approvalCandidateReadsPostgres(db: Db, member: Member) {
           cachedScopedRows,
           people,
           new Set(projectId ? [] : [initiativeId]),
-          false,
           true,
           projectId ? [{ id: projectId, initiativeId }] : [],
         );

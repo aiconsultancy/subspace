@@ -138,14 +138,7 @@ function initiativeReviewers(
     if (grant.archived) return yield* pageUsers([], org, query);
     const people = (yield* inventory.users(org, query.q)).filter((person) => !person.agentRank);
     if (scope.mode === "organisation") return yield* pageUsers(people, org, query);
-    const allowed = yield* authorisation.usersInScope(
-      org,
-      scope.rows,
-      people,
-      new Set([id]),
-      false,
-      true,
-    );
+    const allowed = yield* authorisation.usersInScope(org, scope.rows, people, new Set([id]), true);
     return yield* pageUsers(
       people.filter(({ id }) => allowed.has(id)),
       org,
@@ -208,7 +201,6 @@ export function listUsersInScopeWith(
       scope.rows,
       rows,
       new Set(projects ? [] : scope.grants.keys()),
-      projects?.some(({ initiativeId }) => initiativeId === null),
       Boolean(query.decisionAssignees),
       projects,
     );

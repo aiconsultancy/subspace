@@ -102,7 +102,6 @@ export function approvalCandidateReadsSqlite(db: Reader, member: Member) {
           cachedScopedRows,
           people,
           new Set(projectId ? [] : [canonical(initiativeId)]),
-          false,
           true,
           projectId ? [{ id: canonical(projectId), initiativeId: canonical(initiativeId) }] : [],
         );

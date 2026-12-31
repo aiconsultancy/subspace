@@ -72,7 +72,6 @@ function peopleReferences(
           policy.rows,
           people,
           new Set(policy.grants.keys()),
-          false,
         )
       : undefined;
     const visible = new Map(
