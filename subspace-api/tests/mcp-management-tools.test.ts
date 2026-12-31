@@ -516,13 +516,39 @@ for (const backend of ["sqlite", "postgres"] as const) {
         },
         409,
       );
-      const deleted = await call<Item>("subspace_delete_issue_status", {
-        project: "FLOW",
-        stateId: target.id,
-        replacementStateId: replacement.id,
-        version,
+      const deleted = await call<Item & { key: string; defaultStateId: string }>(
+        "subspace_delete_issue_status",
+        {
+          project: "FLOW",
+          stateId: target.id,
+          replacementStateId: replacement.id,
+          version,
+        },
+      );
+      expect(deleted).toEqual({
+        id: project.id,
+        key: "FLOW",
+        version: version + 1,
+        defaultStateId: defaultState.id,
       });
-      expect(deleted.version).toBe(version + 1);
+      expect(
+        await call<{
+          project: Item & { key: string; estimateScale: string };
+          changes: { issuesMapped: number };
+        }>("subspace_update_estimate_scale", {
+          project: "FLOW",
+          version: deleted.version,
+          scale: "fibonacci",
+        }),
+      ).toEqual({
+        project: {
+          id: project.id,
+          key: "FLOW",
+          version: deleted.version + 1,
+          estimateScale: "fibonacci",
+        },
+        changes: { issuesMapped: 0 },
+      });
       const moved = await rest(200, `/issues/${issue.identifier}`);
       expect(moved).toMatchObject({ state: { id: replacement.id } });
       expect(

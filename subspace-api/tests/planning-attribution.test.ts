@@ -46,7 +46,20 @@ for (const engine of ["sqlite", "postgres"] as const) {
           { version, repositories: [], relayedCrew },
           400,
         );
-        await request(admin, "PUT", base + "/cycle-settings", settings);
+        const { version: _version, ...cycleSettings } = settings;
+        const schedule = {
+          project: { id: projectId, key: project, version: version + 1, cycleSettings },
+          changes: {
+            cyclesCreated: expect.any(Number),
+            cyclesRemoved: expect.any(Number),
+            cyclesRedated: expect.any(Number),
+            issuesReleased: expect.any(Number),
+          },
+        };
+        expect(await tool(admin, "update_cycle_settings", { project, ...settings })).toEqual(
+          schedule,
+        );
+        expect(await tool(captain, "reconcile_cycles", { project })).toEqual(schedule);
         const cycles = await request<{ items: RecordId[]; nextCursor: string; total: number }>(
           admin,
           "GET",
@@ -68,10 +81,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
           { projectId, title: "Deliver", summary: "Check the build" },
           201,
         );
-        await tool(captain, "add_issues_to_cycle", {
-          cycleId: cycles.items[0]!.id,
-          issues: [issue],
-          relayedCrew,
+        expect(
+          await tool(captain, "add_issues_to_cycle", {
+            cycleId: cycles.items[0]!.id,
+            issues: [issue],
+            relayedCrew,
+          }),
+        ).toEqual({
+          cycle: {
+            id: cycles.items[0]!.id,
+            projectId,
+            number: expect.any(Number),
+            state: "upcoming",
+          },
+          added: 1,
+          skipped: [],
+          skippedCount: 0,
         });
         const activity = await request<{ items: { kind: string; data: unknown }[] }>(
           admin,

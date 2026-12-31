@@ -1,7 +1,6 @@
-import { Schema, Struct } from "effect";
+import { type Effect, Schema, Struct } from "effect";
 import {
   DeleteDocumentComment,
-  DocumentComment,
   EditDocumentComment,
   NewDocumentComment,
   ResolveDocumentComment,
@@ -18,8 +17,8 @@ import { PageQuery, Ref, Uuid } from "./validation";
 const document = { document: Ref };
 const comment = { ...document, commentId: Uuid };
 const commentReceipt = {
-  receipt: Schema.Struct(
-    Struct.pick(DocumentComment.fields, [
+  receipt: (comment: Effect.Success<ReturnType<typeof changeDocumentCommentWith>>) =>
+    Struct.pick(comment, [
       "id",
       "documentId",
       "parentCommentId",
@@ -27,7 +26,6 @@ const commentReceipt = {
       "deletedAt",
       "resolved",
     ]),
-  ),
 };
 
 export const documentCommentTools = {

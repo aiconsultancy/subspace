@@ -1,5 +1,5 @@
 import { NoRelay } from "./crew";
-import { Schema, Struct } from "effect";
+import { type Effect, Schema, Struct } from "effect";
 import { Repo, RepositoryQuery, SetRepos, setProjectFleetCheckout, setRepos } from "./github";
 import { repositoryProjects } from "./github-projects";
 import {
@@ -7,7 +7,6 @@ import {
   CreateInitiative,
   InitiativeVersion,
   InitiativeFleetAssignments,
-  InitiativeDetail,
   InitiativeProjectsQuery,
   InitiativeQuery,
   UpdateInitiative,
@@ -28,7 +27,7 @@ import {
   updateInitiative,
 } from "./initiatives";
 import { tool } from "./mcp-tool";
-import { assignProject, createProject, Project, ProjectAssignment, ProjectInput } from "./projects";
+import { assignProject, createProject, ProjectAssignment, ProjectInput } from "./projects";
 import { Ref, Uuid } from "./validation";
 import { deleteState, DeleteState } from "./workflow";
 
@@ -49,8 +48,8 @@ const NewProject = Schema.Struct({
 const initiativeSettings =
   "Requires a human organisation administrator in scoped mode. In organisation mode the initiative owner can also make this change.";
 const initiativeReceipt = {
-  receipt: Schema.Struct(
-    Struct.pick(InitiativeDetail.fields, [
+  receipt: (initiative: Effect.Success<ReturnType<typeof createInitiative>>) =>
+    Struct.pick(initiative, [
       "id",
       "name",
       "status",
@@ -60,11 +59,10 @@ const initiativeReceipt = {
       "archived",
       "fleetIds",
     ]),
-  ),
 };
 const projectReceipt = {
-  receipt: Schema.Struct(
-    Struct.pick(Project.fields, [
+  receipt: (project: Effect.Success<ReturnType<typeof createProject>>) =>
+    Struct.pick(project, [
       "id",
       "key",
       "name",
@@ -75,7 +73,6 @@ const projectReceipt = {
       "archived",
       "defaultStateId",
     ]),
-  ),
 };
 
 function projectRepositoryTool(mode: "add" | "remove", description: string) {
@@ -205,5 +202,8 @@ export const managementTools = {
     false,
     Schema.Struct({ ...projectField, stateId: Uuid, ...DeleteState.fields }),
     (member, { project, stateId, ...input }) => deleteState(member, project, stateId, input),
+    {
+      receipt: (project) => Struct.pick(project, ["id", "key", "version", "defaultStateId"]),
+    },
   ),
 };

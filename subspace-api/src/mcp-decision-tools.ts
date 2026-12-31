@@ -1,12 +1,11 @@
 import { Effect, Schema, Struct } from "effect";
-import { DecisionComment, DecisionCommentInput } from "./decision-comments";
-import { AnswerProvenance, OnBehalf } from "./decision-provenance";
+import { DecisionCommentInput } from "./decision-comments";
+import { OnBehalf } from "./decision-provenance";
 import {
   changeDecision,
   CountQuery as DecisionCountQuery,
   countDecisions,
   createDecision,
-  DecisionDetail,
   DecisionEdit,
   DecisionRef,
   getDecision,
@@ -28,29 +27,41 @@ const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
 const project = { project: Ref };
 const decisionReceipt = {
-  receipt: Schema.Struct({
-    ...Struct.pick(DecisionDetail.fields, [
-      "id",
-      "identifier",
-      "title",
-      "status",
-      "version",
-      "revisionNumber",
-      "projectId",
-      "assigneeId",
-      "primaryIssueId",
-      "canAnswer",
-      "selectedOptionId",
-      "chatExpiresAt",
-    ]),
-    answerProvenance: Schema.optional(
-      Schema.NullOr(
-        Schema.Struct(
-          Struct.pick(AnswerProvenance.fields, ["channel", "agentModel", "evidenceKind"]),
-        ),
-      ),
-    ),
-  }),
+  receipt: (decision: Effect.Success<ReturnType<typeof changeDecision>>) => {
+    const { approvalProgress, answerProvenance } = decision;
+    return {
+      ...Struct.pick(decision, [
+        "id",
+        "identifier",
+        "title",
+        "status",
+        "version",
+        "revisionNumber",
+        "projectId",
+        "assigneeId",
+        "primaryIssueId",
+        "canAnswer",
+        "canChangeAnswer",
+        "selectedOptionId",
+        "answeredAt",
+        "acceptedAt",
+        "acceptedByUserId",
+        "rejectedAt",
+        "rejectedByUserId",
+        "withdrawnAt",
+        "withdrawnByUserId",
+        "supersedesId",
+        "supersededById",
+        "chatExpiresAt",
+      ]),
+      approvalProgress:
+        approvalProgress &&
+        Struct.pick(approvalProgress, ["mode", "approvers", "approvedBy", "ruleVersion"]),
+      answerProvenance:
+        answerProvenance &&
+        Struct.pick(answerProvenance, ["channel", "agentModel", "evidenceKind"]),
+    };
+  },
 };
 
 export const decisionTools = {
@@ -91,8 +102,8 @@ export const decisionTools = {
     Schema.Struct({ ...decision, ...DecisionCommentInput.fields }),
     (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),
     {
-      receipt: Schema.Struct(
-        Struct.pick(DecisionComment.fields, [
+      receipt: (comment) =>
+        Struct.pick(comment, [
           "id",
           "decisionId",
           "parentCommentId",
@@ -100,7 +111,6 @@ export const decisionTools = {
           "kind",
           "needsAttention",
         ]),
-      ),
     },
   ),
   subspace_get_recorded_decision_response: tool(
@@ -144,7 +154,7 @@ export const decisionTools = {
     decisionReceipt,
   ),
   subspace_set_decision_status: tool(
-    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
+    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf. A partial approval under an all-reviewers rule returns status proposed with approvalProgress.',
     false,
     StatusChange.mapFields(
       ({ withdrawalReason: _withdrawal, customAnswer: _custom, ...answer }) => ({

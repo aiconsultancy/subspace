@@ -548,12 +548,27 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
       test("approval gates follow the live answer after rejection and reopening", async () => {
-        const { admin, recorder, json } = fixture;
-        const project = await json<{ id: string }>(201, admin, "/projects", "POST", {
-          key: "SPEC",
+        const { admin, lead, recorder, json, mcp } = fixture;
+        const project = await json<{ id: string; version: number }>(
+          201,
+          admin,
+          "/projects",
+          "POST",
+          {
+            key: "SPEC",
+            name: "Example specification",
+            requiredHumanApprovalTypes: ["spec"],
+          },
+        );
+        const approvers = [admin.id, lead.id].sort();
+        const { humanApprovalRules } = await json<{
+          humanApprovalRules: { spec: { ruleVersion: string } };
+        }>(200, admin, `/projects/${project.id}`, "PUT", {
           name: "Example specification",
-          requiredHumanApprovalTypes: ["spec"],
+          version: project.version,
+          humanApprovalRules: { spec: { mode: "all", approvers } },
         });
+        const { ruleVersion } = humanApprovalRules.spec;
         const issue = await json<{ id: string }>(201, admin, "/issues", "POST", {
           title: "Example specification",
           summary: "Review the specification.",
@@ -572,7 +587,36 @@ for (const engine of ["sqlite", "postgres"] as const) {
           admin,
           `/decisions/${items[0]!.decisionReference}`,
         );
-        const approved = await accepted(decision, { selectedOptionId: "approve-document" }, admin);
+        const vote = {
+          decisionId: decision.identifier,
+          status: "accepted",
+          selectedOptionId: "approve-document",
+          onBehalf: { agentModel: "Example model 1" },
+        };
+        const first = await mcp(admin, "subspace_set_decision_status", {
+          ...vote,
+          version: decision.version,
+          approvalRuleVersion: ruleVersion,
+        });
+        expect(first).toMatchObject({
+          status: "proposed",
+          version: decision.version + 1,
+          canAnswer: false,
+          approvalProgress: { mode: "all", ruleVersion, approvers, approvedBy: [admin.id] },
+        });
+        const approved = await mcp(lead, "subspace_set_decision_status", {
+          ...vote,
+          version: first.version,
+          approvalRuleVersion: first.approvalProgress.ruleVersion,
+        });
+        expect(approved).toMatchObject({
+          status: "accepted",
+          selectedOptionId: vote.selectedOptionId,
+          version: first.version + 1,
+          acceptedByUserId: lead.id,
+          answerProvenance: { channel: "mcpAgent", agentModel: vote.onBehalf.agentModel },
+          approvalProgress: { approvedBy: approvers },
+        });
         expect(await json(200, admin, gate)).toMatchObject({ allMet: true });
         const rejected = await change(
           approved,

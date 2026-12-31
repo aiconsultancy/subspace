@@ -114,7 +114,6 @@ const Metadata = Schema.Struct({
   archived: Schema.Boolean,
   archivedAt: Schema.NullOr(Timestamp),
 });
-export { Metadata as IssueDocumentMetadata };
 const Document = Schema.Struct({ ...Metadata.fields, content: Schema.String });
 const RevisionMetadata = Schema.Struct({
   number: Version,

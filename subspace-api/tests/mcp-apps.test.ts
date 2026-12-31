@@ -345,11 +345,11 @@ describe("MCP Apps over the API", () => {
     error?: { code: number; message: string; data?: unknown };
   };
   /** Who sends a request: the member's token, and the session ID it carries, or none for null. */
-  type Caller = { token?: string; session?: string | null; protocol?: string };
+  type Caller = { token?: string; session?: string | null };
   const send = (
     method: string,
     body?: Record<string, unknown>,
-    { token = owner, session = card, protocol = "2025-11-25" }: Caller = {},
+    { token = owner, session = card }: Caller = {},
   ) =>
     fetch(`http://127.0.0.1:${bound}/mcp`, {
       method,
@@ -357,7 +357,7 @@ describe("MCP Apps over the API", () => {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
         Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": protocol,
+        "MCP-Protocol-Version": "2025-11-25",
         ...(session === null ? {} : { "Mcp-Session-Id": session }),
       },
       body: body && JSON.stringify(body),
@@ -532,6 +532,7 @@ describe("MCP Apps over the API", () => {
       ui: { resourceUri: viewUri, visibility: ["app"] },
     });
     expect(tools.find(({ name }) => name === "subspace_get_issue")).not.toHaveProperty("_meta");
+    expect(tools.some((tool) => Object.hasOwn(tool, "outputSchema"))).toBe(false);
   });
 
   test("the view is the one resource, readable by its URI only", async () => {
@@ -591,13 +592,6 @@ describe("MCP Apps over the API", () => {
     const read = await tool("subspace_get_issue", { issue: identifier });
     expect(shown.structuredContent.result).toEqual(read.structuredContent);
     expect(JSON.parse(read.content[0]!.text)).toEqual(read.structuredContent);
-    const legacy = await tool(
-      "subspace_get_issue",
-      { issue: identifier },
-      { protocol: "2025-03-26" },
-    );
-    expect(legacy.content).toEqual(read.content);
-    expect(legacy).not.toHaveProperty("structuredContent");
 
     const queue = await tool<Envelope>("subspace_show", { view: "queue", limit: 5 });
     expect(queue.structuredContent.query).toEqual({ view: "queue", limit: 5 });

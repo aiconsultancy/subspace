@@ -292,9 +292,9 @@ token), `subspace_archive_issue`, `subspace_unarchive_issue`,
 
 Write tools that return a receipt give you the reference and the current
 version or revision for your next write. Use the corresponding read tool
-when you need the full issue, decision, comment or document. After a
-project document write, read the project version before creating another
-document in that project.
+when you need the full issue, decision, comment or document. Adding or
+removing a project document link advances the project version. Read the
+project again before using that version to create another document.
 
 ## Finding work
 
@@ -646,9 +646,11 @@ a person, and its rules for decisions that need a person are unchanged.
    Notes you write start with the on-behalf marker, as all your text does.
 3. A 409 means the decision changed. Read it again and check with the person
    before answering the new version.
-4. Tell the person what you recorded. The decision returns the channel and
-   your model as its `answerProvenance`. MCP decision reads leave out the
-   evidence reference and excerpt, as they leave out the person's comment.
+4. Tell the person what you recorded. Under an `all` rule, the receipt's
+   `approvalProgress.approvedBy` confirms the vote while the decision is
+   still proposed. The recorded answer's `answerProvenance` gives the
+   channel and your model. MCP decision reads leave out the evidence
+   reference and excerpt, as they leave out the person's comment.
 
 ## Documents, reviews and media
 
@@ -771,8 +773,10 @@ attachment upload.
   `subspace_add_issue_evidence` adds one, `subspace_update_issue_evidence`
   edits one with its current `version` (`addUploads` adds screenshots and
   `removeMediaIds` removes them) and `subspace_remove_issue_evidence`
-  removes one. Reuse an `idempotencyKey` to retry an add or an edit that
-  adds screenshots.
+  removes one. The write receipt gives the entry version, media revision
+  and screenshot IDs. List the evidence to read notes and screenshot
+  metadata. Reuse an `idempotencyKey` to retry an add or an edit that adds
+  screenshots.
 - **Local files.** A person's local agent uploads PNG, JPEG, GIF or WebP
   files with the `subspace_evidence.mjs` helper, the supported way to put a
   local file on an issue as evidence (Connecting shows how to run it here).

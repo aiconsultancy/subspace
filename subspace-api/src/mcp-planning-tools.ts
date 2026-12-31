@@ -1,4 +1,4 @@
-import { Schema, Struct } from "effect";
+import { type Effect, Schema, Struct } from "effect";
 import { OptionalRelay } from "./crew";
 import {
   addCycleIssues,
@@ -20,7 +20,6 @@ import {
   ProjectUpdateEdit,
   ProjectUpdateInput,
   ProjectUpdateQuery,
-  SavedProjectUpdate,
 } from "./planning";
 import {
   createMilestone,
@@ -28,7 +27,6 @@ import {
   listCycles,
   MilestoneQuery,
   listMilestones,
-  Milestone,
   MilestoneInput,
 } from "./projects";
 import { PageQuery, Ref, Uuid } from "./validation";
@@ -38,8 +36,8 @@ const cycle = { cycleId: Uuid };
 const milestone = { ...project, milestoneId: Uuid };
 const update = { ...project, updateId: Uuid };
 const milestoneReceipt = {
-  receipt: Schema.Struct(
-    Struct.pick(Milestone.fields, [
+  receipt: (milestone: Effect.Success<ReturnType<typeof createMilestone>>) =>
+    Struct.pick(milestone, [
       "id",
       "projectId",
       "name",
@@ -48,19 +46,31 @@ const milestoneReceipt = {
       "version",
       "sortOrder",
     ]),
-  ),
 };
 const updateReceipt = {
-  receipt: Schema.Struct({
-    ...Struct.pick(SavedProjectUpdate.fields, ["outcome"]),
-    update: Schema.Struct(
-      Struct.pick(SavedProjectUpdate.fields.update.fields, [
-        "id",
-        "projectId",
-        "health",
-        "version",
+  receipt: ({ outcome, update }: Effect.Success<ReturnType<typeof changeProjectUpdate>>) => ({
+    outcome,
+    update: Struct.pick(update, ["id", "projectId", "health", "version"]),
+  }),
+};
+const scheduleReceipt = {
+  receipt: ({ project, changes }: Effect.Success<ReturnType<typeof reconcileCycles>>) => ({
+    project: {
+      ...Struct.pick(project, ["id", "key", "version"]),
+      cycleSettings: Struct.pick(project.cycleSettings, [
+        "enabled",
+        "lengthWeeks",
+        "startDay",
+        "cyclesAhead",
+        "carryOver",
       ]),
-    ),
+    },
+    changes: Struct.pick(changes, [
+      "cyclesCreated",
+      "cyclesRemoved",
+      "cyclesRedated",
+      "issuesReleased",
+    ]),
   }),
 };
 
@@ -152,12 +162,14 @@ export const planningTools = {
     false,
     Schema.Struct({ ...project, ...SetCycleSettings.fields }),
     (member, { project, ...input }) => reconcileCycles(member, project, input),
+    scheduleReceipt,
   ),
   subspace_reconcile_cycles: tool(
     "Advance a project's cycle schedule.",
     false,
     Schema.Struct({ ...project, relayedCrew: OptionalRelay }),
     (member, { project, relayedCrew }) => advanceCycles(member, project, relayedCrew),
+    scheduleReceipt,
   ),
   subspace_add_issues_to_cycle: tool(
     "Assign issues to a current or upcoming cycle.",
@@ -165,5 +177,15 @@ export const planningTools = {
     Schema.Struct({ ...cycle, ...AddCycleIssues.fields }),
     (member, { cycleId, issues, relayedCrew }) =>
       addCycleIssues(member, cycleId, issues, relayedCrew),
+    {
+      receipt: ({ cycle, added, skipped, skippedCount }) => ({
+        cycle: Struct.pick(cycle, ["id", "projectId", "number", "state"]),
+        added,
+        skipped: skipped.map((issue) =>
+          Struct.pick(issue, ["id", "identifier", "reason", "fromTrackerId"]),
+        ),
+        skippedCount,
+      }),
+    },
   ),
 };

@@ -2,11 +2,9 @@ import { Effect, Schema, Struct } from "effect";
 import {
   ArchiveDocumentQuery,
   CoreDocumentQuery,
-  CoreDocument,
   NewCoreDocument,
   ReferenceQuery,
   SaveDocument,
-  SavedDocument,
   SetDocumentParent,
 } from "./core-documents/schemas";
 import { TemplateQuery } from "./core-documents/template-schemas";
@@ -17,7 +15,6 @@ import {
   CreateDocument,
   DocumentQuery,
   EditDocument,
-  IssueDocumentMetadata,
   listAnyDocumentRevisions,
   listDocuments,
   readAnyDocument,
@@ -30,7 +27,11 @@ import { withStore } from "./project-documents/records";
 import { listTypes, TypeQuery } from "./project-documents/types";
 import { readSelectedProject } from "./projects";
 import { documentReferencesWith, listDocumentsWith } from "./stores/documents/documents";
-import { createDocumentWith, setDocumentParentWith } from "./stores/documents/edits";
+import {
+  type archiveDocumentWith,
+  createDocumentWith,
+  setDocumentParentWith,
+} from "./stores/documents/edits";
 import { listTemplatesWith } from "./stores/documents/templates";
 import { PageQuery, Ref, Uuid } from "./validation";
 
@@ -40,8 +41,8 @@ const project = { project: Ref };
 const { title, content, documentTypeId, templateId } = NewCoreDocument.fields;
 const text = { title, content, documentTypeId, templateId };
 const ChildDocument = Schema.Struct({ ...text, parentId: Uuid });
-const legacyDocumentReceipt = Schema.Struct(
-  Struct.pick(IssueDocumentMetadata.fields, [
+const issueDocumentReceipt = (document: Effect.Success<ReturnType<typeof createDocument>>) =>
+  Struct.pick(document, [
     "id",
     "issueId",
     "reference",
@@ -49,34 +50,22 @@ const legacyDocumentReceipt = Schema.Struct(
     "revision",
     "archived",
     "archivedAt",
-  ]),
-);
-const coreDocumentReceipt = Schema.Struct(
-  Struct.pick(CoreDocument.fields, [
-    "id",
-    "title",
-    "version",
-    "revisionNumber",
-    "home",
-    "parentId",
-    "archivedAt",
-  ]),
-);
-const savedCoreReceipt = Schema.Struct({
-  document: coreDocumentReceipt,
-  outcome: SavedDocument.fields.outcome,
+  ]);
+const coreDocumentReceipt = (document: Effect.Success<ReturnType<typeof archiveDocumentWith>>) => ({
+  ...Struct.pick(document, ["id", "title", "version", "revisionNumber", "parentId", "archivedAt"]),
+  home: document.home && Struct.pick(document.home, ["kind", "id", "name"]),
 });
-const archiveReceipt = Schema.Struct({
-  ...Struct.pick(coreDocumentReceipt.fields, ["id", "title", "archivedAt"]),
-  issueId: Schema.optionalKey(legacyDocumentReceipt.fields.issueId),
-  reference: Schema.optionalKey(legacyDocumentReceipt.fields.reference),
-  revision: Schema.optionalKey(legacyDocumentReceipt.fields.revision),
-  archived: Schema.optionalKey(legacyDocumentReceipt.fields.archived),
-  version: Schema.optionalKey(coreDocumentReceipt.fields.version),
-  revisionNumber: Schema.optionalKey(coreDocumentReceipt.fields.revisionNumber),
-  home: Schema.optionalKey(coreDocumentReceipt.fields.home),
-  parentId: Schema.optionalKey(coreDocumentReceipt.fields.parentId),
+const savedCoreReceipt = ({
+  document,
+  outcome,
+}: Effect.Success<ReturnType<typeof setDocumentParentWith>>) => ({
+  document: coreDocumentReceipt(document),
+  outcome,
 });
+const savedDocumentReceipt = (result: Effect.Success<ReturnType<typeof saveAnyDocument>>) =>
+  "document" in result ? savedCoreReceipt(result) : issueDocumentReceipt(result);
+const archiveReceipt = (result: Effect.Success<ReturnType<typeof archiveAnyDocument>>) =>
+  "issueId" in result ? issueDocumentReceipt(result) : coreDocumentReceipt(result);
 
 export const documentTools = {
   subspace_list_documents: tool(
@@ -112,7 +101,7 @@ export const documentTools = {
     false,
     Schema.Struct({ ...issue, ...CreateDocument.fields }),
     (member, { issue, ...input }) => createDocument(member, issue, input),
-    { receipt: legacyDocumentReceipt },
+    { receipt: issueDocumentReceipt },
   ),
   subspace_list_document_templates: tool(
     "List document templates you can read. Send homeKind and a project or initiative UUID as homeId to find the templates for a new document there.",
@@ -131,7 +120,7 @@ export const documentTools = {
     false,
     Schema.Struct({ ...document, ...EditDocument.fields }),
     (member, { document, ...input }) => saveAnyDocument(member, document, input),
-    { receipt: legacyDocumentReceipt },
+    { receipt: savedDocumentReceipt },
   ),
   subspace_archive_document: tool(
     "Archive an issue, project or initiative document. When signed officer document writes are enabled, captains ask the rear admiral to archive an issue document. A person archives a document that requires human approval. An organisation administrator can archive any project or initiative document; otherwise it takes the lead of the project, or the owner of the initiative, that is its home. For a page with active children, send children=archive or children=moveUp.",
@@ -199,6 +188,6 @@ export const documentTools = {
     false,
     Schema.Struct({ ...document, ...SaveDocument.fields }),
     (member, { document, ...input }) => saveAnyDocument(member, document, input),
-    { receipt: savedCoreReceipt },
+    { receipt: savedDocumentReceipt },
   ),
 };

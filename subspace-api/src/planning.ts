@@ -98,7 +98,6 @@ const Save = Schema.Struct({
   outcome: Schema.Literals(["created", "updated", "unchanged"]),
   mentionOutcome: Schema.Null,
 });
-export { Save as SavedProjectUpdate };
 const body = Paragraph(50_000).check(Schema.isPattern(/\S/u));
 export const ProjectUpdateInput = Schema.Struct({
   body,

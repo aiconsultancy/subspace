@@ -12,6 +12,12 @@ import { testDatabase } from "./entra-stack";
 import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 
 type Evidence = typeof IssueEvidence.Type;
+type EvidenceReceipt = Pick<
+  Evidence,
+  "id" | "version" | "pullRequestUrl" | "commitSha" | "mediaRevision"
+> & {
+  media: { id: string }[];
+};
 type Page<T> = { items: T[]; nextCursor: string | null };
 type Issue = { id: string; identifier: string };
 type Activity = { kind: string; data: { evidenceId?: string } };
@@ -102,7 +108,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         stateId,
       });
     const add = (issue: string, title: string, fields: object = {}, token = person) =>
-      value<Evidence>("add_issue_evidence", { issue, title, ...fields }, token);
+      value<EvidenceReceipt>("add_issue_evidence", { issue, title, ...fields }, token);
     const list = (issue: string, token = person) =>
       value<Page<Evidence>>("list_issue_evidence", { issue }, token);
     const activity = async (id: string) =>
@@ -395,21 +401,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       const entry = await add(issue, "  Exit button  ", fields);
       const target = { issue: id, evidenceId: entry.id };
-      expect(entry).toMatchObject({
+      expect(entry).toEqual({
+        id: expect.any(String),
+        version: 1,
+        mediaRevision: 0,
+        media: [],
         pullRequestUrl: fields.pullRequestUrl,
-        title: "Exit button",
-        issueId: id,
         commitSha: "abcdef0",
-        source: "mcp",
-        canEdit: true,
       });
       const listing = await list(id);
-      expect(listing).toEqual({ items: [{ ...entry, note }], nextCursor: null });
+      expect(listing).toMatchObject({
+        items: [
+          { ...entry, title: "Exit button", issueId: id, note, source: "mcp", canEdit: true },
+        ],
+        nextCursor: null,
+      });
       expect(await request(`/issues/${id}/evidence`, 200, "GET", undefined, person)).toEqual({
         ...listing,
         guardedActorId: expect.any(String),
       });
-      const updated = await value<Evidence>("update_issue_evidence", {
+      const updated = await value<EvidenceReceipt>("update_issue_evidence", {
         ...target,
         version: entry.version,
         note: null,
@@ -438,10 +449,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const human = { issue, evidenceId: humanEntry.id, version: humanEntry.version };
       const fleet = { issue, evidenceId: fleetEntry.id, version: fleetEntry.version };
       const upload = await stage(captain);
-      expect((await list(issue, captain)).items).toEqual(
+      const listed = (await list(issue, captain)).items;
+      expect(listed).toEqual(
         expect.arrayContaining([
-          { ...humanEntry, note: "**On behalf of Rowan (Example 1):** Verified.", canEdit: false },
-          { ...fleetEntry, note: null, canEdit: true },
+          expect.objectContaining({ ...humanEntry, canEdit: false }),
+          expect.objectContaining({ ...fleetEntry, canEdit: true }),
         ]),
       );
       await refusal("update_issue_evidence", { ...human, title: "Unauthorised" }, 403, captain);
@@ -452,20 +464,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
         captain,
       );
       await refusal("remove_issue_evidence", human, 403, captain);
-      const own = await value<Evidence>(
+      const own = await value<EvidenceReceipt>(
         "update_issue_evidence",
         { ...fleet, title: "Captain's own edit" },
         captain,
       );
-      expect((await list(issue)).items.every(({ canEdit }) => canEdit)).toBe(true);
-      const humanEdit = await value<Evidence>("update_issue_evidence", {
+      const humanEdit = await value<EvidenceReceipt>("update_issue_evidence", {
         ...fleet,
         version: own.version,
         note: "**On behalf of Rowan (Example 1):** Rechecked.",
       });
-      expect(humanEdit.updatedBy).toEqual(humanEntry.createdBy);
+      const entries = (await list(issue)).items;
+      expect(entries.every(({ canEdit }) => canEdit)).toBe(true);
+      expect(entries.find(({ id }) => id === fleetEntry.id)).toMatchObject({
+        updatedBy: listed.find(({ id }) => id === humanEntry.id)!.createdBy,
+        note: "**On behalf of Rowan (Example 1):** Rechecked.",
+      });
       await value("remove_issue_evidence", { ...fleet, version: humanEdit.version });
-      expect((await list(issue)).items).toEqual([
+      expect((await list(issue)).items).toMatchObject([
         { ...humanEntry, note: "**On behalf of Rowan (Example 1):** Verified." },
       ]);
       await refusal("list_issue_evidence", { issue }, 404, outsider);
@@ -485,8 +501,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       await refusal("add_issue_evidence", fields, 400);
       const entry = await add(issue, fields.title, { relayedCrew }, captain);
-      expect(entry.relayedCrew).toEqual(relayedCrew);
-      const updated = await value<Evidence>(
+      const [saved] = (await list(issue, captain)).items;
+      expect(saved).toMatchObject({ id: entry.id, relayedCrew });
+      const updated = await value<EvidenceReceipt>(
         "update_issue_evidence",
         {
           issue,
@@ -511,7 +528,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       for (const kind of ["evidence.added", "evidence.edited", "evidence.removed"]) {
         expect(activity.items.find((item) => item.kind === kind)).toMatchObject({
           kind,
-          actor: { userId: entry.createdBy.userId },
+          actor: { userId: saved!.createdBy.userId },
           data: { evidenceId: entry.id, relayedCrew },
         });
       }
@@ -529,14 +546,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
         },
         captain,
       );
-      expect(entry.media.map(({ fileName }) => fileName)).toEqual([
-        upload.fileName,
-        second.fileName,
-      ]);
+      const media = (await list(issue, captain)).items[0]!.media;
+      expect(media.map(({ fileName }) => fileName)).toEqual([upload.fileName, second.fileName]);
+      expect(entry.media).toEqual(media.map(({ id }) => ({ id })));
       expect((await activity(id)).filter(({ kind }) => kind.startsWith("evidence."))).toEqual([
         expect.objectContaining({ kind: "evidence.added", data: { evidenceId: entry.id } }),
       ]);
-      const screenshot = entry.media[0]!;
+      const screenshot = media[0]!;
       expect(screenshot).toMatchObject({ fileName: upload.fileName, sha256: upload.sha256 });
 
       expect(await value("get_chat_upload", { reference: upload.reference }, captain)).toEqual(
@@ -573,7 +589,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
         content: [image],
       });
       await refusal("view_image", { kind: "evidence", reference: attachment.mediaId }, 404);
-      expect((await list(issue, captain)).items[0]?.media).toEqual(entry.media);
     });
 
     test("a failed second copy leaves no new entry, activity or blob", async () => {
@@ -738,14 +753,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         addUploads: Array(issueEvidenceImageMaximum).fill(reference),
       };
       const put = api.store.put;
-      let replacement: Evidence | undefined;
+      let replacement: EvidenceReceipt | undefined;
       spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
         await api.execute(
           "UPDATE uploads SET write_lease_until = $1 WHERE issue_id = $2 AND state = 'pending'",
           engine === "sqlite" ? 1 : "2000-01-01T00:00:00Z",
           id,
         );
-        replacement = await value<Evidence>("update_issue_evidence", modify);
+        replacement = await value<EvidenceReceipt>("update_issue_evidence", modify);
         return put(...args);
       });
       await refusal("update_issue_evidence", modify, 409);
@@ -757,7 +772,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(saved.filter(({ state }) => state === "deleted")).toHaveLength(
         issueEvidenceImageMaximum,
       );
-      expect(await value<Evidence>("update_issue_evidence", modify)).toEqual(replacement!);
+      expect(await value<EvidenceReceipt>("update_issue_evidence", modify)).toEqual(replacement!);
     });
 
     test("separates REST image keys from MCP edit keys", async () => {
@@ -769,7 +784,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         json<{ id: string }>(await uploadImage(issue, entry.id, { idempotencyKey: key }), 201);
       const rest = await postImage();
       const edit = { issue, evidenceId: entry.id, version: entry.version, addUploads: [reference] };
-      const updated = await value<Evidence>("update_issue_evidence", {
+      const updated = await value<EvidenceReceipt>("update_issue_evidence", {
         ...edit,
         idempotencyKey: key,
       });
@@ -806,7 +821,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       ).toMatchObject(staleMedia);
       const edit = { version: entry.version, title: "Edited", expectedMediaRevision: 0 };
       expect(await request(path, 409, "PATCH", edit)).toMatchObject(staleMedia);
-      expect(await request(path)).toMatchObject({ title: entry.title, version: entry.version });
+      expect(await request(path)).toMatchObject({ title: "Proof", version: entry.version });
       const changed = await request<Evidence>(path, 200, "PATCH", {
         ...edit,
         expectedMediaRevision: saved.mediaRevision,
@@ -881,21 +896,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const current = (await list(issue)).items[0]!;
       expect(current).toMatchObject({
         mediaRevision: conflict.currentMediaRevision,
-        title: entry.title,
+        title: "Proof",
         version: entry.version,
       });
       expect(current.media).toHaveLength(2);
       expect(current.media[0]!.id).toBe(entry.media[0]!.id);
 
       const retry = { ...edit, expectedMediaRevision: current.mediaRevision };
-      const saved = await value<Evidence>("update_issue_evidence", retry);
-      expect(saved).toMatchObject({
-        title: edit.title,
+      const saved = await value<EvidenceReceipt>("update_issue_evidence", retry);
+      expect(saved).toEqual({
+        id: entry.id,
+        pullRequestUrl: entry.pullRequestUrl,
+        commitSha: entry.commitSha,
         version: current.version + 1,
         mediaRevision: current.mediaRevision + 2,
+        media: [{ id: current.media[1]!.id }, { id: expect.any(String) }],
       });
       expect(saved.media.map(({ id }) => id)).not.toContain(entry.media[0]!.id);
-      expect(await value<Evidence>("update_issue_evidence", retry)).toEqual(saved);
+      expect(await value<EvidenceReceipt>("update_issue_evidence", retry)).toEqual(saved);
       expect(writes).toHaveBeenCalledTimes(3);
     });
 
@@ -937,11 +955,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         inProgress = await refusal("update_issue_evidence", edit, 409);
         return put(...args);
       });
-      const updated = await value<Evidence>("update_issue_evidence", edit);
+      const updated = await value<EvidenceReceipt>("update_issue_evidence", edit);
       expect(inProgress).toHaveProperty("type", "urn:subspace:problem:upload-in-progress");
       expect(updated.mediaRevision).toBe(2);
-      expect(updated.media.at(-1)).toHaveProperty("idempotencyKey", edit.idempotencyKey);
-      expect(await value<Evidence>("update_issue_evidence", edit)).toEqual(updated);
+      expect((await list(issue)).items[0]?.media.at(-1)).toMatchObject({
+        ...updated.media.at(-1),
+        idempotencyKey: edit.idempotencyKey,
+      });
+      expect(await value<EvidenceReceipt>("update_issue_evidence", edit)).toEqual(updated);
       expect(writes).toHaveBeenCalledTimes(1);
       expect((await activity(id)).filter(({ kind }) => kind.startsWith("evidence."))).toHaveLength(
         2,
@@ -971,7 +992,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const blobs = await api.blobNames();
       const put = api.store.put;
       const idempotencyKey = "create:race";
-      let winner: Evidence | undefined;
+      let winner: EvidenceReceipt | undefined;
       spyOn(api.store, "put").mockImplementationOnce(async (...args) => {
         winner = await add(issue, "First to publish", { idempotencyKey });
         return put(...args);
@@ -979,7 +1000,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       const replay = await add(issue, "Copy first", { idempotencyKey, uploads: [reference] });
       expect(replay).toEqual(winner!);
-      expect((await list(issue)).items).toEqual([{ ...winner!, note: null }]);
+      expect((await list(issue)).items).toMatchObject([
+        { ...winner!, title: "First to publish", note: null },
+      ]);
       expect(await reservations(id)).toMatchObject([{ evidence_id: null, state: "deleted" }]);
       expect(await api.blobNames()).toEqual(blobs);
     });
@@ -991,7 +1014,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const before = await activity(id);
       const target = { issue, evidenceId: entry.id, version: entry.version };
       const edit = { ...target, addUploads: [reference] };
-      const updated = await value<Evidence>("update_issue_evidence", edit);
+      const updated = await value<EvidenceReceipt>("update_issue_evidence", edit);
       expect(updated.version).toBe(entry.version + 1);
       expect(updated.media).toHaveLength(1);
       const after = await activity(id);
@@ -1005,15 +1028,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await refusal("update_issue_evidence", edit, 409)).toMatchObject({
         currentVersion: updated.version,
       });
-      const unchanged = await value<Evidence>("update_issue_evidence", {
+      const unchanged = await value<EvidenceReceipt>("update_issue_evidence", {
         ...target,
         version: updated.version,
-        title: entry.title,
+        title: "Screenshot revisions",
         addUploads: [],
         removeMediaIds: [],
       });
       expect(unchanged).toEqual(updated);
-      expect((await list(issue)).items).toEqual([{ ...updated, note: null }]);
+      expect((await list(issue)).items).toMatchObject([
+        {
+          id: updated.id,
+          version: updated.version,
+          mediaRevision: updated.mediaRevision,
+          media: updated.media,
+          note: null,
+        },
+      ]);
       expect(await reservations(id)).toEqual(saved);
       expect(await activity(id)).toEqual(after);
     });
@@ -1122,13 +1153,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(failed.isError).toBe(true);
       expect(writes).toHaveBeenCalledTimes(2);
       writes.mockRestore();
-      expect((await list(issue, captain)).items).toEqual([{ ...entry, note: null }]);
+      const [unchanged] = (await list(issue, captain)).items;
+      expect(unchanged).toMatchObject({ ...entry, title: "Full entry", note: null });
       expect(await activity(id)).toEqual(before);
       expect(await api.blobNames()).toEqual(blobs);
 
       await api.trackIssueTouches();
       const relayedCrew = { name: "Example reviewer", model: "Example 1" };
-      const updated = await value<Evidence>(
+      const updated = await value<EvidenceReceipt>(
         "update_issue_evidence",
         {
           ...target,
@@ -1159,13 +1191,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
           expect.objectContaining({ data: { evidenceId: entry.id, relayedCrew } }),
           ...removals.map((removedMediaId) =>
             expect.objectContaining({
-              actor: expect.objectContaining({ userId: entry.createdBy.userId }),
+              actor: expect.objectContaining({ userId: unchanged!.createdBy.userId }),
               data: { evidenceId: entry.id, relayedCrew, removedMediaId },
             }),
           ),
           ...added.map(({ id: addedMediaId }) =>
             expect.objectContaining({
-              actor: expect.objectContaining({ userId: entry.createdBy.userId }),
+              actor: expect.objectContaining({ userId: unchanged!.createdBy.userId }),
               data: { evidenceId: entry.id, relayedCrew, addedMediaId },
             }),
           ),

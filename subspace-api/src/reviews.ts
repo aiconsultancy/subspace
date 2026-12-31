@@ -101,7 +101,6 @@ const Review = Schema.Struct({
   recordedBy: Person,
   createdAt: Timestamp,
 });
-export { Review as ReviewRecord };
 
 /** Runs the review reads of one caller. */
 export function withReviewReads<A, E, R>(

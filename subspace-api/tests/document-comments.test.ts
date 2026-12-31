@@ -728,6 +728,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(
         await tool<Comment>("subspace_delete_document_comment", { ...comment, version: 2 }),
       ).toMatchObject({ id: reply.id, deletedAt: expect.any(String) });
+      expect(await list({ rootId: root.id })).toMatchObject({
+        items: [{ id: reply.id, body: "" }],
+      });
       await tool("subspace_create_document_comment", { document, body: "Hi" }, viewer, 403);
       await tool("subspace_edit_document_comment", { ...comment, body: "Hi" }, admin, 409);
     });
