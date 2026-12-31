@@ -71,3 +71,53 @@ export function answerDecisionCard(
     },
   );
 }
+
+/** One answer to a call for cards: every record under this title, or missing. */
+interface Answer {
+  readonly title: string | null;
+  readonly status?: number;
+  readonly held?: Promise<void>;
+}
+
+function titled(reference: string, title: string | null) {
+  const card = resolve(reference);
+
+  if (card.kind === "issue")
+    return { ...card, issue: title && { ...card.issue, title } };
+
+  if (card.kind === "decision")
+    return { ...card, decision: title && { ...card.decision, title } };
+
+  return card;
+}
+
+/** Answers the calls for cards in turn. Any further call gets the last answer. */
+export function answerCalls(...answers: readonly Answer[]) {
+  const calls: string[][] = [];
+  let answered = 0;
+
+  server.use(
+    http.post<PathParams, { references: string[] }>(
+      "*/api/v1/resolve",
+      async ({ request }) => {
+        const { references } = await request.json();
+        const answer = answers[Math.min(calls.length, answers.length - 1)];
+
+        calls.push(references);
+        await answer?.held;
+        answered += 1;
+
+        return HttpResponse.json(
+          {
+            items: references.map((reference) =>
+              titled(reference, answer?.title ?? null),
+            ),
+          },
+          { status: answer?.status ?? 200 },
+        );
+      },
+    ),
+  );
+
+  return { calls, answered: () => answered };
+}
