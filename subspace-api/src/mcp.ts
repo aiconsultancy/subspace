@@ -229,11 +229,10 @@ function dispatch(
     if (method === "tools/list") {
       const tools = Object.entries(mcpTools)
         .filter(([name]) => served(name))
-        .map(([name, { description, inputSchema, outputSchema, annotations, view }]) => ({
+        .map(([name, { description, inputSchema, annotations, view }]) => ({
           name,
           description,
           inputSchema,
-          outputSchema,
           annotations,
           _meta: view && viewToolMeta(bundle, view),
         }));

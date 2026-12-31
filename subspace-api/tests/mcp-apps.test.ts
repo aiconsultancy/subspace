@@ -616,12 +616,6 @@ describe("MCP Apps over the API", () => {
   });
 
   test("an issue update returns the current version without echoing the issue text", async () => {
-    const catalogue = (await rpc("tools/list")).result as {
-      tools: { name: string; outputSchema?: { required?: string[] } }[];
-    };
-    expect(
-      catalogue.tools.find(({ name }) => name === "subspace_update_issue")?.outputSchema?.required,
-    ).toContain("version");
     const description = "Technical notes for this issue. ".repeat(1000).trim();
     const created = await tool<{ identifier: string; version: number }>("subspace_create_issue", {
       project: "EXA",

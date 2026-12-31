@@ -36,12 +36,10 @@ export function tool<S extends Schema.Decoder<unknown>, A, E>(
   { advertisedSchema = schema, receipt, view }: ToolOptions = {},
 ) {
   const document = Schema.toJsonSchemaDocument(advertisedSchema, { onExcessProperty: "error" });
-  const output = receipt && Schema.toJsonSchemaDocument(receipt, { onExcessProperty: "error" });
   const toReceipt = receipt && Schema.decodeUnknownSync(receipt);
   return {
     description: receipt ? `${description} Returns a write receipt.` : description,
     inputSchema: { ...document.schema, type: "object", $defs: document.definitions },
-    outputSchema: output && { ...output.schema, type: "object", $defs: output.definitions },
     annotations: { readOnlyHint: readOnly, openWorldHint: false },
     view,
     call: (member: Member, input: unknown): Effect.Effect<unknown, ToolProblem, ToolServices> =>
