@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Queue, type Scope, Stream } from "effect";
 import type { Done } from "effect/Cause";
@@ -36,9 +36,11 @@ import {
 import { withSqlite } from "./local-sqlite";
 
 // Each case seeds its own organisation, so they can share one migrated PostgreSQL database.
-let database: ReturnType<typeof isolatedDatabase> | undefined;
-const sharedDatabase = () => (database ??= isolatedDatabase("live_streams"));
-afterAll(async () => (await database)?.drop());
+let database: Awaited<ReturnType<typeof isolatedDatabase>> | undefined;
+beforeAll(async () => {
+  if (testDatabase) database = await isolatedDatabase("live_streams");
+}, 30_000);
+afterAll(() => database?.drop());
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
@@ -95,13 +97,12 @@ function withLiveHub<A, E, R>(
   }).pipe(Effect.timeout("5 seconds"));
 }
 
-async function withPostgresLive<A, E>(
+function withPostgresLive<A, E>(
   exercise: (
     fixture: Fixture,
     notices: Queue.Queue<string>,
   ) => Effect.Effect<A, E, Scope.Scope | SelectedDatabase>,
 ) {
-  const { url } = await sharedDatabase();
   return Effect.runPromise(
     Effect.gen(function* () {
       const fixture = yield* seedPostgres(yield* Database);
@@ -114,7 +115,7 @@ async function withPostgresLive<A, E>(
     }).pipe(
       Effect.scoped,
       Effect.provide(postgresChangeSourceLayer()),
-      Effect.provide(databaseLayer(url)),
+      Effect.provide(databaseLayer(database!.url)),
     ),
   );
 }
@@ -522,6 +523,7 @@ function expectSharedStatements(totals: number[][], commentReadsPerTab: number) 
 test.skipIf(!testDatabase)(
   "shares PostgreSQL comment and badge reads across a member's streams",
   async () => expectSharedStatements(await withPostgresLive(countLiveStatements), 0),
+  30_000,
 );
 
 test("shares SQLite badge reads across a member's streams", async () => {

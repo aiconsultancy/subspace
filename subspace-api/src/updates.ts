@@ -284,14 +284,19 @@ export type Access = {
 /** What a member may read, whatever a stream asks for. In organisation mode that is every project. */
 type MemberAccess = Omit<Access, "projects"> & { readonly actor: Member };
 
-/** The access of one stream: the projects it asked for that the member can still read. */
-const requestedAccess = <A extends MemberAccess>(access: A, requested: ReadonlySet<string>) => ({
-  ...access,
-  projects:
+/** The access of one stream: the projects it asked for that the member can still read, and their event. */
+function requestedAccess<A extends MemberAccess>(
+  access: A,
+  requested: ReadonlySet<string>,
+  update?: Update,
+) {
+  const projects =
     access.mode === "organisation"
       ? requested
-      : new Set([...requested].filter((id) => access.readableProjects.has(id))),
-});
+      : new Set([...requested].filter((id) => access.readableProjects.has(id)));
+  const wanted = update && update !== "accessChanged" && concerns(projects, update);
+  return { ...access, projects, data: wanted ? access.data : null };
+}
 
 const operatedIds = (fleets: MyFleets) =>
   new Set(fleets.items.filter((item) => item.role !== "observer").map((item) => item.id));
@@ -489,7 +494,7 @@ const memberAccess = (member: Member, update?: Update) =>
 
 /** The live access of a stream's requested projects, read from the selected database's snapshot. */
 export const streamAccess = (member: Member, requested: ReadonlySet<string>, update?: Update) =>
-  Effect.map(memberAccess(member, update), (access) => requestedAccess(access, requested));
+  Effect.map(memberAccess(member, update), (access) => requestedAccess(access, requested, update));
 
 type EventAccess<E, R> = Access & { readonly badge?: Effect.Effect<string | null, E, R> };
 
@@ -716,10 +721,8 @@ export function subscriberChangesStream<E, R>(
               return "event: accessChanged\ndata: null\n\n";
             }
             if (confirmed.access.badge && subscriber.badges) return yield* confirmed.access.badge;
-            if (refreshUpdate === "accessChanged" || !concerns(access.projects, refreshUpdate))
-              return null;
             const { data } = confirmed.access;
-            if (!data) return null;
+            if (refreshUpdate === "accessChanged" || !data) return null;
             return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
           });
 
@@ -829,7 +832,7 @@ export function subscribe(references: readonly string[], badges: boolean) {
       if (!update || update === "accessChanged") return streamAccess(member, requested, update);
       return hub
         .readEvent(update, authority, eventAccess(member, store, update))
-        .pipe(Effect.map((access) => requestedAccess(access, requested)));
+        .pipe(Effect.map((access) => requestedAccess(access, requested, update)));
     };
     const lifetime = Math.max(0, Math.min(180_000, member.tokenExpiresAt * 1000 - Date.now()));
     const changes = subscriberChangesStream(

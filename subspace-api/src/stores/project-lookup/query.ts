@@ -26,12 +26,13 @@ export function projectsScope(
   const named = references.map(projectReference);
   const ids = named.flatMap((ref) => (ref.kind === "id" ? [ref.id] : []));
   const keys = named.flatMap((ref) => (ref.kind === "key" ? [ref.key] : []));
-  return and(
-    eq(projects.organisationId, organisationId),
+  // Both sides name the organisation, or SQLite reads all of its projects for a mixed list.
+  const organisation = eq(projects.organisationId, organisationId);
+  return (
     or(
-      ids.length ? inArray(projects.id, ids) : undefined,
-      keys.length ? inArray(projects.key, keys) : undefined,
-    ) ?? sql`false`,
+      ids.length ? and(organisation, inArray(projects.id, ids)) : undefined,
+      keys.length ? and(organisation, inArray(projects.key, keys)) : undefined,
+    ) ?? sql`false`
   );
 }
 

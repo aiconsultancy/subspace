@@ -26,6 +26,22 @@ const oneProject = {
   },
 };
 
+/** A project of another organisation, whose lead belongs there too. */
+const foreignProject = (read: ReturnType<typeof postgresRows>) =>
+  Effect.gen(function* () {
+    const org = crypto.randomUUID();
+    const lead = crypto.randomUUID();
+    const project = { id: crypto.randomUUID(), key: "FOREIGN" };
+    yield* read(
+      sql`insert into organisations (id, provider, external_id) values (${org}, 'dev', ${org})`,
+    );
+    yield* read(sql`insert into users (id, organisation_id, subject, display_name)
+      values (${lead}, ${org}, 'lead', 'Example Lead')`);
+    yield* read(sql`insert into projects (id, organisation_id, key, name, lead_id, created_by_user_id, default_state_id)
+      values (${project.id}, ${org}, ${project.key}, 'Example project', ${lead}, ${lead}, ${crypto.randomUUID()})`);
+    return project;
+  });
+
 const checkAdmission = Effect.gen(function* () {
   const selected = yield* SelectedDatabase;
   const read =
@@ -40,6 +56,7 @@ const checkAdmission = Effect.gen(function* () {
     values (${id}, ${org}, 'viewer', 'Example Viewer')`);
   yield* read(sql`insert into initiatives (id, organisation_id, name, owner_id)
     values (${initiative}, ${org}, 'Example initiative', ${id})`);
+  const foreign = yield* foreignProject(read);
   const projects = Array.from({ length: 32 }, (_, index) => ({
     id: crypto.randomUUID(),
     key: `PROJ${index}`,
@@ -125,10 +142,12 @@ const checkAdmission = Effect.gen(function* () {
     );
     expect([...admitted!.projects]).toEqual([first.id]);
     const rejects = (refs: string[], badges = true) => Effect.flip(open(refs, badges));
-    expect(yield* rejects(["MISSING"])).toMatchObject({
-      status: 404,
-      detail: "Project not found.",
-    });
+    for (const unknown of ["MISSING", foreign.key, foreign.id])
+      for (const named of [first.key, first.id])
+        expect(yield* rejects([named, unknown])).toMatchObject({
+          status: 404,
+          detail: "Project not found.",
+        });
     expect(yield* rejects([projects[30]!.key])).toMatchObject({
       status: 404,
       detail: "Project unavailable.",
