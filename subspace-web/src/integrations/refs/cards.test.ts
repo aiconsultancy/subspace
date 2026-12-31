@@ -8,6 +8,7 @@ import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 
+import type { PathParams } from "msw";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 const paths = [
@@ -30,7 +31,20 @@ async function openIssue() {
       HttpResponse.json({ ...body, description: keys.join(", ") }),
     ),
   );
-  const cards = countRequests(server.events, "/api/v1/resolve");
+  const calls: ReadonlySet<string>[] = [];
+
+  server.use(
+    http.post<PathParams, { references: string[] }>(
+      "*/api/v1/resolve",
+      async ({ request }) => {
+        const { references } = await request.clone().json();
+
+        calls.push(new Set(references));
+
+        return undefined;
+      },
+    ),
+  );
 
   const inFull = paths.map((path) =>
     countRequests(server.events, `/api/v1/${path}`),
@@ -43,16 +57,19 @@ async function openIssue() {
       expect(screen.getAllByRole("link", { name })).not.toHaveLength(0);
   });
 
-  return { services, cards: cards(), inFull: inFull.map((count) => count()) };
+  return { services, calls, inFull: inFull.map((count) => count()) };
 }
 
 describe("reference cards", { timeout: 30_000 }, () => {
   it("reads the 20 records an issue mentions in one call and none in full", async () => {
-    const { cards, inFull, services } = await openIssue();
+    const { calls, inFull, services } = await openIssue();
 
     expect(inFull).toStrictEqual(keys.map(() => 0));
-    // One call for the description, and up to two for what loads after it.
-    expect(cards).toBeLessThanOrEqual(3);
+    // The description asks for all of them together. What loads after it may make two more calls.
+    expect(
+      calls.filter((call) => keys.every((key) => call.has(key))),
+    ).toHaveLength(1);
+    expect(calls.length).toBeLessThanOrEqual(3);
     // A card has less than its record, so the record's own page must still read it.
     expect(
       services.queryClient.getQueryData(issueKeys.detail("PLAT-3")),
