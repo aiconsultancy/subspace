@@ -11,6 +11,7 @@ import { isolatedDatabase, testDatabase } from "./entra-stack";
 type Plan = {
   readonly "Node Type": string;
   readonly "Index Name"?: string;
+  readonly Alias?: string;
   readonly "Join Type"?: string;
   readonly "Parent Relationship"?: string;
   readonly "Index Cond"?: string;
@@ -25,6 +26,7 @@ test.skipIf(!testDatabase)(
     const { url, client, drop } = await isolatedDatabase("page_plans");
     try {
       const queries: { statement: string; args: unknown[] }[] = [];
+      const issueId = crypto.randomUUID();
       await Effect.runPromise(
         Effect.gen(function* () {
           const db = yield* PgDrizzle.make().pipe(
@@ -56,7 +58,7 @@ test.skipIf(!testDatabase)(
             [
               {
                 issue: {
-                  id: member!.id,
+                  id: issueId,
                   projectId: member!.id,
                   parentId: null,
                   assigneeId: null,
@@ -109,6 +111,10 @@ test.skipIf(!testDatabase)(
         queries.find(({ statement }) => statement.includes('from "issue_comments"'))!,
       );
       expect(comments.some((node) => node["Join Type"] === "Anti")).toBe(false);
+      const commentScan = comments.find(
+        (node) => node["Alias"] === "issue_comments" && node["Node Type"].includes("Index"),
+      );
+      expect(commentScan?.["Index Cond"]).toContain(`issue_id = '${issueId}'`);
     } finally {
       await drop();
     }

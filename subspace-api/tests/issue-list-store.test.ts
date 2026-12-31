@@ -1,6 +1,6 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -18,6 +18,8 @@ import {
   groupIssuesSqlite,
   listIssuesSqlite,
 } from "../src/stores/issue-list/sqlite";
+import { issueConditionsSqlite } from "../src/stores/issue-list/filter";
+import { boundedIssueCount } from "../src/stores/issue-list/query";
 import { today } from "../src/validation";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -1157,6 +1159,25 @@ test("SQLite issue lists and groups match the fixed fixture", async () => {
   const run = await runSqlite();
   expect(run.results).toEqual(expected);
 });
+
+test("SQLite uses the cycle index for both unplanned cycle filters", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      yield* insertSqlite(db, fixture());
+      const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
+      for (const cycle of ["none", "unplanned"]) {
+        const { where } = yield* issueConditionsSqlite(db, member!, { cycle: [cycle] });
+        const plan = yield* db.all<{ detail: string }>(
+          sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
+        );
+        expect(plan.map(({ detail }) => detail)).toContainEqual(
+          expect.stringContaining(
+            "issues_organisation_cycle_idx (organisation_id=? AND cycle_id=?)",
+          ),
+        );
+      }
+    }),
+  ));
 
 describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
   test("match the same expectations and SQLite cursors on the same fixture", async () => {

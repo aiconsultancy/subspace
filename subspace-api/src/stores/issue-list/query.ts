@@ -141,7 +141,9 @@ export function issueWhere(
       or(
         cycleIds.length ? inArray(cycles.id, cycleIds) : undefined,
         projectId ? inArray(bindings.cycleNumber, values) : undefined,
-        values.includes("none") || values.includes("unplanned") ? isNull(cycles.id) : undefined,
+        values.includes("none") || values.includes("unplanned")
+          ? isNull(issues.cycleId)
+          : undefined,
         values.includes("current") ? eq(cycles.state, "current") : undefined,
         values.includes("next") ? adjacent("upcoming") : undefined,
         values.includes("previous") ? adjacent("closed") : undefined,

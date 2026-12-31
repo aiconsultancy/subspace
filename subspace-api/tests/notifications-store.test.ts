@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { inArray } from "drizzle-orm";
 import { Effect, Exit } from "effect";
 import { listAuditWith } from "../src/audit";
 import { Database, databaseLayer } from "../src/db";
@@ -33,6 +34,7 @@ type Access = { readonly store: NotificationStore; readonly audit: AuditStore };
 
 type Backend = {
   seed(): Promise<Fixture>;
+  tieTimes(first: string, second: string): Promise<unknown>;
   run<A>(use: (access: Access) => Effect.Effect<A, unknown>): Promise<A>;
   close(): Promise<void>;
 };
@@ -378,6 +380,7 @@ function scenario() {
         projectId: ids.navProject,
         type: "issueCommentAdded",
         createdAt: minute(1),
+        actorUserId: ids.zed,
         title: "Write the report",
       }),
       notice({
@@ -420,7 +423,7 @@ function scenario() {
         projectId: ids.opsProject,
         type: "issueCommentAdded",
         createdAt: minute(5),
-        actorUserId: agentId,
+        actorUserId: id(),
         title: "Rotate the keys",
       }),
       notice({
@@ -514,6 +517,13 @@ async function sqliteBackend(): Promise<Backend> {
       withDatabase((db) =>
         use({ store: sqliteNotificationStore(db), audit: sqliteAuditStore(db) }),
       ),
+    tieTimes: (first, second) =>
+      withDatabase((db) =>
+        db
+          .update(sqlite.issueNotifications)
+          .set({ createdAt: minute(5) })
+          .where(inArray(sqlite.issueNotifications.id, [first, second])),
+      ),
     close: drop,
   };
 }
@@ -532,6 +542,13 @@ async function postgresBackend(database: PostgresDatabase): Promise<Backend> {
         Effect.flatMap(Database, (db) =>
           use({ store: postgresNotificationStore(db), audit: postgresAuditStore(db) }),
         ),
+      ),
+    tieTimes: (first, second) =>
+      database.client.query(
+        `update issue_notifications set created_at = $1::timestamptz
+          + case when id = $2 then interval '100 microseconds' else interval '900 microseconds' end
+          where id in ($2, $3)`,
+        [minute(5), first, second],
       ),
     close: () => database.drop(),
   };
@@ -660,7 +677,7 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     }
   });
 
-  test("counts and marks only matching unread groups", async () => {
+  test("counts and marks unread groups including inactive and missing senders", async () => {
     const { ids, ada, grace } = await backend.seed();
     const counts = (filters = {} as Parameters<typeof unreadCountsWith>[2]) =>
       backend.run(({ store }) => unreadCountsWith(store, ada, filters));
@@ -700,6 +717,20 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     expect(await unreadIds(backend, ada)).toEqual([ids.n5]);
     expect(await mark()).toEqual({ count: 1 });
     expect(await counts()).toEqual({ total: 0, groups: [] });
+  });
+
+  test("pages through a tie within one millisecond in ID order", async () => {
+    const { ids, ada } = await backend.seed();
+    const tied: [string, string] = [ids.n4, ids.n5];
+    const [first, second] = tied.sort();
+    await backend.tieTimes(first, second);
+    const list = (query: Parameters<typeof listNotificationsWith>[2]) =>
+      backend.run(({ store }) => listNotificationsWith(store, ada, query));
+    const page = await list({ limit: 1 });
+    expect(page.items.map(({ id }) => id)).toEqual([first]);
+    expect(page.nextCursor).toBeString();
+    const next = await list({ limit: 2, cursor: page.nextCursor! });
+    expect(next.items.map(({ id }) => id)).toEqual([second, ids.n3]);
   });
 
   test("accepts a notification identifier in any letter case", async () => {
@@ -902,32 +933,5 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         await (await import("./entra-stack")).isolatedDatabase("notifications_store"),
       ),
     );
-
-    test("keeps cursor order when stored notification times differ within one millisecond", async () => {
-      const database = await (await import("./entra-stack")).isolatedDatabase("inbox_cursor");
-      const backend = await postgresBackend(database);
-      try {
-        const { ids, ada } = await backend.seed();
-        const tied: [string, string] = [ids.n4, ids.n5];
-        tied.sort();
-        const [first, second] = tied;
-        await database.client.query(
-          `update issue_notifications set created_at = $1::timestamptz
-            + case when id = $2 then interval '100 microseconds' else interval '900 microseconds' end
-            where id in ($2, $3)`,
-          [minute(5), first, second],
-        );
-        const page = await backend.run(({ store }) =>
-          listNotificationsWith(store, ada, { limit: 1 }),
-        );
-        expect(page.items.map(({ id }) => id)).toEqual([first]);
-        const next = await backend.run(({ store }) =>
-          listNotificationsWith(store, ada, { limit: 2, cursor: page.nextCursor! }),
-        );
-        expect(next.items.map(({ id }) => id)).toEqual([second, ids.n3]);
-      } finally {
-        await backend.close();
-      }
-    });
   },
 );
