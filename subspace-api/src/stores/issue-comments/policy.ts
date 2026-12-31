@@ -54,6 +54,7 @@ export type CommentChange =
 export type CommentQuery = RootFilters & {
   readonly limit?: number;
   readonly cursor?: string;
+  readonly replies?: number;
 };
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
@@ -126,6 +127,47 @@ export function commentDtoWith(
   );
 }
 
+/** The scope of a thread's reply cursors, wherever its first page was read. */
+const replyScope = (member: Member, issue: string, root: string) => ({
+  org: member.organisationId,
+  issue,
+  root,
+});
+
+/** Shapes one page of roots, each with its first replies. */
+function threadDtosWith(
+  store: IssueCommentReadStore,
+  member: Member,
+  issueId: string,
+  roots: readonly (CommentRecord & { readonly replyCount: number })[],
+  limit: number,
+) {
+  return Effect.gen(function* () {
+    const parents = roots.filter(({ replyCount }) => replyCount).map(({ comment }) => comment.id);
+    const found = parents.length ? yield* store.firstReplies(issueId, parents, limit) : [];
+    const byRoot = Map.groupBy(found, ({ comment }) => comment.parentCommentId);
+    const threads = roots.map((root) => ({ root, replies: byRoot.get(root.comment.id) ?? [] }));
+    const views = threads.flatMap(({ root, replies }) => [
+      root,
+      ...replies.map((reply) => ({ ...reply, archivedAt: root.comment.archivedAt })),
+    ]);
+    const dtos = new Map((yield* commentDtosWith(store, views)).map((dto) => [dto.id, dto]));
+    return threads.map(({ root: { comment, replyCount }, replies }) => {
+      const last = replies.at(-1);
+      return {
+        ...dtos.get(comment.id)!,
+        replies: {
+          items: replies.map((reply) => dtos.get(reply.comment.id)!),
+          nextCursor:
+            last && replyCount > replies.length
+              ? cursorAfter(replyScope(member, issueId, comment.id), commentKey(last))
+              : null,
+        },
+      };
+    });
+  });
+}
+
 function olderReplies(items: readonly CommentRecord[], before: string, limit: number) {
   return Effect.gen(function* () {
     const index = items.findIndex(({ comment }) => comment.id === before);
@@ -162,7 +204,9 @@ export function listCommentsWith(
       const items = rows.slice(0, limit);
       const last = items.at(-1);
       return {
-        items: yield* commentDtosWith(store, items),
+        items: query.replies
+          ? yield* threadDtosWith(store, member, issue.id, items, query.replies)
+          : yield* commentDtosWith(store, items),
         nextCursor: last && rows.length > limit ? cursorAfter(scope, commentKey(last)) : null,
       };
     }
@@ -181,9 +225,7 @@ export function listCommentsWith(
         ? yield* page(
             items,
             {
-              org: member.organisationId,
-              issue: issue.id,
-              root,
+              ...replyScope(member, issue.id, root),
               ...(query.archived ? { archived: true } : {}),
             },
             commentKey,
@@ -252,10 +294,7 @@ export function locateCommentWith(store: IssueCommentReadStore, member: Member, 
       beforeCursor: start ? `before:${window[0]!.comment.id}` : null,
       afterCursor:
         end < replies.length
-          ? cursorAfter(
-              { org: member.organisationId, issue: issueId, root: rootId },
-              commentKey(window.at(-1)!),
-            )
+          ? cursorAfter(replyScope(member, issueId, rootId), commentKey(window.at(-1)!))
           : null,
     };
   });

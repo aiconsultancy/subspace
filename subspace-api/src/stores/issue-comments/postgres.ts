@@ -63,8 +63,12 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .from(comments)
         .innerJoin(users, query.authorJoin)
         .where(query.discussion(issueId, filters, after))
-        .orderBy(...query.discussionOrder)
+        .orderBy(...query.oldestFirst)
         .limit(limit),
+    firstReplies: (issueId, rootIds, limit) =>
+      commentSelection()
+        .where(query.firstReplies(issueId, rootIds, limit))
+        .orderBy(...query.oldestFirst),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       db

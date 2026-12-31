@@ -13,6 +13,9 @@ type Comment = Versioned & {
   mentions: { userId: string }[];
   media: { mediaId: string }[];
   resolvedBy: { userId: string } | null;
+  archivedAt: string | null;
+  replyCount: number;
+  replies?: Page<Comment>;
 };
 /** What `discuss` gave a comment, as the API returns it. */
 const shown = ({ id, mentions, media }: Comment) => ({
@@ -104,6 +107,52 @@ for (const engine of ["sqlite", "postgres"] as const) {
         }
       }
       for (const [name, [few, many]] of Object.entries(counts)) expect(many, name).toBe(few!);
+    }, 60_000);
+
+    test("a page of roots holds each thread's first replies when asked", async () => {
+      const issue = await create("Threads");
+      const path = `/issues/${issue.id}/comments`;
+      const roots = await discuss(issue, 3);
+      const [long, none, short] = roots.map(({ id }) => id) as [string, string, string];
+      const longReplies = await discuss(issue, 5, long);
+      const shortReplies = await discuss(issue, 2, short);
+      const plain = await read<Page<Comment>>(path, stack.viewer);
+      expect(plain.body.items.map((root) => "replies" in root)).toEqual([false, false, false]);
+
+      const asked = await read<Page<Comment>>(`${path}?replies=3`, stack.viewer);
+      expect(asked.body.items).toMatchObject(plain.body.items);
+      expect(asked.body.items.map(({ replies }) => replies!.items.map(shown))).toEqual([
+        longReplies.slice(0, 3),
+        [],
+        shortReplies,
+      ]);
+      // The people and files of the replies come with those of the roots.
+      expect(asked.statements.length).toBe(plain.statements.length + 1);
+
+      const [first, second, third] = asked.body.items.map(({ replies }) => replies!);
+      expect([second!.nextCursor, third!.nextCursor]).toEqual([null, null]);
+      const thread = (id: string, query = "") =>
+        stack.call<Page<Comment>>(200, `${path}/${id}/replies${query}`, stack.viewer);
+      const rest = await thread(long, `?cursor=${encodeURIComponent(first!.nextCursor!)}`);
+      expect([...first!.items, ...rest.items]).toEqual((await thread(long)).items);
+      expect(rest.nextCursor).toBeNull();
+      expect((await thread(none)).items).toEqual([]);
+
+      await stack.call(200, `${path}/${short}`, stack.admin, "PATCH", {
+        archived: true,
+        version: plain.body.items[2]!.version,
+      });
+      const archived = await stack.call<Page<Comment>>(
+        200,
+        `${path}?archived=true&replies=3`,
+        stack.viewer,
+      );
+      expect(archived.items.map(({ replies }) => replies!.items)).toEqual([
+        (await thread(short)).items,
+      ]);
+      expect(archived.items[0]!.replies!.items[0]!.archivedAt).not.toBeNull();
+      for (const refused of ["0", "11"])
+        await stack.call(400, `${path}?replies=${refused}`, stack.viewer);
     }, 60_000);
   });
 }

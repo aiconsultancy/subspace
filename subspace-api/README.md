@@ -2429,6 +2429,10 @@ The filters select roots. Replies are read separately and remain visible
 regardless of their author's kind. Keep the same filters when following a
 cursor. Omit the filters to read all active threads.
 
+Over REST, add `replies` (1 to 10) to receive that many first replies with each
+root, as `replies.items`. When a thread has more, pass `replies.nextCursor` to
+`GET /api/v1/issues/{reference}/comments/{commentId}/replies`.
+
 ### Archive and restore issue threads
 
 People who can contribute to an issue can archive or restore a thread by its root

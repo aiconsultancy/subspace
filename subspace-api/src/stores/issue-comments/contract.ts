@@ -59,6 +59,12 @@ export type IssueCommentReadStore = {
     after: InboxCursorAnchor | undefined,
     limit: number,
   ) => Query<readonly (CommentRecord & { replyCount: number })[]>;
+  /** The first replies to each root, including removed ones, oldest first. */
+  readonly firstReplies: (
+    issueId: string,
+    rootIds: readonly string[],
+    limit: number,
+  ) => Query<readonly CommentRecord[]>;
   /** A root and its direct replies, including removed comments, each with its author. */
   readonly threadRows: (issueId: string, rootId: string) => Query<readonly CommentRecord[]>;
   /** The live root comment that a reply names as its parent. */
