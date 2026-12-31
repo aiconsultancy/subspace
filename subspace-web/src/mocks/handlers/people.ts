@@ -12,6 +12,7 @@ import { accessMode, readableProjects, signedInPerson } from "@/mocks/scope.ts";
 import { accessView, readableInitiatives } from "./admin.ts";
 import { eligibleReviewer, policyFor } from "./document-reviews-store.ts";
 import { decisionAssignees } from "./decisions.ts";
+import { directRoles } from "./project-store.ts";
 
 import type { UserChoice } from "@/integrations/people/types.ts";
 import type { FixturePerson } from "@/mocks/fixtures/people.ts";
@@ -41,13 +42,20 @@ function directory(url: URL) {
     .map((key) => key.toUpperCase());
 
   const kind = url.searchParams.get("kind");
+  const search = url.searchParams.get("q")?.toLowerCase() ?? "";
 
   const self = signedInPerson();
 
-  // Only the signed-in persona carries its grants to single projects.
+  // The signed-in persona has grants to single projects of its own.
   const matching = everyone
     .map((person) => (person.id === self.id ? self : person))
-    .filter((person) => kind === null || person.kind === kind);
+    .filter(
+      ({ kind: own, displayName, email }) =>
+        (kind === null || own === kind) &&
+        [displayName, email].some((text) =>
+          text?.toLowerCase().includes(search),
+        ),
+    );
 
   if (reference === null && keys.length === 0)
     return pageResponse(
@@ -68,10 +76,11 @@ function directory(url: URL) {
 
   const reach = matching.filter((person) =>
     named.some(
-      ({ initiativeId, key }) =>
+      ({ id, initiativeId, key }) =>
         accessMode() !== "scoped" ||
         person.isAdmin ||
         person.roles[initiativeId ?? ""] !== undefined ||
+        directRoles(person.id).some(({ projectId }) => projectId === id) ||
         person.contributingProjectKeys?.includes(key),
     ),
   );
@@ -117,7 +126,10 @@ export const handlers = [
       const query = url.searchParams;
       const keys = query.getAll("projectKeys");
 
-      if (keys.length > 100 || keys.includes(""))
+      if (
+        keys.length > 100 ||
+        keys.some((key) => !key || key.length > 120 || key !== key.trim())
+      )
         return problem(400, "The request contains invalid fields.");
 
       if (query.get("view") === "initiativeAccess") return accessView(url);

@@ -678,7 +678,7 @@ describe("assignee filter", () => {
     expect(
       screen.getByRole("combobox", { name: "Assignee" }),
     ).toHaveDisplayValue("Rui Barros");
-    expect(screen.queryByRole("option", { name: "Tom Okafor" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Mei Lin" })).toBeNull();
     await expect(
       screen.findByRole("button", { name: "All 1" }),
     ).resolves.toBeVisible();

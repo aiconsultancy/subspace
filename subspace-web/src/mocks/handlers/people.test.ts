@@ -35,6 +35,43 @@ describe("the people of several projects", () => {
     },
   );
 
+  it("lists a person while a grant to the project is saved", async () => {
+    setPersona("project-admin");
+    const both = "projectKeys=PLAT&projectKeys=MOB";
+
+    const { body } = await call<{ id: string; version: number }>(
+      "/projects/PLAT",
+    );
+
+    const grant = `/projects/${body.id}/members/${people.mei.id}`;
+
+    await expect(listed(both)).resolves.not.toContain(people.mei.id);
+
+    const saved = await call<{ version: number }>(grant, {
+      method: "PUT",
+      body: { version: body.version, role: "viewer" },
+    });
+
+    await expect(listed(both)).resolves.toContain(people.mei.id);
+    await expect(listed("projectKeys=MOB")).resolves.not.toContain(
+      people.mei.id,
+    );
+    await call(`${grant}?version=${saved.body.version}`, { method: "DELETE" });
+    await expect(listed(both)).resolves.not.toContain(people.mei.id);
+  });
+
+  it("searches names and email addresses before it cuts a page", async () => {
+    const both = "projectKeys=PLAT&projectKeys=MOB";
+    await expect(listed(`${both}&limit=1`)).resolves.not.toContain(
+      people.rui.id,
+    );
+
+    for (const q of ["BARROS", "RUI@"])
+      await expect(
+        listed(`${both}&limit=1&q=${encodeURIComponent(q)}`),
+      ).resolves.toStrictEqual([people.rui.id]);
+  });
+
   it("lists nobody for a key that names no project, in both access modes", async () => {
     await expect(listed("projectKeys=NONE")).resolves.toStrictEqual([]);
     setApiMode("organisation");
@@ -44,7 +81,7 @@ describe("the people of several projects", () => {
     ).resolves.toStrictEqual(await listed("project=PLAT"));
   });
 
-  it("takes 1 to 100 keys, none of them empty", async () => {
+  it("takes 1 to 100 keys, each a whole key", async () => {
     const keys = Array.from({ length: 100 }, () => "projectKeys=PLAT").join(
       "&",
     );
@@ -53,7 +90,12 @@ describe("the people of several projects", () => {
       await listed("project=PLAT"),
     );
 
-    for (const query of [`${keys}&projectKeys=MOB`, "projectKeys="])
+    for (const query of [
+      `${keys}&projectKeys=MOB`,
+      "projectKeys=",
+      "projectKeys=%20PLAT",
+      `projectKeys=${"P".repeat(121)}`,
+    ])
       await expect(call(`/users?${query}`)).resolves.toMatchObject({
         status: 400,
         body: { detail: "The request contains invalid fields." },
