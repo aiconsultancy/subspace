@@ -689,3 +689,44 @@ describe("the SQLite move write", () => {
 describe.skipIf(!testDatabase)("the PostgreSQL move write", () => {
   scenarios(openPostgresBackend);
 });
+
+test.skipIf(!testDatabase)(
+  "a subtree move does not wait on an unrelated issue",
+  async () => {
+    const database = await isolatedDatabase("move_subtree_lock");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          yield* seedPostgres(db);
+          yield* db.execute("set lock_timeout = '2s'", "objects");
+          const [row] = yield* db
+            .select()
+            .from(postgres.users)
+            .where(eq(postgres.users.id, ids.member));
+          const member: Member = { ...row!, source: "rest" };
+          const before = yield* previewMove(member, ids.root, toDst);
+          const holdUnrelated = Effect.acquireRelease(
+            Effect.promise(async () => {
+              await database.client.query("begin");
+              await database.client.query("select id from issues where id = $1 for update", [
+                ids.standalone,
+              ]);
+            }),
+            () => Effect.promise(() => database.client.query("rollback")),
+          );
+          const moved = yield* Effect.scoped(
+            Effect.andThen(
+              holdUnrelated,
+              moveIssue(member, ids.root, { ...toDst, token: before.token }),
+            ),
+          );
+          expect(moved.moved.map(({ id }) => id)).toEqual([ids.root, ids.child]);
+        }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+      );
+    } finally {
+      await database.drop();
+    }
+  },
+  30_000,
+);

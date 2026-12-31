@@ -8,7 +8,7 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import type { MovePlanReads, MoveProjectRow } from "./contract";
-import { issueColumns, issueRow } from "./issue-row";
+import { issueColumns, issueRow, subtreeIds } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -43,11 +43,16 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
       Effect.map(lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    issues: (organisationId) =>
+    subtree: (organisationId, rootId) =>
       tx
         .select(issueColumns(sqlite.issues))
         .from(sqlite.issues)
-        .where(eq(sqlite.issues.organisationId, canonicalId(organisationId)))
+        .where(
+          and(
+            eq(sqlite.issues.organisationId, canonicalId(organisationId)),
+            inArray(sqlite.issues.id, subtreeIds(canonicalId(organisationId), rootId)),
+          ),
+        )
         .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
         .pipe(Effect.map((rows) => rows.map(issueRow))),
     states: (organisationId, projectIds) =>

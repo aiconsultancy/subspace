@@ -7,7 +7,7 @@ import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
 import type { MovePlanReads, MoveProjectRow } from "./contract";
-import { issueColumns, issueRow } from "./issue-row";
+import { issueColumns, issueRow, subtreeIds } from "./issue-row";
 
 const projectRow = (row: typeof projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -41,12 +41,17 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
       Effect.map(lookupProjectPostgres(db, organisationId, reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    issues: (organisationId, lock) =>
+    subtree: (organisationId, rootId, lock) =>
       Effect.gen(function* () {
         const query = db
           .select(issueColumns(issues))
           .from(issues)
-          .where(eq(issues.organisationId, organisationId))
+          .where(
+            and(
+              eq(issues.organisationId, organisationId),
+              inArray(issues.id, subtreeIds(organisationId, rootId)),
+            ),
+          )
           .orderBy(asc(issues.identifier), asc(issues.id));
         const rows = lock ? yield* query.for("update") : yield* query;
         return rows.map(issueRow);
