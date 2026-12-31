@@ -196,7 +196,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         channels: "#planning",
         addMemberUserIds: [member.id],
       });
-      expect(channels).toMatchObject({ channels: "#planning", memberUserIds: [member.id] });
+      expect<unknown>(channels).toEqual({ id: parent.id, version: updated.version + 1 });
       const stale = await call<{ currentVersion: number }>(
         "subspace_update_initiative_channel_configuration",
         { initiativeId: parent.id, version: updated.version, channels: "#stale" },
@@ -209,7 +209,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         200,
         member,
       );
-      expect(readable).toMatchObject({ channels: "#planning", description: "Delivery plans" });
+      expect(readable).toMatchObject({
+        channels: "#planning",
+        description: "Delivery plans",
+      });
       const memberList = await call<Page<Item>>("subspace_list_initiatives", {}, 200, member);
       expect(memberList.items.map(({ id }) => id)).toContain(parent.id);
       await call(
@@ -356,7 +359,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/temp",
         version: one.version,
       });
-      expect(two).toMatchObject({
+      expect<unknown>(two).toEqual({ project: "PLAT", version: one.version + 1 });
+      expect(await call("subspace_list_project_repositories", { project: "PLAT" })).toMatchObject({
+        version: two.version,
         items: [{ repository: "example/platform" }, { repository: "example/temp" }],
       });
       await call(
@@ -369,7 +374,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/temp",
         version: two.version,
       });
-      expect(kept).toMatchObject({ items: [{ repository: "example/platform" }] });
+      expect<unknown>(kept).toEqual({ project: "PLAT", version: two.version + 1 });
       const result = await call(
         "subspace_list_repository_projects",
         { repository: "EXAMPLE/PLATFORM" },

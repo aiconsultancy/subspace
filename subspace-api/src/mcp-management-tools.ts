@@ -65,6 +65,18 @@ const catalogueReceipt = {
     version,
   }),
 };
+const channelReceipt = {
+  receipt: ({ id, version }: Effect.Success<ReturnType<typeof updateChannels>>) => ({
+    id,
+    version,
+  }),
+};
+export const projectRepositoriesReceipt = {
+  receipt: ({ project, version }: Effect.Success<ReturnType<typeof setRepos>>) => ({
+    project,
+    version,
+  }),
+};
 export const workflowReceipt = {
   receipt: (project: Effect.Success<ReturnType<typeof replaceWorkflow>>) =>
     Struct.pick(project, ["id", "key", "version", "defaultStateId"]),
@@ -85,8 +97,12 @@ const projectReceipt = {
 };
 
 function projectRepositoryTool(mode: "add" | "remove", description: string) {
-  return tool(description, false, projectRepository, (member, { project, ...input }) =>
-    setRepos(member, project, { ...input, mode }),
+  return tool(
+    description,
+    false,
+    projectRepository,
+    (member, { project, ...input }) => setRepos(member, project, { ...input, mode }),
+    projectRepositoriesReceipt,
   );
 }
 
@@ -144,6 +160,7 @@ export const managementTools = {
     false,
     Schema.Struct({ ...initiativeField, ...ChannelChanges.fields }),
     (member, { initiativeId, ...input }) => updateChannels(member, initiativeId, input),
+    channelReceipt,
   ),
   subspace_set_initiative_fleets: tool(
     "Replace an initiative's assigned fleets at its current version, with the primary fleet first. An empty list clears direct assignments. Requires a human organisation administrator.",

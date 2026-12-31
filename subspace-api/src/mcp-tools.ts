@@ -4,7 +4,11 @@ import { documentCommentTools } from "./mcp-document-comment-tools";
 import { documentTransferTools } from "./mcp-document-transfer-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
-import { managementTools, workflowReceipt } from "./mcp-management-tools";
+import {
+  managementTools,
+  projectRepositoriesReceipt,
+  workflowReceipt,
+} from "./mcp-management-tools";
 import { planningTools } from "./mcp-planning-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import type { largeUploadTools } from "./mcp-limits";
@@ -300,6 +304,7 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...project, ...SetRepos.fields }),
     (member, { project, ...input }) => setRepos(member, project, input),
+    projectRepositoriesReceipt,
   ),
   subspace_create_label: tool("Create an issue label.", false, LabelInput, createLabel),
   subspace_update_label: tool(

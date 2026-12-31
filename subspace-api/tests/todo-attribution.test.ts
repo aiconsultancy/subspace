@@ -42,6 +42,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         const readTodos = () => tool<Page>(captain, "list_todos", { issue });
         const added = await tool<{ items: Receipt[] }>(captain, "add_todos", { issue, ...input });
+        expect(added.items).toEqual(
+          input.items.map((_, position) => ({
+            id: expect.any(String),
+            issueId: issue,
+            version: 1,
+            done: false,
+            position,
+          })),
+        );
         expect((await readTodos()).items).toMatchObject(
           added.items.map((row, position) => ({
             ...row,

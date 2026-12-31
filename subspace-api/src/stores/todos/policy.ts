@@ -86,7 +86,7 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
     if (rows.length + entries.length > todoMaximum)
       return yield* Effect.fail(problem(409, "An issue can have at most 200 todos."));
     const position = (rows.at(-1)?.position ?? -1) + 1;
-    const saved = yield* store.insert(
+    const inserted = yield* store.insert(
       organisationId,
       issue.id,
       member.id,
@@ -96,6 +96,8 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
         relayedCrew: member.relayedCrew ?? null,
       })),
     );
+    // Neither database promises the order of the rows that an insert returns.
+    const saved = inserted.toSorted((a, b) => a.position - b.position);
     for (const row of saved)
       yield* recordIssueActivity(store, member, issue.id, "item.created", { todoId: row.id });
     return todoPage(yield* todoDtosWith(store, organisationId, saved));
