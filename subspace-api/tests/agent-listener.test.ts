@@ -390,6 +390,7 @@ describe("requests on the agent listener", () => {
           "documentComments",
           "documentReviews",
           "documentTransfer",
+          "peopleByProjects",
         ],
         initiativeAccessMode: "organisation",
         accessStatus: "available",

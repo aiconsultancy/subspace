@@ -9,6 +9,7 @@ import { type cycles, type states, stateTypes, type users } from "../../schema";
 import {
   type initiativeAuthorisation,
   type InitiativePolicy,
+  type ProjectScopeTarget,
   waitingForInitiative,
 } from "../initiative-access/policy";
 import { planningAnchor, planningPage } from "../planning-page";
@@ -27,6 +28,7 @@ export type CycleListQuery = Page & {
 };
 export type UserListQuery = Page & {
   project?: string;
+  projectKeys?: readonly string[];
   decisionAssignees?: "true";
   reviewInitiative?: string;
   kind?: ReturnType<typeof memberKind>;
@@ -35,6 +37,7 @@ export type UserListQuery = Page & {
 
 export type ProjectInventory = {
   readonly project: (org: string, reference: string) => Query<ProjectLookup | null>;
+  readonly projectsByKey: (org: string, keys: string[]) => Query<readonly ProjectScopeTarget[]>;
   readonly states: (org: string, projectId: string) => Query<readonly StateRow[]>;
   readonly users: (org: string, q?: string) => Query<readonly UserRow[]>;
   readonly cycleCount: (org: string, scope: CycleScope) => Query<readonly { total: number }[]>;
@@ -84,6 +87,7 @@ function pageUsers(rows: readonly UserRow[], org: string, query: UserListQuery, 
         org,
         resource: "users",
         project,
+        projectKeys: query.projectKeys,
         kind: query.kind,
         q: query.q,
         decisionAssignees: query.decisionAssignees,
@@ -114,7 +118,7 @@ function initiativeReviewers(
   id: string,
 ) {
   return Effect.gen(function* () {
-    if (query.project || query.decisionAssignees || query.kind === "agent")
+    if (query.project || query.projectKeys || query.decisionAssignees || query.kind === "agent")
       return yield* Effect.fail(problem(400, "Choose an initiative and human reviewers only."));
     const actor = yield* authorisation.currentActor(member);
     const scope = yield* authorisation.load(actor);
@@ -160,6 +164,8 @@ export function listUsersInScopeWith(
         authorisation,
         query.reviewInitiative.toLowerCase(),
       );
+    if (query.projectKeys && query.project)
+      return yield* Effect.fail(problem(400, "Name one project or several, not both."));
     const org = member.organisationId;
     const mode = yield* authorisation.mode(member);
     if (query.decisionAssignees && !query.project)
@@ -170,8 +176,9 @@ export function listUsersInScopeWith(
         : undefined;
     if (lookup === null) return yield* Effect.fail(problem(404, "Project not found."));
     const project = lookup?.project;
+    const keys = mode === "scoped" ? query.projectKeys?.map((key) => key.toUpperCase()) : undefined;
     const scope =
-      mode === "scoped" && (project || !isAdministrator(member))
+      mode === "scoped" && (project || keys || !isAdministrator(member))
         ? yield* authorisation.load(member, undefined, mode)
         : null;
     if (mode === "scoped" && project && !isAdministrator(member) && !visibleProject(scope, project))
@@ -179,6 +186,12 @@ export function listUsersInScopeWith(
     if (query.decisionAssignees && project?.archivedAt)
       return yield* pageUsers([], org, query, project.id);
     if (scope?.waiting && !project) return yield* Effect.fail(waitingForInitiative());
+    // A project that the caller cannot see adds nobody, as if it did not exist.
+    const projects = keys
+      ? (yield* inventory.projectsByKey(org, keys)).filter(
+          (row) => isAdministrator(member) || visibleProject(scope, row),
+        )
+      : project && [project];
     const users = yield* inventory.users(org, query.q);
     const rows = users.filter(
       (person) =>
@@ -190,13 +203,13 @@ export function listUsersInScopeWith(
       org,
       scope.rows,
       rows,
-      new Set(project ? [] : scope.grants.keys()),
-      project?.initiativeId === null,
+      new Set(projects ? [] : scope.grants.keys()),
+      projects?.some(({ initiativeId }) => initiativeId === null),
       Boolean(query.decisionAssignees),
-      project ? [project] : [],
+      projects,
     );
     return yield* pageUsers(
-      rows.filter(({ id }) => allowed.has(id) || (!project && id === member.id)),
+      rows.filter(({ id }) => allowed.has(id) || (!projects && id === member.id)),
       org,
       query,
       project?.id,

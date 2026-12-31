@@ -13,6 +13,7 @@ import { peopleKeys } from "./keys.ts";
 
 import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
+import type { Me } from "@/integrations/identity/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
@@ -125,12 +126,41 @@ export function useDecisionMakers(enabled: boolean) {
   return useQuery({ ...usersQuery(api, {}), select: humans, enabled });
 }
 
+/** The most projects the API takes in one people request. */
+const maxProjectKeys = 100;
+
+/**
+ * The lists that together hold the people of the projects. One project uses
+ * the list that its assignee menus read. An API without `peopleByProjects`
+ * would ignore `projectKeys`, so it is asked project by project.
+ */
+export function projectScopes(
+  keys: readonly string[],
+  { features }: Pick<Me, "features">,
+): readonly UserQuery[] {
+  if (keys.length < 2 || !features.includes("peopleByProjects"))
+    return keys.map((project) => ({ project }));
+
+  // In one order, so the same projects are always the same query.
+  const sorted = keys.toSorted();
+
+  return Array.from(
+    { length: Math.ceil(sorted.length / maxProjectKeys) },
+    (_, index) => ({
+      projectKeys: sorted.slice(
+        index * maxProjectKeys,
+        (index + 1) * maxProjectKeys,
+      ),
+    }),
+  );
+}
+
 /**
  * The people and agents who reach any of `projectKeys`, each once,
  * while `enabled`. With scoped access the organisation-wide list leaves
- * out people whose only access is to a project, so it asks project by
- * project; with organisation-wide access the API lists everyone whatever
- * the project, so it asks once.
+ * out people whose only access is to a project, so it names the projects;
+ * with organisation-wide access the API lists everyone whatever the
+ * project, so it names none.
  */
 function useProjectDirectory(
   projectKeys: readonly string[],
@@ -142,7 +172,7 @@ function useProjectDirectory(
 
   const scopes: readonly UserQuery[] =
     me.initiativeAccessMode === "scoped"
-      ? projectKeys.map((project) => ({ project }))
+      ? projectScopes(projectKeys, me)
       : [{}];
 
   return useQueries({

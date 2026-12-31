@@ -173,7 +173,11 @@ export const projectGroup = HttpApiGroup.make("projects")
       query: PeopleQuery,
       success: pageOf(UserChoice),
       error: endpointErrors,
-    }),
+    }).annotate(
+      OpenApi.Description,
+      "Set `projectKeys` to list, once each, the people who can read any of those projects. A " +
+        "project you cannot see adds nobody.",
+    ),
     HttpApiEndpoint.get("labels", "/labels", {
       query: LabelList,
       success: pageOf(Label),

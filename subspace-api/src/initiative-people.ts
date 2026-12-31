@@ -22,6 +22,9 @@ export const PeopleQuery = Schema.Struct({
   kind: Schema.optional(Schema.Literals(["human", "agent"])),
   view: Schema.optional(Schema.Literal("initiativeAccess")),
   project: Schema.optional(Ref),
+  projectKeys: Schema.optional(
+    Schema.Array(Ref).check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+  ),
   reviewInitiative: Schema.optional(Uuid),
   decisionAssignees: Schema.optional(Schema.Literal("true")),
   membership: Schema.optional(Schema.Literal("none")),
@@ -103,7 +106,7 @@ export function listPeople(member: Member, query: typeof PeopleQuery.Type) {
     return listUsers(member, query);
   }
 
-  if (query.project || query.decisionAssignees || query.reviewInitiative)
+  if (query.project || query.projectKeys || query.decisionAssignees || query.reviewInitiative)
     return Effect.fail(problem(400, "The initiative access view is for the whole organisation."));
   return onBackend({
     postgres: (db) => listPeopleWith(rosterStorePostgres(db), member, query),

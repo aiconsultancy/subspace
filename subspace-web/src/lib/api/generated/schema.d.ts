@@ -688,6 +688,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /** @description Set `projectKeys` to list, once each, the people who can read any of those projects. A project you cannot see adds nobody. */
         get: operations["projects.users"];
         put?: never;
         post?: never;
@@ -12623,6 +12624,7 @@ export interface operations {
                 kind?: "human" | "agent";
                 view?: "initiativeAccess";
                 project?: string;
+                projectKeys?: string[];
                 reviewInitiative?: string;
                 decisionAssignees?: "true";
                 membership?: "none";

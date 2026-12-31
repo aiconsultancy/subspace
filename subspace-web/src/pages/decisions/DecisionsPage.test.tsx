@@ -10,9 +10,12 @@ import { HttpResponse, http } from "msw";
 import { axe } from "jest-axe";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { failNext } from "@/mocks/state.ts";
+import { failNext, setPersona } from "@/mocks/state.ts";
+import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+
+import type { Me } from "@/integrations/identity/types.ts";
 
 async function rows() {
   const list = await screen.findByRole("list", { name: "Decisions" });
@@ -397,11 +400,35 @@ describe("the decisions log", () => {
 });
 
 describe("assignee filter", () => {
-  it("keeps names from other projects and retries just the failed directory", async () => {
+  it("asks once for the people of every project", async () => {
+    const reads: string[][] = [];
+
+    server.use(
+      http.get("*/api/v1/users", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.getAll("projectKeys"));
+      }),
+    );
+    await renderApp("/decisions", { persona: "contributor" });
+    await screen.findByRole("option", { name: "Rui Barros" });
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
+  });
+
+  it("asks an older API project by project and retries just the failed directory", async () => {
     const user = userEvent.setup();
     const reads: (string | null)[] = [];
 
+    setPersona("contributor");
+    const { body: me } = await call<Me>("/me");
+
     server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...me,
+          features: me.features.filter((name) => name !== "peopleByProjects"),
+        }),
+      ),
       http.get("*/api/v1/users", ({ request }) => {
         reads.push(new URL(request.url).searchParams.get("project"));
       }),

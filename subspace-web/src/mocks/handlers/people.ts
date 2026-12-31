@@ -29,36 +29,43 @@ function choice(person: FixturePerson): UserChoice {
   };
 }
 
-/** The directory, or with `project` those who reach it under scoped access. */
+/**
+ * The directory, or under scoped access those who reach `project` or any of
+ * `projectKeys`.
+ */
 function directory(url: URL) {
   const reference = url.searchParams.get("project");
+  const keys = url.searchParams.getAll("projectKeys");
   const kind = url.searchParams.get("kind");
 
   const matching = everyone.filter(
     (person) => kind === null || person.kind === kind,
   );
 
-  if (reference === null)
+  if (reference === null && keys.length === 0)
     return pageResponse(
       matching.map((person) => choice(person)),
       url,
     );
 
-  const wanted = reference.toUpperCase();
+  const wanted = reference?.toUpperCase();
 
-  const project = readableProjects().find(
-    (item) => item.key === wanted || item.id.toUpperCase() === wanted,
+  const named = readableProjects().filter((item) =>
+    wanted === undefined
+      ? keys.includes(item.key)
+      : item.key === wanted || item.id.toUpperCase() === wanted,
   );
 
-  if (!project) return problem(404, "Project not found.");
-
-  const initiativeId = project.initiativeId ?? "";
+  if (reference !== null && named.length === 0)
+    return problem(404, "Project not found.");
 
   const reach = matching.filter(
     (person) =>
       accessMode() !== "scoped" ||
-      person.isAdmin ||
-      person.roles[initiativeId] !== undefined,
+      named.some(
+        ({ initiativeId }) =>
+          person.isAdmin || person.roles[initiativeId ?? ""] !== undefined,
+      ),
   );
 
   return pageResponse(
