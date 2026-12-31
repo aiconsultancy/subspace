@@ -399,6 +399,30 @@ describe("the decisions log", () => {
   });
 });
 
+/**
+ * A list of several projects that always has another page and names one
+ * person. Returns the projects whose own list is read.
+ */
+function cutOffJointList() {
+  const own: string[] = [];
+  const person = { id: "joint", displayName: "Joint List", kind: "human" };
+
+  server.use(
+    http.get("*/api/v1/users", ({ request }) => {
+      const project = new URL(request.url).searchParams.get("project");
+
+      if (project === null)
+        return HttpResponse.json({ items: [person], nextCursor: "more" });
+
+      own.push(project);
+
+      return;
+    }),
+  );
+
+  return own;
+}
+
 describe("assignee filter", () => {
   it("asks once for the people of every project", async () => {
     const reads: string[][] = [];
@@ -413,6 +437,17 @@ describe("assignee filter", () => {
 
     expect(reads).toHaveLength(1);
     expect(reads[0]).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
+  });
+
+  it("adds each project's own list where the page cap cuts off the joint one", async () => {
+    const reads = cutOffJointList();
+
+    await renderApp("/decisions", { persona: "contributor" });
+    await screen.findByRole("option", { name: "Rui Barros" });
+
+    expect(screen.getByRole("option", { name: "Joint List" })).toBeVisible();
+    expect(reads).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
+    expect(new Set(reads).size).toBe(reads.length);
   });
 
   it("asks an older API project by project and retries just the failed directory", async () => {

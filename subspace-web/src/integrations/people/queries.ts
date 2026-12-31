@@ -8,13 +8,14 @@ import {
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
+import { fetchPendingAccess, fetchUserBatch } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
 import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { Me } from "@/integrations/identity/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { UserBatch } from "./api.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
@@ -35,16 +36,20 @@ export function usePendingAccess(identity: Identity) {
   return useQuery(pendingAccessQuery(api, identity));
 }
 
-/** `GET /users` for one query, every page. Each list below is one query of it. */
+/** `GET /users` for one query, up to the page cap. Each list below is one query of it. */
 export function usersQuery(api: ApiClient, query: UserQuery) {
   return queryOptions({
     queryKey: peopleKeys.users(query),
-    queryFn: async () => fetchUsers(api, query),
+    queryFn: async () => fetchUserBatch(api, query),
   });
 }
 
+function everyone({ items }: UserBatch) {
+  return items;
+}
+
 /** Leave agents out of unfiltered directory responses. */
-function humans(items: readonly UserChoice[]) {
+function humans({ items }: UserBatch) {
   return items.filter((person) => person.kind === "human");
 }
 
@@ -54,6 +59,7 @@ export function useActivePeople(kind: UserQuery["kind"]) {
 
   return useQuery({
     ...usersQuery(api, kind === undefined ? {} : { kind }),
+    select: everyone,
     // Recheck eligibility when the settings mount or the window regains focus.
     staleTime: 0,
   });
@@ -65,6 +71,7 @@ export function useAssignable(projectKey: string | null, enabled = true) {
 
   return useQuery({
     ...usersQuery(api, { project: projectKey ?? "" }),
+    select: everyone,
     enabled: enabled && projectKey !== null,
     staleTime: 5 * 60_000,
   });
@@ -79,6 +86,7 @@ export function useMentionable(project: string | null, enabled: boolean) {
 
   return useQuery({
     ...usersQuery(api, project === null ? {} : { project }),
+    select: everyone,
     enabled,
     staleTime: 5 * 60_000,
   });
@@ -126,6 +134,10 @@ export function useDecisionMakers(enabled: boolean) {
   return useQuery({ ...usersQuery(api, {}), select: humans, enabled });
 }
 
+/** One list for each project, as its assignee menus read it. */
+const oneByOne = (keys: readonly string[]): readonly UserQuery[] =>
+  keys.map((project) => ({ project }));
+
 /** The most projects the API takes in one people request. */
 const maxProjectKeys = 100;
 
@@ -139,7 +151,7 @@ export function projectScopes(
   { features }: Pick<Me, "features">,
 ): readonly UserQuery[] {
   if (keys.length < 2 || !features.includes("peopleByProjects"))
-    return keys.map((project) => ({ project }));
+    return oneByOne(keys);
 
   // In one order, so the same projects are always the same query.
   const sorted = keys.toSorted();
@@ -175,16 +187,31 @@ function useProjectDirectory(
       ? projectScopes(projectKeys, me)
       : [{}];
 
-  return useQueries({
-    queries: scopes.map((scope) => ({
-      ...usersQuery(api, scope),
+  const lists = (queries: readonly UserQuery[]) =>
+    queries.map((query) => ({
+      ...usersQuery(api, query),
       enabled,
       staleTime: 5 * 60_000,
-    })),
+    }));
+
+  // The page cap is for each list. Where it cut off a list of several
+  // projects, each project's own list adds the people beyond it.
+  const complete = useQueries({
+    queries: lists(scopes),
+    combine: (results) =>
+      scopes.flatMap((scope, index) =>
+        results[index]?.data?.nextCursor
+          ? [scope, ...oneByOne(scope.projectKeys ?? [])]
+          : [scope],
+      ),
+  });
+
+  return useQueries({
+    queries: lists(complete),
     combine: (results) => {
       const people = new Map<string, UserChoice>();
 
-      for (const person of results.flatMap((result) => result.data ?? []))
+      for (const person of results.flatMap(({ data }) => data?.items ?? []))
         if (kind === undefined || person.kind === kind)
           people.set(person.id, person);
 
@@ -241,7 +268,7 @@ export function usePeople() {
       const people = new Map<string, UserChoice>();
 
       for (const page of pages)
-        for (const person of humans(page.items)) people.set(person.id, person);
+        for (const person of humans(page)) people.set(person.id, person);
 
       return [...people.values()];
     },
