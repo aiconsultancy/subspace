@@ -15,7 +15,7 @@ import {
   viewToolMeta,
 } from "./mcp-apps";
 import { isSession, newSession, sessionHeader } from "./mcp-sessions";
-import { largeUploadTools, maxMcpUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
+import { maxMcpUploadRequestBytes, maxMcpRequestBytes } from "./mcp-limits";
 import { mcpInstructions, mcpTools, ToolName } from "./mcp-tools";
 import { largeArgument, matchesLargeArgument } from "./mcp-upload-request";
 import { BearerAuth } from "./middleware";
@@ -23,11 +23,6 @@ import { endpointErrors, problem } from "./problems";
 import { Line } from "./validation";
 
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
-const fileReads: ReadonlySet<typeof ToolName.Type> = new Set([
-  "subspace_read_attachment",
-  "subspace_read_chat_upload",
-  "subspace_read_project_attachment",
-]);
 
 const Message = Schema.Struct({
   jsonrpc: Schema.Literal("2.0"),
@@ -259,19 +254,13 @@ function dispatch(
       return rpcError(id, -32602, "Unknown tool or invalid arguments.");
     }
     const member = yield* CurrentMember;
-    const { name, arguments: args } = input.success;
-    const tool = mcpTools[name];
+    const tool = mcpTools[input.success.name];
     const result = yield* tool
-      .call({ ...member, source: "mcp" }, args ?? {})
+      .call({ ...member, source: "mcp" }, input.success.arguments ?? {})
       .pipe(Effect.provideService(McpAppTools, appTools), Effect.result);
-    const fileTransfer =
-      Object.hasOwn(largeUploadTools, name) ||
-      fileReads.has(name) ||
-      (Result.isSuccess(result) && result.success instanceof MediaImage);
     return jsonResponse(
       id,
       Result.isSuccess(result) ? toolResult(result.success) : toolResult(result.failure, true),
-      fileTransfer ? { "Content-Encoding": "identity" } : undefined,
     );
   });
 }

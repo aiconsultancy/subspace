@@ -162,7 +162,6 @@ describe("the web app", () => {
 
     const unchanged = await request({ "If-None-Match": response.headers.get("etag")! });
     expect(unchanged.status).toBe(304);
-    expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
 
     const range = await request({ Range: "bytes=0-6" });
     expect(range.status).toBe(206);
