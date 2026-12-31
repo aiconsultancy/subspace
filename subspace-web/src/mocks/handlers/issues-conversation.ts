@@ -6,7 +6,7 @@ import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
 import { todoTextError } from "@/lib/todo-text.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { inOrderMade, mockRoute, paginate, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
@@ -46,31 +46,13 @@ async function readObject(request: Request) {
   return isRecord(body) ? body : null;
 }
 
-function commentsOf(comments: readonly CommentRecord[]) {
-  return comments
-    .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-    .map((comment) => commentOf(comment));
-}
+/** One page of comments, oldest first, or the limit problem. */
+function commentPage(comments: readonly CommentRecord[], url: URL) {
+  const page = paginate(comments.toSorted(inOrderMade), url);
 
-function repliesTo(root: string) {
-  return commentsOf(
-    issueStore().comments.filter((comment) => comment.parentCommentId === root),
-  );
-}
+  if (page instanceof Response) return page;
 
-/** Each root with its first `count` replies, as `?replies=` asks for them. */
-function withReplies(roots: ReturnType<typeof commentsOf>, count: number) {
-  return roots.map((root) => {
-    const replies = repliesTo(root.id);
-
-    return {
-      ...root,
-      replies: {
-        items: replies.slice(0, count),
-        nextCursor: replies.length > count ? String(count) : null,
-      },
-    };
-  });
+  return { ...page, items: page.items.map((comment) => commentOf(comment)) };
 }
 
 function commentById(
@@ -399,7 +381,7 @@ export const handlers = [
       )
         return problem(400, "The request contains invalid fields.");
 
-      const roots = commentsOf(
+      const page = commentPage(
         issueStore().comments.filter(
           (comment) =>
             comment.issueId === issue.id &&
@@ -407,12 +389,28 @@ export const handlers = [
             (comment.archivedAt !== null) === (archived === "true") &&
             (comment.deletedAt === null || hasReplies(comment)),
         ),
-      );
-
-      return pageResponse(
-        replies === null ? roots : withReplies(roots, Number(replies)),
         url,
       );
+
+      if (page instanceof Response) return page;
+
+      if (replies === null) return HttpResponse.json(page);
+
+      const byRoot = Map.groupBy(
+        issueStore().comments,
+        (comment) => comment.parentCommentId,
+      );
+
+      // As the replies route would send them, so its cursor goes on from here.
+      const firstReplies = new URL(`?limit=${replies}`, url);
+
+      return HttpResponse.json({
+        ...page,
+        items: page.items.map((root) => ({
+          ...root,
+          replies: commentPage(byRoot.get(root.id) ?? [], firstReplies),
+        })),
+      });
     }),
   ),
 
@@ -427,7 +425,14 @@ export const handlers = [
 
       if (!root) return problem(404, "That comment isn't on this issue.");
 
-      return pageResponse(repliesTo(root.id), new URL(request.url));
+      const page = commentPage(
+        issueStore().comments.filter(
+          (comment) => comment.parentCommentId === root.id,
+        ),
+        new URL(request.url),
+      );
+
+      return page instanceof Response ? page : HttpResponse.json(page);
     }),
   ),
 

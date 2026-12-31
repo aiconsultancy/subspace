@@ -12,16 +12,14 @@ const archive = { method: "PATCH", body: { archived: true, version: 1 } };
 describe("the comments mock", () => {
   it("sends the first replies with each root only when asked", async () => {
     const plain = await call<{ items: object[] }>(comments);
-    const thread = await call<{ items: object[] }>(`${root}/replies`);
+    const first = await call<{ items: object[] }>(`${root}/replies?limit=1`);
 
     expect(plain.body.items[0]).not.toHaveProperty("replies");
+    expect(first.body.items).toHaveLength(1);
     await expect(call(`${comments}?replies=1`)).resolves.toMatchObject({
       body: {
         items: [
-          {
-            id: commentId(1),
-            replies: { items: thread.body.items.slice(0, 1) },
-          },
+          { id: commentId(1), replies: first.body },
           ...plain.body.items.slice(1),
         ],
       },
