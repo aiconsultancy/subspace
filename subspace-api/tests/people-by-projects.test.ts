@@ -2,7 +2,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Caller, documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
 import { testDatabase } from "./entra-stack";
-import { statementTracer } from "./statement-tracer";
+import { accessMode, initiativeGrants, projectGrants, statementTracer } from "./statement-tracer";
 
 type People = { items: { id: string }[]; nextCursor: string | null };
 
@@ -27,15 +27,28 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
     }, 60_000);
     afterAll(() => api?.close());
 
-    test("lists everyone who reaches any of them once, from one load of access", async () => {
+    test("lists everyone who reaches any of them once", async () => {
       const each = [...(await people("project=NAV")), ...(await people("project=LAB"))];
       expect(each).toContain(api.viewer.id);
       expect(each).toContain(api.waiting.id);
-      statements.length = 0;
       const both = await people("projectKeys=NAV&projectKeys=lab");
-      const loads = statements.filter((sql) => sql.includes('"initiative_access_mode"'));
-      expect(loads).toHaveLength(1);
       expect(both.toSorted()).toEqual([...new Set(each)].toSorted());
+    });
+
+    test("reads the projects, and each kind of the caller's grants, once for all of them", async () => {
+      // The viewer reaches NAV by its initiative and OPS by a grant to it.
+      for (const key of ["NAV", "OPS"])
+        expect(await people(`projectKeys=${key}`, api.viewer)).toContain(api.viewer.id);
+      statements.length = 0;
+      await people("projectKeys=NAV&projectKeys=OPS", api.viewer);
+      const reads = (part: string) => statements.filter((sql) => sql.includes(part)).length;
+      expect({
+        mode: reads(accessMode),
+        initiativeGrants: reads(initiativeGrants),
+        // The caller's, then those of the people to list.
+        projectGrants: reads(projectGrants),
+        projects: reads('from "projects"'),
+      }).toEqual({ mode: 1, initiativeGrants: 1, projectGrants: 2, projects: 1 });
     });
 
     test("a project the caller cannot see adds nobody, like one that does not exist", async () => {
@@ -56,8 +69,12 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
     test("a cursor continues only its own projects, and one kind of scope is named", async () => {
       const path = "/users?projectKeys=NAV&projectKeys=LAB";
       const first = await api.call<People>(200, `${path}&limit=2`);
-      const rest = await api.call<People>(200, `${path}&cursor=${first.nextCursor}`);
-      expect([...first.items, ...rest.items]).toEqual((await api.call<People>(200, path)).items);
+      const all = await api.call<People>(200, path);
+      // The same projects, then in another order and case with one of them twice.
+      for (const same of [path, "/users?projectKeys=lab&projectKeys=NAV&projectKeys=nav"]) {
+        const rest = await api.call<People>(200, `${same}&cursor=${first.nextCursor}`);
+        expect([...first.items, ...rest.items], same).toEqual(all.items);
+      }
       await api.call(400, `/users?projectKeys=NAV&cursor=${first.nextCursor}`);
       for (const scope of [
         "project=NAV",

@@ -374,7 +374,9 @@ export function shellProfileWith(
   return Effect.gen(function* () {
     const access = yield* authorisation.callerAccess(member);
     const profile = authorisation.profile(member, access);
-    if (access.policy?.waiting) return profile;
+    // The policy already holds every initiative, so its number is known before their details are.
+    if (access.policy && (access.policy.waiting || access.policy.rows.size > shellDirectoryLimit))
+      return profile;
     const rows = yield* store.rows(member.organisationId);
     if (rows.size > shellDirectoryLimit) return profile;
     const policy =

@@ -150,9 +150,13 @@ function initiativeReviewers(
 export function listUsersInScopeWith(
   inventory: ProjectInventory,
   member: Member,
-  query: UserListQuery,
+  input: UserListQuery,
   authorisation: ReturnType<typeof initiativeAuthorisation>,
 ) {
+  // One order and case, so that a cursor continues the same projects however they are named.
+  const keys =
+    input.projectKeys && [...new Set(input.projectKeys.map((key) => key.toUpperCase()))].toSorted();
+  const query = { ...input, projectKeys: keys };
   return Effect.gen(function* () {
     if (query.reviewInitiative)
       return yield* initiativeReviewers(
@@ -162,7 +166,7 @@ export function listUsersInScopeWith(
         authorisation,
         query.reviewInitiative.toLowerCase(),
       );
-    if (query.projectKeys && query.project)
+    if (keys && query.project)
       return yield* Effect.fail(problem(400, "Name one project or several, not both."));
     const org = member.organisationId;
     const mode = yield* authorisation.mode(member);
@@ -174,7 +178,6 @@ export function listUsersInScopeWith(
         : undefined;
     if (lookup === null) return yield* Effect.fail(problem(404, "Project not found."));
     const project = lookup?.project;
-    const keys = query.projectKeys?.map((key) => key.toUpperCase());
     const scope =
       mode === "scoped" && (project || keys || !isAdministrator(member))
         ? yield* authorisation.load(member, undefined, mode)

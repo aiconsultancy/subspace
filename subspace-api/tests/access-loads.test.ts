@@ -2,15 +2,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Doc, documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
 import { testDatabase } from "./entra-stack";
-import { statementTracer } from "./statement-tracer";
+import { accessMode, initiativeGrants, projectGrants, statementTracer } from "./statement-tracer";
 
 type Issue = { id: string; identifier: string };
 type Me = { accessStatus: string; directory?: { items: { name: string }[] } };
 
-/** What each part of one load of a caller's access reads: the mode, then their grants. */
-const accessMode = '"initiative_access_mode"';
-const initiativeGrants = 'from "initiatives" left join "initiative_memberships"';
-const projectGrants = 'from "project_memberships"';
 /** A read of the caller's initiatives alone, which scoped access already has in their grants. */
 const memberInitiatives = 'from "initiative_memberships"';
 
@@ -114,6 +110,25 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         expect(statements.filter((sql) => sql.includes(memberInitiatives))).toEqual([]);
       }
       expectWaiting(await loadsAccessOnce<Me>(path, api.waiting));
+    });
+
+    test("the identity without a directory too long for the shell, whose details stay unread", async () => {
+      const filler = Array.from(
+        { length: 200 },
+        () => `('${crypto.randomUUID()}', '${api.organisationId}', 'Filler', '${api.admin.id}')`,
+      );
+      await api.run(
+        `insert into initiatives (id, organisation_id, name, owner_id) values ${filler}`,
+      );
+      try {
+        const me = await loadsAccessOnce<Me>("/me?includeDirectory=true");
+        expect(me.accessStatus).toBe("available");
+        expect(me.directory).toBeUndefined();
+        // Only the caller's grants.
+        expect(statements.filter((sql) => sql.includes('from "initiatives"'))).toHaveLength(1);
+      } finally {
+        await api.run("delete from initiatives where name = 'Filler'");
+      }
     });
 
     test("a document by its ID or key, of either kind", async () => {
