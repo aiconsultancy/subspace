@@ -127,9 +127,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
       return shortReference(chatUploadReferencePrefix, id);
     }
     /** An open pull request of a repository that NAV maps, linked to an issue. */
-    async function pullRequest(issueId: string) {
+    async function pullRequest(issueId: string, name: string) {
       const id = crypto.randomUUID();
-      const repository = "example/widget";
+      const repository = `example/${name}`;
       const now = engine === "sqlite" ? Date.now() : "now()";
       await stack.run(`insert into project_repositories (organisation_id, project_id, repository)
         values ('${stack.organisationId}', '${nav}', '${repository}')`);
@@ -280,16 +280,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
 
     test("read 50 references with the statements that one of each kind takes", async () => {
-      const tracker = await createIssue(nav, "Counted tracker", { type: "tracker" });
       const keys: Record<Card["kind"], string[]> = {
-        issue: [tracker.identifier],
+        issue: [],
         decision: [],
         document: [],
         chatUpload: [],
-        pullRequest: [await pullRequest(tracker.id)],
+        pullRequest: [],
       };
-      for (let made = 0; made < 12; made++) {
-        const issue = await createIssue(nav, `Counted ${made}`, { parentId: tracker.id });
+      const trackers: string[] = [];
+      for (const name of ["one", "two", "three"]) {
+        const tracker = await createIssue(nav, `Counted ${name}`, { type: "tracker" });
+        trackers.push(tracker.id);
+        keys.issue.push(tracker.identifier);
+        keys.pullRequest.push(await pullRequest(tracker.id, name));
+      }
+      for (let made = 0; made < 11; made++) {
+        const parentId = trackers[made % trackers.length];
+        const issue = await createIssue(nav, `Counted ${made}`, { parentId });
         const design = await createDocument(issue.identifier, `Design ${made}`);
         keys.issue.push(issue.identifier);
         keys.document.push(design.reference);
