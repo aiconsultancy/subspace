@@ -11,7 +11,6 @@ import {
   storeRequests,
   type Bindings,
   type RequestLedger,
-  type SavedAsk,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
@@ -259,15 +258,6 @@ function valid(row: Stored, facts: Facts) {
 const requestIssues = (ledgers: Iterable<RequestLedger>) => [
   ...new Set(Array.from(ledgers).flatMap((r) => r.actions.flatMap((a) => a.issueId ?? []))),
 ];
-/** Whether a saved request is still open, for readers and for the officer's renewal alike. */
-function requestStatus(
-  a: SavedAsk,
-  { bindings, linked }: Effect.Success<ReturnType<typeof channelStatusSources>>,
-) {
-  return a.issue && !bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
-    ? "unverified"
-    : disposition(a, linked);
-}
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }
