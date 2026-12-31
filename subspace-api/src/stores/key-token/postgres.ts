@@ -59,10 +59,14 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
           );
       }),
     prune: () =>
-      Effect.gen(function* () {
-        yield* db
-          .delete(agentTokenIds)
-          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`);
-      }),
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          // Let replay record pruning finish even when a backlog exceeds the API statement budget.
+          yield* tx.execute(sql`set local statement_timeout = 0`);
+          yield* tx
+            .delete(agentTokenIds)
+            .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`);
+        }),
+      ),
   };
 }

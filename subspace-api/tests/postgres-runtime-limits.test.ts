@@ -1,10 +1,17 @@
 import { PgClient } from "@effect/sql-pg";
+import { Database as SqliteConnection } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Queue } from "effect";
+import { postgresRuntimeTimeouts } from "../src/api";
 import { Database, databaseLayer } from "../src/db";
+import { runCommand } from "../src/db/command";
+import { onBackend } from "../src/db/selected";
+import { purgeAgentTokenIds } from "../src/agent-keys";
 import { handleDb } from "../src/middleware";
+import { purgeChannelHistory } from "../src/stores/channel-status";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { withSqlite } from "./local-sqlite";
 
 test.skipIf(!testDatabase)(
   "PostgreSQL bounds runtime work and recovers the pool after a timeout",
@@ -22,7 +29,7 @@ test.skipIf(!testDatabase)(
             pg_backend_pid() as pid`,
             "objects",
           );
-          expect(limits).toMatchObject({ statement: "30s", lock: "5s", idle: "1min" });
+          expect(limits).toMatchObject({ statement: "30s", lock: "0", idle: "1min" });
 
           const statement = db.transaction((tx) =>
             Effect.andThen(
@@ -30,13 +37,18 @@ test.skipIf(!testDatabase)(
               tx.execute(sql`select pg_sleep(60)`),
             ),
           );
-          const lock = db.transaction((tx) =>
-            Effect.andThen(
-              tx.execute(sql`set local lock_timeout = '1ms'`),
-              tx.execute(sql`select pg_advisory_xact_lock(1)`),
-            ),
-          );
-          for (const operation of [statement, lock]) {
+          const lock = (shorterLockLimit: boolean) =>
+            db.transaction((tx) =>
+              Effect.andThen(
+                tx.execute(
+                  shorterLockLimit
+                    ? sql`set local lock_timeout = '1ms'`
+                    : sql`set local statement_timeout = '1ms'`,
+                ),
+                tx.execute(sql`select pg_advisory_xact_lock(1)`),
+              ),
+            );
+          for (const operation of [statement, lock(false), lock(true)]) {
             expect(yield* Effect.flip(handleDb(operation))).toMatchObject({
               status: 503,
               detail: "The database operation timed out. Please retry.",
@@ -66,7 +78,10 @@ test.skipIf(!testDatabase)(
           expect(yield* Effect.flip(handleDb(idle))).toMatchObject({ status: 503 });
           const [replacement] = yield* db.execute(sql`select pg_backend_pid() as pid`, "objects");
           expect(replacement?.pid).not.toBe(limits?.pid);
-        }).pipe(Effect.provide(databaseLayer(url, 1)), Effect.timeout("10 seconds")),
+        }).pipe(
+          Effect.provide(databaseLayer(url, 1, undefined, postgresRuntimeTimeouts)),
+          Effect.timeout("10 seconds"),
+        ),
       );
     } finally {
       await drop();
@@ -85,10 +100,82 @@ test.skipIf(!testDatabase)(
           const queue = yield* pg.listen("fixture_updates");
           yield* pg.notify("fixture_updates", "changed");
           expect((yield* Queue.take(queue)).payload).toBe("changed");
-        }).pipe(Effect.scoped, Effect.provide(databaseLayer(url, 2)), Effect.timeout("10 seconds")),
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(databaseLayer(url, 2, undefined, postgresRuntimeTimeouts)),
+          Effect.timeout("10 seconds"),
+        ),
       );
     } finally {
       await drop();
     }
   },
 );
+
+test.skipIf(!testDatabase)("PostgreSQL host commands have no API timeouts", async () => {
+  const { url, drop } = await isolatedDatabase("command_limits", false);
+  try {
+    const [limits] = await runCommand(
+      onBackend({
+        postgres: (db) =>
+          db.execute(
+            sql`
+          select current_setting('statement_timeout') as statement,
+            current_setting('lock_timeout') as lock,
+            current_setting('idle_in_transaction_session_timeout') as idle
+        `,
+            "objects",
+          ),
+        sqlite: () => Effect.die("Expected PostgreSQL"),
+      }),
+      { backend: "postgres", url },
+    );
+    expect(limits).toEqual({ statement: "0", lock: "0", idle: "0" });
+  } finally {
+    await drop();
+  }
+});
+
+test.skipIf(!testDatabase)("PostgreSQL cleanup can exceed its local statement budget", async () => {
+  const { url, client, drop } = await isolatedDatabase("cleanup_limits");
+  try {
+    await client.query(`
+      create function require_unlimited_statement() returns trigger language plpgsql as $$
+      begin
+        if current_setting('statement_timeout') <> '0' then
+          raise exception 'cleanup has a statement timeout';
+        end if;
+        return null;
+      end;
+      $$;
+      create trigger retention_budget before update on channel_statuses
+        for each statement execute function require_unlimited_statement();
+      create trigger token_budget before delete on agent_token_ids
+        for each statement execute function require_unlimited_statement();
+    `);
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* purgeChannelHistory;
+        yield* purgeAgentTokenIds;
+        const db = yield* Database;
+        const [settings] = yield* db.execute(sql`show statement_timeout`, "objects");
+        expect(settings).toEqual({ statement_timeout: "30s" });
+      }).pipe(Effect.provide(databaseLayer(url, 1, undefined, postgresRuntimeTimeouts))),
+    );
+  } finally {
+    await drop();
+  }
+});
+
+test("SQLite maps a blocked writer to a retryable database problem", () =>
+  withSqlite((db, path) =>
+    Effect.gen(function* () {
+      yield* db.run(sql`pragma busy_timeout = 0`);
+      using holder = new SqliteConnection(path);
+      holder.run("begin immediate");
+      const write = db.run(sql`update organisations set external_id = external_id`);
+      expect(yield* Effect.flip(handleDb(write))).toMatchObject({ status: 503 });
+      holder.run("rollback");
+      yield* handleDb(write);
+    }),
+  ));

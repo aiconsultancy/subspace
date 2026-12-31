@@ -1017,10 +1017,13 @@ export function reconcile<E = never>(
 export const purgeChannelHistory = Effect.suspend(() => {
   const statement = sql`update channel_statuses as s set author='',headline='',body='',next_step='',maintenance=null,phase='',fingerprint='',audience_version='',write_revision=null
  where s.published_at<=${Date.now() - retention} and s.audience_version<>''
- and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)
- returning revision`;
+ and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)`;
   return onBackend({
-    postgres: (db) => postgresRows(db)(statement),
-    sqlite: ({ db }) => sqliteRows(db)(statement),
+    postgres: (db) =>
+      db.transaction((tx) =>
+        // Let retention finish even when a backlog exceeds the API statement budget.
+        Effect.andThen(tx.execute(sql`set local statement_timeout = 0`), tx.execute(statement)),
+      ),
+    sqlite: ({ db }) => db.run(statement),
   }).pipe(Effect.asVoid);
 });

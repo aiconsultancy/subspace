@@ -1385,11 +1385,19 @@ connection limit and leave room for migrations, administration and other
 clients. Increase the pool only if requests wait for a connection while
 PostgreSQL still has capacity.
 
-The API pool limits each statement to 30 seconds, each lock wait to 5 seconds
-and idle time inside a transaction to 60 seconds. The migration command uses
-its own connection and lock policy. Use a direct PostgreSQL connection or a
-session pooler that forwards those startup parameters. A transaction pooler
-can reject them and cannot keep the session used by `LISTEN` for updates.
+The PostgreSQL API pool limits each statement, including time spent waiting
+for locks, to 30 seconds. PostgreSQL closes sessions idle in a transaction
+for 60 seconds. Channel history retention and expired key token cleanup can
+run past the statement limit. Host commands use their own connection settings.
+Migrations use their own connection and lock policy.
+
+Database timeouts in request handlers return HTTP 503, including SQLite
+writer contention. Use a fresh bearer when retrying a request signed with
+an agent or device key.
+
+Use a direct PostgreSQL connection or a session pooler that forwards the
+startup parameters. A transaction pooler can reject them and cannot keep the
+session used by `LISTEN` for updates.
 
 | Variable                                                                               | Meaning                                                                                                         |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |

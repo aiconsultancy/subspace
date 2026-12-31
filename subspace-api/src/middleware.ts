@@ -149,8 +149,10 @@ export function handleDb<A, E, R>(operation: Effect.Effect<A, E, R>) {
   return Effect.catch(operation, (error): Effect.Effect<never, DomainProblem> => {
     if (isDomainProblem(error)) return Effect.fail(error);
     const failure = databaseFailure(error);
-    const { sqlState } = failure;
-    const limited = sqlState === "57014" || sqlState === "55P03" || sqlState === "25P03";
+    const limited =
+      failure.category === "LockTimeoutError" ||
+      failure.category === "StatementTimeoutError" ||
+      failure.sqlState === "25P03";
     return Effect.logError("Database operation failed", failure).pipe(
       Effect.andThen(
         Effect.fail(
