@@ -162,6 +162,20 @@ describe("Design context", { timeout: 30_000 }, () => {
     );
   });
 
+  it("keeps the warning when a later check of the approvals fails", async () => {
+    await setupDesigns();
+    const { live } = await renderLive(issue);
+    await screen.findByRole("link", { name: newer });
+    server.use(
+      http.post("*/api/v1/resolve", () =>
+        HttpResponse.json({}, { status: 503 }),
+      ),
+    );
+    live.decisionChanged();
+    await gallery().findByText("Some design approvals could not be checked.");
+    expect(gallery().getByRole("link", { name: newer })).toBeVisible();
+  });
+
   it("ignores an earlier response when a decision is settled during the initial approval read", async () => {
     await setupDesigns();
     const approval = await readDecision(decision);
@@ -221,6 +235,9 @@ describe("Design context", { timeout: 30_000 }, () => {
       "4",
     );
     await gallery().findByRole("button", { name: /^sessions-draft\.png,/u });
+    // The stream opens again for the page's project, and the page reads the decision once more then.
+    await waitFor(() => expect(live.watched()).toContain("PLAT"));
+    await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
     server.use(
       http.get(`*/api/v1${ordinary}`, () =>
         HttpResponse.json({

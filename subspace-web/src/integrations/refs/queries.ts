@@ -63,7 +63,6 @@ export function useDecisionKeys(ids: readonly string[]) {
     queries: ids.map((id) => ({
       ...refQuery(resolver, { kind: "decision", key: id }),
       staleTime: Number.POSITIVE_INFINITY,
-      retry: false,
     })),
   });
 

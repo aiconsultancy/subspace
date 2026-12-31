@@ -147,4 +147,28 @@ describe("reference tiles", () => {
 
     expect(services.queryClient.isFetching()).toBe(0);
   });
+
+  it("tries a failed first call again, and keeps the tiles when a later one fails", async () => {
+    const reads = answerCalls(
+      { title: null, status: 503 },
+      { title: "Shown" },
+      { title: null, status: 403 },
+    );
+
+    const { live, services } = await renderTiles();
+
+    await screen.findByText("Decision: Shown");
+    expect(screen.getByText(`Activity: ${decisionKey}`)).toBeVisible();
+    act(() => {
+      live.reconnect();
+    });
+    await waitFor(() => {
+      expect(reads.calls).toHaveLength(3);
+    });
+    await settled(services, reads, 3);
+
+    expect(screen.getByText("Issue: Shown")).toBeVisible();
+    expect(screen.getByText("Decision: Shown")).toBeVisible();
+    expect(screen.getByText(`Activity: ${decisionKey}`)).toBeVisible();
+  });
 });

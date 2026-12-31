@@ -110,6 +110,7 @@ function isUnresolvable(error: unknown) {
   );
 }
 
+/** For a record's own endpoint. A failed call for cards says nothing about any one of them. */
 async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
   try {
     return await pending;
@@ -155,37 +156,31 @@ export function apiRefResolver(
 
     switch (kind) {
       case "issue": {
-        const issue = await settle<IssueCard | null>(
-          cards
-            ? readIssueCard(api, key)
-            : queryClient.query(issueQuery(api, key)),
-        );
+        const issue: IssueCard | null = await (cards
+          ? readIssueCard(api, key)
+          : settle(queryClient.query(issueQuery(api, key))));
 
         return issue === null ? null : issueRef(issue);
       }
 
       case "decision": {
-        const decision = await settle<DecisionCard | null>(
-          cards
-            ? readDecisionCard(api, key)
-            : readDecision(api, queryClient, key),
-        );
+        const decision: DecisionCard | null = await (cards
+          ? readDecisionCard(api, key)
+          : settle(readDecision(api, queryClient, key)));
 
         return decision === null ? null : decisionRef(decision);
       }
 
       case "document": {
-        const document = await settle<DocumentCard | null>(
-          cards
-            ? readDocumentCard(api, key)
-            : queryClient.query(documentQuery(api, key)),
-        );
+        const document: DocumentCard | null = await (cards
+          ? readDocumentCard(api, key)
+          : settle(queryClient.query(documentQuery(api, key))));
 
         return document === null ? null : documentRef(document);
       }
 
       case "pullRequest": {
-        const pull = await settle(readPullRequest(api, key));
+        const pull = await readPullRequest(api, key);
 
         return pull === null ? null : { ...pull, kind, key };
       }

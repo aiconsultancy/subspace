@@ -125,13 +125,20 @@ export async function fetchDesignProposals(
   let incomplete = more;
   const batchSize = cards ? cardCallLimit : detailsAtOnce;
 
+  /** Null when this one cannot be checked. A failed call for cards fails the whole read,
+   * so that the approvals of the last one stay. */
   async function readProposal(id: string) {
     if (cards) return readDecisionCard(api, id);
-    const { choices, ...detail } = await fetchDecision(api, id, signal);
 
-    return detail.id === id
-      ? { ...detail, designApproval: choices?.designApproval ?? null }
-      : null;
+    try {
+      const { choices, ...detail } = await fetchDecision(api, id, signal);
+
+      return detail.id === id
+        ? { ...detail, designApproval: choices?.designApproval ?? null }
+        : null;
+    } catch {
+      return null;
+    }
   }
 
   async function readBatch(start: number): Promise<void> {
@@ -140,17 +147,17 @@ export async function fetchDesignProposals(
 
     if (batch.length === 0) return;
 
-    const proposals = await Promise.allSettled(
+    const proposals = await Promise.all(
       batch.map(async ({ id }) => readProposal(id)),
     );
 
-    for (const result of proposals) {
-      if (result.status === "rejected" || result.value === null) {
+    for (const proposal of proposals) {
+      if (proposal === null) {
         incomplete = true;
         continue;
       }
 
-      const { identifier, status, designApproval: target } = result.value;
+      const { identifier, status, designApproval: target } = proposal;
 
       if (status === "proposed" && target?.issueId === issue)
         approvals.push({ identifier, target });
