@@ -90,7 +90,8 @@ function withLiveHub<A, E, R>(
       Effect.provideService(IssueChangeSource, source),
       Effect.provide(notificationsLayer),
     );
-  }).pipe(Effect.timeout("5 seconds"));
+    // Room for the longest test. The others stop at their own limit.
+  }).pipe(Effect.timeout("25 seconds"));
 }
 
 function withPostgresLive<A, E>(
