@@ -67,14 +67,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         );
         expect(cycles.total).toBe(2);
         expect(typeof cycles.nextCursor).toBe("string");
-        const next = await tool(admin, "list_cycles", {
+        const next = await tool<{ items: { id: string }[] }>(admin, "list_cycles", {
           project,
           limit: 1,
           state: "upcoming",
           cursor: cycles.nextCursor,
         });
         expect(next).toMatchObject({ total: 2, nextCursor: null, items: [{ state: "upcoming" }] });
-        const { id: issue } = await request<RecordId>(
+        const { id: issue, identifier } = await request<{ id: string; identifier: string }>(
           admin,
           "POST",
           "/api/v1/issues",
@@ -97,6 +97,24 @@ for (const engine of ["sqlite", "postgres"] as const) {
           added: 1,
           skipped: [],
           skippedCount: 0,
+        });
+        const secondCycle = next.items[0]!.id;
+        expect(
+          await tool(captain, "add_issues_to_cycle", {
+            cycleId: secondCycle,
+            issues: [issue],
+            relayedCrew,
+          }),
+        ).toEqual({
+          cycle: {
+            id: secondCycle,
+            projectId,
+            number: expect.any(Number),
+            state: "upcoming",
+          },
+          added: 0,
+          skipped: [{ id: issue, identifier, reason: "otherCycle", fromTrackerId: null }],
+          skippedCount: 1,
         });
         const activity = await request<{ items: { kind: string; data: unknown }[] }>(
           admin,
@@ -143,6 +161,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
             relayedCrew,
           }),
         ).not.toHaveProperty("description");
+        await request(
+          captain,
+          "POST",
+          base + "/milestones",
+          { ...milestone, name: "Rollout" },
+          201,
+        );
         const update = { body: "All done.", health: "onTrack", relayedCrew };
         expect(
           await tool(admin, "create_project_update", { project, ...update }, true),
@@ -164,10 +189,20 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         expect(edited.update).not.toHaveProperty("body");
         expect(await listUpdates()).toMatchObject({ items: [{ id: updateId, body: "Ready." }] });
+        const restEdited = await request<{ update: RecordId }>(
+          captain,
+          "PATCH",
+          base + "/updates/" + updateId,
+          {
+            version: edited.update.version,
+            body: "Ready to publish.",
+            relayedCrew,
+          },
+        );
         const deleted = await tool<{ update: RecordId }>(captain, "delete_project_update", {
           project,
           updateId,
-          version: edited.update.version,
+          version: restEdited.update.version,
           relayedCrew,
         });
         expect(deleted.update).not.toHaveProperty("body");
@@ -195,22 +230,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
         for (const [action, source] of [
           ["cycleIssuesAdded", "mcp"],
           ["milestoneCreated", "mcp"],
+          ["milestoneCreated", "rest"],
           ["milestoneUpdated", "mcp"],
           ["milestoneDeleted", "mcp"],
           ["projectUpdateCreated", "mcp"],
           ["projectUpdateUpdated", "mcp"],
+          ["projectUpdateUpdated", "rest"],
           ["projectUpdateDeleted", "mcp"],
           ["initiative.updated", "rest"],
           ["initiative.updated", "mcp"],
         ])
-          expect(items.find((row) => row.action === action && row.source === source)).toMatchObject(
-            {
-              actorId: userId,
-              actorRank: "captain",
-              relayedCrewName: relayedCrew.name,
-              relayedCrewModel: relayedCrew.model,
-            },
-          );
+          expect(
+            items.find((row) => row.action === action && row.source === source),
+            `${action} via ${source}`,
+          ).toMatchObject({
+            actorId: userId,
+            actorRank: "captain",
+            relayedCrewName: relayedCrew.name,
+            relayedCrewModel: relayedCrew.model,
+          });
         expect(items.filter((row) => row.action === "initiative.updated")).toHaveLength(3);
       } finally {
         await api.close();

@@ -221,12 +221,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(await tool("subspace_list_document_revisions", { document })).toMatchObject({
           items: [{ number: 2 }, { number: 1 }],
         });
-        expect(await tool("subspace_archive_document", { document })).toMatchObject({
-          archived: true,
-        });
-        expect(await tool("subspace_unarchive_document", { document })).toMatchObject({
-          archived: false,
-        });
+        const archived = await tool("subspace_archive_document", { document });
+        expect(archived).toMatchObject({ archived: true });
+        expect(archived).not.toHaveProperty("content");
+        const restored = await tool("subspace_unarchive_document", { document });
+        expect(restored).toMatchObject({ archived: false });
+        expect(restored).not.toHaveProperty("content");
       }
       expect(await tool("subspace_list_documents", { issue: issue.id })).toMatchObject({
         items: [{ reference }],

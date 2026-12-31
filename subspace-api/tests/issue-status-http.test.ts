@@ -414,16 +414,21 @@ for (const engine of ["sqlite", "postgres"] as const) {
           version: edited.version,
           resolved: true,
         });
+        expect(resolved).toMatchObject({ resolved: true });
         const archived = await commentReceipt("subspace_set_comment_archive", {
           rootId,
           version: resolved.version,
           archived: true,
+        });
+        expect(archived).toMatchObject({
+          archivedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
         });
         const restored = await commentReceipt("subspace_set_comment_archive", {
           rootId,
           version: archived.version,
           archived: false,
         });
+        expect(restored).toMatchObject({ archivedAt: null });
         const deleted = await commentReceipt("subspace_delete_comment", {
           commentId: rootId,
           version: restored.version,
