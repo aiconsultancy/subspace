@@ -1,7 +1,6 @@
 import {
   and,
   asc,
-  count,
   desc,
   eq,
   gt,
@@ -9,6 +8,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  lte,
   ne,
   or,
   sql,
@@ -80,7 +80,6 @@ export function inboxQueries(
   const [people, agents] = notificationFromValues;
   const from =
     sql<NotificationFrom>`case when ${actorKind} = 'human' then ${people} else ${agents} end`.inlineParams();
-  const type = sql<NotificationType>`${inbox.type}`;
   const matches = (
     actor: AuditActor,
     policy: InitiativePolicy | null,
@@ -99,7 +98,42 @@ export function inboxQueries(
 
   const after = (anchor: InboxCursorAnchor) => {
     const time = sql.param(anchor.createdAt, inbox.createdAt);
-    return or(lt(milliseconds, time), and(eq(milliseconds, time), gt(inbox.id, anchor.id)));
+    return and(lte(milliseconds, time), or(lt(milliseconds, time), gt(inbox.id, anchor.id)));
+  };
+
+  const unreadCounts = (
+    actor: AuditActor,
+    policy: InitiativePolicy | null,
+    filters: NotificationFilters,
+  ) => {
+    // Reduce unread rows to sender and type before resolving the current sender.
+    // A missing sender belongs to the agents group, including for filters.
+    const type = sql<NotificationType>`unread.type`;
+    const sender =
+      sql<NotificationFrom>`case when ${users.id} is not null and ${users.agentRank} is null
+        then ${people} else ${agents} end`.inlineParams();
+    const unread = and(
+      visible(actor, policy),
+      isNull(inbox.readAt),
+      filters.types ? inArray(inbox.type, filters.types) : undefined,
+    );
+    const matchingSenders = and(
+      filters.from ? eq(sender, filters.from) : undefined,
+      filters.important
+        ? or(inArray(type, importantNotificationTypes), eq(sender, people))
+        : undefined,
+    );
+    return sql`
+      with unread as (
+        select ${inbox.type}, ${inbox.actorUserId} as sender_id, count(*) as count
+        from ${inbox} where ${unread}
+        group by ${inbox.type}, ${inbox.actorUserId}
+      )
+      select ${type} as type, ${sender} as "from", sum(unread.count) as count
+      from unread left join ${users}
+        on ${users.organisationId} = ${actor.organisationId} and ${users.id} = unread.sender_id
+      ${matchingSenders ? sql`where ${matchingSenders}` : sql.empty()}
+      group by ${type}, ${sender} order by ${type}, ${sender}`;
   };
 
   const setReadAt = (actor: AuditActor, id: string, readAt: Date | null) =>
@@ -122,8 +156,7 @@ export function inboxQueries(
     actorKind,
     after,
     order: [desc(milliseconds), asc(inbox.id)],
-    counts: { type, from, count: count() },
-    groups: [type, from],
+    unreadCounts,
     setReadAt,
   };
 }

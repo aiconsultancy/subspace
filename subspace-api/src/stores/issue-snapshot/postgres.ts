@@ -153,6 +153,8 @@ function readPostgresIssueProgress(
 ) {
   return Effect.gen(function* () {
     if (!ids.length) return [];
+    // Keep the recursive step on the parent index. A flattened join can scan
+    // all issues at each depth, even when only a few parents are in the page.
     const { rows } = yield* db.execute<SnapshotProgress>(sql`
       with recursive descendants(root_id, id, project_id, state_id, type, depth) as (
         select parent_id, id, project_id, state_id, type, 1
@@ -161,9 +163,14 @@ function readPostgresIssueProgress(
         union all
         select tree.root_id, child.id, child.project_id, child.state_id, child.type, tree.depth + 1
         from descendants tree
-        join ${issues} child on child.parent_id = tree.id
-        where child.organisation_id = ${organisationId} and child.archived_at is null
-          ${visible ? sql`and child.project_id in (${visible})` : sql.empty()}
+        cross join lateral (
+          select child.id, child.project_id, child.state_id, child.type
+          from ${issues} child
+          where child.organisation_id = ${organisationId} and child.parent_id = tree.id
+            and child.archived_at is null
+            ${visible ? sql`and child.project_id in (${visible})` : sql.empty()}
+          offset 0
+        ) child
       ) cycle id set cyclic using traversal,
       ranked as (
         select tree.root_id, tree.id, tree.type, workflow.type as state_type,

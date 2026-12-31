@@ -1,7 +1,7 @@
 import { issueDueOrderSqlite, rankStep } from "../issue-order";
 import { commentKinds, discussionKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
-import { sql } from "drizzle-orm";
+import { desc, sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   check,
@@ -2227,14 +2227,14 @@ export const issueNotifications = sqliteTable(
       t.changeId,
     ),
     unique().on(t.organisationId, t.userId, t.changeId),
-    index("issue_notifications_organisation_id_user_id_created_at_id_index").on(
+    index("issue_notifications_inbox_order_idx").on(
       t.organisationId,
       t.userId,
-      t.createdAt,
+      desc(t.createdAt),
       t.id,
     ),
-    index("issue_notifications_unread_idx")
-      .on(t.organisationId, t.userId, t.createdAt, t.id)
+    index("issue_notifications_unread_order_idx")
+      .on(t.organisationId, t.userId, desc(t.createdAt), t.id)
       .where(sql`${t.readAt} is null`),
     enumCheck("issue_notifications", t.type, notificationTypes),
     foreignKey({

@@ -888,5 +888,32 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
         await (await import("./entra-stack")).isolatedDatabase("notifications_store"),
       ),
     );
+
+    test("keeps cursor order when stored notification times differ within one millisecond", async () => {
+      const database = await (await import("./entra-stack")).isolatedDatabase("inbox_cursor");
+      const backend = await postgresBackend(database);
+      try {
+        const { ids, ada } = await backend.seed();
+        const tied: [string, string] = [ids.n4, ids.n5];
+        tied.sort();
+        const [first, second] = tied;
+        await database.client.query(
+          `update issue_notifications set created_at = $1::timestamptz
+            + case when id = $2 then interval '100 microseconds' else interval '900 microseconds' end
+            where id in ($2, $3)`,
+          [minute(5), first, second],
+        );
+        const page = await backend.run(({ store }) =>
+          listNotificationsWith(store, ada, { limit: 1 }),
+        );
+        expect(page.items.map(({ id }) => id)).toEqual([first]);
+        const next = await backend.run(({ store }) =>
+          listNotificationsWith(store, ada, { limit: 2, cursor: page.nextCursor! }),
+        );
+        expect(next.items.map(({ id }) => id)).toEqual([second, ids.n3]);
+      } finally {
+        await backend.close();
+      }
+    });
   },
 );

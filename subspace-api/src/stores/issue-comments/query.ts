@@ -8,11 +8,13 @@ type Tables = Pick<typeof postgres | typeof sqlite, "comments" | "users" | "issu
 
 /** Matches a root and every reply to that root, using the same scope as the foreign key. */
 export function commentRootIsArchived(comments: Tables["comments"]) {
-  return sql`exists (select 1 from ${comments} as root
-    where root.organisation_id = ${comments.organisationId}
-      and root.issue_id = ${comments.issueId}
-      and root.id = coalesce(${comments.parentCommentId}, ${comments.id})
-      and root.archived_at is not null)`;
+  // Use the row already in hand for roots. A reply probes just its own parent.
+  return sql`(case when ${comments.parentCommentId} is null then ${comments.archivedAt}
+    else (select root.archived_at from ${comments} as root
+      where root.organisation_id = ${comments.organisationId}
+        and root.issue_id = ${comments.issueId}
+        and root.id = ${comments.parentCommentId})
+    end is not null)`;
 }
 
 export function commentQueries(
