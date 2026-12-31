@@ -210,12 +210,13 @@ describe("the web app", () => {
     });
     expect(head.headers.get("content-length")).toBe(String(largeScript.length));
 
-    const range = await request({ Range: "bytes=0-6" });
+    // Long enough to be compressed, if a part of a file ever were.
+    const range = await request({ Range: "bytes=0-1023" });
     expect(range.status).toBe(206);
     expect(range.headers.get("content-encoding")).toBeNull();
     expect(range.headers.get("vary")).toBe("Accept-Encoding");
-    expect(range.headers.get("content-range")).toBe(`bytes 0-6/${largeScript.length}`);
-    expect(await range.text()).toBe("console");
+    expect(range.headers.get("content-range")).toBe(`bytes 0-1023/${largeScript.length}`);
+    expect(await range.text()).toBe(largeScript.slice(0, 1024));
 
     const fallback = await request({ Range: "bytes=0-6", "If-Range": '"stale"' });
     expect(fallback.status).toBe(200);
