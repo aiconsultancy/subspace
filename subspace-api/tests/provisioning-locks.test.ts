@@ -245,6 +245,54 @@ describe.skipIf(!testDatabase)(
       expect((await member(vireo.id)).agentModel).toBe("example-model-2");
     });
 
+    /**
+     * The opposite order: the held ship stops a run that changes the captain after it has locked
+     * the organisation's row, and the briefing then waits on that row. Once the run commits, the
+     * briefing's snapshot predates the captain's change, so locking the captain's row fails with
+     * 40001 and the briefing's retry, on a new snapshot, commits.
+     */
+    test("a briefing that waits for a run retries and commits after it", async () => {
+      const input = spec("locks-retry", "retry");
+      const first = await provision(input);
+      const vireo = first.officers.find((officer) => officer.name === "retry-vireo")!;
+      const { captain, officer } = await signedCaptain(first.organisationId, vireo.id);
+      const rollbacks = async () => {
+        await database.client.query("SELECT pg_stat_clear_snapshot()");
+        const { rows } = await database.client.query(
+          "SELECT xact_rollback::int AS n FROM pg_stat_database WHERE datname = current_database()",
+        );
+        return rows[0].n as number;
+      };
+      const before = await rollbacks();
+      const [rerun, briefing] = await interleave(
+        shipLock(first.fleetId, "Vireo"),
+        () =>
+          provision({
+            ...input,
+            captains: input.captains.map((c) => ({ ...c, model: "example-model-2" })),
+          }),
+        () =>
+          run(
+            reconcileChannelStatus(officer, first.fleetId, {
+              expectedOfficerId: captain.id,
+              expectedFleetId: first.fleetId,
+              expectedShipId: captain.agentShipId!,
+            }),
+          ),
+      );
+      noDeadlock([rerun!, briefing!]);
+      expect(rerun!.status).toBe("fulfilled");
+      expect(briefing!.status).toBe("fulfilled");
+      expect((await member(vireo.id)).agentModel).toBe("example-model-2");
+      // The briefing's first attempt rolled back: statistics reach the view within a few seconds.
+      let rolledBack = 0;
+      for (let waited = 0; waited < 15_000 && rolledBack === 0; waited += 250) {
+        rolledBack = (await rollbacks()) - before;
+        if (rolledBack === 0) await Bun.sleep(250);
+      }
+      expect(rolledBack).toBeGreaterThan(0);
+    }, 30_000);
+
     test("a briefing finishes while another of the organisation waits", async () => {
       const first = await provision(spec("locks-briefings", "briefings", ["Vireo", "Ouzel"]));
       const signed = (name: string) =>
