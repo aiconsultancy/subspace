@@ -14,6 +14,18 @@ import { subscribe, UpdateHub } from "../src/updates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
+/** Statements to open a stream on one project, and to refuse it when the hub is full. Do not raise them. */
+const oneProject = {
+  postgres: {
+    organisation: { admin: [6, 2], member: [7, 3] },
+    scoped: { admin: [8, 2], member: [12, 5] },
+  },
+  sqlite: {
+    organisation: { admin: [5, 1], member: [6, 2] },
+    scoped: { admin: [7, 1], member: [11, 4] },
+  },
+};
+
 const checkAdmission = Effect.gen(function* () {
   const selected = yield* SelectedDatabase;
   const read =
@@ -94,6 +106,15 @@ const checkAdmission = Effect.gen(function* () {
       }
       expect(counts[0]).toBeLessThanOrEqual(counts[1]!);
       expect(counts.slice(1)).toEqual(Array(3).fill(counts[1]));
+      admission = "full";
+      statements = 0;
+      expect(yield* Effect.flip(open([projects[0]!.key]))).toMatchObject({ status: 429 });
+      expect([mode, role, counts[1], statements]).toEqual([
+        mode,
+        role,
+        ...oneProject[selected.backend][mode][role],
+      ]);
+      admission = "accepted";
     }
     const first = projects[0]!;
     expect((yield* open([first.key, first.key.toLowerCase(), first.id.toUpperCase()])).status).toBe(
@@ -124,12 +145,6 @@ const checkAdmission = Effect.gen(function* () {
     expect(statements).toBe(0);
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "full";
-    member.role = "admin";
-    statements = 0;
-    expect(yield* rejects([first.key])).toMatchObject({ status: 429 });
-    // An administrator's projects need no policy. PostgreSQL also sets up the transaction.
-    expect(statements).toBe(selected.backend === "postgres" ? 2 : 1);
-    member.role = "member";
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "accepted";
   }

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Queue, type Scope, Stream } from "effect";
 import type { Done } from "effect/Cause";
@@ -36,11 +36,9 @@ import {
 import { withSqlite } from "./local-sqlite";
 
 // Each case seeds its own organisation, so they can share one migrated PostgreSQL database.
-let database: Awaited<ReturnType<typeof isolatedDatabase>> | undefined;
-beforeAll(async () => {
-  if (testDatabase) database = await isolatedDatabase("live_streams");
-}, 30_000);
-afterAll(() => database?.drop());
+let database: ReturnType<typeof isolatedDatabase> | undefined;
+const sharedDatabase = () => (database ??= isolatedDatabase("live_streams"));
+afterAll(async () => (await database)?.drop());
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
@@ -97,12 +95,13 @@ function withLiveHub<A, E, R>(
   }).pipe(Effect.timeout("5 seconds"));
 }
 
-function withPostgresLive<A, E>(
+async function withPostgresLive<A, E>(
   exercise: (
     fixture: Fixture,
     notices: Queue.Queue<string>,
   ) => Effect.Effect<A, E, Scope.Scope | SelectedDatabase>,
 ) {
+  const { url } = await sharedDatabase();
   return Effect.runPromise(
     Effect.gen(function* () {
       const fixture = yield* seedPostgres(yield* Database);
@@ -115,7 +114,7 @@ function withPostgresLive<A, E>(
     }).pipe(
       Effect.scoped,
       Effect.provide(postgresChangeSourceLayer()),
-      Effect.provide(databaseLayer(database!.url)),
+      Effect.provide(databaseLayer(url)),
     ),
   );
 }
@@ -322,6 +321,56 @@ test.skipIf(!testDatabase)(
         }).pipe(Effect.scoped),
       ),
     ),
+);
+
+test.skipIf(!testDatabase)("each tab keeps to its own project after access changes", () =>
+  withPostgresLive((fixture, notices) =>
+    withLiveHub((deliver) =>
+      Effect.gen(function* () {
+        const db = yield* SelectedDatabase;
+        if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+        const { author, viewer } = yield* liveMembers(fixture);
+        const initiativeId = yield* limitViewer(db.db, fixture);
+        yield* db.db
+          .update(postgres.projects)
+          .set({ initiativeId })
+          .where(eq(postgres.projects.id, fixture.other.id));
+        const open = (project: Project) =>
+          Effect.gen(function* () {
+            const frames = yield* Queue.unbounded<string>();
+            const stream = yield* liveFrames(viewer, project);
+            yield* Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)).pipe(
+              Effect.forkScoped,
+            );
+            expect(yield* Queue.take(frames)).toBe(liveReady);
+            return frames;
+          });
+        const [home, other] = yield* Effect.all([open(fixture.home), open(fixture.other)]);
+        const evidence = ({ id, key }: Project) =>
+          JSON.stringify({
+            organisationId: fixture.org,
+            projectId: id,
+            trackerProjectId: id,
+            evidenceProjectKey: key,
+          });
+        yield* db.db
+          .update(postgres.initiativeMemberships)
+          .set({ role: "contributor" })
+          .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+        yield* deliver(evidence(fixture.home));
+        yield* deliver(evidence(fixture.other));
+        for (const frames of [home, other])
+          expect(yield* Queue.take(frames)).toBe("event: accessChanged\ndata: null\n\n");
+
+        yield* createComment(author, fixture.issue, { body: "An example comment" });
+        const comment = yield* nextComment(notices, fixture);
+        yield* deliver(comment);
+        yield* deliver(evidence(fixture.other));
+        expectComment(yield* Queue.take(home), comment);
+        expect(yield* Queue.take(other)).toStartWith("event: projectEvidenceChanged\n");
+      }).pipe(Effect.scoped),
+    ),
+  ),
 );
 
 test.skipIf(!testDatabase)("a slow inbox count does not hold back a revocation", () =>
