@@ -16,7 +16,11 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
   return {
     findCredentials: (fingerprint) =>
       db
-        .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
+        .select({
+          ...query.fields,
+          activityAt: schema.memberActivity.lastActiveAt,
+          lastUsedAt: schema.agentCredentials.lastUsedAt,
+        })
         .from(schema.agentCredentials)
         .innerJoin(schema.users, query.memberJoin)
         .leftJoin(schema.memberActivity, activityJoin(schema))

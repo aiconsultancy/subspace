@@ -547,6 +547,29 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(now - 30_000);
   });
 
+  test("a request sends the last used update only when its lookup read an old stamp", async () => {
+    let touches = 0;
+    const signIn = async () => {
+      const verdict = await backend.verify(await agentToken(fixture.key, audience), (store) => ({
+        ...store,
+        touch: (id) => {
+          touches++;
+          return store.touch(id);
+        },
+      }));
+      expect(verdict.ok).toBe(true);
+    };
+    await signIn();
+    expect(touches).toBe(1);
+    await signIn();
+    expect(touches).toBe(1);
+    const stale = Date.now() - minute - 1000;
+    await backend.setLastUsed(fixture.credential, stale);
+    await signIn();
+    expect(touches).toBe(2);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(stale);
+  });
+
   test("pruning removes records expired more than five minutes ago by the database clock, and keeps the rest", async () => {
     const now = Date.now();
     await backend.record(fixture.credential, "long-gone", now - 10 * minute);

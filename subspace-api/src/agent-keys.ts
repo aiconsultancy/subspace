@@ -310,7 +310,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
-    const { credential, member, provider, fleet, ship, activityAt, ...row } = rows[0]!;
+    const { credential, member, provider, fleet, ship, activityAt, lastUsedAt, ...row } = rows[0]!;
     const service =
       row.serviceProjectId && row.serviceAssigneeId && row.serviceEnrolledById
         ? {
@@ -363,7 +363,9 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
     });
     if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
-    yield* store.touch(credential.id);
+    // The lookup already read this stamp. `touch` checks it again, so concurrent requests write once.
+    if (!lastUsedAt || lastUsedAt.getTime() <= Date.now() - 60_000)
+      yield* store.touch(credential.id);
 
     return {
       member: {

@@ -22,7 +22,11 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
   return {
     findCredentials: (fingerprint) =>
       db
-        .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
+        .select({
+          ...query.fields,
+          activityAt: schema.memberActivity.lastActiveAt,
+          lastUsedAt: agentCredentials.lastUsedAt,
+        })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
         .leftJoin(schema.memberActivity, activityJoin(schema))

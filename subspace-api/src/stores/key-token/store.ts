@@ -14,6 +14,7 @@ export interface KeyCredentialRecord {
     "id" | "scopes" | "algorithm" | "publicKey"
   >;
   readonly activityAt?: Date | null;
+  readonly lastUsedAt?: Date | null;
   readonly member: typeof users.$inferSelect;
   readonly provider: (typeof organisations.$inferSelect)["provider"];
   readonly fleet: string | null;
