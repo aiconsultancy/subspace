@@ -2,11 +2,7 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { type Member } from "../../identity";
-import {
-  readableProjectIds,
-  scopedInitiativePolicy,
-  type InitiativePolicy,
-} from "../../initiative-policy";
+import { readableProjectIds, type InitiativePolicy } from "../../initiative-policy";
 import { mentionPeople } from "../../mentions";
 import {
   comments,
@@ -187,18 +183,17 @@ function readPostgresIssueProgress(
   });
 }
 
+/** The policy must belong to the caller's read snapshot. */
 export function issueSnapshotPostgres(
   db: PgDatabase,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail?: SnapshotRow,
-  snapshotPolicy?: InitiativePolicy | null,
+  detail: SnapshotRow | undefined,
+  policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy =
-      snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const visible = policy ? readableProjectIds(member, policy) : undefined;
     const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible);
     const members = yield* mentionPeople(

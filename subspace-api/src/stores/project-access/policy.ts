@@ -1,11 +1,19 @@
 import { Effect } from "effect";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import type { ProjectReads } from "./contract";
 
-export function readProjectWith(store: ProjectReads, member: Member, reference: string) {
+/** A supplied policy must belong to the caller's fixed read snapshot; omit it on other reads. */
+export function readProjectWith(
+  store: ProjectReads,
+  member: Member,
+  reference: string,
+  snapshotPolicy?: InitiativePolicy | null,
+) {
   return Effect.gen(function* () {
-    const policy = yield* store.scopedPolicy(member);
+    const policy =
+      snapshotPolicy === undefined ? yield* store.scopedPolicy(member) : snapshotPolicy;
     const found = yield* store.projectLookup(member.organisationId, reference, policy);
     if (!found) return yield* Effect.fail(problem(404, "Project not found."));
     return { ...found, policy };

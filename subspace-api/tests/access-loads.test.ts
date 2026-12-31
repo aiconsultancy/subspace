@@ -1,0 +1,70 @@
+/** A read loads the caller's access once and passes it on, however many parts of it need it. */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
+import { testDatabase } from "./entra-stack";
+
+type Issue = { id: string; identifier: string };
+
+for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
+  describe.skipIf(engine === "postgres" && !testDatabase)(`access loads on ${engine}`, () => {
+    let api: DocumentsStack;
+    let tracker: Issue;
+    let child: Issue;
+
+    beforeAll(async () => {
+      api = await documentsStack(engine);
+      const work = await api.initiative("Work");
+      const project = await api.project("NAV", work.id);
+      const issue = (title: string, more: object = {}) =>
+        api.post<Issue>(
+          "/issues",
+          { projectId: project.id, title, summary: "A summary.", ...more },
+          api.admin,
+          201,
+        );
+      tracker = await issue("Tracker", { type: "tracker" });
+      child = await issue("Child", { parentId: tracker.id });
+      for (const name of ["First", "Second"]) {
+        const definition = { version: 2, tab: "all", projectId: project.id };
+        await api.post(
+          "/issue-views",
+          { name, visibility: "personal", definition },
+          api.viewer,
+          201,
+        );
+      }
+    }, 60_000);
+    afterAll(() => api?.close());
+
+    /** Answers the read, having loaded access once. Every load starts from the access mode. */
+    async function loadsAccessOnce<T>(path: string, by = api.viewer, status = 200) {
+      api.statements();
+      const answer = await api.call<T>(status, path, by);
+      const loads = api.statements().filter((sql) => sql.includes('"initiative_access_mode"'));
+      expect(loads, path).toHaveLength(1);
+      return answer;
+    }
+
+    test("an issue list, its groups and a parent filter", async () => {
+      const identifiers = ({ items }: { items: Issue[] }) => items.map((row) => row.identifier);
+      const filters = `project=NAV&parent=${tracker.identifier}`;
+      const list = await loadsAccessOnce<{ items: Issue[] }>(`/issues?${filters}`);
+      expect(identifiers(list)).toEqual([child.identifier]);
+      const { groups } = await loadsAccessOnce<{ groups: { count: number }[] }>(
+        `/issues/groups?${filters}&groupBy=state`,
+      );
+      expect(groups.reduce((total, { count }) => total + count, 0)).toBe(1);
+      const parents = await loadsAccessOnce<{ items: Issue[] }>(
+        `/issues?parentFor=${child.identifier}`,
+      );
+      expect(identifiers(parents)).toContain(tracker.identifier);
+    });
+
+    test("saved views, whatever their number", async () => {
+      const { items } = await loadsAccessOnce<{ items: { issueCount: { value: number } }[] }>(
+        "/issue-views",
+      );
+      expect(items.map(({ issueCount }) => issueCount.value)).toEqual([2, 2]);
+    });
+  });
+}

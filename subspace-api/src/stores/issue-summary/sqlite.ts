@@ -40,8 +40,7 @@ export function issueRowsByIdSqlite(
       );
       rows.push(...batch);
     }
-    // Only an explicitly supplied snapshot policy skips the snapshot loader's own policy read.
-    const snapshot = yield* issueSnapshotSqlite(db, member, rows, undefined, snapshotPolicy);
+    const snapshot = yield* issueSnapshotSqlite(db, member, rows, undefined, policy);
     return issueSummariesInOrder(ids, rows, snapshot);
   });
 }

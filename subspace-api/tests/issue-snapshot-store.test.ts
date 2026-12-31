@@ -870,6 +870,7 @@ function sqliteBackend(): Promise<Backend> {
                 member!,
                 snapshotRows,
                 detailRow ? { issue: detailRow } : undefined,
+                null,
               );
             }),
           ),
@@ -927,6 +928,7 @@ function postgresBackend(): Promise<
                 member,
                 snapshotRows,
                 detailRow ? { issue: detailRow } : undefined,
+                null,
               );
             }),
           { isolationLevel: "repeatable read", accessMode: "read only" },

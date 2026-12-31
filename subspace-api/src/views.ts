@@ -140,6 +140,8 @@ const referenceFilters: ReferenceFilter[] = [
 export type CountIssues<E, R> = (
   member: Member,
   query: IssueFilters,
+  /** The caller's access, from the snapshot the views were read in. */
+  policy: InitiativePolicy | null,
 ) => Effect.Effect<number, E, R>;
 
 function referenceOptions(
@@ -412,7 +414,7 @@ export function listViewsWith<E, R>(
         const view = yield* viewDto(batchedReads, member, policy, row, owner);
         const { matchesNone, query: filters } = issueFilter(member, view.effectiveDefinition);
         const empty = matchesNone || view.resolution.unavailable.some((ref) => ref.wholeFilter);
-        const matches = empty ? 0 : yield* count(member, filters);
+        const matches = empty ? 0 : yield* count(member, filters, policy);
         return {
           ...view,
           issueCount: {
@@ -546,16 +548,16 @@ export const listViews = (member: Member, query: { limit?: number; cursor?: stri
     postgres: (db) =>
       db.transaction(
         (tx) =>
-          listViewsWith(issueViewReadsPostgres(tx), member, query, (scope, filters) =>
-            countIssuesPostgresInTx(tx, scope, filters),
+          listViewsWith(issueViewReadsPostgres(tx), member, query, (scope, filters, policy) =>
+            countIssuesPostgresInTx(tx, scope, filters, policy),
           ),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
-          listViewsWith(issueViewReadsSqlite(tx), member, query, (scope, filters) =>
-            countIssuesSqliteInTx(tx, scope, filters),
+          listViewsWith(issueViewReadsSqlite(tx), member, query, (scope, filters, policy) =>
+            countIssuesSqliteInTx(tx, scope, filters, policy),
           ),
         ),
       ),

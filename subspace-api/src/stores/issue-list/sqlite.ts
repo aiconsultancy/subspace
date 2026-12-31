@@ -1,3 +1,4 @@
+import type { InitiativePolicy } from "../initiative-access/policy";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { projectProgressQuery, type ProgressRow } from "./query";
 import { and, eq, sql } from "drizzle-orm";
@@ -23,14 +24,16 @@ const terminalStateTypes: ReadonlySet<string> = new Set(["completed", "canceled"
 const stateOrder = (state: typeof sqlite.states.$inferSelect) =>
   `${sqlite.stateTypes.indexOf(state.type)}:${String(state.position).padStart(8, "0")}`;
 
+/** The policy must belong to the transaction's snapshot. */
 export function countIssuesSqliteInTx(
   tx: Pick<SqliteDatabase, "all" | "select">,
   member: Member,
   filters: IssueFilter,
+  policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
-    const parent = yield* resolveParentSqlite(tx, member, filters.parent);
-    const { where } = yield* issueConditionsSqlite(tx, member, filters, parent);
+    const parent = yield* resolveParentSqlite(tx, member, policy, filters.parent);
+    const { where } = yield* issueConditionsSqlite(tx, member, policy, filters, parent);
     const [row] = yield* tx.all<{ count: number }>(
       boundedIssueCount(sqlite, member.organisationId, where),
     );
@@ -39,9 +42,16 @@ export function countIssuesSqliteInTx(
 }
 
 export function countIssuesSqlite(db: SqliteDatabase, member: Member, filters: IssueFilter) {
-  return sqliteReadSnapshot(db.transaction((tx) => countIssuesSqliteInTx(tx, member, filters)));
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
+        countIssuesSqliteInTx(tx, member, filters, policy),
+      ),
+    ),
+  );
 }
 
+/** Loads the caller's access once; the rest of the read, in the same snapshot, reuses `policy`. */
 function listConditions(
   tx: Pick<SqliteDatabase, "select">,
   member: Member,
@@ -49,18 +59,21 @@ function listConditions(
   parentFor?: string,
 ) {
   return Effect.gen(function* () {
-    const parent = yield* resolveParentSqlite(tx, member, filters.parent);
+    const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+    const parent = yield* resolveParentSqlite(tx, member, policy, filters.parent);
     const { where, project } = yield* issueConditionsSqlite(
       tx,
       member,
+      policy,
       parentFor ? { ...filters, includeArchived: false } : filters,
       parent,
     );
-    if (!parentFor) return { where, project };
+    if (!parentFor) return { where, project, policy };
     const movingId =
-      parentFor === "new" ? undefined : (yield* readIssueSqlite(tx, member, parentFor)).id;
+      parentFor === "new" ? undefined : (yield* readIssueSqlite(tx, member, policy, parentFor)).id;
     return {
       project,
+      policy,
       where: and(
         where,
         sql`not ${invalidParentSqlite(member.organisationId, sqlite.issues.id, movingId)}`,
@@ -79,7 +92,7 @@ export function listIssuesSqlite(
       Effect.gen(function* () {
         const { cursor, limit, parentFor, ...filters } = query;
         const organisationId = member.organisationId;
-        const { where } = yield* listConditions(tx, member, filters, parentFor);
+        const { where, policy } = yield* listConditions(tx, member, filters, parentFor);
         const result = yield* issuePageSqlite(
           tx,
           organisationId,
@@ -88,7 +101,7 @@ export function listIssuesSqlite(
           limit,
           cursor,
         );
-        const snapshot = yield* issueSnapshotSqlite(tx, member, result.items);
+        const snapshot = yield* issueSnapshotSqlite(tx, member, result.items, undefined, policy);
         return { ...result, items: result.items.map((row) => issueDto(row, snapshot)) };
       }),
     ),
@@ -107,7 +120,7 @@ export function groupIssuesSqlite(
       db.transaction((tx) =>
         Effect.gen(function* () {
           const organisationId = member.organisationId;
-          const { where, project } = yield* listConditions(tx, member, filters, parentFor);
+          const { where, project, policy } = yield* listConditions(tx, member, filters, parentFor);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? sqlite.states.id : sqlite.states.type;
           const joins = issueJoinsSqlite(organisationId);
@@ -159,6 +172,8 @@ export function groupIssuesSqlite(
             tx,
             member,
             pages.flatMap(({ items }) => items),
+            undefined,
+            policy,
           );
           return {
             groupBy,

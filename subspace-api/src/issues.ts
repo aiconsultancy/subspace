@@ -82,7 +82,6 @@ import {
   fleetOfferSqlite,
   setIssueArchivedSqlite,
 } from "./stores/issue-edits/sqlite";
-import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
 import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
 import {
   finishIssuePage,
@@ -118,18 +117,22 @@ type Db = (typeof Database)["Service"];
 
 const inOrg = (member: Pick<Member, "organisationId">) =>
   eq(issues.organisationId, member.organisationId);
-export const readIssue = (db: Db, member: Member, reference: string) =>
+const readableIssue = (
+  db: Db,
+  member: Member,
+  policy: InitiativePolicy | null,
+  reference: string,
+) =>
   Effect.gen(function* () {
-    const policy = yield* scopedInitiativePolicy(db, member);
-    const row = yield* lookupIssuePostgres(
-      db,
-      member.organisationId,
-      reference,
-      policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
-    );
+    const row = yield* lookupReadableIssuePostgres(db, member, policy, reference);
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     return row;
   });
+
+export const readIssue = (db: Db, member: Member, reference: string) =>
+  Effect.flatMap(scopedInitiativePolicy(db, member), (policy) =>
+    readableIssue(db, member, policy, reference),
+  );
 
 function joinedIssues(db: Db, org: string) {
   const joins = issueJoins({ issues, projects, states, cycles }, org);
@@ -235,8 +238,7 @@ export function issueRowsById(
         inArray(issues.id, ids),
       ),
     );
-    // Only an explicitly supplied snapshot policy skips the snapshot loader's own policy read.
-    const snapshot = yield* issueSnapshotPostgres(db, member, rows, undefined, snapshotPolicy);
+    const snapshot = yield* issueSnapshotPostgres(db, member, rows, undefined, policy);
     return issueSummariesInOrder(ids, rows, snapshot);
   });
 }
@@ -290,24 +292,29 @@ function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50
   });
 }
 
-const resolveParent = (db: Db, member: Member, parent?: string) =>
+const resolveParent = (db: Db, member: Member, policy: InitiativePolicy | null, parent?: string) =>
   parent && parent !== "none"
-    ? Effect.map(readIssue(db, member, parent), (row) => row.id)
+    ? Effect.map(readableIssue(db, member, policy, parent), (row) => row.id)
     : Effect.succeed(parent);
 
+/** Loads the caller's access once; the rest of the read, in the same snapshot, reuses `policy`. */
 function listConditions(tx: Db, member: Member, filters: IssueFilter, parentFor?: string) {
   return Effect.gen(function* () {
-    const parent = yield* resolveParent(tx, member, filters.parent);
+    const policy = yield* scopedInitiativePolicy(tx, member);
+    const parent = yield* resolveParent(tx, member, policy, filters.parent);
     const { where, project } = yield* issueConditions(
       tx,
       member,
+      policy,
       parentFor ? { ...filters, includeArchived: false } : filters,
       parent,
     );
-    if (!parentFor) return { where, project };
-    const movingId = parentFor === "new" ? undefined : (yield* readIssue(tx, member, parentFor)).id;
+    if (!parentFor) return { where, project, policy };
+    const movingId =
+      parentFor === "new" ? undefined : (yield* readableIssue(tx, member, policy, parentFor)).id;
     return {
       project,
+      policy,
       where: and(
         where,
         sql`not ${invalidParentPostgres(member.organisationId, issues.id, movingId)}`,
@@ -322,7 +329,7 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
     return yield* db.transaction(
       (tx) =>
         Effect.gen(function* () {
-          const { where } = yield* listConditions(tx, member, filters, parentFor);
+          const { where, policy } = yield* listConditions(tx, member, filters, parentFor);
           const result = yield* issuePage(
             tx,
             where,
@@ -330,17 +337,29 @@ export const listIssuesPostgres = (db: Db, member: Member, query: typeof IssueQu
             limit,
             cursor,
           );
-          const snapshot = yield* issueSnapshotPostgres(tx, member, result.items);
+          const snapshot = yield* issueSnapshotPostgres(
+            tx,
+            member,
+            result.items,
+            undefined,
+            policy,
+          );
           return { ...result, items: result.items.map((row) => issueDto(row, snapshot)) };
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     );
   });
 
-export const countIssuesPostgresInTx = (tx: Db, member: Member, filters: IssueFilter) =>
+/** The policy must belong to the transaction's snapshot. */
+export const countIssuesPostgresInTx = (
+  tx: Db,
+  member: Member,
+  filters: IssueFilter,
+  policy: InitiativePolicy | null,
+) =>
   Effect.gen(function* () {
-    const parent = yield* resolveParent(tx, member, filters.parent);
-    const { where } = yield* issueConditions(tx, member, filters, parent);
+    const parent = yield* resolveParent(tx, member, policy, filters.parent);
+    const { where } = yield* issueConditions(tx, member, policy, filters, parent);
     const [row] = yield* tx.execute<{ count: number }>(
       boundedIssueCount({ issues, projects, states, cycles }, member.organisationId, where),
       "objects",
@@ -349,10 +368,13 @@ export const countIssuesPostgresInTx = (tx: Db, member: Member, filters: IssueFi
   });
 
 export const countIssuesPostgres = (db: Db, member: Member, filters: IssueFilter) =>
-  db.transaction((tx) => countIssuesPostgresInTx(tx, member, filters), {
-    isolationLevel: "repeatable read",
-    accessMode: "read only",
-  });
+  db.transaction(
+    (tx) =>
+      Effect.flatMap(scopedInitiativePolicy(tx, member), (policy) =>
+        countIssuesPostgresInTx(tx, member, filters, policy),
+      ),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 
 export const listIssues = (member: Member, query: typeof IssueQuery.Type) =>
   onBackend({
@@ -376,7 +398,7 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
       (tx) =>
         Effect.gen(function* () {
           const org = member.organisationId;
-          const { where, project } = yield* listConditions(tx, member, filters, parentFor);
+          const { where, project, policy } = yield* listConditions(tx, member, filters, parentFor);
           const scopedProject = groupBy === "state" ? project : null;
           const dimension = scopedProject ? states.id : states.type;
           const joins = issueJoins({ issues, projects, states, cycles }, org);
@@ -434,6 +456,8 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
             tx,
             member,
             pages.flatMap(({ items }) => items),
+            undefined,
+            policy,
           );
           return {
             groupBy,
