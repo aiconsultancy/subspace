@@ -493,11 +493,15 @@ describe("the issue board", () => {
       ),
     );
     await board();
+    server.use(
+      http.get("*/api/v1/issues", () => problem(503, "Try again later.")),
+    );
     await moveByMenu("PLAT-21", "Done");
 
     await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
       `Moved${saved}`,
     );
+    expect(cardsIn("Done")).toContain("PLAT-21");
   });
 
   it("offers no move for a duplicate", async () => {

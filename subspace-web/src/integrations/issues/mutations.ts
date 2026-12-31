@@ -438,8 +438,9 @@ function patchListed(
 /**
  * Moves an issue to another state, sending the version it started from.
  * Every cached list shows the new state at once; a failure puts the old
- * one back (unless a newer version arrived meanwhile) and reads the issue
- * again. 409s and refusals are left to the caller.
+ * one back (unless a newer version arrived meanwhile, or only the answer
+ * was lost) and reads the issue again. 409s and refusals are left to the
+ * caller.
  */
 export function useMoveIssue() {
   const { api, queryClient } = useServices();
@@ -469,7 +470,9 @@ export function useMoveIssue() {
           : row,
       );
     },
-    onError: (_error, { issue }) => {
+    onError: (error, { issue }) => {
+      if (isApiError(error, "savedNotRead")) return;
+
       patchListed(queryClient, issue.id, (row) =>
         row.version === issue.version ? { ...row, state: issue.state } : row,
       );

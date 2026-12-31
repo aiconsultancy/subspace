@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { failNext } from "@/mocks/state.ts";
+import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
 /** Puts text in a field in one go: typing key by key is slow in jsdom. */
@@ -121,6 +123,42 @@ describe("the New issue drawer", () => {
     expect(within(drawer).getByRole("textbox", { name: "Title" })).toHaveValue(
       "A title",
     );
+  });
+
+  it("does not create an issue twice when only its answer was lost", async () => {
+    const { user, drawer } = await openDrawer();
+
+    const detail =
+      "PLAT-42 was saved, but it could not be read back. Open it instead of sending this again.";
+
+    server.use(
+      http.post("*/api/v1/issues", () =>
+        HttpResponse.json(
+          { type: "urn:subspace:problem:saved-not-read", status: 500, detail },
+          { status: 500 },
+        ),
+      ),
+    );
+    await fill(
+      user,
+      within(drawer).getByRole("textbox", { name: "Title" }),
+      "A title",
+    );
+    await fill(
+      user,
+      within(drawer).getByRole("textbox", { name: "Summary" }),
+      "A summary.",
+    );
+    await user.click(
+      within(drawer).getByRole("button", { name: "Create issue" }),
+    );
+
+    await expect(
+      within(drawer).findByText(detail),
+    ).resolves.toBeInTheDocument();
+    expect(
+      within(drawer).getByRole("button", { name: "Create issue" }),
+    ).toBeDisabled();
   });
 
   it("says why when the person may not create issues there", async () => {
