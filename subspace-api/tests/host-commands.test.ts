@@ -387,9 +387,11 @@ for (const kind of ["sqlite", "postgres"] as const) {
         ownerId: string;
         ownerUsername: string;
         ownerCreated: boolean;
+        deactivated: string[];
         grant: { token: string };
       };
       expect(result.fleetId).toMatch(uuid);
+      expect(result.deactivated).toEqual([]);
       expect(result.ownerCreated).toBe(false);
       expect(result.grant.token.length).toBeGreaterThan(0);
       const [owner] = await target.query(
@@ -412,6 +414,7 @@ for (const kind of ["sqlite", "postgres"] as const) {
         },
       );
       expect(retired.exitCode).toBe(0);
+      expect(JSON.parse(retired.stdout).deactivated).toEqual(["aurora-vireo"]);
       const [vireo] = await target.query(
         "SELECT active FROM users WHERE display_name = 'aurora-vireo'",
       );

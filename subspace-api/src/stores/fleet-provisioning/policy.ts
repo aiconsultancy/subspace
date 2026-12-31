@@ -179,9 +179,11 @@ function reconcileRoster(
         });
       officers.push({ name: officer.name, id });
     }
-    if (spec.deactivateMissing)
-      yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, taken });
-    return officers;
+    if (!spec.deactivateMissing) return { officers, deactivated: [] };
+    yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, taken });
+    // Names only, in code-point order: setup reports officers it never registered too.
+    const names = left.map((officer) => officer.displayName);
+    return { officers, deactivated: names.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
   });
 }
 
@@ -267,7 +269,7 @@ export const provisionFleetWith = (
     const stargateOrigin = isStargateReadOrigin(fleetApiUrl) ? fleetApiUrl : undefined;
     if (spec.fleetAccess || stargateOrigin)
       yield* edits.access(owner, fleet.id, fleet.created, spec.fleetAccess ?? {}, stargateOrigin);
-    const officers = yield* reconcileRoster(edits, owner, fleet, spec);
+    const { officers, deactivated } = yield* reconcileRoster(edits, owner, fleet, spec);
     const initiativeId = yield* edits.initiative(owner, fleet, spec);
     const projects = yield* edits.projects(organisation.id, spec.repositories ?? []);
     const grant = yield* edits.grant({
@@ -295,6 +297,7 @@ export const provisionFleetWith = (
       fleetId: fleet.id,
       initiativeId,
       officers,
+      deactivated,
       projects,
       grant,
     };

@@ -13,6 +13,30 @@ import {
 /** Fleet provisioning's roster: officers left out, ships renamed and vacated, and the owner's username. */
 const scenarios: Scenario[] = [
   [
+    "reports whom a run deactivated by name, including a captain setup never listed",
+    (a) =>
+      Effect.gen(function* () {
+        const externalId = a.organisation();
+        const full = withCaptains(specFor(externalId), [
+          ["vireo", "Vireo"],
+          ["ouzel", "Ouzel"],
+        ]);
+        const first = yield* a.provision(full);
+        expect(first.deactivated).toEqual([]);
+        // Registered by an administrator, not by setup; it sorts before ouzel.
+        yield* a.addCaptain(first, "example-avocet", "Avocet");
+        const short = withCaptains(specFor(externalId), [["vireo", "Vireo"]]);
+        // Without the boolean, nobody is deactivated and nobody is reported.
+        expect((yield* a.provision(short)).deactivated).toEqual([]);
+        const retired = yield* a.provision({ ...short, deactivateMissing: true });
+        expect(retired.deactivated).toEqual(["example-avocet", "example-ouzel"]);
+        const after = yield* a.snapshot(externalId);
+        expect(agentNamed(after, "example-avocet").active).toBe(false);
+        // No one left to deactivate.
+        expect((yield* a.provision({ ...short, deactivateMissing: true })).deactivated).toEqual([]);
+      }),
+  ],
+  [
     "clears a leaver's duplicate ship, and keeps a listed officer named in another case",
     (a) =>
       Effect.gen(function* () {

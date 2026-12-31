@@ -74,6 +74,12 @@ type Adapter = {
     name: string,
     channel: string,
   ) => Effect.Effect<void, unknown>;
+  /** A captain of the result's fleet on a new ship of its own, as an administrator registers one. */
+  readonly addCaptain: (
+    result: Provisioned,
+    name: string,
+    ship: string,
+  ) => Effect.Effect<void, unknown>;
   /** Put an agent on another ship, as an administrator may, so two captains share it. */
   readonly moveAgent: (
     agentId: string,
@@ -149,14 +155,14 @@ export const agentNamed = (state: Snapshot, name: string) =>
 export const shipNamed = (state: Snapshot, name: string) =>
   state.ships.find((ship) => ship.name === name)!;
 
-const crewRow = (result: Provisioned, name: string) => {
+const crewRow = (result: Provisioned, name: string, rank: "crew" | "captain" = "crew") => {
   const id = crypto.randomUUID();
   return {
     id,
     organisationId: result.organisationId,
     subject: keyOnlySubject(id),
     displayName: name,
-    agentRank: "crew" as const,
+    agentRank: rank,
     agentFleet: "example",
     agentFleetId: result.fleetId,
     agentModel: "example-model",
@@ -339,6 +345,24 @@ function sqliteAdapter(db: SqliteDatabase): Adapter {
           channel,
         });
       }),
+    addCaptain: (result, name, ship) =>
+      Effect.gen(function* () {
+        const [row] = yield* db
+          .insert(sqlite.ships)
+          .values({
+            ...shipNameValues({ name: ship }),
+            organisationId: result.organisationId,
+            fleetId: result.fleetId,
+            channel: null,
+          })
+          .returning({ id: sqlite.ships.id });
+        yield* db.insert(sqlite.users).values({
+          ...crewRow(result, name, "captain"),
+          ...agentNameValues({ name }),
+          agentShip: ship,
+          agentShipId: row!.id,
+        });
+      }),
     moveAgent: (agentId, shipId, ship) =>
       Effect.gen(function* () {
         yield* db
@@ -478,6 +502,23 @@ function postgresAdapter(url: string): Adapter {
             name,
             channel,
           });
+        }),
+      ),
+    addCaptain: (result, name, ship) =>
+      withDb((db) =>
+        Effect.gen(function* () {
+          const [row] = yield* db
+            .insert(postgres.ships)
+            .values({
+              organisationId: result.organisationId,
+              fleetId: result.fleetId,
+              name: ship,
+              channel: null,
+            })
+            .returning({ id: postgres.ships.id });
+          yield* db
+            .insert(postgres.users)
+            .values({ ...crewRow(result, name, "captain"), agentShip: ship, agentShipId: row!.id });
         }),
       ),
     moveAgent: (agentId, shipId, ship) =>
