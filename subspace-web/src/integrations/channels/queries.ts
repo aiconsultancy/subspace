@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { useBadgeInterval } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import { channelKeys } from "./keys.ts";
@@ -75,11 +76,14 @@ function keepResult({
 export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const { api } = useServices();
 
+  const interval = useBadgeInterval(refreshMs);
+
   const result = useQuery({
-    queryKey: [...channelKeys.allStatuses, "counts"],
+    queryKey: channelKeys.counts,
     networkMode: "always",
     enabled,
-    refetchInterval: refreshMs,
+    refetchInterval: (query: { state: { error: Error | null } }) =>
+      query.state.error === null ? interval : refreshMs,
     queryFn: async ({ signal }) => {
       const { items } = await api.unwrap(
         api.client.GET("/api/v1/me/channel-request-counts", { signal }),
@@ -129,11 +133,14 @@ export function useChannelStatuses(
 ): ReadonlyMap<string, FleetStatuses> {
   const { api } = useServices();
 
+  const interval = useBadgeInterval(refreshMs);
+
   return useQueries({
     queries: fleetIds.map((fleetId) => ({
       ...channelStatusesQuery(api, fleetId),
       enabled,
-      refetchInterval: refreshMs,
+      refetchInterval: (query: { state: { error: Error | null } }) =>
+        query.state.error === null ? interval : refreshMs,
     })),
     combine: (results) =>
       new Map(

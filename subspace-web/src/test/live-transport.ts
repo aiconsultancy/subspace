@@ -9,7 +9,7 @@ import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 import type { RenderAppOptions } from "@/test/render.tsx";
 
-export function liveTestTransport() {
+export function liveTestTransport(badges = false) {
   const streams: UpdateRequest[] = [];
 
   const transport: UpdateTransport = {
@@ -20,7 +20,11 @@ export function liveTestTransport() {
         resolve(undefined);
       });
       streams.push(request);
-      request.onEvent({ event: "ready", data: "{}", id: null });
+      request.onEvent({
+        event: "ready",
+        data: JSON.stringify({ badges }),
+        id: null,
+      });
 
       await promise;
     },
@@ -30,6 +34,12 @@ export function liveTestTransport() {
     transport,
     /** The project keys the newest connection watches. */
     watched: () => streams.at(-1)?.projectKeys ?? [],
+    badge: (
+      event: "notificationsChanged" | "channelStatusChanged",
+      data: unknown,
+    ) => {
+      streams.at(-1)?.onEvent({ event, data: JSON.stringify(data), id: null });
+    },
     reconnect: () => {
       streams.at(-1)?.onEvent({ event: "ready", data: "{}", id: null });
     },
@@ -102,8 +112,11 @@ export function countRequests(
 }
 
 /** Renders the app at `path` with a live stream the test drives. */
-export async function renderLive(path: string, options: RenderAppOptions = {}) {
-  const live = liveTestTransport();
+export async function renderLive(
+  path: string,
+  options: RenderAppOptions & { badges?: boolean } = {},
+) {
+  const live = liveTestTransport(options.badges);
 
   const result = await renderApp(path, {
     ...options,

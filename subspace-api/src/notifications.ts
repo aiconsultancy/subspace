@@ -90,7 +90,7 @@ const FilterQuery = {
   ...filterFields,
 };
 
-const UnreadCounts = Schema.Struct({
+export const UnreadCounts = Schema.Struct({
   total: Schema.Int,
   groups: Schema.Array(
     Schema.Struct({ type: NotificationType, from: NotificationFrom, count: Schema.Int }),

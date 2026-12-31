@@ -3,6 +3,7 @@ import {
   type CollaborationFixture,
   collaborationFixture,
   decisionStream,
+  updateEvents,
 } from "./decision-collaboration-fixture";
 import { testDatabase } from "./entra-stack";
 
@@ -35,6 +36,37 @@ for (const engine of ["sqlite", "postgres"] as const) {
         identifier: decision.identifier,
       },
     });
+
+    test("only the recipient receives updated counts, including reads from a second tab", async () => {
+      const { admin, assignee, lead, json, projectId } = fixture;
+      const response = await fixture.call("/api/v1/updates?badges=true", assignee.token);
+      expect(response.status).toBe(200);
+      const stream = updateEvents(response);
+      const counts = () => json(200, assignee, "/notifications/unread-counts");
+      try {
+        expect(await stream.next()).toEqual({ event: "ready", data: { badges: true } });
+        for (const recipient of [lead, assignee]) {
+          await json(201, admin, "/issues", "POST", {
+            projectId,
+            title: "Check the deployment",
+            summary: "Check the deployment",
+            assigneeId: recipient.id,
+          });
+        }
+        expect(await stream.next()).toEqual({
+          event: "notificationsChanged",
+          data: await counts(),
+        });
+        expect(await counts()).toMatchObject({ total: 1 });
+        await json(200, assignee, "/notifications/read-all", "POST", {});
+        expect(await stream.next()).toEqual({
+          event: "notificationsChanged",
+          data: { total: 0, groups: [] },
+        });
+      } finally {
+        await stream.close();
+      }
+    }, 20000);
 
     test("publishes lifecycle events for unlinked decisions without sending inbox notices", async () => {
       const { admin, assignee, lead, json, projectId } = fixture;

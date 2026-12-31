@@ -1,6 +1,7 @@
 import { type SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Effect, Option } from "effect";
+import { inboxNotice } from "../../notification-types";
 import { type SqliteDatabase } from "../../db/sqlite";
 import {
   auditLogs,
@@ -321,8 +322,20 @@ function appendSqliteIssueActivity(
           },
         ];
       });
-      for (const batch of batches(notificationRows, writeBatch))
-        yield* tx.insert(issueNotifications).values(batch).onConflictDoNothing();
+      for (const batch of batches(notificationRows, writeBatch)) {
+        const inserted = yield* tx
+          .insert(issueNotifications)
+          .values(batch)
+          .onConflictDoNothing()
+          .returning({ userId: issueNotifications.userId });
+        yield* client.afterCommit(
+          Effect.forEach(
+            inserted,
+            ({ userId }) => publish(inboxNotice(activity.organisationId, userId)),
+            { discard: true },
+          ),
+        );
+      }
     }
 
     const [project] = yield* tx

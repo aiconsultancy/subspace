@@ -3410,6 +3410,13 @@ alike, and so does every retry: a token is accepted once.
 - **Long-lived streams.** The update stream (`GET /api/v1/updates`) ends when the token that opened it expires, or after
   three minutes, whichever comes first. The client then reconnects with a fresh
   token and refreshes over REST.
+- **Live badges.** Add `badges=true` to the same stream, with or without
+  project keys. When the `ready` data contains `"badges":true`, the stream
+  sends `notificationsChanged` with the signed-in member's unread total and
+  groups, and `channelStatusChanged` with one operated fleet's `fleetId` and
+  request `count`. Refresh an open list or that fleet's status on the event.
+  Keep normal refresh intervals if the server does not advertise support.
+  IRC messages still travel over the fleet's WebSocket.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly
   signed, expired, replayed, or for another audience or kind, all with one detail
   and `type` `about:blank`. A device token that verifies but whose credential was

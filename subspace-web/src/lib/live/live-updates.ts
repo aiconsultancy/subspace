@@ -63,6 +63,10 @@ export interface IssueChange {
 export type LiveEvent =
   /** Connected. After a reconnection events may have been missed: refetch. */
   | { readonly type: "ready"; readonly reconnected: boolean }
+  | {
+      readonly type: "notificationsChanged" | "channelStatusChanged";
+      readonly data: unknown;
+    }
   | { readonly type: "issueChanged"; readonly change: IssueChange }
   | { readonly type: "decisionChanged"; readonly decisionId: string | null }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
@@ -89,7 +93,8 @@ export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
   /** Reloads identity quietly (after `accessChanged` and reconnections). */
   readonly reloadIdentity: () => Promise<void>;
-  /** True when the API scopes access, so a stream with no projects is allowed. */
+  /** Scoped sessions need their access watch immediately. Other sessions can wait for page watchers. */
+  readonly waitForProjects?: () => boolean;
   readonly accessOnlyAllowed: () => boolean;
   /** The keys of readable projects as loaded, or null when unknown. */
   readonly readableKeys: () => ReadonlySet<string> | null;
@@ -158,6 +163,7 @@ export class LiveUpdates {
   private keys: readonly string[] = [];
   private unreadable = new Set<string>();
   private status: LiveStatus = "off";
+  private badges = false;
   private nextWatcher = 1;
   private holders = 0;
   private running = false;
@@ -185,6 +191,9 @@ export class LiveUpdates {
   };
 
   public readonly getStatus = () => this.status;
+
+  /** Older servers do not advertise direct count events. */
+  public readonly hasBadges = () => this.status === "live" && this.badges;
 
   /** The project keys the stream covers now. */
   public get projectKeys() {
@@ -281,7 +290,12 @@ export class LiveUpdates {
 
     this.failures = 0;
     this.unauthorised = 0;
-    this.schedule(0);
+    // Give the page time to register projects before opening a badge-only stream.
+    this.schedule(
+      this.keys.length === 0 && this.options.waitForProjects?.()
+        ? keyChangeDebounceMs
+        : 0,
+    );
   }
 
   private close() {
@@ -331,7 +345,7 @@ export class LiveUpdates {
         this.scopeTimer = null;
 
         if (
-          next.length > 0 &&
+          (next.length > 0 || this.hasBadges()) &&
           next.every((key) => this.connectedKeys.includes(key))
         )
           return;
@@ -420,6 +434,7 @@ export class LiveUpdates {
 
     switch (event.event) {
       case "ready": {
+        this.badges = parseChange(event.data)?.["badges"] === true;
         this.connectedKeys = connection.keys;
         connection.sawReady = true;
         this.failures = 0;
@@ -437,6 +452,14 @@ export class LiveUpdates {
         if (reconnected)
           void this.afterIdentity({ type: "ready", reconnected: true });
         else this.emit({ type: "ready", reconnected: false });
+
+        break;
+      }
+
+      case "notificationsChanged":
+      case "channelStatusChanged": {
+        if (this.hasBadges())
+          this.emit({ type: event.event, data: parseChange(event.data) });
 
         break;
       }

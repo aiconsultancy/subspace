@@ -28,6 +28,7 @@ import type { LiveUpdatesOptions } from "@/lib/live/live-updates.ts";
 export type LiveCacheOptions = Pick<
   LiveUpdatesOptions,
   | "reloadIdentity"
+  | "waitForProjects"
   | "accessOnlyAllowed"
   | "readableKeys"
   | "reloadReadableKeys"
@@ -58,8 +59,9 @@ export function liveCacheOptions(
       });
       void queryClient.invalidateQueries({ queryKey: projectReads.directory });
     },
-    accessOnlyAllowed: () =>
-      cachedIdentity(queryClient)?.me.initiativeAccessMode === "scoped",
+    accessOnlyAllowed: () => cachedIdentity(queryClient) !== undefined,
+    waitForProjects: () =>
+      cachedIdentity(queryClient)?.me.initiativeAccessMode === "organisation",
     readableKeys: () => {
       const projects = cachedProjectDirectory(queryClient);
 

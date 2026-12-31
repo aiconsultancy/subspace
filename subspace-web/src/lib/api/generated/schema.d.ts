@@ -19229,6 +19229,7 @@ export interface operations {
     "updates.subscribe": {
         parameters: {
             query?: {
+                badges?: "true";
                 project?: string[];
             };
             header?: never;

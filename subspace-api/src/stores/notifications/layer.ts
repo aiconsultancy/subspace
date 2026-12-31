@@ -8,6 +8,7 @@ export const notificationsLayer = Layer.effect(
   Notifications,
   onBackend({
     postgres: (db) => Effect.succeed(postgresNotificationStore(db)),
-    sqlite: ({ db }) => Effect.succeed(sqliteNotificationStore(db)),
+    sqlite: ({ db, publishAfterCommit }) =>
+      Effect.succeed(sqliteNotificationStore(db, publishAfterCommit)),
   }),
 );

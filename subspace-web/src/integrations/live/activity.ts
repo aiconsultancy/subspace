@@ -10,12 +10,14 @@ import type { QueryKey } from "@tanstack/react-query";
  * document changes and after a reconnection. Pass a constant key: a new array
  * subscribes again.
  */
-export function useActivityRefresh(queryKey: QueryKey) {
+export function useActivityRefresh(queryKey: QueryKey, directInbox = false) {
   const { live, queryClient } = useServices();
 
   useEffect(
     () =>
       live.subscribe((event) => {
+        if (directInbox && live.hasBadges() && event.type !== "ready") return;
+
         if (
           event.type === "issueChanged" ||
           event.type === "decisionChanged" ||
@@ -27,7 +29,7 @@ export function useActivityRefresh(queryKey: QueryKey) {
             { cancelRefetch: false },
           );
       }),
-    [live, queryClient, queryKey],
+    [directInbox, live, queryClient, queryKey],
   );
 }
 
