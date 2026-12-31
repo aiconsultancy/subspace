@@ -337,8 +337,7 @@ function observationsAt(
   return prior;
 }
 
-// A scheduled check and its retry checks share a single observation per
-// ship. Compute the live view only when the officer needs a fresh write token.
+// A scheduled check and its retry checks share a single observation per ship.
 function snapshots(
   sources: Effect.Success<ReturnType<typeof channelStatusSources>>,
   ship: string | null,
@@ -358,12 +357,7 @@ function snapshots(
     checked.set(id, snapshot);
     return snapshot;
   };
-  const liveSnapshot = (heads: Map<string, Stored>, officers: ReturnType<typeof officerMap>) =>
-    withShips(
-      sources.forShip(ship, previousPublication),
-      aggregate(heads, officers, sources.forShip),
-    );
-  return { facts, atTick, liveSnapshot };
+  return { facts, atTick };
 }
 
 // Only a previously incomplete ship can replace its publication after the cut-off.
@@ -787,7 +781,7 @@ export function reconcile<E = never>(
             ...(yield* sources.changesAfter(cutoff)),
             prior: observationsAt(heads, officers, sources.audienceVersion),
           };
-    const { facts, atTick, liveSnapshot } = snapshots(sources, ship, prior, boundary);
+    const { facts, atTick } = snapshots(sources, ship, prior, boundary);
     // A scheduled check needs both the boundary and live publications to
     // distinguish a missed renewal from a later, unrelated update.
     const liveHeads = cutoff === undefined ? heads : yield* currentHeads(tx, org, fleet);
@@ -957,7 +951,10 @@ export function reconcile<E = never>(
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
-    const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
+    const live =
+      conditioned && cutoff !== undefined
+        ? withShips(current, aggregate(liveHeads, officers, sources.forShip))
+        : source;
     const receipt = {
       changed,
       revision,

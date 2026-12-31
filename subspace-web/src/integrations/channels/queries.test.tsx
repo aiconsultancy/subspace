@@ -88,9 +88,11 @@ describe("fleet status reads", () => {
       });
     };
 
-    pass(70_000);
+    // So late that a timer started again by the render would miss the deadline.
+    pass(t.due - 10_000);
     rerender();
-    pass(t.due - 71_000);
+    pass(9000);
+    expect(services.queryClient.isFetching()).toBe(0);
     expect(read()).toBe(1);
     pass(2000);
     await vi.waitFor(() => expect(read()).toBe(2));
