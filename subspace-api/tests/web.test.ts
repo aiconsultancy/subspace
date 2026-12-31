@@ -144,7 +144,7 @@ describe("WEB_DIR", () => {
 });
 
 describe("the web app", () => {
-  test("gzips a static file, revalidates it and keeps ranges unencoded", async () => {
+  test("gzips a static file, revalidates it and answers HEAD and ranges unencoded", async () => {
     const request = (headers: Record<string, string> = {}) =>
       call(withApp, mainScript, {
         decompress: false,
@@ -160,8 +160,18 @@ describe("the web app", () => {
     expect(gunzipSync(bytes).toString()).toBe(largeScript);
     expect(bytes.length).toBeLessThan(largeScript.length);
 
-    const unchanged = await request({ "If-None-Match": response.headers.get("etag")! });
+    const etag = response.headers.get("etag")!;
+    expect(etag).toStartWith('W/"');
+    const unchanged = await request({ "If-None-Match": etag });
     expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("etag")).toBe(etag);
+    expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+
+    const head = await call(withApp, mainScript, {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(head.headers.get("content-length")).toBe(String(largeScript.length));
 
     const range = await request({ Range: "bytes=0-6" });
     expect(range.status).toBe(206);
@@ -171,9 +181,8 @@ describe("the web app", () => {
 
     const fallback = await request({ Range: "bytes=0-6", "If-Range": '"stale"' });
     expect(fallback.status).toBe(200);
-    expect(fallback.headers.get("content-encoding")).toBeNull();
-    expect(fallback.headers.get("accept-ranges")).toBe("bytes");
-    expect(await fallback.text()).toBe(largeScript);
+    expect(fallback.headers.get("content-encoding")).toBe("gzip");
+    expect(gunzipSync(Buffer.from(await fallback.arrayBuffer())).toString()).toBe(largeScript);
   });
 
   test("app routes get index.html, revalidated on every use", async () => {

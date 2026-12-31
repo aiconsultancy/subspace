@@ -277,8 +277,12 @@ export function webAppRoutes(directory: string, options: Config) {
                 ),
           ),
         );
+        const etag = response.headers.etag?.replace(/^(?!W\/)/u, "W/");
         return HttpServerResponse.setHeaders(response, {
           ...(yield* appPageHeaders),
+          // Each file has a gzip and a plain form. One weak tag stands for both.
+          ...(etag && { ETag: etag }),
+          Vary: "Accept-Encoding",
           "Cache-Control":
             asset && response.status < 400 && !mermaidAssetPath.test(path) ? immutable : revalidate,
         });
