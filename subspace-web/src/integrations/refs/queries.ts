@@ -1,4 +1,4 @@
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { createContext, use, useEffect, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
@@ -53,26 +53,6 @@ export function useResolvedRef(target: RefTarget) {
   const { data } = useQuery(refQuery(resolver, target));
 
   return data;
-}
-
-/** The identifiers of the decisions an issue's activity logged, by UUID. */
-export function useDecisionKeys(ids: readonly string[]) {
-  const resolver = useRefResolver();
-
-  const results = useQueries({
-    queries: ids.map((id) => ({
-      ...refQuery(resolver, { kind: "decision", key: id }),
-      staleTime: Number.POSITIVE_INFINITY,
-    })),
-  });
-
-  return new Map(
-    ids.flatMap((id, index) => {
-      const key = results[index]?.data?.key;
-
-      return key === undefined ? [] : [[id, key] as const];
-    }),
-  );
 }
 
 /**

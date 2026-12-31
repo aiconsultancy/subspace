@@ -1,19 +1,19 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { identityQuery } from "@/integrations/identity/queries.ts";
+import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import { liveTestTransport } from "@/test/live-transport.ts";
 import {
   answerCalls,
-  readDecision,
+  answerDetails,
   withoutReferenceCards,
 } from "@/test/reference-cards.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createTestServices, signInAs } from "@/test/services.ts";
+import { createPageServices } from "@/test/services.ts";
 
 import { refKeys } from "./keys.ts";
-import { useDecisionKeys, useResolvedRef } from "./queries.ts";
+import { useResolvedRef } from "./queries.ts";
 
 const decisionKey = "D-00035-PLAT";
 
@@ -27,7 +27,7 @@ interface TilesProps {
 function Tiles({ shown, logged }: TilesProps) {
   const issue = useResolvedRef({ kind: "issue", key: "PLAT-3" });
   const decision = useResolvedRef({ kind: "decision", key: shown });
-  const keys = useDecisionKeys([logged]);
+  const activity = useResolvedRef({ kind: "decision", key: logged });
 
   const title = (ref: typeof issue) =>
     ref && ref.kind !== "pullRequest" ? ref.title : "none";
@@ -36,18 +36,16 @@ function Tiles({ shown, logged }: TilesProps) {
     <>
       <p>Issue: {title(issue)}</p>
       <p>Decision: {title(decision)}</p>
-      <p>Activity: {keys.get(logged) ?? "none"}</p>
+      <p>Activity: {activity?.key ?? "none"}</p>
     </>
   );
 }
 
 async function renderTiles(shown = decisionKey) {
   const live = liveTestTransport();
-  const services = createTestServices({ transport: live.transport });
-  const { id } = await readDecision(`/decisions/${decisionKey}`);
+  const services = await createPageServices({ transport: live.transport });
+  const id = decisionId(35);
 
-  await signInAs(services);
-  await services.queryClient.query(identityQuery(services.api));
   services.live.start();
   await waitFor(() => {
     expect(services.live.getStatus()).toBe("live");
@@ -71,7 +69,6 @@ describe("reference tiles", () => {
   it("does not bring back a title that was read before access changed", async () => {
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     const reads = answerCalls({ title: "Secret", held }, { title: null });
-    // The logged decision has no tile yet: that opens once its key has resolved.
     const { services } = await renderTiles("D-00041-PLAT");
 
     await waitFor(() => {
@@ -96,27 +93,36 @@ describe("reference tiles", () => {
     expect(screen.getByText("Activity: none")).toBeVisible();
   });
 
-  it("shows a change that arrives during a tile's first read", async () => {
-    const { promise: held, resolve: release } = Promise.withResolvers<void>();
-    const reads = answerCalls({ title: "Before", held }, { title: "After" });
-    const { live, services } = await renderTiles();
+  it.each([
+    { from: "its card", answer: answerCalls },
+    { from: "an older replica's detail", answer: answerDetails },
+  ])(
+    "shows a change that arrives during a tile's first read of $from",
+    async ({ answer }) => {
+      const { promise: held, resolve: release } = Promise.withResolvers<void>();
+      const reads = answer({ title: "Before", held }, { title: "After" });
+      const { live, services, id } = await renderTiles();
+      const once = ["PLAT-3", decisionKey, id].toSorted();
 
-    await waitFor(() => {
-      expect(reads.calls).toHaveLength(1);
-    });
-    act(() => {
-      live.change("PLAT", issueIdOf("PLAT-3"), "PLAT-3");
-      live.decisionChanged();
-    });
-    await waitFor(() => {
-      expect(reads.calls).toHaveLength(2);
-    });
-    release();
-    await settled(services, reads, 2);
+      await waitFor(() => {
+        expect(reads.calls.flat().toSorted()).toStrictEqual(once);
+      });
+      act(() => {
+        live.change("PLAT", issueIdOf("PLAT-3"), "PLAT-3");
+        live.decisionChanged();
+      });
+      await waitFor(() => {
+        expect(reads.calls.flat().toSorted()).toStrictEqual(
+          [...once, ...once].toSorted(),
+        );
+      });
+      release();
+      await settled(services, reads, reads.calls.length);
 
-    expect(screen.getByText("Issue: After")).toBeVisible();
-    expect(screen.getByText("Decision: After")).toBeVisible();
-  });
+      expect(screen.getByText("Issue: After")).toBeVisible();
+      expect(screen.getByText("Decision: After")).toBeVisible();
+    },
+  );
 
   it("reads the decisions again in one call when one changes", async () => {
     const reads = answerCalls({ title: "Before" }, { title: "After" });

@@ -9,7 +9,7 @@ import { useCallback, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
-import { servesReferenceCards } from "@/integrations/refs/cards.ts";
+import { servesReferenceCards } from "@/integrations/refs/support.ts";
 
 import {
   countIssues,

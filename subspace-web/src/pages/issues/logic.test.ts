@@ -4,12 +4,7 @@ import { workflows } from "@/mocks/fixtures/issues.ts";
 import { detailOf } from "@/mocks/handlers/issues-shapes.ts";
 import { issueByKey } from "@/mocks/handlers/issues-store.ts";
 
-import {
-  describeActivity,
-  describeEntry,
-  joinClauses,
-  loggedDecisionIds,
-} from "./activity.ts";
+import { describeActivity, describeEntry, joinClauses } from "./activity.ts";
 import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
@@ -224,7 +219,7 @@ describe("activity lines", () => {
     { kind: "decision.status-changed", action: "changed the status of" },
     { kind: "decision.updated", action: "updated" },
   ])(
-    "ends a $kind line with the decision once its key is known",
+    "gives a $kind line its decision, and general words until that has a name",
     ({ kind, action }) => {
       const entries = [
         {
@@ -238,16 +233,8 @@ describe("activity lines", () => {
         },
       ] as unknown as ActivityEntry[];
 
-      const decisionKeys = new Map([["d1", "D-00042-PLAT"]]);
-
-      expect(loggedDecisionIds(entries)).toStrictEqual(["d1"]);
       expect(describeActivity(entries, context)).toMatchObject([
-        { text: `${action} a decision`, decision: null },
-      ]);
-      expect(
-        describeActivity(entries, { ...context, decisionKeys }),
-      ).toMatchObject([
-        { text: action, decision: { id: "d1", key: "D-00042-PLAT" } },
+        { text: `${action} a decision`, decision: { id: "d1", action } },
       ]);
     },
   );

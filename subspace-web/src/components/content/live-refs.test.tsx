@@ -1,13 +1,12 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { identityQuery } from "@/integrations/identity/queries.ts";
 import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
 import { ActivityList } from "@/pages/issues/components/conversation/ActivityList.tsx";
 import { liveTestTransport } from "@/test/live-transport.ts";
 import { answerCalls } from "@/test/reference-cards.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createTestServices, signInAs } from "@/test/services.ts";
+import { createPageServices } from "@/test/services.ts";
 
 import { Markdown, RefText } from "./index.ts";
 
@@ -17,29 +16,36 @@ const logged = {
   id: "1",
   actorName: "Ada Kim",
   agent: false,
-  text: "logged",
-  decision: { id: decisionId(12), key: name },
+  text: "logged a decision",
+  decision: { id: decisionId(112), action: "logged" },
   pullRequest: null,
   at: "2026-12-01T10:00:00Z",
 };
 
 describe("live reference tiles", () => {
   it.each([
-    { text: "plain text", content: <RefText text={`See ${name}.`} /> },
-    { text: "Markdown", content: <Markdown source={`See ${name}.`} /> },
+    {
+      text: "plain text",
+      content: <RefText text={`See ${name}.`} />,
+      without: `See ${name}.`,
+    },
+    {
+      text: "Markdown",
+      content: <Markdown source={`See ${name}.`} />,
+      without: `See ${name}.`,
+    },
     {
       text: "activity",
       content: <ActivityList lines={[logged]} more={false} />,
+      without: "Ada Kim logged a decision",
     },
   ])(
     "follow a decision whose project nothing else in the $text names",
-    async ({ content }) => {
+    async ({ content, without }) => {
       const live = liveTestTransport();
-      const services = createTestServices({ transport: live.transport });
+      const services = await createPageServices({ transport: live.transport });
 
-      await signInAs(services);
-      await services.queryClient.query(identityQuery(services.api));
-      answerCalls({ title: "Shown" }, { title: null });
+      answerCalls({ title: "Shown" });
       services.live.start();
       renderWithProviders(content, services);
 
@@ -48,6 +54,7 @@ describe("live reference tiles", () => {
       await waitFor(() => {
         expect(live.watched()).toStrictEqual(["MOB"]);
       });
+      answerCalls({ title: null });
       act(() => {
         live.decisionChanged();
       });
@@ -55,6 +62,7 @@ describe("live reference tiles", () => {
       await waitFor(() => {
         expect(screen.queryByRole("link", { name })).toBeNull();
       });
+      expect(document.body).toHaveTextContent(without);
     },
   );
 });

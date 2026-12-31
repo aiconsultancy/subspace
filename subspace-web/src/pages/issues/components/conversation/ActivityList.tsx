@@ -1,10 +1,9 @@
 import { RefText } from "@/components/content/index.ts";
-import { RefMark } from "@/components/content/RefMark.tsx";
 import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { textLinkClass } from "@/components/patterns/classes.ts";
-import { useLiveRefs } from "@/integrations/refs/queries.ts";
-import { wholeRef } from "@/lib/refs/whole-ref.ts";
+
+import { DecisionText } from "./DecisionText.tsx";
 
 import type { ActivityLine } from "@/pages/issues/activity.ts";
 
@@ -16,10 +15,6 @@ export interface ActivityListProps {
 
 /** One line per change, oldest first: who, what, when. */
 export function ActivityList({ lines, more }: ActivityListProps) {
-  useLiveRefs(
-    lines.flatMap(({ decision }) => wholeRef(decision?.key ?? "") ?? []),
-  );
-
   if (lines.length === 0) return null;
 
   return (
@@ -38,17 +33,10 @@ export function ActivityList({ lines, more }: ActivityListProps) {
             />
             <span className="min-w-0 flex-1">
               <strong className="font-semibold">{line.actorName}</strong>{" "}
-              <RefText text={line.text} />
-              {line.decision === null ? null : (
-                <>
-                  {" "}
-                  <RefMark
-                    kind="decision"
-                    refKey={line.decision.id}
-                    label={line.decision.key}
-                    revision={null}
-                  />
-                </>
+              {line.decision === null ? (
+                <RefText text={line.text} />
+              ) : (
+                <DecisionText decision={line.decision} text={line.text} />
               )}
               {line.pullRequest === null ? null : (
                 <>

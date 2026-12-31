@@ -6,8 +6,8 @@ import { useCommentWrites } from "@/pages/issues/components/conversation/use-com
 import { useActivity, useThreads } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { commentProblem } from "@/lib/comment-problem.ts";
+import { describeActivity } from "@/pages/issues/activity.ts";
 
-import { useActivityLines } from "./use-activity-lines.ts";
 import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 
 import type {
@@ -56,7 +56,11 @@ export function useConversation(
   const threads = useThreads(key, true);
   const archive = useThreadArchive(issue, threads.data?.items);
   const activity = useActivity(issue, true);
-  const lines = useActivityLines(issue, states, activity.data);
+
+  const lines =
+    activity.data &&
+    describeActivity(activity.data.items, { issueType: issue.type, states });
+
   const writes = useCommentWrites(issue);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);

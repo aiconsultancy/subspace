@@ -9,8 +9,8 @@ import {
   readDocumentCard,
   readIssueCard,
   readPullRequest,
-  servesReferenceCards,
 } from "./cards.ts";
+import { servesReferenceCards } from "./support.ts";
 
 import type {
   DecisionCard,

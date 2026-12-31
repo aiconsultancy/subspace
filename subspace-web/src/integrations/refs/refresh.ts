@@ -1,5 +1,5 @@
-import { servesReferenceCards } from "./cards.ts";
 import { refKeys } from "./keys.ts";
+import { servesReferenceCards } from "./support.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 

@@ -27,13 +27,16 @@ const paths = [
 
 const keys = paths.map((path) => path.replace(/^.*\//u, ""));
 
-/** Opens an issue whose description mentions 20 records, and counts how they are read. */
+/** An older API answers this one with a card too. */
+const pull = "marsh/tracker#43";
+
+/** Opens an issue whose description mentions 20 records and a pull request, and counts how they are read. */
 async function openIssue() {
   const { body } = await call<IssueDetail>("/issues/PLAT-12");
 
   server.use(
     http.get("*/api/v1/issues/PLAT-12", () =>
-      HttpResponse.json({ ...body, description: keys.join(", ") }),
+      HttpResponse.json({ ...body, description: [...keys, pull].join(", ") }),
     ),
   );
   const calls: ReadonlySet<string>[] = [];
@@ -58,7 +61,7 @@ async function openIssue() {
   const { services } = await renderLive("/issues/PLAT-12");
 
   await waitFor(() => {
-    for (const name of keys)
+    for (const name of [...keys, pull])
       expect(screen.getAllByRole("link", { name })).not.toHaveLength(0);
   });
 
@@ -72,7 +75,7 @@ describe("reference cards", { timeout: 30_000 }, () => {
     expect(inFull).toStrictEqual(keys.map(() => 0));
     // The description asks for all of them together. What loads after it may make two more calls.
     expect(
-      calls.filter((call) => keys.every((key) => call.has(key))),
+      calls.filter((call) => [...keys, pull].every((key) => call.has(key))),
     ).toHaveLength(1);
     expect(calls.length).toBeLessThanOrEqual(3);
     // A card has less than its record, so the record's own page must still read it.
@@ -90,12 +93,21 @@ describe("reference cards", { timeout: 30_000 }, () => {
       countRequests(server.events, `/api/v1/decisions/${reference}`),
     );
 
-    await renderLive("/issues/WEB-3");
+    const { services } = await renderLive("/issues/WEB-3");
+
     await screen.findByRole("link", { name: identifier });
 
     expect(calls.flat()).toContain(id);
     expect(calls.flat()).not.toContain(identifier);
     expect(inFull.map((count) => count())).toStrictEqual([0, 0]);
+
+    const readers = services.queryClient
+      .getQueryCache()
+      .findAll({ predicate: ({ queryHash }) => queryHash.includes(id) })
+      .map((query) => query.getObserversCount());
+
+    // Only its own line, so that the card does not sort all the lines again.
+    expect(readers).toStrictEqual([1]);
   });
 
   it("shows the same tiles from an API without cards", async () => {

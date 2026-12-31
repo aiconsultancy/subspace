@@ -154,10 +154,15 @@ function refreshIssues(client: QueryClient, identifier?: string) {
   };
 
   void client.invalidateQueries({ ...issues, refetchType: "none" });
-  void client.refetchQueries({
-    ...issues,
-    predicate: (query) =>
-      issues.predicate(query) && query.state.fetchStatus === "fetching",
-  });
+
+  // A refetch would join a first read, though it may predate the event. Cancel
+  // silently, so that whoever waits for the old read gets the new one.
+  for (const query of client
+    .getQueryCache()
+    .findAll({ ...issues, fetchStatus: "fetching" })) {
+    void query.cancel({ silent: true });
+    void Promise.allSettled([query.fetch()]);
+  }
+
   refreshTiles(client, identifier);
 }

@@ -20,7 +20,8 @@ export interface ActivityLine {
   readonly actorName: string;
   readonly agent: boolean;
   readonly text: string;
-  readonly decision: { readonly id: string; readonly key: string } | null;
+  /** The decision's ID and what happened to it, for a line that can name it. */
+  readonly decision: { readonly id: string; readonly action: string } | null;
   readonly pullRequest: { readonly url: string; readonly label: string } | null;
   readonly at: string;
 }
@@ -30,8 +31,6 @@ export interface ActivityContext {
   readonly issueType: IssueType;
   /** The project's workflow, to name states. */
   readonly states?: readonly WorkflowState[] | undefined;
-  /** Decision keys by id, for "logged D-00042-PLAT". */
-  readonly decisionKeys?: ReadonlyMap<string, string>;
 }
 
 const fieldWords: Readonly<Record<string, string>> = {
@@ -259,23 +258,11 @@ export function describeEntry(
   }
 }
 
-function decisionIdOf({ kind, data }: ActivityEntry) {
-  return decisionActions.has(kind) && isRecord(data)
-    ? stringOf(data["decisionId"])
-    : null;
-}
+function decisionOf({ kind, data }: ActivityEntry) {
+  const action = decisionActions.get(kind);
+  const id = isRecord(data) ? stringOf(data["decisionId"]) : null;
 
-/** The decision that the entry names, once its key is known. */
-function decisionOf(entry: ActivityEntry, { decisionKeys }: ActivityContext) {
-  const id = decisionIdOf(entry);
-  const key = decisionKeys?.get(id ?? "");
-
-  return id === null || key === undefined ? null : { id, key };
-}
-
-/** The decision ids that entries mention, to look their keys up. */
-export function loggedDecisionIds(entries: readonly ActivityEntry[]) {
-  return [...new Set(entries.flatMap((entry) => decisionIdOf(entry) ?? []))];
+  return action === undefined || id === null ? null : { id, action };
 }
 
 /** Who did it: the person, the integration's label, else "Subspace" or "Someone". */
@@ -342,25 +329,20 @@ export function describeActivity(
 
       if (text === null) return [];
 
-      const { actor, kind } = entry;
+      const { actor } = entry;
 
-      const pullRequest = pullRequestActions.has(kind)
-        ? pullRequestLink(entry.data)
-        : null;
+      const action = pullRequestActions.get(entry.kind);
 
-      const decision = decisionOf(entry, context);
-
-      const action =
-        (pullRequest && pullRequestActions.get(kind)) ??
-        (decision && decisionActions.get(kind));
+      const pullRequest =
+        action === undefined ? null : pullRequestLink(entry.data);
 
       return [
         {
           id: entry.id,
           actorName: actorNameOf(actor),
           agent: actor.type === "agent",
-          text: action ?? text,
-          decision,
+          text: pullRequest && action !== undefined ? action : text,
+          decision: decisionOf(entry),
           pullRequest,
           at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
         },

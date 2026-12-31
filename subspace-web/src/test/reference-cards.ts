@@ -10,8 +10,8 @@ import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { Me } from "@/integrations/identity/types.ts";
 
 /**
- * `POST /resolve` as it was before it answered issues, decisions and documents,
- * for all the references or only for some of them.
+ * `POST /resolve` as it was when pull requests were its only cards, for all the
+ * references or only for some of them.
  */
 export function answerWithoutCards(some?: readonly string[]) {
   server.use(
@@ -21,16 +21,19 @@ export function answerWithoutCards(some?: readonly string[]) {
         const { references } = await request.json();
 
         return HttpResponse.json({
-          items: references.map((reference) =>
-            some?.includes(reference) === false
-              ? resolve(reference)
+          items: references.map((reference) => {
+            const card = resolve(reference);
+
+            return card.kind === "pullRequest" ||
+              some?.includes(reference) === false
+              ? card
               : {
                   reference,
                   kind: "chatUpload",
                   status: "missing",
                   upload: null,
-                },
-          ),
+                };
+          }),
         });
       },
     ),
@@ -130,6 +133,42 @@ export function answerCalls(...answers: readonly Answer[]) {
           { status: answer?.status ?? 200 },
         );
       },
+    ),
+  );
+
+  return { calls, answered: () => answered };
+}
+
+/**
+ * The same from an older replica, which has no cards for issues and decisions.
+ * Each is read in full, and the reads of any one of them get the answers in turn.
+ */
+export function answerDetails(...answers: readonly Answer[]) {
+  const calls: string[][] = [];
+  let answered = 0;
+
+  answerWithoutCards();
+  server.use(
+    ...["issues", "decisions"].map((records) =>
+      http.get<{ reference: string }>(
+        `*/api/v1/${records}/:reference`,
+        async ({ params: { reference } }) => {
+          const earlier = calls.flat().filter((key) => key === reference);
+          const answer = answers[Math.min(earlier.length, answers.length - 1)];
+
+          calls.push([reference]);
+          await answer?.held;
+          answered += 1;
+
+          const { issue, decision } = {
+            issue: null,
+            decision: null,
+            ...titled(reference, answer?.title ?? null),
+          };
+
+          return HttpResponse.json(issue ?? decision);
+        },
+      ),
     ),
   );
 
