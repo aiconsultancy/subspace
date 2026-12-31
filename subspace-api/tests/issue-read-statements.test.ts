@@ -239,6 +239,38 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await stack.call(400, `${path}?replies=${refused}`, stack.viewer);
     }, 60_000);
 
+    test("the first replies are read without the comments of other issues", async () => {
+      const issue = await create("Long thread");
+      const [root] = await discuss(issue, [1]);
+      const replies = await discuss(issue, minutes(2, 61), root!.id);
+      const { body, statements } = await read<Page<Comment>>(
+        `/issues/${issue.id}/comments?replies=10`,
+        stack.viewer,
+      );
+      expect(body.items[0]!.replies!.items.map(shown)).toEqual(replies.slice(0, 10));
+
+      const statement = statements.find((text) => text.includes("row_number()"))!;
+      const explained = async (explain: string, reads: RegExp) =>
+        (await stack.run(`${explain} ${statement}`))
+          .map((row) => String(row.detail ?? row["QUERY PLAN"]))
+          .join("\n")
+          .match(reads);
+      let reads: string[] | null;
+      if (engine === "sqlite")
+        reads = await explained("explain query plan", /^(SCAN|SEARCH) issue_comments\b.*$/gm);
+      else {
+        // The tiny fixture makes scans look cheap. Check that the index can serve both reads.
+        await stack.run("analyze issue_comments");
+        await stack.run("set enable_seqscan = off");
+        reads = await explained(
+          "explain (generic_plan)",
+          /(using|Index Scan on) issue_comments_.*\n.*/g,
+        );
+      }
+      const ofThisIssue = expect.stringMatching(/issue_id ?= ?[$?]/);
+      expect(reads).toEqual([ofThisIssue, ofThisIssue]);
+    }, 60_000);
+
     test("one issue is read without asking for the same thing twice", async () => {
       const parent = await create("Parent", { type: "tracker" });
       const copied = await create("Copied");
