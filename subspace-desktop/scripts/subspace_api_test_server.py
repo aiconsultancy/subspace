@@ -1146,6 +1146,7 @@ class Fixture(IssueWrites, AttachmentStore):
         preview = self.preview_move(row, payload)
         if preview['token'] != payload.get('token'):
             raise Problem(409, 'The preview changed. Review the new identifiers.')
+        moved = []
         for item in preview['issues']:
             current = self.find_issue(item['id'])
             self.aliases[current['identifier']] = current['id']
@@ -1156,7 +1157,8 @@ class Fixture(IssueWrites, AttachmentStore):
                 current.update(parentId=None, subIssueRank=None)
             state = next(state for state in states(current['projectKey']) if state['id'] == item['stateId'])
             current['state'] = {k: state[k] for k in ('id', 'name', 'type')}
-        return dict(issue=self.detail(row), moved=preview['issues'])
+            moved.append(dict(item, version=current['version']))
+        return dict(issue=self.detail(row), moved=moved)
 
     def relations(self, row):
         if row['projectKey'] not in ('SUB', 'OPS'):
