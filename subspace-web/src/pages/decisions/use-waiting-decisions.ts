@@ -5,7 +5,10 @@ import { useState } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionCountsQuery } from "@/integrations/decisions/queries.ts";
-import { useActivityRefresh } from "@/integrations/live/activity.ts";
+import {
+  affectsDecisions,
+  useActivityRefresh,
+} from "@/integrations/live/activity.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { usePhone } from "@/lib/hooks/use-phone.ts";
 
@@ -40,7 +43,8 @@ function useWaitingDecisions(shown: boolean) {
 export function useLiveWaitingDecisions() {
   const { queryClient } = useServices();
 
-  useActivityRefresh(countsKey);
+  // The key that the Decisions page refreshes, so that both share the reads.
+  useActivityRefresh(decisionKeys.allCounts, affectsDecisions);
   useOnAccessChange(() => {
     void queryClient.resetQueries({ queryKey: countsKey });
   });

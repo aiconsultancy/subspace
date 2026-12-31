@@ -49,6 +49,36 @@ describe("live badges", () => {
     expect([unread(), counts()]).toStrictEqual(before);
   });
 
+  it("reads the menu's requests again for a pull request, and not for other changes to an issue", async () => {
+    const issues = reads("issues");
+    const counts = reads("me/channel-request-counts");
+
+    const { live, services } = await renderLive("/projects/PLAT/issues", {
+      api: "organisation",
+      badges: true,
+    });
+
+    const idle = async () =>
+      waitFor(() => {
+        expect(live.watched()).toContain("PLAT");
+        expect(
+          services.queryClient.getQueryData(channelKeys.counts),
+        ).toBeDefined();
+        expect(services.queryClient.isFetching()).toBe(0);
+      });
+
+    await idle();
+    const before = { issues: issues(), counts: counts() };
+
+    act(() => live.change("PLAT", "issue-1", "PLAT-1"));
+    await waitFor(() => expect(issues()).toBeGreaterThan(before.issues));
+    await idle();
+    expect(counts()).toBe(before.counts);
+
+    act(() => live.change("PLAT", "issue-1", "PLAT-1", "pullRequestUpdated"));
+    await waitFor(() => expect(counts()).toBe(before.counts + 1));
+  });
+
   it("skips routine polls and refreshes only the fleet that changed", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const first = reads(`fleets/${exampleFleet.id}/channel-statuses`);

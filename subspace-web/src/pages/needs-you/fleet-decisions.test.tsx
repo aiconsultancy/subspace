@@ -10,7 +10,7 @@ import {
   settled,
   statusesPath,
 } from "@/test/fleet-requests.ts";
-import { renderLive } from "@/test/live-transport.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
@@ -41,6 +41,29 @@ function assign(...items: Decision[]) {
 }
 
 describe("decisions fleets ask for in Needs you", { timeout: 30_000 }, () => {
+  it("reads the fleets again for an issue change, and not the decisions", async () => {
+    const page = await renderLive("/");
+
+    await screen.findAllByRole("link", { name: /^Decision ·/u });
+    await settled(page);
+
+    const decisions = countRequests(server.events, "/api/v1/decisions");
+
+    const statuses = countRequests(
+      server.events,
+      `/api/v1/fleets/${exampleFleet.id}/channel-statuses`,
+    );
+
+    act(() => {
+      page.live.change("PLAT", "issue-1", "PLAT-1");
+    });
+    await waitFor(() => {
+      expect(statuses()).toBe(1);
+      expect(page.services.queryClient.isFetching()).toBe(0);
+    });
+    expect(decisions()).toBe(0);
+  });
+
   it("shows a decision once when fleets also ask for it", async () => {
     const [{ id, identifier }] = await openDecisions("&assignedToMe=true");
 
