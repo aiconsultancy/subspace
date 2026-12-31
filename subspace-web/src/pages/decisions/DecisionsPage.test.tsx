@@ -423,6 +423,22 @@ function cutOffJointList() {
   return own;
 }
 
+type RenderedApp = Pick<Awaited<ReturnType<typeof renderApp>>, "services">;
+
+async function everythingRead({ services }: RenderedApp) {
+  await waitFor(() => {
+    expect(services.queryClient.isFetching()).toBe(0);
+  });
+}
+
+/** How many observers each people list in use has. */
+function peopleObservers({ services }: RenderedApp) {
+  return services.queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["people"], type: "active" })
+    .map((query) => query.getObserversCount());
+}
+
 describe("assignee filter", () => {
   it("asks once for the people of every project", async () => {
     const reads: string[][] = [];
@@ -432,9 +448,11 @@ describe("assignee filter", () => {
         reads.push(new URL(request.url).searchParams.getAll("projectKeys"));
       }),
     );
-    await renderApp("/decisions", { persona: "contributor" });
+    const app = await renderApp("/decisions", { persona: "contributor" });
     await screen.findByRole("option", { name: "Rui Barros" });
 
+    await everythingRead(app);
+    expect(peopleObservers(app)).toStrictEqual([1]);
     expect(reads).toHaveLength(1);
     expect(reads[0]).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
   });
@@ -442,12 +460,39 @@ describe("assignee filter", () => {
   it("adds each project's own list where the page cap cuts off the joint one", async () => {
     const reads = cutOffJointList();
 
-    await renderApp("/decisions", { persona: "contributor" });
+    const app = await renderApp("/decisions", { persona: "contributor" });
     await screen.findByRole("option", { name: "Rui Barros" });
 
+    await everythingRead(app);
+    // Each list is watched once: the joint one, then one for each project.
+    expect(peopleObservers(app)).toStrictEqual(
+      ["joint", ...reads].map(() => 1),
+    );
     expect(screen.getByRole("option", { name: "Joint List" })).toBeVisible();
     expect(reads).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
     expect(new Set(reads).size).toBe(reads.length);
+  });
+
+  it("retries just the project's own list that failed after the joint one", async () => {
+    const user = userEvent.setup();
+    const reads = cutOffJointList();
+
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+    const app = await renderApp("/decisions", { persona: "contributor" });
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry assignees",
+    });
+
+    await everythingRead(app);
+    const count = reads.length;
+
+    await user.click(retry);
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(reads).toHaveLength(count + 1);
+    expect(reads.at(-1)).toBe(reads[0]);
   });
 
   it("asks an older API project by project and retries just the failed directory", async () => {

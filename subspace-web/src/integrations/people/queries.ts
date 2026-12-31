@@ -194,21 +194,18 @@ function useProjectDirectory(
       staleTime: 5 * 60_000,
     }));
 
+  const first = useQueries({ queries: lists(scopes) });
+
   // The page cap is for each list. Where it cut off a list of several
   // projects, each project's own list adds the people beyond it.
-  const complete = useQueries({
-    queries: lists(scopes),
-    combine: (results) =>
-      scopes.flatMap((scope, index) =>
-        results[index]?.data?.nextCursor
-          ? [scope, ...oneByOne(scope.projectKeys ?? [])]
-          : [scope],
-      ),
-  });
+  const cutOff = scopes.flatMap((scope, index) =>
+    first[index]?.data?.nextCursor ? oneByOne(scope.projectKeys ?? []) : [],
+  );
 
   return useQueries({
-    queries: lists(complete),
-    combine: (results) => {
+    queries: lists(cutOff),
+    combine: (rest) => {
+      const results = [...first, ...rest];
       const people = new Map<string, UserChoice>();
 
       for (const person of results.flatMap(({ data }) => data?.items ?? []))
