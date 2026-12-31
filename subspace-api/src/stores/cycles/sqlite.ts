@@ -23,7 +23,8 @@ import {
   listCycleTrackersWith,
   reconcileCyclesWith,
 } from "./policy";
-import { cycleAssignmentActivity, cycleQueries, resolveCycleIssues } from "./query";
+import { resolveIssueReferences } from "../issue-lookup/reference";
+import { cycleAssignmentActivity, cycleQueries } from "./query";
 
 /** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
 export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): CycleReads {
@@ -86,7 +87,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
       }),
     issues: (references) =>
       Effect.flatMap(scoped(), (policy) =>
-        resolveCycleIssues(
+        resolveIssueReferences(
           references,
           (identifiers) =>
             tx

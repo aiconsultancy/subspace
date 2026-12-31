@@ -11,7 +11,8 @@ import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
 import { appendPostgresIssueActivities } from "../issue-activity/postgres";
 import type { CycleStore } from "./contract";
-import { cycleAssignmentActivity, cycleQueries, resolveCycleIssues } from "./query";
+import { resolveIssueReferences } from "../issue-lookup/reference";
+import { cycleAssignmentActivity, cycleQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 
@@ -68,7 +69,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
       }),
     issues: (references) =>
       Effect.flatMap(scoped(), (policy) =>
-        resolveCycleIssues(
+        resolveIssueReferences(
           references,
           (identifiers) =>
             db

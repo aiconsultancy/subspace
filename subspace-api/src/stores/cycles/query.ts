@@ -1,8 +1,6 @@
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
-import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import { isUuid } from "../../validation";
 import { issueActivityInput } from "../issue-activity/activity";
 import type { Member } from "../../identity";
 import type { CycleDates, CycleFinish, IssueRow } from "./contract";
@@ -85,41 +83,6 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
       where ${project(projectId)}
     `,
   };
-}
-
-export function resolveCycleIssues<E, F>(
-  references: readonly string[],
-  readAliases: (
-    identifiers: string[],
-  ) => Effect.Effect<readonly { identifier: string; issueId: string }[], E>,
-  readIssues: (ids: string[], identifiers: string[]) => Effect.Effect<readonly IssueRow[], F>,
-) {
-  return Effect.gen(function* () {
-    const ids = new Set<string>();
-    const identifiers = new Set<string>();
-    for (const reference of references) {
-      if (isUuid(reference)) ids.add(reference.toLowerCase());
-      else identifiers.add(reference.toUpperCase());
-    }
-    const aliases = new Map(
-      (identifiers.size ? yield* readAliases([...identifiers]) : []).map(
-        ({ identifier, issueId }) => [identifier, issueId],
-      ),
-    );
-    for (const [identifier, issueId] of aliases) {
-      identifiers.delete(identifier);
-      ids.add(issueId);
-    }
-    const rows = yield* readIssues([...ids], [...identifiers]);
-    const byId = new Map(rows.map((issue) => [issue.id, issue]));
-    const byIdentifier = new Map(rows.map((issue) => [issue.identifier, issue]));
-    return references.map((reference) => {
-      if (isUuid(reference)) return byId.get(reference.toLowerCase());
-      const identifier = reference.toUpperCase();
-      const alias = aliases.get(identifier);
-      return alias ? byId.get(alias) : byIdentifier.get(identifier);
-    });
-  });
 }
 
 export const cycleAssignmentActivity = (member: Member, issue: IssueRow, cycleId: string | null) =>

@@ -2,10 +2,12 @@ import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issu
 import { describe, expect, test } from "bun:test";
 import { asc, eq } from "drizzle-orm";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
+import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
+import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { Effect } from "effect";
 import { addCycleIssues } from "../src/cycles";
 import { Database, databaseLayer } from "../src/db";
-import { SelectedDatabase } from "../src/db/selected";
+import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
@@ -22,7 +24,7 @@ import { previewMoveSqlite } from "../src/stores/move-planning/sqlite";
 import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase } from "./local-sqlite";
+import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
 
 // One move fixture, seeded into a migrated SQLite file and a migrated PostgreSQL database. Each
 // scenario gets a fresh database, so the same writes can be compared across the two engines.
@@ -256,6 +258,23 @@ const preview = (b: Backend, reference: string, input: MoveQuery) =>
     return result.value.token;
   });
 
+function seedSqlite(db: SqliteDatabase) {
+  return db.transaction((tx) =>
+    Effect.gen(function* () {
+      const rows = seedRows();
+      yield* tx.insert(sqlite.organisations).values(rows.organisations);
+      yield* tx.insert(sqlite.users).values(rows.users);
+      yield* tx.insert(sqlite.projects).values(rows.projects);
+      yield* tx
+        .insert(sqlite.states)
+        .values(rows.states.map((state) => ({ ...state, ...workflowStateNameValues(state) })));
+      yield* tx
+        .insert(sqlite.issues)
+        .values(rows.issues.map((issue) => ({ ...issue, ...issueTextValues(issue) })));
+    }),
+  );
+}
+
 async function openSqliteBackend(): Promise<Backend> {
   const { path, drop } = await isolatedSqliteDatabase();
   const events: string[] = [];
@@ -296,22 +315,7 @@ async function openSqliteBackend(): Promise<Backend> {
         .from(sqlite.issueActivity)
         .where(eq(sqlite.issueActivity.kind, "issue.moved")),
     });
-  await run((db) =>
-    db.transaction((tx) =>
-      Effect.gen(function* () {
-        const rows = seedRows();
-        yield* tx.insert(sqlite.organisations).values(rows.organisations);
-        yield* tx.insert(sqlite.users).values(rows.users);
-        yield* tx.insert(sqlite.projects).values(rows.projects);
-        yield* tx
-          .insert(sqlite.states)
-          .values(rows.states.map((state) => ({ ...state, ...workflowStateNameValues(state) })));
-        yield* tx
-          .insert(sqlite.issues)
-          .values(rows.issues.map((issue) => ({ ...issue, ...issueTextValues(issue) })));
-      }),
-    ),
-  );
+  await run(seedSqlite);
   return {
     events,
     preview: (reference, input) =>
@@ -735,8 +739,123 @@ test.skipIf(!testDatabase)(
   30_000,
 );
 
+const cycle = {
+  organisationId: ids.org,
+  projectId: ids.src,
+  id: id(80),
+  number: 1,
+  state: "upcoming" as const,
+  startDate: "2026-01-05",
+  endDate: "2026-01-11",
+};
+const alias = { organisationId: ids.org, identifier: "OLD-2", issueId: ids.child };
+
+function checkWriteStatements(
+  member: Member,
+  selected: SelectedDatabaseValue,
+  statements: string[],
+) {
+  return Effect.gen(function* () {
+    const run = Effect.fnUntraced(function* <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) {
+      statements.length = 0;
+      const result = yield* Effect.provideService(effect, SelectedDatabase, selected);
+      return { result, queries: [...statements] };
+    });
+    const input = {
+      projectId: ids.src,
+      title: "Work item",
+      summary: "A fixture issue.",
+      type: "issue" as const,
+    };
+    const created = yield* run(createIssue(member, input));
+    const child = yield* run(createIssue(member, { ...input, parentId: ids.root }));
+    const edited = yield* run(
+      editIssue(member, child.result.id, {
+        version: child.result.version,
+        title: "Updated work item",
+      }),
+    );
+    const enrolled = yield* run(
+      addCycleIssues(member, cycle.id, [
+        "old-2",
+        ids.standalone,
+        created.result.identifier,
+        child.result.id,
+      ]),
+    );
+    const added = yield* run(
+      addTodos(member, child.result.id, {
+        items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
+      }),
+    );
+    const reordered = yield* run(
+      reorder(member, child.result.id, added.result.items.map(({ id }) => id).reverse()),
+    );
+
+    const count = (queries: readonly string[], pattern: RegExp) =>
+      queries.filter((sql) => pattern.test(sql)).length;
+    // The edit loads the issue and checks its parent once, so older trackers can still recover.
+    expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(2);
+    expect(enrolled.result.added).toBe(4);
+    expect(count(enrolled.queries, /^update "issues"/i)).toBe(1);
+    expect(count(enrolled.queries, /^insert into "issue_activity"/i)).toBe(1);
+    expect(count(enrolled.queries, /from "issue_identifier_aliases"/i)).toBe(1);
+    expect(count(added.queries, /update "issues"/i)).toBe(1);
+    expect(count(added.queries, /^insert into "issue_activity"/i)).toBe(1);
+    expect(reordered.result.items.map(({ text }) => text)).toEqual(["Four", "Three", "Two", "One"]);
+    expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
+  });
+}
+
+test("SQLite batches issue writes and preserves timeline and audit order", () =>
+  withSqlite((connection) =>
+    Effect.gen(function* () {
+      const statements: string[] = [];
+      const db = yield* SqliteDrizzle.make().pipe(
+        Effect.provide(
+          SqliteDrizzle.EffectLogger.layerFromDrizzle({
+            logQuery: (sql) => statements.push(sql),
+          }),
+        ),
+        Effect.provide(SqliteDrizzle.DefaultServices),
+        Effect.provideService(SqliteClient, connection.$client),
+      );
+      yield* seedSqlite(db);
+      yield* db.insert(sqlite.cycles).values(cycle);
+      yield* db.insert(sqlite.issueAliases).values(alias);
+      const [row] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.member));
+      const published: string[] = [];
+      const activity = sqliteIssueActivity(db, (json) =>
+        Effect.sync(() => {
+          published.push(json);
+        }),
+      );
+      yield* checkWriteStatements(
+        { ...row!, source: "rest" },
+        { backend: "sqlite", ...activity },
+        statements,
+      );
+      const events = published
+        .map((json) => JSON.parse(json) as { auditId?: string })
+        .flatMap(({ auditId }) => (auditId ? [auditId] : []));
+      const activityRows = yield* db
+        .select({ id: sqlite.issueActivity.id })
+        .from(sqlite.issueActivity)
+        .orderBy(asc(sqlite.issueActivity.createdAt), asc(sqlite.issueActivity.id));
+      const audits = yield* db
+        .select({ id: sqlite.auditLogs.id })
+        .from(sqlite.auditLogs)
+        .where(eq(sqlite.auditLogs.entityType, "Issue"))
+        .orderBy(asc(sqlite.auditLogs.occurredAt), asc(sqlite.auditLogs.id));
+      expect(events.length).toBeGreaterThan(4);
+      expect(events.every((id) => id[14] === "7")).toBe(true);
+      expect(activityRows.map(({ id }) => id)).toEqual(events);
+      expect(audits.map(({ id }) => id)).toEqual(events);
+    }),
+  ));
+
 test.skipIf(!testDatabase)(
-  "bulk issue writes batch statements and title edits check each parent once",
+  "PostgreSQL batches issue writes and checks each parent once on title edits",
   async () => {
     const database = await isolatedDatabase("issue_write_statements");
     try {
@@ -752,79 +871,17 @@ test.skipIf(!testDatabase)(
             Effect.provide(PgDrizzle.DefaultServices),
           );
           yield* seedPostgres(db);
+          yield* db.insert(postgres.cycles).values(cycle);
+          yield* db.insert(postgres.issueAliases).values(alias);
           const [row] = yield* db
             .select()
             .from(postgres.users)
             .where(eq(postgres.users.id, ids.member));
-          const member: Member = { ...row!, source: "rest" };
-          const cycleId = crypto.randomUUID();
-          yield* db.insert(postgres.cycles).values({
-            id: cycleId,
-            organisationId: ids.org,
-            projectId: ids.src,
-            number: 1,
-            state: "upcoming",
-            startDate: "2026-01-05",
-            endDate: "2026-01-11",
-          });
-          const run = Effect.fnUntraced(function* <A, E>(
-            effect: Effect.Effect<A, E, SelectedDatabase>,
-          ) {
-            statements.length = 0;
-            const result = yield* Effect.provideService(effect, SelectedDatabase, {
-              backend: "postgres",
-              db,
-            });
-            return { result, queries: [...statements] };
-          });
-          const input = {
-            projectId: ids.src,
-            title: "Work item",
-            summary: "A fixture issue.",
-            type: "issue" as const,
-          };
-          const created = yield* run(createIssue(member, input));
-          const child = yield* run(createIssue(member, { ...input, parentId: ids.root }));
-          const edited = yield* run(
-            editIssue(member, child.result.id, {
-              version: child.result.version,
-              title: "Updated work item",
-            }),
+          yield* checkWriteStatements(
+            { ...row!, source: "rest" },
+            { backend: "postgres", db },
+            statements,
           );
-          const cycle = yield* run(
-            addCycleIssues(member, cycleId, [
-              "src-2",
-              ids.standalone,
-              created.result.identifier,
-              child.result.id,
-            ]),
-          );
-          const todos = yield* run(
-            addTodos(member, child.result.id, {
-              items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
-            }),
-          );
-          const reordered = yield* run(
-            reorder(member, child.result.id, todos.result.items.map(({ id }) => id).reverse()),
-          );
-
-          const count = (queries: readonly string[], pattern: RegExp) =>
-            queries.filter((sql) => pattern.test(sql)).length;
-          // The edit loads the issue and checks its parent once, so older trackers can still recover.
-          expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(2);
-          expect(cycle.result.added).toBe(4);
-          expect(count(cycle.queries, /^update "issues"/i)).toBe(1);
-          expect(count(cycle.queries, /^insert into "issue_activity"/i)).toBe(1);
-          expect(count(cycle.queries, /from "issue_identifier_aliases"/i)).toBe(1);
-          expect(count(todos.queries, /update "issues"/i)).toBe(1);
-          expect(count(todos.queries, /^insert into "issue_activity"/i)).toBe(1);
-          expect(reordered.result.items.map(({ text }) => text)).toEqual([
-            "Four",
-            "Three",
-            "Two",
-            "One",
-          ]);
-          expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );
     } finally {

@@ -223,9 +223,10 @@ function appendSqliteIssueActivities(
     const results: SqliteIssueActivityAppend[] = [];
 
     for (const batch of batches(activities, activityBatch)) {
-      // SQLite does not guarantee RETURNING order. Keep the requested event order by ID.
+      // Timestamps can tie within a batch. Order timeline and audit entries by monotonic ID.
+      // SQLite does not guarantee RETURNING order, so match the returned rows by ID.
       const values = batch.map((activity) => ({
-        id: crypto.randomUUID(),
+        id: Bun.randomUUIDv7(),
         organisationId,
         issueId: activity.issueId,
         actorId,
