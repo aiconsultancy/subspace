@@ -1209,15 +1209,22 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
           const data = fixture();
           const owner = yield* insertPostgres(data);
           const db = yield* Database;
-          // Several cycle filters stay one join, which can use the cycle index on a large table.
+          const run = yield* exercise(postgresEngine(db, owner), namesOf(data));
+          // Most issues are in one cycle; those of the others are found through the cycle index.
+          yield* db.execute(sql`insert into issues (organisation_id, project_id, state_id, cycle_id,
+              created_by_id, identifier, number, title, summary)
+            select organisation_id, project_id, state_id, cycle_id, created_by_id,
+              'FILL-' || n, 100000 + n, title, summary
+            from issues, generate_series(1, 3000) as n where cycle_id = ${ids.cycles.c5}`);
+          yield* db.execute(sql`analyze issues`);
           const { where } = yield* issueConditions(db, owner, {
             cycle: ["current", ids.cycles.c1],
           });
-          const plan = yield* db.execute(
-            sql`explain ${boundedIssueCount(postgres, ids.org, where)}`,
+          const plan = JSON.stringify(
+            yield* db.execute(sql`explain ${boundedIssueCount(postgres, ids.org, where)}`),
           );
-          expect(JSON.stringify(plan)).not.toContain("SubPlan");
-          return yield* exercise(postgresEngine(db, owner), namesOf(data));
+          expect(plan).toMatch(/issues_organisation_cycle_idx.*Index Cond: .*AND \(cycle_id = ANY/);
+          return run;
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
       expect(postgresRun.results).toEqual(expected);

@@ -9,7 +9,7 @@ import type { IssueFilter } from "../../issue-filter";
 import { waitingForInitiative } from "../../initiative-policy";
 import { readProjectSqlite } from "../../projects";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { issueWhere } from "./query";
+import { issueWhere, namedCycles } from "./query";
 
 type Reader = Pick<SqliteDatabase, "select">;
 
@@ -26,12 +26,20 @@ export function issueConditionsSqlite(
       ? (yield* readProjectSqlite(db, member, filters.project)).project
       : null;
     if (!project && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const named = namedCycles(
+      { tables: sqlite, calendar: alias(sqlite.cycles, "calendar") },
+      member.organisationId,
+      filters.cycle,
+      project?.id,
+    );
+    const cycles = named
+      ? yield* db.select({ id: sqlite.cycles.id }).from(sqlite.cycles).where(named)
+      : [];
     return {
       project,
       where: issueWhere(
         {
           tables: sqlite,
-          calendar: alias(sqlite.cycles, "calendar"),
           stateName: sqlite.states.nameKey,
           search: sqliteLiteralSearch,
           searchColumns: [
@@ -46,6 +54,7 @@ export function issueConditionsSqlite(
         member,
         policy,
         filters,
+        cycles.map(({ id }) => id),
         project?.id,
         parent,
       ),

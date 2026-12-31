@@ -1,11 +1,42 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { Deferred, Effect, Fiber } from "effect";
+import { SelectedDatabase } from "../src/db/selected";
+import { saveEvent } from "../src/github";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { entraTenant, isolatedDatabase, lockWaiters, startApi, testDatabase } from "./entra-stack";
+import { withSqlite } from "./local-sqlite";
 
 const secret = "github-routes-fixture";
 const repository = "example/routes";
 
 type Api = Awaited<ReturnType<typeof startApi>>;
+
+test("a GitHub event waits its turn, and is saved even if GitHub disconnects meanwhile", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      const now = { startImmediately: true };
+      const saved: string[] = [];
+      const save = (event: string) => Effect.sync(() => saved.push(event));
+      const unlocked = yield* Deferred.make<void>();
+      const first = yield* Effect.forkChild(
+        saveEvent(Effect.andThen(Deferred.await(unlocked), save("first"))),
+        now,
+      );
+      const second = yield* Effect.forkChild(saveEvent(save("second")), now);
+      const disconnect = yield* Effect.forkChild(Fiber.interrupt(second), now);
+      expect(saved).toEqual([]);
+      yield* Deferred.succeed(unlocked, undefined);
+      yield* Fiber.join(first);
+      yield* Fiber.join(disconnect);
+      expect(saved).toEqual(["first", "second"]);
+    }).pipe(
+      Effect.provideService(SelectedDatabase, {
+        backend: "sqlite",
+        ...sqliteIssueActivity(db, () => Effect.void),
+      }),
+    ),
+  ));
 
 describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
@@ -169,29 +200,27 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
         signal,
       );
     const abort = new AbortController();
+    const soon = () => AbortSignal.timeout(5_000);
     await database.client.query("begin");
-    let burst: Promise<Response[]>;
     try {
       await database.client.query("select id from organisations for update");
       const disconnected = deliver(702, abort.signal).catch((error: unknown) => error);
       await lockWaiters(database.client, 1);
       abort.abort();
       expect(await disconnected).toMatchObject({ name: "AbortError" });
-      // More deliveries than the pool has connections.
-      burst = Promise.all(Array.from({ length: 12 }, (_, index) => deliver(703 + index)));
-      burst.catch(() => {});
-      await Bun.sleep(250);
-      expect((await webhook("ping", {})).status).toBe(204);
-      expect((await github.call("/api/v1/projects", admin)).status).toBe(200);
+      // What saves nothing does not wait for the event that does.
+      const comment = { ...review, review: { ...review.review, id: 602, state: "commented" } };
+      expect((await webhook("ping", {}, true, soon())).status).toBe(204);
+      expect((await webhook("pull_request_review", comment, true, soon())).status).toBe(204);
     } finally {
       await database.client.query("rollback");
     }
 
-    // Events are saved in turn, so the disconnected one was saved before these.
-    expect((await burst).map(({ status }) => status)).toEqual(Array(12).fill(204));
-    const { rowCount } = await database.client.query(
-      "select 1 from github_deployment_statuses where status_id >= 702",
+    // Events are saved in turn, so the disconnected one was saved before this one.
+    expect((await deliver(703, soon())).status).toBe(204);
+    const { rows } = await database.client.query(
+      "select status_id::int as id from github_deployment_statuses where status_id > 701 order by 1",
     );
-    expect(rowCount).toBe(13);
+    expect(rows).toEqual([{ id: 702 }, { id: 703 }]);
   });
 });

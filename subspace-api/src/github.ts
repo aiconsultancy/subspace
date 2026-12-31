@@ -4,7 +4,7 @@ import { Context, Effect, Option, Redacted, Schema, Semaphore } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import { type Database, withExtendedStatementTimeout } from "./db";
-import { recordReview, GitSha } from "./stores/pull-reviews";
+import { hasVerdict, recordReview, GitSha } from "./stores/pull-reviews";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
 import { fleetRepositories } from "./fleet-repositories";
@@ -509,7 +509,7 @@ const webhookSlot = Semaphore.makeUnsafe(1);
  * GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
  * A failure is logged here: once GitHub has gone, nothing after the save runs.
  */
-const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
+export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
   onBackend({
     postgres: (db) =>
       withExtendedStatementTimeout(db, (tx) =>
@@ -549,14 +549,15 @@ function saveWebhook({
           problem(403, "Webhook installation does not match this integration."),
         );
       const { repository, pull_request, review } = event.value;
-      yield* saveEvent(
-        recordReview(
-          organisationId,
-          repository.full_name.toLowerCase(),
-          pull_request.number,
-          review,
-        ),
-      );
+      if (hasVerdict(review))
+        yield* saveEvent(
+          recordReview(
+            organisationId,
+            repository.full_name.toLowerCase(),
+            pull_request.number,
+            review,
+          ),
+        );
     }
     if (type === "deployment_status") {
       const event = decodeDeploymentBody(body);
@@ -575,33 +576,31 @@ export const githubEventHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof githubEventGroup>,
 ) =>
   handlers.handle("githubWebhook", ({ request }) =>
-    handleDb(
-      Effect.gen(function* () {
-        const integration = yield* GithubIntegration;
-        const secret = Redacted.value(integration.secret);
-        const { organisationId, installationId } = integration;
-        if (!secret || !organisationId)
-          return yield* Effect.fail(problem(404, "Webhook unavailable."));
-        const signature = request.headers["x-hub-signature-256"];
-        if (!signature || !/^sha256=[0-9a-f]{64}$/u.test(signature))
-          return yield* Effect.fail(problem(401, "Webhook signature is required."));
-        if (Number(request.headers["content-length"]) > 1_000_000)
-          return yield* Effect.fail(problem(400, "Webhook body is too large."));
-        const raw = yield* request.arrayBuffer.pipe(
-          Effect.mapError(() => problem(400, "Webhook body is unavailable.")),
-        );
-        if (raw.byteLength > 1_000_000)
-          return yield* Effect.fail(problem(400, "Webhook body is too large."));
-        const bytes = Buffer.from(raw);
-        const hmac = createHmac("sha256", secret).update(bytes).digest();
-        if (!timingSafeEqual(Buffer.from(signature.slice(7), "hex"), hmac))
-          return yield* Effect.fail(problem(401, "Webhook signature is invalid."));
-        return {
-          type: request.headers["x-github-event"],
-          body: bytes.toString("utf8"),
-          organisationId,
-          installationId,
-        };
-      }).pipe(Effect.flatMap(saveWebhook)),
-    ),
+    Effect.gen(function* () {
+      const integration = yield* GithubIntegration;
+      const secret = Redacted.value(integration.secret);
+      const { organisationId, installationId } = integration;
+      if (!secret || !organisationId)
+        return yield* Effect.fail(problem(404, "Webhook unavailable."));
+      const signature = request.headers["x-hub-signature-256"];
+      if (!signature || !/^sha256=[0-9a-f]{64}$/u.test(signature))
+        return yield* Effect.fail(problem(401, "Webhook signature is required."));
+      if (Number(request.headers["content-length"]) > 1_000_000)
+        return yield* Effect.fail(problem(400, "Webhook body is too large."));
+      const raw = yield* request.arrayBuffer.pipe(
+        Effect.mapError(() => problem(400, "Webhook body is unavailable.")),
+      );
+      if (raw.byteLength > 1_000_000)
+        return yield* Effect.fail(problem(400, "Webhook body is too large."));
+      const bytes = Buffer.from(raw);
+      const hmac = createHmac("sha256", secret).update(bytes).digest();
+      if (!timingSafeEqual(Buffer.from(signature.slice(7), "hex"), hmac))
+        return yield* Effect.fail(problem(401, "Webhook signature is invalid."));
+      return {
+        type: request.headers["x-github-event"],
+        body: bytes.toString("utf8"),
+        organisationId,
+        installationId,
+      };
+    }).pipe(Effect.flatMap(saveWebhook)),
   );

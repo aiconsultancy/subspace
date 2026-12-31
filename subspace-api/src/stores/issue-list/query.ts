@@ -38,7 +38,6 @@ type Tables =
   | "issueSubscriptions";
 type IssueQueryBindings = {
   tables: Pick<typeof postgres, Tables> | Pick<typeof sqlite, Tables>;
-  calendar: Record<"id" | "organisationId" | "projectId" | "state" | "number", AnyColumn>;
   stateName: SQLWrapper;
   search: (q: string) => (column: SQLWrapper) => SQL;
   searchColumns: readonly SQLWrapper[];
@@ -86,26 +85,65 @@ export function boundedIssueCount(tables: JoinTables, org: string, where: SQL | 
   ) as matches`;
 }
 
+/**
+ * The cycles that a filter names by number or state. Their IDs are read first: the database then
+ * plans the issue query for those cycles and can use the cycle index.
+ */
+export function namedCycles(
+  {
+    tables: { cycles },
+    calendar,
+  }: {
+    tables: Pick<JoinTables, "cycles">;
+    calendar: Record<"id" | "organisationId" | "projectId" | "state" | "number", AnyColumn>;
+  },
+  org: string,
+  values: readonly string[] = [],
+  projectId?: string,
+) {
+  const adjacent = (state: "upcoming" | "closed") =>
+    and(
+      eq(cycles.state, state),
+      notExists(sql`(select ${calendar.id} from ${cycles} ${sql.identifier("calendar")}
+        where ${and(
+          eq(calendar.organisationId, cycles.organisationId),
+          eq(calendar.projectId, cycles.projectId),
+          eq(calendar.state, state),
+          state === "upcoming"
+            ? lt(calendar.number, cycles.number)
+            : lt(cycles.number, calendar.number),
+        )})`),
+    );
+  const numbers = projectId ? values.filter((value) => /^(?:0|-?[1-9][0-9]*)$/u.test(value)) : [];
+  const named = or(
+    numbers.length ? inArray(sql`cast(${cycles.number} as text)`, numbers) : undefined,
+    values.includes("current") ? eq(cycles.state, "current") : undefined,
+    values.includes("next") ? adjacent("upcoming") : undefined,
+    values.includes("previous") ? adjacent("closed") : undefined,
+  );
+  return (
+    named &&
+    and(
+      eq(cycles.organisationId, org),
+      projectId ? eq(cycles.projectId, projectId) : undefined,
+      named,
+    )
+  );
+}
+
 /** Shared predicates retain native columns so Drizzle encodes dates and booleans per engine. */
 export function issueWhere(
   bindings: IssueQueryBindings,
   member: Member,
   policy: InitiativePolicy | null,
   filters: IssueFilter,
+  cycleIds: readonly string[],
   projectId?: string,
   parent?: string,
 ) {
-  const { tables, calendar, nativeId } = bindings;
-  const {
-    issues,
-    projects,
-    cycles,
-    states,
-    users,
-    issueLabels,
-    issueSubscriptions,
-    issueEvidence,
-  } = tables;
+  const { tables, nativeId } = bindings;
+  const { issues, projects, states, users, issueLabels, issueSubscriptions, issueEvidence } =
+    tables;
   const org = member.organisationId;
   const self = nativeId(member.id);
   const personFilter = (column: AnyColumn, values?: readonly string[]) => {
@@ -121,41 +159,11 @@ export function issueWhere(
       ) ?? sql`false`
     );
   };
-  const adjacent = (state: "upcoming" | "closed") =>
-    and(
-      eq(cycles.state, state),
-      notExists(sql`(select ${calendar.id} from ${cycles} ${sql.identifier("calendar")}
-        where ${and(
-          eq(calendar.organisationId, cycles.organisationId),
-          eq(calendar.projectId, cycles.projectId),
-          eq(calendar.state, state),
-          state === "upcoming"
-            ? lt(calendar.number, cycles.number)
-            : lt(cycles.number, calendar.number),
-        )})`),
-    );
   const cycleFilter = (values: readonly string[]) => {
-    const cycleIds = values.filter(isCanonicalLowerUuid);
-    const numbers = projectId ? values.filter((value) => /^(?:0|-?[1-9][0-9]*)$/u.test(value)) : [];
-    const matchingCycles = or(
-      cycleIds.length ? inArray(cycles.id, cycleIds) : undefined,
-      numbers.length ? inArray(sql`cast(${cycles.number} as text)`, numbers) : undefined,
-      values.includes("current") ? eq(cycles.state, "current") : undefined,
-      values.includes("next") ? adjacent("upcoming") : undefined,
-      values.includes("previous") ? adjacent("closed") : undefined,
-    );
+    const ids = [...values.filter(isCanonicalLowerUuid), ...cycleIds];
     return (
       or(
-        matchingCycles
-          ? inArray(
-              issues.cycleId,
-              sql`(select ${cycles.id} from ${cycles} where ${and(
-                eq(cycles.organisationId, org),
-                projectId ? eq(cycles.projectId, projectId) : undefined,
-                matchingCycles,
-              )})`,
-            )
-          : undefined,
+        ids.length ? inArray(issues.cycleId, ids) : undefined,
         values.includes("none") || values.includes("unplanned")
           ? isNull(issues.cycleId)
           : undefined,

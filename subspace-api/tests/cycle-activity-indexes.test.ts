@@ -182,6 +182,9 @@ test("SQLite index upgrades preserve populated rows and Inbox order", () =>
       "id",
     ]);
     expect(columns(duplicate)).toEqual([]);
+    expect(
+      db.query("select name from sqlite_schema where sql like '%WHERE%read_at%is null'").all(),
+    ).toEqual([{ name: unread }]);
     for (const index of [inbox, unread])
       expect(columns(index)).toEqual([
         { name: "organisation_id", desc: 0 },

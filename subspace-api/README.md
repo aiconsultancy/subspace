@@ -1388,8 +1388,9 @@ PostgreSQL still has capacity.
 The PostgreSQL API pool limits each statement, including time spent waiting
 for locks, to 30 seconds. PostgreSQL closes sessions idle in a transaction
 for 60 seconds. Channel history retention, expired key token cleanup and
-GitHub deployment-status writes use a 10-minute statement limit. Host commands
-use their own connection settings.
+the writes of GitHub webhooks (pull requests, reviews and deployment statuses)
+use a 10-minute statement limit. Host commands use their own connection
+settings.
 Migrations use their own connection and lock policy.
 
 Database timeouts during bearer authentication and request handling return
