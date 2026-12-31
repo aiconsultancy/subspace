@@ -888,11 +888,13 @@ export function reconcile<E = never>(
     }
     // Readers follow the live view, whatever a scheduled batch covers. Captains
     // announce their own briefings, so this leaves the ships' revisions out.
+    const current = cutoff === undefined ? facts : sources.forShip(ship);
+    // The bindings predate this write, which has just checked what it adds.
+    const written = new Set(write?.actions?.map((a) => a.id.toLowerCase()));
     const seen = digest([
-      observed(sources.forShip(ship)),
+      observed(current),
       actions.map((a) =>
-        // The bindings predate this write, which has just checked what it adds.
-        ledger?.actions.includes(a) ? requestStatus(a, sources) : disposition(a, sources.linked),
+        written.has(a.id) ? disposition(a, sources.linked) : requestStatus(a, sources),
       ),
     ]);
     if (privateWrite) {

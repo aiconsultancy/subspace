@@ -41,9 +41,13 @@ describe("fleet status reads", () => {
     }
   });
 
-  it("reads a fleet again two minutes after the last read, whatever renders in between", async () => {
+  // Each lease ends three minutes after the officer's last check.
+  it.each([
+    { case: "two minutes after the last read", checked: 30_000, due: 120_000 },
+    { case: "when a lease ends sooner", checked: 90_000, due: 90_000 },
+  ])("reads a fleet again $case, whatever renders in between", async (t) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    const checkedAt = new Date(Date.now() - 30_000).toISOString();
+    const checkedAt = new Date(Date.now() - t.checked).toISOString();
     const path = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
 
     server.use(
@@ -78,17 +82,17 @@ describe("fleet status reads", () => {
     );
     expect(read()).toBe(1);
 
-    act(() => {
-      vi.advanceTimersByTime(70_000);
-    });
+    const pass = (ms: number) => {
+      act(() => {
+        vi.advanceTimersByTime(ms);
+      });
+    };
+
+    pass(70_000);
     rerender();
-    act(() => {
-      vi.advanceTimersByTime(49_000);
-    });
+    pass(t.due - 71_000);
     expect(read()).toBe(1);
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
+    pass(2000);
     await vi.waitFor(() => expect(read()).toBe(2));
   });
 });
