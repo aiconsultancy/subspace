@@ -5,7 +5,8 @@ import { operatedChannels } from "./channels.ts";
 import { useChannelChats, useCommsMessages } from "./use-comms.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { readStored, writeStored } from "@/lib/storage.ts";
-import { useEffect } from "react";
+import { inboxReadDenied } from "@/integrations/notifications/queries.ts";
+import { useEffect, useState } from "react";
 import { useLocation, useParams } from "@tanstack/react-router";
 
 type Roles = Parameters<typeof operatedChannels>[1];
@@ -15,19 +16,25 @@ export function useShellChats(
   operated: Roles,
   listed: Roles,
   readAt: number,
-  failed: boolean,
+  rolesError: Error | null,
 ) {
   const { api } = useServices();
   const { me } = useIdentity();
   const storageKey = `subspace.chat.recent.${me.userId}`;
-  const recent = readStored("session", storageKey);
+
+  const [last, setLast] = useState(() => ({
+    key: storageKey,
+    id: readStored("session", storageKey),
+  }));
+
+  const recent = last.key === storageKey ? last.id : null;
   const { fleet } = useParams({ strict: false });
 
   const channels = useLocation({
     select: ({ pathname }) => pathname.startsWith("/channels"),
   });
 
-  const { data: directory = [], isError } = useQuery({
+  const { data: directory = [], error } = useQuery({
     ...fleetDirectoryQuery(api),
     enabled: channels || listed.some(({ id }) => id === recent),
   });
@@ -44,13 +51,18 @@ export function useShellChats(
 
   const background = visible.filter(({ id }) => id === recent);
 
+  if (selected !== undefined && selected !== recent)
+    setLast({ key: storageKey, id: selected });
+
   useEffect(() => {
     if (selected) writeStored("session", storageKey, selected);
   }, [selected, storageKey]);
 
   const followed = channels ? fleets : background;
 
-  useChannelChats(failed || isError ? [] : followed, readAt);
+  const denied = inboxReadDenied(rolesError) || inboxReadDenied(error);
+
+  useChannelChats(denied ? [] : followed, readAt);
 
   return useCommsMessages(visible);
 }

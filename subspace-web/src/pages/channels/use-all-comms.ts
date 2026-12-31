@@ -24,7 +24,7 @@ export function useAllComms(detailed: boolean) {
   const {
     data: operated = [],
     dataUpdatedAt,
-    isError,
+    error,
   } = useQuery({
     ...operatedFleetsQuery(api),
     refetchInterval: refreshMs,
@@ -44,7 +44,7 @@ export function useAllComms(detailed: boolean) {
     detailed,
   );
 
-  const messages = useShellChats(operated, listed, dataUpdatedAt, isError);
+  const messages = useShellChats(operated, listed, dataUpdatedAt, error);
 
   // Switching pages can enable an older cache entry. Prefer the latest
   // successful read in scope. Never fall back after an access refusal.

@@ -41,6 +41,31 @@ describe("what is unread in the list", () => {
     vi.unstubAllGlobals();
   });
 
+  it("keeps the chat when a directory refresh temporarily fails", async () => {
+    const { services } = await openStatus();
+    const chats = fleetChatsFor(services);
+    const held = chats.get(exampleFleet.id);
+
+    expect(held).not.toBeNull();
+    await act(async () => {
+      await expect(
+        services.queryClient.fetchQuery({
+          queryKey: ["fleets", "directory"],
+          staleTime: 0,
+          retry: false,
+          queryFn: async () => {
+            throw new Error("Offline");
+          },
+        }),
+      ).rejects.toThrow("Offline");
+    });
+    say("rui", "@ada Check the release");
+    await list().findByRole("link", {
+      name: /Beacon, unread, 1 message for you/u,
+    });
+    expect(chats.get(exampleFleet.id)).toBe(held);
+  });
+
   it("keeps the last fleet for mentions after leaving Channels", async () => {
     const { router, services } = await openStatus();
     const chats = fleetChatsFor(services);
@@ -58,6 +83,23 @@ describe("what is unread in the list", () => {
     await waitFor(() => expect(badge()).toHaveTextContent("7 requests"));
     say("rui", "@ada Check the release");
     await waitFor(() => expect(badge()).toHaveTextContent("1 message for you"));
+
+    vi.stubGlobal("sessionStorage", {
+      getItem: sessionStorage.getItem.bind(sessionStorage),
+      setItem() {
+        throw new Error("Quota exceeded");
+      },
+    });
+    await act(async () =>
+      router.navigate({
+        to: "/channels/$fleet/$channel",
+        params: { fleet: trainingFleet.id, channel: "starbase" },
+      }),
+    );
+    await waitFor(() => expect(chats.get(trainingFleet.id)).not.toBeNull());
+    await act(async () => router.navigate({ to: "/issues/mine" }));
+    await waitFor(() => expect(chats.get(exampleFleet.id)).toBeNull());
+    expect(chats.get(trainingFleet.id)).not.toBeNull();
   });
 
   it("marks the channel, and counts an answer to the person in every place", async () => {
