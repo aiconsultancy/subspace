@@ -1,4 +1,3 @@
-import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { documentQuery } from "@/integrations/documents/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
@@ -25,7 +24,6 @@ import type {
   ResolvedRef,
 } from "./types.ts";
 import type { QueryClient } from "@tanstack/react-query";
-import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /**
@@ -121,25 +119,6 @@ async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
   }
 }
 
-/** Reads a decision in full, through its page's cache entry. */
-async function readDecision(
-  api: ApiClient,
-  queryClient: QueryClient,
-  key: string,
-) {
-  // An activity entry already resolved this identifier via its UUID.
-  // Query that entry so expiry, access resets and invalidations still apply.
-  const cached = queryClient
-    .getQueriesData<DecisionDetail>({ queryKey: decisionKeys.details })
-    .find(([, detail]) => detail?.identifier === key)?.[1];
-
-  const reference = queryClient.getQueryState(decisionKeys.detail(key))
-    ? key
-    : (cached?.id ?? key);
-
-  return queryClient.query(decisionQuery(api, reference));
-}
-
 /**
  * Resolves keys through their cards. On an API without cards it reads the
  * records in full, through the queries that their own pages use.
@@ -166,7 +145,7 @@ export function apiRefResolver(
       case "decision": {
         const decision: DecisionCard | null = await (cards
           ? readDecisionCard(api, key)
-          : settle(readDecision(api, queryClient, key)));
+          : settle(queryClient.query(decisionQuery(api, key))));
 
         return decision === null ? null : decisionRef(decision);
       }

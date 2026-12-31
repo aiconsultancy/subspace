@@ -20,6 +20,8 @@ export interface ActivityLine {
   readonly actorName: string;
   readonly agent: boolean;
   readonly text: string;
+  /** The decision that the text names. */
+  readonly decisionId: string | null;
   readonly pullRequest: { readonly url: string; readonly label: string } | null;
   readonly at: string;
 }
@@ -276,20 +278,15 @@ export function describeEntry(
   }
 }
 
+function decisionIdOf({ kind, data }: ActivityEntry) {
+  return kind.startsWith("decision.") && isRecord(data)
+    ? stringOf(data["decisionId"])
+    : null;
+}
+
 /** The decision ids that entries mention, to look their keys up. */
 export function loggedDecisionIds(entries: readonly ActivityEntry[]) {
-  return [
-    ...new Set(
-      entries.flatMap((entry) => {
-        if (!entry.kind.startsWith("decision.") || !isRecord(entry.data))
-          return [];
-
-        const id = stringOf(entry.data["decisionId"]);
-
-        return id === null ? [] : [id];
-      }),
-    ),
-  ];
+  return [...new Set(entries.flatMap((entry) => decisionIdOf(entry) ?? []))];
 }
 
 /** Who did it: the person, the integration's label, else "Subspace" or "Someone". */
@@ -369,6 +366,7 @@ export function describeActivity(
           actorName: actorNameOf(actor),
           agent: actor.type === "agent",
           text: pullRequest && action !== undefined ? action : text,
+          decisionId: decisionIdOf(entry),
           pullRequest,
           at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
         },

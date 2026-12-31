@@ -1,7 +1,6 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
 import { problem } from "@/mocks/http.ts";
@@ -40,35 +39,6 @@ async function resolver() {
 }
 
 describe("apiRefResolver", () => {
-  it("reuses the decision loaded by activity and honours invalidation", async () => {
-    const services = createTestServices();
-    await signInAs(services);
-    const id = "00000000-0000-4000-8000-000000000022";
-    const key = "D-00001-PLAT";
-    let reads = 0;
-    server.use(
-      http.get("*/api/v1/decisions/:reference", () => {
-        reads += 1;
-
-        return HttpResponse.json({
-          id,
-          identifier: key,
-          title: "Read " + String(reads),
-        });
-      }),
-    );
-    const query = decisionQuery(services.api, id);
-    await services.queryClient.query(query);
-    const resolve = apiRefResolver(services.api, services.queryClient);
-    await expect(resolve({ kind: "decision", key })).resolves.toMatchObject({
-      title: "Read 1",
-    });
-    await services.queryClient.invalidateQueries({ queryKey: query.queryKey });
-    await expect(resolve({ kind: "decision", key })).resolves.toMatchObject({
-      title: "Read 2",
-    });
-  });
-
   it("reads an issue by its key", async () => {
     server.use(
       http.get("*/api/v1/issues/PLAT-7", () => HttpResponse.json(issue)),

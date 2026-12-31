@@ -3,7 +3,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { withoutReferenceCards } from "@/test/reference-cards.ts";
+import { answerCalls, withoutReferenceCards } from "@/test/reference-cards.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -74,6 +74,16 @@ describe("reference cards", { timeout: 30_000 }, () => {
     expect(
       services.queryClient.getQueryData(issueKeys.detail("PLAT-3")),
     ).toBeUndefined();
+  });
+
+  it("shows a decision that the activity logged from its card by ID", async () => {
+    const { calls } = answerCalls({ title: "Shown" });
+
+    await renderLive("/issues/WEB-3");
+    // Nothing else on the page names this one.
+    await screen.findByRole("link", { name: "D-00025-WEB" });
+
+    expect(calls.flat()).not.toContain("D-00025-WEB");
   });
 
   it("shows the same tiles from an API without cards", async () => {

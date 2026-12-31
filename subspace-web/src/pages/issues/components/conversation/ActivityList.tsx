@@ -31,7 +31,7 @@ export function ActivityList({ lines, more }: ActivityListProps) {
             />
             <span className="min-w-0 flex-1">
               <strong className="font-semibold">{line.actorName}</strong>{" "}
-              <RefText text={line.text} />
+              <RefText text={line.text} decisionId={line.decisionId} />
               {line.pullRequest === null ? null : (
                 <>
                   {" "}
