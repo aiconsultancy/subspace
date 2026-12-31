@@ -16,6 +16,9 @@ import { claimTokenPostgres } from "../token-replay/postgres";
 import type { KeyTokenStore } from "./store";
 import { activityJoin, credentialQuery } from "../sign-in-queries";
 
+/** Whether the credential's last use is over a minute old, by the database clock. */
+const stampDue = sql<boolean>`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`;
+
 /** The key token queries and database clock PostgreSQL has always used, behind the store operations. */
 export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
   const query = credentialQuery(schema);
@@ -25,7 +28,7 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         .select({
           ...query.fields,
           activityAt: schema.memberActivity.lastActiveAt,
-          lastUsedAt: agentCredentials.lastUsedAt,
+          stampDue,
         })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
@@ -55,12 +58,7 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
         yield* db
           .update(agentCredentials)
           .set({ lastUsedAt: sql`now()` })
-          .where(
-            and(
-              eq(agentCredentials.id, credentialId),
-              sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
-            ),
-          );
+          .where(and(eq(agentCredentials.id, credentialId), stampDue));
       }),
     prune: () =>
       Effect.gen(function* () {

@@ -6,6 +6,12 @@ import { claimTokenSqlite } from "../token-replay/sqlite";
 import type { KeyTokenStore } from "./store";
 import { activityJoin, credentialQuery } from "../sign-in-queries";
 
+/** Whether the credential's last use is over a minute old, by the database clock. */
+const stampDue =
+  sql`(${schema.agentCredentials.lastUsedAt} is null or ${schema.agentCredentials.lastUsedAt} < ${schema.epochMilliseconds} - ${60 * 1000})`.mapWith(
+    Boolean,
+  );
+
 /**
  * The same key token operations as the PostgreSQL store, with the same strict boundaries: a
  * credential is touched when its last use is over a minute old, and a record is pruned once it
@@ -19,7 +25,7 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
         .select({
           ...query.fields,
           activityAt: schema.memberActivity.lastActiveAt,
-          lastUsedAt: schema.agentCredentials.lastUsedAt,
+          stampDue,
         })
         .from(schema.agentCredentials)
         .innerJoin(schema.users, query.memberJoin)
@@ -46,22 +52,10 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
     claim: (claim) => claimTokenSqlite(db, claim),
     touch: (credentialId) =>
       Effect.gen(function* () {
-        // Check via a lock-free WAL read first so steady-state requests avoid taking the write lock.
-        const [existing] = yield* db
-          .select({ lastUsedAt: schema.agentCredentials.lastUsedAt })
-          .from(schema.agentCredentials)
-          .where(eq(schema.agentCredentials.id, credentialId))
-          .limit(1);
-        if (existing?.lastUsedAt && Date.now() - existing.lastUsedAt.getTime() < 60 * 1000) return;
         yield* db
           .update(schema.agentCredentials)
           .set({ lastUsedAt: schema.epochMilliseconds })
-          .where(
-            and(
-              eq(schema.agentCredentials.id, credentialId),
-              sql`(${schema.agentCredentials.lastUsedAt} is null or ${schema.agentCredentials.lastUsedAt} < ${schema.epochMilliseconds} - ${60 * 1000})`,
-            ),
-          );
+          .where(and(eq(schema.agentCredentials.id, credentialId), stampDue));
       }),
     prune: () =>
       Effect.gen(function* () {

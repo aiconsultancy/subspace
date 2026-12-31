@@ -14,7 +14,6 @@ export interface KeyCredentialRecord {
     "id" | "scopes" | "algorithm" | "publicKey"
   >;
   readonly activityAt?: Date | null;
-  readonly lastUsedAt?: Date | null;
   readonly member: typeof users.$inferSelect;
   readonly provider: (typeof organisations.$inferSelect)["provider"];
   readonly fleet: string | null;
@@ -28,12 +27,15 @@ export interface KeyCredentialRecord {
   readonly serviceEnabled: boolean | null;
 }
 
+/** An active credential, and whether `touch` would update it now by the database clock. */
+export type ActiveKeyCredential = KeyCredentialRecord & { readonly stampDue: boolean };
+
 /** The operations key token verification needs, each implemented natively by a backend. */
 export interface KeyTokenStore {
   /** The active credentials with a fingerprint: one is accepted, and any other count is refused. */
   readonly findCredentials: (
     fingerprint: string,
-  ) => Effect.Effect<readonly KeyCredentialRecord[], KeyTokenStoreError>;
+  ) => Effect.Effect<readonly ActiveKeyCredential[], KeyTokenStoreError>;
   /**
    * The revoked credentials with a fingerprint, read only when no active one has it, so that a
    * token that still verifies under a revoked key is told apart from an invalid one.
@@ -42,6 +44,7 @@ export interface KeyTokenStore {
     fingerprint: string,
   ) => Effect.Effect<readonly KeyCredentialRecord[], KeyTokenStoreError>;
   readonly claim: (claim: TokenClaim) => Effect.Effect<TokenClaimOutcome, KeyTokenStoreError>;
+  /** Stamps the last use unless a concurrent request already did. */
   readonly touch: (credentialId: string) => Effect.Effect<void, KeyTokenStoreError>;
   readonly prune: () => Effect.Effect<void, KeyTokenStoreError>;
 }

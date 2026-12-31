@@ -1,5 +1,5 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { decodeJwt } from "jose";
@@ -547,25 +547,34 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(now - 30_000);
   });
 
-  test("a request sends the last used update only when its lookup read an old stamp", async () => {
+  test("a request sends the last used update only when its lookup found it due by the database clock", async () => {
     let touches = 0;
-    const signIn = async () => {
-      const verdict = await backend.verify(await agentToken(fixture.key, audience), (store) => ({
-        ...store,
-        touch: (id) => {
-          touches++;
-          return store.touch(id);
-        },
-      }));
+    /** Signs in while this process's clock is wrong by `drift` at each decision about the stamp. */
+    const signIn = async (drift: number) => {
+      const token = await agentToken(fixture.key, audience);
+      const wrong = Effect.sync(() => void setSystemTime(new Date(Date.now() + drift)));
+      const right = Effect.sync(() => void setSystemTime());
+      const verdict = await backend
+        .verify(token, (store) => ({
+          ...store,
+          findCredentials: (fingerprint) =>
+            Effect.ensuring(Effect.andThen(wrong, store.findCredentials(fingerprint)), right),
+          claim: (claim) => Effect.tap(store.claim(claim), () => wrong),
+          touch: (id) => {
+            touches++;
+            return store.touch(id);
+          },
+        }))
+        .finally(() => setSystemTime());
       expect(verdict.ok).toBe(true);
     };
-    await signIn();
+    await signIn(0);
     expect(touches).toBe(1);
-    await signIn();
+    await signIn(60 * minute);
     expect(touches).toBe(1);
     const stale = Date.now() - minute - 1000;
     await backend.setLastUsed(fixture.credential, stale);
-    await signIn();
+    await signIn(-60 * minute);
     expect(touches).toBe(2);
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(stale);
   });
