@@ -3,7 +3,7 @@ import type { IssueSubscriptionState, Relation } from "../../issue-contract";
 import { mentionStatuses } from "../../mentions";
 import { cursorAfter } from "../../paging";
 import { person } from "../../projects";
-import { dateTimeOrNull } from "../../validation";
+import { dateTime, dateTimeOrNull } from "../../validation";
 import type { LinkedRelationRow } from "../issue-relations/selection";
 import type { IssueSnapshot } from "../issue-snapshot/contract";
 import { issueDto, issueReference, type SummaryRow } from "../issue-summary/summary";
@@ -16,10 +16,11 @@ export const issueDetailRelationsLimit = 20;
 /** Shapes an issue detail from rows that a backend has read on the caller's snapshot. */
 export function issueDetailDto<Todo>(
   row: SummaryRow,
-  links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string },
+  links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string | null },
   children: { readonly items: readonly SummaryRow[]; readonly nextCursor: string | null },
   facts: {
     readonly snapshot: IssueSnapshot;
+    readonly lastActivityAt: Date;
     readonly todos: Todo;
     readonly relations: {
       readonly items: readonly (typeof Relation.Type)[];
@@ -34,6 +35,7 @@ export function issueDetailDto<Todo>(
   const duplicate = links.rows.find(({ issue: target }) => target.id === links.duplicateId);
   return {
     ...issueDto(row, snapshot),
+    lastActivityAt: dateTime(facts.lastActivityAt),
     description: issue.description,
     mentions: mentionStatuses(issue.description, snapshot.membersById),
     todos: facts.todos,

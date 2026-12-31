@@ -1,4 +1,4 @@
-import { and, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, not, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { LinkedRelationQuery } from "./selection";
@@ -52,14 +52,28 @@ export function linkedRelationQuery(
     else 'relatedTo' end
   `;
   const otherId = sql`case when ${outgoing} then ${issueRelations.targetId} else ${issueRelations.sourceId} end`;
-  const key = collate(sql<string>`(${kind} || ':' || ${issues.identifier} || ':' || ${issues.id})`);
-  return sql`
-    select ${issues.id} as id, ${kind} as kind, ${key} as key
+  const savedDuplicate = query.savedDuplicateId;
+  const edges = sql`
+    select ${otherId} as target_id, ${kind} as kind
     from ${issueRelations}
-    inner join ${issues} on ${and(eq(issues.organisationId, query.organisationId), eq(issues.id, otherId))}
     where ${and(
       eq(issueRelations.organisationId, query.organisationId),
       relationEdge(issueRelations, query),
+      savedDuplicate === undefined
+        ? undefined
+        : not(and(outgoing, eq(issueRelations.kind, "duplicateOf"))!),
+    )}
+    ${savedDuplicate ? sql`union all select ${savedDuplicate}, 'duplicateOf'` : sql.empty()}
+  `;
+  const key = collate(
+    sql<string>`(edge.kind || ':' || ${issues.identifier} || ':' || ${issues.id})`,
+  );
+  return sql`
+    select ${issues.id} as id, edge.kind as kind, ${key} as key
+    from (${edges}) as edge
+    inner join ${issues} on ${and(eq(issues.organisationId, query.organisationId), eq(issues.id, sql`edge.target_id`))}
+    where ${and(
+      sql`true`,
       query.visible,
       query.includeArchived === false ? isNull(issues.archivedAt) : undefined,
       query.anchor === undefined ? undefined : sql`${key} > ${query.anchor}`,

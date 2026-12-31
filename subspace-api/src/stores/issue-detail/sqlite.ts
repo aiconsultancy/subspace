@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import {
   issueAliases,
+  issueLabels,
   issueRelations,
   issueSubscriptions,
   issues,
@@ -27,7 +28,7 @@ import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
 import { relationFilters } from "../issue-relations/selection";
 import { duplicateTargetQuery } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
-import { issueSummariesInOrder, type SummaryRow } from "../issue-summary/summary";
+import { issueSummariesInOrder } from "../issue-summary/summary";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { issueLookup } from "../issue-lookup/query";
 import { todoDtosWith } from "../todos/policy";
@@ -43,6 +44,7 @@ import {
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
+import { readSavedIssue, savedIssueFields, type SavedIssueRow } from "./write-reply";
 
 /** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
 export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
@@ -54,34 +56,33 @@ export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: str
   const { result, row } = yield* activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const result = yield* write(tx, append);
-      const [row] = yield* joinedIssuesSqlite(tx, org).where(
+      const saved = savedIssueFields({ issueLabels, issueRelations }, org, result.id, "sqlite");
+      const [row] = yield* joinedIssuesSqlite(tx, org, saved).where(
         and(eq(issues.organisationId, org), eq(issues.id, result.id)),
       );
       if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
       return { result, row };
     }),
   );
-  const { detail: issue } = yield* sqliteReadSnapshot(
-    activity.db.transaction((tx) =>
-      Effect.gen(function* () {
-        const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-        return yield* loadDetail(tx, actor, result.id, result.id, row);
-      }),
+  const { detail: issue } = yield* readSavedIssue(
+    row.issue.identifier,
+    sqliteReadSnapshot(
+      activity.db.transaction((tx) =>
+        Effect.gen(function* () {
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* loadDetail(tx, actor, result.id, row);
+        }),
+      ),
     ),
   );
   return { result, issue };
 });
 
-export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id: string) {
-  return Effect.map(loadDetail(tx, member, id, id), ({ detail }) => detail);
-}
-
 function loadDetail(
   tx: SqliteIssueTransaction,
   member: Member,
   reference: string,
-  cursorParent?: string,
-  committed?: SummaryRow,
+  saved?: SavedIssueRow,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -97,16 +98,24 @@ function loadDetail(
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const row = committed ?? visibleRow;
+    const row = saved ?? visibleRow;
     const issue = row.issue;
     const issueId = issue.id;
-    const [duplicateLink] = yield* tx.all<{ id: string }>(
-      duplicateTargetQuery({ issueRelations }, org, issueId),
+    const duplicateId = saved
+      ? (saved.duplicateId ?? null)
+      : (yield* tx.all<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, issueId)))[0]
+          ?.id;
+    const relations = yield* relationPageSqlite(
+      tx,
+      member,
+      policy,
+      issue.id,
+      {
+        limit: issueDetailRelationsLimit,
+      },
+      saved ? duplicateId : undefined,
     );
-    const relations = yield* relationPageSqlite(tx, member, policy, issue.id, {
-      limit: issueDetailRelationsLimit,
-    });
-    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+    const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -114,7 +123,7 @@ function loadDetail(
           and(eq(issues.organisationId, org), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const filters = { parent: cursorParent ?? issueId, order: "manual" } as const;
+    const filters = { parent: issueId, order: "manual" } as const;
     const children = yield* issuePageSqlite(
       tx,
       org,
@@ -124,15 +133,10 @@ function loadDetail(
     // Parent and duplicate references only need the joined row. The embedded
     // relations share all other facts with the detail and its children.
     const relationRows = linked.filter(({ issue }) => relations.ids.includes(issue.id));
-    // Activity references belong to the project in this read snapshot.
     const snapshot = yield* issueSnapshotSqlite(
       tx,
       member,
-      [
-        { issue: { ...issue, projectId: visibleRow.issue.projectId } },
-        ...children.items,
-        ...relationRows,
-      ],
+      [visibleRow, ...children.items, ...relationRows],
       row,
       policy,
     );
@@ -151,8 +155,9 @@ function loadDetail(
         ),
       )
       .limit(1);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, children, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId }, children, {
       snapshot,
+      lastActivityAt: visibleRow.issue.lastActivityAt,
       todos: yield* todoDtosWith(todos, org, yield* todos.rows(org, issueId)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
       subscription,
@@ -186,6 +191,7 @@ function relationPageSqlite(
   policy: InitiativePolicy | null,
   issueId: string,
   query: typeof RelationQuery.Type,
+  savedDuplicateId?: string | null,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -197,6 +203,7 @@ function relationPageSqlite(
       ...filters,
       organisationId: org,
       issueId,
+      savedDuplicateId,
       anchor,
       limit: limit + 1,
       visible: readableIssuesSqlite(member, policy),

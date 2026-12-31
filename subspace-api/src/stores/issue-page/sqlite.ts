@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, issues, projects, states } from "../../db/sqlite-schema";
 import { issueDueOrderSqlite } from "../../issue-order";
+import type { savedIssueFields } from "../issue-detail/write-reply";
 import { issueJoins } from "../issue-list/query";
 import {
   finishIssuePage,
@@ -23,10 +24,14 @@ export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
 }
 
-export function joinedIssuesSqlite(db: Pick<SqliteDatabase, "select">, organisationId: string) {
+export function joinedIssuesSqlite(
+  db: Pick<SqliteDatabase, "select">,
+  organisationId: string,
+  saved?: ReturnType<typeof savedIssueFields>,
+) {
   const joins = issueJoinsSqlite(organisationId);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...saved })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)

@@ -32,6 +32,7 @@ import {
   comments,
   cycles,
   issueAliases,
+  issueLabels,
   issueRelations,
   issueSubscriptions,
   issues,
@@ -70,6 +71,11 @@ import {
   visibleApprovalStatus,
 } from "./stores/issue-detail/response";
 import { getIssueSqlite, listRelationsSqlite } from "./stores/issue-detail/sqlite";
+import {
+  readSavedIssue,
+  savedIssueFields,
+  type SavedIssueRow,
+} from "./stores/issue-detail/write-reply";
 import {
   clearReadyForAgents,
   editIssueWith,
@@ -112,7 +118,7 @@ import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres
 import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
-import { issueDto, issueSummariesInOrder, type SummaryRow } from "./stores/issue-summary/summary";
+import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
 import { postgresTrackerRefreshStore } from "./stores/tracker-refresh/postgres";
 import { todoDtos, todoRows } from "./todo-model";
@@ -134,18 +140,14 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function joinedIssues(db: Db, org: string) {
+function joinedIssues(db: Db, org: string, saved?: ReturnType<typeof savedIssueFields>) {
   const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...saved })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)
     .leftJoin(cycles, joins.cycle);
-}
-
-export function detailFrom(db: Db, member: Member, id: string) {
-  return Effect.map(loadDetail(db, member, id, id), ({ detail }) => detail);
 }
 
 /** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
@@ -157,20 +159,25 @@ export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: s
   const { result, row } = yield* db.transaction((tx) =>
     Effect.gen(function* () {
       const result = yield* write(tx);
-      const [row] = yield* joinedIssues(tx, member.organisationId).where(
+      const org = member.organisationId;
+      const saved = savedIssueFields({ issueLabels, issueRelations }, org, result.id, "postgres");
+      const [row] = yield* joinedIssues(tx, org, saved).where(
         and(inOrg(member), eq(issues.id, result.id)),
       );
       if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
       return { result, row };
     }),
   );
-  const { detail: issue } = yield* db.transaction(
-    (tx) =>
-      Effect.gen(function* () {
-        const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-        return yield* loadDetail(tx, actor, result.id, result.id, row);
-      }),
-    { isolationLevel: "repeatable read", accessMode: "read only" },
+  const { detail: issue } = yield* readSavedIssue(
+    row.issue.identifier,
+    db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+          return yield* loadDetail(tx, actor, result.id, row);
+        }),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ),
   );
   return { result, issue };
 });
@@ -183,13 +190,7 @@ const lockedIssueReply = <E>(db: Db, member: Member, write: (tx: Db) => Effect.E
     ),
   ).pipe(Effect.map(({ issue }) => issue));
 
-function loadDetail(
-  db: Db,
-  member: Member,
-  reference: string,
-  cursorParent?: string,
-  committed?: SummaryRow,
-) {
+function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssueRow) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
@@ -204,17 +205,26 @@ function loadDetail(
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const row = committed ?? visibleRow;
+    const row = saved ?? visibleRow;
     const issue = row.issue;
     const id = issue.id;
-    const [duplicateLink] = yield* db.execute<{ id: string }>(
-      duplicateTargetQuery({ issueRelations }, org, id),
-      "objects",
+    const duplicateId = saved
+      ? (saved.duplicateId ?? null)
+      : (yield* db.execute<{ id: string }>(
+          duplicateTargetQuery({ issueRelations }, org, id),
+          "objects",
+        ))[0]?.id;
+    const relations = yield* relationPagePostgres(
+      db,
+      member,
+      policy,
+      issue.id,
+      {
+        limit: issueDetailRelationsLimit,
+      },
+      saved ? duplicateId : undefined,
     );
-    const relations = yield* relationPagePostgres(db, member, policy, issue.id, {
-      limit: issueDetailRelationsLimit,
-    });
-    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+    const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -222,7 +232,7 @@ function loadDetail(
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const filters = { parent: cursorParent ?? id, order: "manual" } as const;
+    const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       db,
       and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
@@ -231,15 +241,10 @@ function loadDetail(
     // Parent and duplicate references only need the joined row. The embedded
     // relations share all other facts with the detail and its children.
     const relationRows = linked.filter(({ issue }) => relations.ids.includes(issue.id));
-    // Activity references belong to the project in this read snapshot.
     const snapshot = yield* issueSnapshotPostgres(
       db,
       member,
-      [
-        { issue: { ...issue, projectId: visibleRow.issue.projectId } },
-        ...result.items,
-        ...relationRows,
-      ],
+      [visibleRow, ...result.items, ...relationRows],
       row,
       policy,
     );
@@ -257,8 +262,9 @@ function loadDetail(
         ),
       )
       .limit(1);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId }, result, {
       snapshot,
+      lastActivityAt: visibleRow.issue.lastActivityAt,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
       subscription,
@@ -635,6 +641,7 @@ function relationPagePostgres(
   policy: InitiativePolicy | null,
   issueId: string,
   query: typeof RelationQuery.Type,
+  savedDuplicateId?: string | null,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -646,6 +653,7 @@ function relationPagePostgres(
       ...filters,
       organisationId: org,
       issueId,
+      savedDuplicateId,
       anchor,
       limit: limit + 1,
       visible: policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,

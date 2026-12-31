@@ -2,14 +2,15 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq, isNull } from "drizzle-orm";
 import { Effect, type Scope } from "effect";
 import { Database, databaseLayer } from "../src/db";
-import type { SelectedDatabase } from "../src/db/selected";
+import { SelectedDatabase } from "../src/db/selected";
 import { openSqlite, sqliteReadSnapshot, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
-import { detailFrom, listIssues, listRelations } from "../src/issues";
+import { getIssue, listIssues, listRelations } from "../src/issues";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
-import { issueDetailSqlite, listRelationsSqlite } from "../src/stores/issue-detail/sqlite";
+import { listRelationsSqlite } from "../src/stores/issue-detail/sqlite";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { issueCursorScope } from "../src/stores/issue-page/cursor";
 import { issuePageSqlite } from "../src/stores/issue-page/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -20,7 +21,7 @@ type Insert<T extends { readonly $inferInsert: unknown }> = T["$inferInsert"];
 type IssueInsert = Insert<typeof postgres.issues>;
 type Viewer = { readonly id: string; readonly organisationId: string };
 type Outcome<A> = { readonly value: A } | { readonly error: unknown };
-type Detail = Effect.Success<ReturnType<typeof issueDetailSqlite>>;
+type Detail = Effect.Success<ReturnType<typeof getIssue>>;
 type Relations = Effect.Success<ReturnType<typeof listRelationsSqlite>>;
 type Children = { readonly identifiers: readonly string[]; readonly nextCursor: string | null };
 type RelationQuery = Parameters<typeof listRelationsSqlite>[3];
@@ -409,7 +410,7 @@ function defineScenarios(getBackend: () => Backend) {
     expect(value(await detail(local, PARENT)).archivedAt).toBe(ARCHIVED_AT.toISOString());
   }, 20000);
 
-  test("upper-case UUID detail keeps the original child cursor scope", async () => {
+  test("upper-case UUID detail keeps the canonical child cursor scope", async () => {
     const { detail, children } = getBackend();
     const lower = value(await detail(local, DETAIL));
     const upper = value(await detail(local, DETAIL.toUpperCase()));
@@ -423,10 +424,11 @@ function defineScenarios(getBackend: () => Backend) {
     expect(upper.duplicateOf).toEqual(lower.duplicateOf);
     expect(upper.children.items).toEqual(lower.children.items);
     expect(upper.children.nextCursor).toEqual(expect.any(String));
-    expect(upper.children.nextCursor).not.toBe(lower.children.nextCursor);
-    expect(statusOf(await children(local, DETAIL, upper.children.nextCursor ?? undefined))).toBe(
-      400,
-    );
+    expect(upper.children.nextCursor).toBe(lower.children.nextCursor);
+    expect(value(await children(local, DETAIL, upper.children.nextCursor ?? undefined))).toEqual({
+      identifiers: ["DET-150"],
+      nextCursor: null,
+    });
   }, 20000);
 
   test("active children page in sibling order, leave archived children out and continue", async () => {
@@ -578,12 +580,13 @@ function sqliteBackend(): Promise<Backend> {
       detail: (viewer, id) =>
         run((db) =>
           outcome(
-            sqliteReadSnapshot(
-              db.transaction((tx) =>
-                Effect.flatMap(sqliteMemberOf(tx, viewer), (member) =>
-                  issueDetailSqlite(tx, { ...member, organisationId: viewer.organisationId }, id),
-                ),
-              ),
+            Effect.flatMap(sqliteMemberOf(db, viewer), (member) =>
+              getIssue({ ...member, organisationId: viewer.organisationId }, id),
+            ).pipe(
+              Effect.provideService(SelectedDatabase, {
+                backend: "sqlite",
+                ...sqliteIssueActivity(db, () => Effect.void),
+              }),
             ),
           ),
         ),
@@ -640,13 +643,7 @@ function postgresBackend(): Promise<Backend> {
         run((db) =>
           outcome(
             Effect.flatMap(memberRow(db, viewer), (member) =>
-              db.transaction(
-                (tx) => detailFrom(tx, { ...member, organisationId: viewer.organisationId }, id),
-                {
-                  isolationLevel: "repeatable read",
-                  accessMode: "read only",
-                },
-              ),
+              getIssue({ ...member, organisationId: viewer.organisationId }, id),
             ),
           ),
         ),
@@ -700,7 +697,13 @@ describe("SQLite issue detail", () => {
           const counted = yield* db.transaction((tx) =>
             Effect.gen(function* () {
               yield* tx.insert(sqlite.issues).values({ ...row, ...issueTextValues(row) });
-              return yield* issueDetailSqlite(tx, yield* sqliteMemberOf(tx, local), DETAIL);
+              const member = yield* sqliteMemberOf(tx, local);
+              return yield* getIssue(member, DETAIL).pipe(
+                Effect.provideService(SelectedDatabase, {
+                  backend: "sqlite",
+                  ...sqliteIssueActivity(db, () => Effect.void),
+                }),
+              );
             }),
           );
           expect(counted.progress).toMatchObject({ total: 52 });
