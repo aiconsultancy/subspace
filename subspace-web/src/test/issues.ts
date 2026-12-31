@@ -1,5 +1,6 @@
 /** Queries and set-ups the issue pages' tests share. */
 import { screen } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import {
@@ -7,6 +8,16 @@ import {
   issueStore,
   keyOf,
 } from "@/mocks/handlers/issues-store.ts";
+import { respond } from "@/mocks/respond.ts";
+
+import { server } from "./msw-server.ts";
+
+interface LostAnswer {
+  /** Waits for this before it saves. */
+  readonly hold?: Promise<void>;
+  /** Somebody else gives the issue this title right after the save. */
+  readonly renamedTo?: string;
+}
 
 /** The keys of the issue rows on screen, in order. */
 export function rowKeys() {
@@ -17,6 +28,66 @@ export function rowKeys() {
         /^\/issues\/(?<key>[A-Z]+-\d+)$/u.exec(link.getAttribute("href") ?? "")
           ?.groups?.["key"] ?? [],
     );
+}
+
+/** Holds edits of the issue until `release`, and returns what they sent. */
+export function holdEdits(key = "PLAT-31") {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const writes: unknown[] = [];
+
+  server.use(
+    http.patch(`*/api/v1/issues/${key}`, async ({ request }) => {
+      writes.push(await request.clone().json());
+      await promise;
+    }),
+  );
+
+  return { writes, release: resolve };
+}
+
+/**
+ * Saves the first such write, but answers that the saved issue could not be
+ * read back. Returns the bodies of all of them, so a second send shows.
+ */
+export function loseAnswer(
+  method: "post" | "patch",
+  savedIssue: string,
+  currentVersion: number,
+  { hold, renamedTo }: LostAnswer = {},
+) {
+  const writes: unknown[] = [];
+  const path = method === "post" ? "issues" : `issues/${savedIssue}`;
+
+  server.use(
+    http[method](`*/api/v1/${path}`, async ({ request }) => {
+      writes.push(await request.clone().json());
+
+      if (writes.length > 1) return undefined;
+
+      await hold;
+      await respond(request, { readOnly: false });
+
+      const issue = issueByKey(savedIssue);
+
+      if (issue && renamedTo !== undefined) {
+        issue.title = renamedTo;
+        issue.version += 1;
+      }
+
+      return HttpResponse.json(
+        {
+          type: "urn:subspace:problem:saved-not-read",
+          status: 500,
+          detail: `${savedIssue} was saved, but it could not be read back.`,
+          savedIssue,
+          currentVersion,
+        },
+        { status: 500 },
+      );
+    }),
+  );
+
+  return writes;
 }
 
 /** The groups' names, in order, without their counts. */

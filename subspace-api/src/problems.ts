@@ -55,7 +55,7 @@ export const Conflict = problemSchema(409, {
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
 export const InternalError = problemSchema(500, {
-  /** With `saved-not-read`: the issue that was saved. */
+  /** With `saved-not-read`: the issue that was saved. `currentVersion` is the version it got. */
   savedIssue: Schema.optional(Schema.String),
 });
 export const Unavailable = problemSchema(503, {});

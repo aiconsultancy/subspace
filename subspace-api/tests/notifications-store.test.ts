@@ -884,21 +884,16 @@ describe("notification store on a migrated SQLite file", () => {
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "notification store on a fresh PostgreSQL database",
   () => {
-    notificationStoreTests(async () =>
-      postgresBackend(
-        await (await import("./entra-stack")).isolatedDatabase("notifications_store"),
-      ),
-    );
-  },
-);
+    let database: PostgresDatabase;
+    let backend: Backend;
+    notificationStoreTests(async () => {
+      database = await (await import("./entra-stack")).isolatedDatabase("notifications_store");
+      backend = await postgresBackend(database);
+      return backend;
+    });
 
-test.skipIf(!process.env.TEST_DATABASE_URL)(
-  "an inbox write sees membership deactivated while waiting for the organisation lock",
-  async () => {
-    const { acrossOrganisationLock, isolatedDatabase } = await import("./entra-stack");
-    const database = await isolatedDatabase("inbox_access");
-    const backend = await postgresBackend(database);
-    try {
+    test("an inbox write sees membership deactivated while waiting for the organisation lock", async () => {
+      const { acrossOrganisationLock } = await import("./entra-stack");
       const { ids, ada } = await backend.seed();
       await database.client.query(
         "update organisations set initiative_access_mode = 'scoped' where id = $1",
@@ -917,19 +912,9 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
         [ids.n1],
       );
       expect(rows).toEqual([{ read_at: null }]);
-    } finally {
-      await backend.close();
-    }
-  },
-  30_000,
-);
+    });
 
-test.skipIf(!process.env.TEST_DATABASE_URL)(
-  "read marks and follows run beside an organisation reader",
-  async () => {
-    const database = await (await import("./entra-stack")).isolatedDatabase("inbox_lock");
-    const backend = await postgresBackend(database);
-    try {
+    test("read marks and follows run beside an organisation reader", async () => {
       const { ids, ada, grace } = await backend.seed();
       await database.client.query("begin");
       try {
@@ -989,9 +974,6 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
       } finally {
         await database.client.query("rollback");
       }
-    } finally {
-      await backend.close();
-    }
+    });
   },
-  30_000,
 );

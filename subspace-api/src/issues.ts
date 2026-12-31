@@ -141,10 +141,10 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function joinedIssues<Fields extends Partial<ReturnType<typeof savedIssueFields>>>(
+function joinedIssues<Fields extends Record<string, SQL> = Record<never, SQL>>(
   db: Db,
   org: string,
-  fields: Fields,
+  fields = {} as Fields,
 ) {
   const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
@@ -174,7 +174,7 @@ export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: s
     }),
   );
   const { detail: issue } = yield* readSavedIssue(
-    row.issue.identifier,
+    row.issue,
     db.transaction(
       (tx) =>
         Effect.gen(function* () {
@@ -203,7 +203,7 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssues(db, org, {}).where(where),
+      (where) => joinedIssues(db, org).where(where),
       (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
@@ -235,7 +235,7 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
-      ? yield* joinedIssues(db, org, {}).where(
+      ? yield* joinedIssues(db, org).where(
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
@@ -291,7 +291,7 @@ export function issueRowsById(
     if (!ids.length) return [];
     const policy =
       snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
-    const rows = yield* joinedIssues(db, member.organisationId, {}).where(
+    const rows = yield* joinedIssues(db, member.organisationId).where(
       and(
         inOrg(member),
         visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -336,7 +336,7 @@ const orderKeys = issueOrderKeys(
 function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50, cursor?: string) {
   return Effect.gen(function* () {
     const position = yield* issuePagePosition(scope, cursor, (id) =>
-      joinedIssues(db, scope.org, {}).where(and(where, eq(issues.id, id))),
+      joinedIssues(db, scope.org).where(and(where, eq(issues.id, id))),
     );
     const keys = [...issueSortFields(scope).map((field) => orderKeys[field]), issues.id];
     const after = position
@@ -345,7 +345,7 @@ function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50
           sql`, `,
         )})`
       : undefined;
-    const selected = yield* joinedIssues(db, scope.org, {})
+    const selected = yield* joinedIssues(db, scope.org)
       .where(and(where, after))
       .orderBy(...keys)
       .limit(limit + 1);

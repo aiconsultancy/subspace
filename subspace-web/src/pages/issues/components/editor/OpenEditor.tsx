@@ -52,8 +52,6 @@ export function OpenEditor({
     rebase,
   });
 
-  const saved = save.problem?.saved === true;
-
   return (
     <EditorDrawerFrame
       open={open}
@@ -61,12 +59,7 @@ export function OpenEditor({
         onOpenChange(false);
       }}
       onCloseAutoFocus={onCloseAutoFocus}
-      dirty={
-        open &&
-        (filledIn || files.entries.length > 0) &&
-        !save.submitting &&
-        !saved
-      }
+      dirty={open && (filledIn || files.entries.length > 0) && !save.submitting}
       caption={choices.caption}
       title={drawerTitle(mode)}
       formId={formId}
@@ -76,7 +69,7 @@ export function OpenEditor({
           : `Discard this ${tracker ? "tracker" : "issue"}?`
       }
       submitLabel={submitLabel(save.submitting, mode)}
-      submitting={save.submitting || saved}
+      submitting={save.submitting}
     >
       <form
         id={formId}
@@ -84,7 +77,7 @@ export function OpenEditor({
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (!save.submitting && !saved) void save.submit();
+          if (!save.submitting) void save.submit();
         }}
       >
         {/* Dropping files is a shortcut for "Add files", which the keyboard reaches. */}

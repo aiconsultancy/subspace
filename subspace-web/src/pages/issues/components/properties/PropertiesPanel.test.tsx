@@ -1,12 +1,11 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http } from "msw";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { server } from "@/test/msw-server.ts";
+import { holdEdits, loseAnswer } from "@/test/issues.ts";
 import { failNext } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -21,19 +20,6 @@ async function properties(key = "PLAT-31") {
   const panel = screen.getByRole("complementary", { name: "Properties" });
 
   return { user, panel, ...rendered };
-}
-
-function holdEdits(key = "PLAT-31") {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const writes: unknown[] = [];
-  server.use(
-    http.patch(`*/api/v1/issues/${key}`, async ({ request }) => {
-      writes.push(await request.clone().json());
-      await promise;
-    }),
-  );
-
-  return { writes, release: resolve };
 }
 
 describe("the Properties panel", () => {
@@ -387,6 +373,61 @@ describe("the Properties panel", () => {
     await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
       title: "Stream issue changes over SSE",
       priority: 4,
+    });
+  });
+
+  it("closes after one save whose answer was lost", async () => {
+    const { user, panel } = await properties();
+    const writes = loseAnswer("patch", "PLAT-31", 2);
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    await user.selectOptions(
+      within(panel).getByRole("combobox", { name: "Priority" }),
+      "Low",
+    );
+    await within(panel).findByRole("button", { name: "Edit priority" });
+    await waitFor(() => {
+      expect(panel).toHaveTextContent("Low");
+    });
+    expect(writes).toHaveLength(1);
+  });
+
+  it("asks before it saves a later choice over an edit it has not seen", async () => {
+    const { user, panel, services } = await properties();
+
+    const { promise: hold, resolve: release } = Promise.withResolvers<void>();
+
+    const writes = loseAnswer("patch", "PLAT-31", 2, {
+      hold,
+      renamedTo: "Stream issue changes over SSE",
+    });
+
+    await user.click(
+      within(panel).getByRole("button", { name: "Edit priority" }),
+    );
+    const select = within(panel).getByRole("combobox", { name: "Priority" });
+    await user.selectOptions(select, "Low");
+    await user.selectOptions(select, "Urgent");
+    release();
+
+    await expect(within(panel).findByRole("alert")).resolves.toHaveTextContent(
+      "PLAT-31 was saved, but it could not be read back.",
+    );
+    const save = within(panel).getByRole("button", { name: "Save priority" });
+    await waitFor(() => {
+      expect(save).toBeEnabled();
+    });
+    expect(select).toHaveDisplayValue("Urgent");
+    expect(writes).toStrictEqual([{ version: 1, priority: 4 }]);
+
+    await user.click(save);
+    await within(panel).findByRole("button", { name: "Edit priority" });
+    await expect(fetchIssue(services.api, "PLAT-31")).resolves.toMatchObject({
+      title: "Stream issue changes over SSE",
+      priority: 1,
+      version: 4,
     });
   });
 

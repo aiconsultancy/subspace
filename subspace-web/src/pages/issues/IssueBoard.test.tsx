@@ -483,13 +483,14 @@ describe("the issue board", () => {
     expect(cardsIn("Backlog")).toContain("PLAT-21");
   });
 
-  it("does not call a move failed when only its answer was lost", async () => {
-    const saved =
-      "PLAT-21 was saved, but it could not be read back. Open it instead of sending this again.";
-
+  it("keeps a move whose answer was lost", async () => {
     server.use(
       http.patch("*/api/v1/issues/:reference", () =>
-        problem(500, saved, "urn:subspace:problem:saved-not-read"),
+        problem(
+          500,
+          "PLAT-21 was saved, but it could not be read back.",
+          "urn:subspace:problem:saved-not-read",
+        ),
       ),
     );
     await board();
@@ -498,10 +499,9 @@ describe("the issue board", () => {
     );
     await moveByMenu("PLAT-21", "Done");
 
-    await expect(screen.findByRole("alert")).resolves.toHaveTextContent(
-      `Moved${saved}`,
-    );
+    await screen.findByText("PLAT-21 moved to Done.");
     expect(cardsIn("Done")).toContain("PLAT-21");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no move for a duplicate", async () => {

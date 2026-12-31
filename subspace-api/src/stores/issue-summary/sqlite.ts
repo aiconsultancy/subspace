@@ -31,7 +31,7 @@ export function issueRowsByIdSqlite(
     const rows: SummaryRow[] = [];
     const batchSize = 400;
     for (let start = 0; start < keys.length; start += batchSize) {
-      const batch = yield* joinedIssuesSqlite(db, org, {}).where(
+      const batch = yield* joinedIssuesSqlite(db, org).where(
         and(
           eq(issues.organisationId, org),
           visible,

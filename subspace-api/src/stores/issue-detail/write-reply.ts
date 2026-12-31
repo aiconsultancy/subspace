@@ -47,7 +47,10 @@ export const issueReplyFields = Effect.fnUntraced(function* <E, R>(
 });
 
 /** The write is committed before this read begins. */
-export function readSavedIssue<A, E, R>(identifier: string, read: Effect.Effect<A, E, R>) {
+export function readSavedIssue<A, E, R>(
+  { identifier, version }: Pick<SummaryRow["issue"], "identifier" | "version">,
+  read: Effect.Effect<A, E, R>,
+) {
   return Effect.catch(
     read,
     Effect.fnUntraced(function* (error: E) {
@@ -60,6 +63,7 @@ export function readSavedIssue<A, E, R>(identifier: string, read: Effect.Effect<
           `${identifier} was saved, but it could not be read back. Open it instead of sending this again.`,
         ),
         savedIssue: identifier,
+        currentVersion: version,
       });
     }),
   );

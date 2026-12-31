@@ -70,7 +70,7 @@ export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: str
     }),
   );
   const { detail: issue } = yield* readSavedIssue(
-    row.issue.identifier,
+    row.issue,
     sqliteReadSnapshot(
       activity.db.transaction((tx) =>
         Effect.gen(function* () {
@@ -96,7 +96,7 @@ function loadDetail(
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssuesSqlite(tx, org, {}).where(where),
+      (where) => joinedIssuesSqlite(tx, org).where(where),
       (where) => tx.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
@@ -128,7 +128,7 @@ function loadDetail(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
-      ? yield* joinedIssuesSqlite(tx, org, {}).where(
+      ? yield* joinedIssuesSqlite(tx, org).where(
           and(eq(issues.organisationId, org), readable, inArray(issues.id, linkedIds)),
         )
       : [];

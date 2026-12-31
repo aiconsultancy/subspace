@@ -1,12 +1,12 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { http, HttpResponse } from "msw";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { failNext } from "@/mocks/state.ts";
-import { addArchivedLabel, headerEdit } from "@/test/issues.ts";
+import { addArchivedLabel, headerEdit, loseAnswer } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -77,26 +77,10 @@ describe("the Edit drawer", () => {
     expect(headerEdit()).toHaveFocus();
   });
 
-  it("closes after one send when only the answer to a save was lost", async () => {
+  it("closes after one save whose answer was lost", async () => {
     const { user, drawer } = await openEdit();
+    const writes = loseAnswer("patch", "PLAT-31", 2);
 
-    let sent = 0;
-
-    server.use(
-      http.patch("*/api/v1/issues/PLAT-31", () => {
-        sent += 1;
-
-        return HttpResponse.json(
-          {
-            type: "urn:subspace:problem:saved-not-read",
-            status: 500,
-            detail: "PLAT-31 was saved.",
-            savedIssue: "PLAT-31",
-          },
-          { status: 500 },
-        );
-      }),
-    );
     await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
     await user.paste(" now");
     await user.click(
@@ -106,7 +90,10 @@ describe("the Edit drawer", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(sent).toBe(1);
+    await expect(
+      screen.findByRole("heading", { level: 2, name: / now$/u }),
+    ).resolves.toBeInTheDocument();
+    expect(writes).toHaveLength(1);
   });
 
   it("closes without a request when nothing changed", async () => {

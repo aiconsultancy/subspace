@@ -147,10 +147,28 @@ export function useCreateIssue() {
   const { api, queryClient, sessionResets } = useServices();
 
   return useSessionMutation(sessionResets, {
-    mutationFn: async (body: CreateIssueBody) => createIssue(api, body),
-    onSuccess: async (issue) => {
-      queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
-      await refreshAfterIssueWrite(queryClient, [issue.projectKey]);
+    mutationFn: async (body: CreateIssueBody) => {
+      try {
+        const issue = await createIssue(api, body);
+
+        return { identifier: issue.identifier, issue };
+      } catch (error) {
+        const saved = isApiError(error, "savedNotRead")
+          ? error.problem?.savedIssue
+          : null;
+
+        if (typeof saved !== "string") throw error;
+
+        // Only the answer was lost. The issue's own page reads it.
+        return { identifier: saved, issue: undefined };
+      }
+    },
+    onSuccess: async ({ identifier, issue }) => {
+      const [projectKey = ""] = identifier.split("-");
+
+      if (issue) queryClient.setQueryData(issueKeys.detail(identifier), issue);
+
+      await refreshAfterIssueWrite(queryClient, [projectKey]);
     },
   });
 }
@@ -180,6 +198,15 @@ export function useEditIssue(key: string, pageKey = key) {
         queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
         refreshAfterIssueWrite(queryClient, [issue.projectKey]),
       ]);
+    },
+    onError: async (error) => {
+      if (!isApiError(error, "savedNotRead")) return;
+
+      // The change was saved, so what the page and the lists show is old.
+      await queryClient.invalidateQueries({
+        queryKey: issueKeys.detail(pageKey),
+      });
+      await refreshIssueLists(queryClient);
     },
   });
 }
@@ -438,26 +465,35 @@ function patchListed(
 /**
  * Moves an issue to another state, sending the version it started from.
  * Every cached list shows the new state at once; a failure puts the old
- * one back (unless a newer version arrived meanwhile, or only the answer
- * was lost) and reads the issue again. 409s and refusals are left to the
- * caller.
+ * one back (unless a newer version arrived meanwhile) and reads the issue
+ * again. A move whose answer was lost was saved all the same. 409s and
+ * refusals are left to the caller.
  */
 export function useMoveIssue() {
   const { api, queryClient } = useServices();
 
   return useMutation({
-    mutationFn: async ({ issue, state }: StateMove) =>
-      editIssue(api, issue.identifier, {
-        stateId: state.id,
-        version: issue.version,
-      }),
+    mutationFn: async ({ issue, state }: StateMove) => {
+      try {
+        return await editIssue(api, issue.identifier, {
+          stateId: state.id,
+          version: issue.version,
+        });
+      } catch (error) {
+        if (isApiError(error, "savedNotRead")) return null;
+
+        throw error;
+      }
+    },
     onMutate: async ({ issue, state }) => {
       await queryClient.cancelQueries({ queryKey: issueKeys.lists });
       patchListed(queryClient, issue.id, (row) =>
         row.version === issue.version ? { ...row, state } : row,
       );
     },
-    onSuccess: (saved: IssueDetail) => {
+    onSuccess: (saved: IssueDetail | null) => {
+      if (!saved) return;
+
       queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
       patchListed(queryClient, saved.id, (row) =>
         row.version < saved.version
@@ -470,9 +506,7 @@ export function useMoveIssue() {
           : row,
       );
     },
-    onError: (error, { issue }) => {
-      if (isApiError(error, "savedNotRead")) return;
-
+    onError: (_error, { issue }) => {
       patchListed(queryClient, issue.id, (row) =>
         row.version === issue.version ? { ...row, state: issue.state } : row,
       );
@@ -485,9 +519,9 @@ export function useMoveIssue() {
         queryClient.invalidateQueries({
           queryKey: issueKeys.activity(issue.id),
         }),
-        saved === undefined
-          ? refreshIssueLists(queryClient)
-          : refreshAfterIssueWrite(queryClient, [saved.projectKey]),
+        saved
+          ? refreshAfterIssueWrite(queryClient, [saved.projectKey])
+          : refreshIssueLists(queryClient),
       ]),
   });
 }

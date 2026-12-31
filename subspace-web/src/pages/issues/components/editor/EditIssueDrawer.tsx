@@ -59,7 +59,7 @@ export function EditIssueDrawer({
                 queryKey: issueKeys.detail(key),
               });
 
-            throw failure;
+            if (failure.kind !== "savedNotRead") throw failure;
           }
 
         onOpenChange(false);

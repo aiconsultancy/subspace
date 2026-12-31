@@ -1,5 +1,4 @@
 /** Calls to the issue endpoints and the lists issue pages choose from. */
-import { isApiError } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 import {
   MAX_THREAD_REPLY_CONCURRENCY,
@@ -495,30 +494,8 @@ export async function fetchLabels(api: ApiClient): Promise<readonly Label[]> {
   return sortByName(items.filter((label) => label.state === "active"));
 }
 
-/** The saved issue. When only the answer to the write was lost, reads it once. */
-async function savedIssue(api: ApiClient, write: Promise<IssueDetail>) {
-  try {
-    return await write;
-  } catch (error) {
-    const saved = isApiError(error, "savedNotRead")
-      ? error.problem?.savedIssue
-      : null;
-
-    if (typeof saved !== "string") throw error;
-
-    try {
-      return await fetchIssue(api, saved);
-    } catch {
-      throw error;
-    }
-  }
-}
-
 export async function createIssue(api: ApiClient, body: CreateIssueBody) {
-  return savedIssue(
-    api,
-    api.unwrap(api.client.POST("/api/v1/issues", { body })),
-  );
+  return api.unwrap(api.client.POST("/api/v1/issues", { body }));
 }
 
 export async function editIssue(
@@ -526,14 +503,11 @@ export async function editIssue(
   reference: string,
   body: EditIssueBody,
 ): Promise<IssueDetail> {
-  return savedIssue(
-    api,
-    api.unwrap(
-      api.client.PATCH("/api/v1/issues/{reference}", {
-        params: { path: { reference } },
-        body,
-      }),
-    ),
+  return api.unwrap(
+    api.client.PATCH("/api/v1/issues/{reference}", {
+      params: { path: { reference } },
+      body,
+    }),
   );
 }
 

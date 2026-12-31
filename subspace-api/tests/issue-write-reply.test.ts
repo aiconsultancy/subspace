@@ -195,7 +195,8 @@ function checkFailedReplies(
   member: Member,
   normal: SelectedDatabaseValue,
   intervene: ReplyIntervention,
-  setActive: (active: boolean) => Effect.Effect<unknown, SqlError>,
+  setActive: (active: boolean) => Effect.Effect<unknown>,
+  setAccessMode: (mode: "organisation" | "scoped") => Effect.Effect<unknown>,
 ) {
   return Effect.gen(function* () {
     const run = Effect.provideService(SelectedDatabase, normal);
@@ -279,6 +280,7 @@ function checkFailedReplies(
         status: 500,
         detail: `${identifier} was saved, but it could not be read back. Open it instead of sending this again.`,
         savedIssue: identifier,
+        currentVersion: version,
       });
       const saved = yield* getIssue(member, identifier).pipe(run);
       expect(saved).toMatchObject({ identifier, title, version });
@@ -290,20 +292,26 @@ function checkFailedReplies(
       }
     }
 
-    const refused = yield* Effect.flip(
-      handleDb(
-        editIssue(member, ids.standalone, {
-          version: 1,
-          title: "Edited before access was lost",
-        }),
-      ).pipe(Effect.provideService(SelectedDatabase, intervene(setActive(false)))),
-    );
-    expect(refused).toMatchObject({ type: "about:blank", status: 403 });
-    yield* setActive(true);
-    expect(yield* getIssue(member, ids.standalone).pipe(run)).toMatchObject({
-      title: "Edited before access was lost",
-      version: 2,
-    });
+    const losses = [
+      { lose: setActive(false), restore: setActive(true), status: 403 },
+      // The member has no initiative or project of their own.
+      { lose: setAccessMode("scoped"), restore: setAccessMode("organisation"), status: 404 },
+    ];
+    for (const [index, { lose, restore, status }] of losses.entries()) {
+      const title = `Edited before a ${status}`;
+      const version = index + 1;
+      const refused = yield* Effect.flip(
+        handleDb(editIssue(member, ids.standalone, { version, title })).pipe(
+          Effect.provideService(SelectedDatabase, intervene(lose)),
+        ),
+      );
+      expect(refused).toMatchObject({ type: "about:blank", status });
+      yield* restore;
+      expect(yield* getIssue(member, ids.standalone).pipe(run)).toMatchObject({
+        title,
+        version: version + 1,
+      });
+    }
   });
 }
 
@@ -399,12 +407,18 @@ test("SQLite keeps the saved fields and reads replies in a separate snapshot", (
           .where(eq(sqlite.labels.id, initialLabel))
           .pipe(Effect.orDie),
       });
-      yield* checkFailedReplies(member, normal, intervene, (active) =>
-        other
-          .update(sqlite.users)
-          .set({ active })
-          .where(eq(sqlite.users.id, ids.member))
-          .pipe(Effect.orDie),
+      yield* checkFailedReplies(
+        member,
+        normal,
+        intervene,
+        (active) =>
+          other
+            .update(sqlite.users)
+            .set({ active })
+            .where(eq(sqlite.users.id, ids.member))
+            .pipe(Effect.orDie),
+        (initiativeAccessMode) =>
+          other.update(sqlite.organisations).set({ initiativeAccessMode }).pipe(Effect.orDie),
       );
     }),
   ));
@@ -511,12 +525,18 @@ test.skipIf(!testDatabase)(
               .where(eq(postgres.labels.id, initialLabel))
               .pipe(Effect.orDie),
           });
-          yield* checkFailedReplies(member, normal, intervene, (active) =>
-            db
-              .update(postgres.users)
-              .set({ active })
-              .where(eq(postgres.users.id, ids.member))
-              .pipe(Effect.orDie),
+          yield* checkFailedReplies(
+            member,
+            normal,
+            intervene,
+            (active) =>
+              db
+                .update(postgres.users)
+                .set({ active })
+                .where(eq(postgres.users.id, ids.member))
+                .pipe(Effect.orDie),
+            (initiativeAccessMode) =>
+              db.update(postgres.organisations).set({ initiativeAccessMode }).pipe(Effect.orDie),
           );
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );

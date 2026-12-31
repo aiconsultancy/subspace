@@ -28,7 +28,7 @@ interface Editing {
   readonly version: number;
   readonly pending: Pending | null;
   readonly error: string | null;
-  /** A conflict: wait for the version the API reported. */
+  /** A conflict, or a save whose answer was lost: wait for the version the API reported. */
   readonly conflict: number | null;
   /** Counts failed saves, so the control takes focus again after each. */
   readonly attempt: number;
@@ -139,6 +139,12 @@ export function usePropertyEditor(
 
           if (edit?.pending !== request) return panel;
 
+          if (
+            problem.kind === "savedNotRead" &&
+            sameDraft(edit.draft, request.draft)
+          )
+            return close(edit.field);
+
           return {
             editing: {
               ...edit,
@@ -146,7 +152,7 @@ export function usePropertyEditor(
               error: conflict
                 ? "Someone else changed this issue. Check their changes before saving again."
                 : writeProblem(problem, "issue"),
-              conflict: conflict ? problem.currentVersion : null,
+              conflict: problem.currentVersion,
               attempt: edit.attempt + 1,
             },
           };

@@ -3,7 +3,6 @@ import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { cycles, issues, projects, states } from "../../db/sqlite-schema";
 import { issueDueOrderSqlite } from "../../issue-order";
-import type { savedIssueFields } from "../issue-detail/write-reply";
 import { issueJoins } from "../issue-list/query";
 import {
   finishIssuePage,
@@ -24,10 +23,10 @@ export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
 }
 
-export function joinedIssuesSqlite<Fields extends Partial<ReturnType<typeof savedIssueFields>>>(
+export function joinedIssuesSqlite<Fields extends Record<string, SQL> = Record<never, SQL>>(
   db: Pick<SqliteDatabase, "select">,
   organisationId: string,
-  fields: Fields,
+  fields = {} as Fields,
 ) {
   const joins = issueJoinsSqlite(organisationId);
   return db
@@ -49,9 +48,7 @@ export function issuePageSqlite(
   return Effect.gen(function* () {
     const scoped = and(eq(issues.organisationId, organisationId), where);
     const position = yield* issuePagePosition(scope, cursor, (id) =>
-      joinedIssuesSqlite(db, organisationId, {}).where(
-        and(scoped, eq(issues.id, id.toLowerCase())),
-      ),
+      joinedIssuesSqlite(db, organisationId).where(and(scoped, eq(issues.id, id.toLowerCase()))),
     );
     const columns = [...issueSortFields(scope).map((field) => keys[field]), issues.id];
     const after = position
@@ -60,7 +57,7 @@ export function issuePageSqlite(
           sql`, `,
         )})`
       : undefined;
-    const selected = yield* joinedIssuesSqlite(db, organisationId, {})
+    const selected = yield* joinedIssuesSqlite(db, organisationId)
       .where(and(scoped, after))
       .orderBy(...columns)
       .limit(limit + 1);

@@ -17,8 +17,6 @@ export interface EditorProblem {
   readonly conflict?: boolean;
   /** A note, not a failure: their changes are loaded under the person's. */
   readonly note?: boolean;
-  /** The issue was saved, though it could not be read: there is nothing left to send or lose. */
-  readonly saved?: boolean;
 }
 
 export type EditorMode =
@@ -111,10 +109,7 @@ export function problemFor(error: ApiError, edit: boolean): EditorProblem {
       conflict: true,
     };
 
-  return {
-    message: writeProblem(error, "issue"),
-    saved: error.kind === "savedNotRead",
-  };
+  return { message: writeProblem(error, "issue") };
 }
 
 /** The note after loading their changes; `both` names fields both people changed. */

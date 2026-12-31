@@ -8,10 +8,10 @@ export interface MoveNoticeProps {
   readonly onDismiss: () => void;
 }
 
-/** Why a card went back, or that its move was saved without an answer. */
+/** Why a card went back: someone changed the issue first, or the API refused the move. */
 export function MoveNotice({ notice, onDismiss }: MoveNoticeProps) {
   return (
-    <Callout tone={notice.tone} title={notice.title}>
+    <Callout tone={notice.tone} title="Not moved">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="min-w-0 flex-1">{notice.text}</span>
         <Button variant="ghost" size="xs" onClick={onDismiss}>
