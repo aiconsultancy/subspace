@@ -27,11 +27,8 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
     cycle: (id: string) => and(eq(cycles.organisationId, organisationId), eq(cycles.id, id)),
     projectCycles: projectScope,
     project,
-    issues: (ids: readonly string[], identifiers: readonly string[]) =>
-      and(
-        eq(issues.organisationId, organisationId),
-        or(inArray(issues.id, ids), inArray(issues.identifier, identifiers)),
-      ),
+    issues: (ids: readonly string[]) =>
+      and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)),
     issueStateJoin: and(
       eq(states.organisationId, organisationId),
       eq(states.id, issues.stateId),

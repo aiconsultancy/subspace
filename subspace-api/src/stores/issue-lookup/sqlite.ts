@@ -1,7 +1,8 @@
 import type { SQL } from "drizzle-orm";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { issueAliases, issues } from "../../db/sqlite-schema";
-import { issueLookup } from "./query";
+import { issueAliases, issues, projects } from "../../db/sqlite-schema";
+import type { InitiativePolicy } from "../initiative-access/policy";
+import { issueBatchLookup, issueLookup } from "./query";
 
 export function lookupIssueSqlite(
   db: Pick<SqliteDatabase, "select">,
@@ -17,5 +18,25 @@ export function lookupIssueSqlite(
     organisationId,
     reference,
     visible,
+  );
+}
+
+export function lookupIssuesSqlite(
+  db: Pick<SqliteDatabase, "select">,
+  organisationId: string,
+  references: readonly string[],
+  policy: InitiativePolicy | null,
+) {
+  return issueBatchLookup(
+    { issues, issueAliases, projects },
+    (where) => db.select().from(issues).where(where),
+    (where) =>
+      db
+        .select({ identifier: issueAliases.identifier, issueId: issueAliases.issueId })
+        .from(issueAliases)
+        .where(where),
+    organisationId,
+    references,
+    policy,
   );
 }

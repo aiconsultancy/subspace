@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -23,7 +23,7 @@ import {
   listCycleTrackersWith,
   reconcileCyclesWith,
 } from "./policy";
-import { resolveIssueReferences } from "../issue-lookup/reference";
+import { lookupIssuesSqlite } from "../issue-lookup/sqlite";
 import { cycleAssignmentActivity, cycleQueries } from "./query";
 
 /** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
@@ -86,36 +86,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
           );
       }),
     issues: (references) =>
-      Effect.flatMap(scoped(), (policy) =>
-        resolveIssueReferences(
-          references,
-          (identifiers) =>
-            tx
-              .select({
-                identifier: sqlite.issueAliases.identifier,
-                issueId: sqlite.issueAliases.issueId,
-              })
-              .from(sqlite.issueAliases)
-              .where(
-                and(
-                  eq(sqlite.issueAliases.organisationId, org),
-                  inArray(sqlite.issueAliases.identifier, identifiers),
-                ),
-              ),
-          (ids, identifiers) =>
-            tx
-              .select()
-              .from(sqlite.issues)
-              .where(
-                and(
-                  query.issues(ids, identifiers),
-                  policy
-                    ? inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy))
-                    : undefined,
-                ),
-              ),
-        ),
-      ),
+      Effect.flatMap(scoped(), (policy) => lookupIssuesSqlite(tx, org, references, policy)),
     candidates: (ids, trackerIds) =>
       tx
         .select({ issue: sqlite.issues, state: sqlite.states, previous: sqlite.cycles })
@@ -204,12 +175,7 @@ export function cyclesSqlite(
             updatedAt: sqlite.epochMilliseconds,
             lastActivityAt: sqlite.epochMilliseconds,
           })
-          .where(
-            query.issues(
-              rows.map((issue) => issue.id),
-              [],
-            ),
-          );
+          .where(query.issues(rows.map((issue) => issue.id)));
         const activities = rows.map((issue) => cycleAssignmentActivity(member, issue, cycleId));
         yield* append(activities);
       }),
