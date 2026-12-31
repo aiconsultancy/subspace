@@ -1,6 +1,6 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { decodeJwt } from "jose";
 import { Effect, Result } from "effect";
@@ -257,9 +257,12 @@ async function sqliteBackend(): Promise<Backend> {
   };
 }
 
-async function postgresBackend(): Promise<Backend> {
-  const database = await isolatedDatabase("key_token");
-  const layer = databaseLayer(database.url, 4);
+async function postgresBackend(
+  database?: Awaited<ReturnType<typeof isolatedDatabase>>,
+): Promise<Backend> {
+  database ??= await isolatedDatabase("key_token");
+  const { url, drop } = database;
+  const layer = databaseLayer(url, 4);
   const use = <A>(run: (db: Database["Service"]) => Effect.Effect<A, unknown>) =>
     Effect.runPromise(Effect.flatMap(Database, run).pipe(Effect.provide(layer)));
   return {
@@ -383,7 +386,7 @@ async function postgresBackend(): Promise<Backend> {
           (rows) => rows.map((row) => row.expiresAt.getTime()),
         ),
       ),
-    close: () => database.drop(),
+    close: drop,
   };
 }
 
@@ -566,5 +569,40 @@ describe("key token verification on a migrated SQLite file", () => {
 });
 
 describe.skipIf(!testDatabase)("key token verification on a fresh PostgreSQL database", () => {
-  keyTokenTests(postgresBackend);
+  keyTokenTests(() => postgresBackend());
 });
+
+test.skipIf(!testDatabase)(
+  "a locked credential does not fail sign-in after the token is claimed",
+  async () => {
+    const database = await isolatedDatabase("key_touch_lock");
+    try {
+      const backend = await postgresBackend(database);
+      const fixture = await backend.seed();
+      const token = await agentToken(fixture.key, audience);
+      await database.client.query("begin");
+      await database.client.query(
+        "select id from agent_credentials where id = $1 for no key update",
+        [fixture.credential],
+      );
+      const layer = databaseLayer(database.url, 1);
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          // Bound only the lock wait so the claim can commit before the stamp is blocked.
+          yield* db.execute(sql`set lock_timeout = '1ms'`);
+          return yield* verdict(verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy));
+        }).pipe(Effect.provide(layer)),
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        principal: { credential: { id: fixture.credential } },
+      });
+      expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+      await database.client.query("rollback");
+      expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
+    } finally {
+      await database.drop();
+    }
+  },
+);

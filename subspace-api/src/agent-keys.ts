@@ -363,7 +363,13 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
     });
     if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
-    yield* store.touch(credential.id);
+    yield* store
+      .touch(credential.id)
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not record key use.", databaseFailure(error)),
+        ),
+      );
 
     return {
       member: {
