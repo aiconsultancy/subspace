@@ -90,10 +90,9 @@ export function listInitiativesPostgres(
   db: EffectPgDatabase,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
 ) {
   return db.transaction(
-    (tx) => listInitiativesWith(initiativeReadsPostgres(tx), member, query, includeMembership),
+    (tx) => listInitiativesWith(initiativeReadsPostgres(tx), member, query),
     repeatableRead,
   );
 }

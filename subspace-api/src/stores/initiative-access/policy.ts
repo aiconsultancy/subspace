@@ -330,11 +330,11 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     };
   });
 
-  const profile = Effect.fnUntraced(function* (
+  /** What `/me` says about the member, from the access that `callerAccess` read. */
+  const profile = (
     member: Member,
-    knownAccess?: Effect.Success<ReturnType<typeof callerAccess>>,
-  ) {
-    const { mode: accessMode, policy } = knownAccess ?? (yield* callerAccess(member));
+    { mode: accessMode, policy }: Effect.Success<ReturnType<typeof callerAccess>>,
+  ) => {
     const waiting = policy?.waiting ?? false;
     return {
       ...publicProfile(member),
@@ -363,7 +363,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
     };
-  });
+  };
 
   return {
     mode,

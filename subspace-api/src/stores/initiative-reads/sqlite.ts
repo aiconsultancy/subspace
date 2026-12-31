@@ -85,11 +85,8 @@ export function listInitiativesSqlite(
   db: SqliteDatabase,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
 ) {
-  return snapshot(db, (tx) =>
-    listInitiativesWith(initiativeReadsSqlite(tx), member, query, includeMembership),
-  );
+  return snapshot(db, (tx) => listInitiativesWith(initiativeReadsSqlite(tx), member, query));
 }
 
 export function shellProfileSqlite(db: SqliteDatabase, member: Member) {

@@ -280,25 +280,15 @@ export function memberInitiativesWith(store: InitiativeReads, member: Member) {
   });
 }
 
-export function listInitiativesWith(
+/** One page of the initiatives that `policy` shows. The rows and policy are of the store's snapshot. */
+function initiativePage(
   store: InitiativeReads,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
+  rows: InitiativeRows,
+  policy: InitiativePolicy,
 ) {
   return Effect.gen(function* () {
-    const rows = yield* store.rows(member.organisationId);
-    const policy = yield* policyOf(store, member, rows);
-    // The shell only primes a complete directory. Retain the paged path for larger organisations.
-    if (includeMembership && (policy.waiting || rows.size > 200))
-      return {
-        items: [],
-        nextCursor: null,
-        totalCount: 0,
-        maxLevel: 0,
-        today: today(),
-        memberIds: undefined,
-      };
     const { search, ownerId, status, includeArchived, rootId, assignable, limit, cursor } = query;
     if (rootId && !policy.grants.has(rootId))
       return yield* Effect.fail(problem(404, "Root initiative not found."));
@@ -339,11 +329,6 @@ export function listInitiativesWith(
     );
     const projects = yield* store.projects(member.organisationId);
     return {
-      ...(includeMembership && {
-        memberIds: (yield* memberships(store, member, rows, policy)).map(
-          ({ initiative }) => initiative.id,
-        ),
-      }),
       items: results.items.map((row) =>
         detail(row, rows, projects, member, policy, includeArchived),
       ),
@@ -358,6 +343,21 @@ export function listInitiativesWith(
   });
 }
 
+export function listInitiativesWith(
+  store: InitiativeReads,
+  member: Member,
+  query: typeof InitiativeQuery.Type,
+) {
+  return Effect.gen(function* () {
+    const rows = yield* store.rows(member.organisationId);
+    const policy = yield* policyOf(store, member, rows);
+    return yield* initiativePage(store, member, query, rows, policy);
+  });
+}
+
+/** The most initiatives that the shell opens with, which one page holds. */
+const shellDirectoryLimit = 200;
+
 /**
  * `/me` with the initiatives the sidebar opens with, both from one load of the caller's access.
  * The directory is left out while they wait for access, and where one page cannot hold it.
@@ -369,21 +369,18 @@ export function shellProfileWith(
 ) {
   return Effect.gen(function* () {
     const access = yield* authorisation.callerAccess(member);
-    const profile = yield* authorisation.profile(member, access);
-    const { mode, policy } = access;
-    if (policy?.waiting) return profile;
-    const { items, memberIds, nextCursor } = yield* listInitiativesWith(
-      {
-        ...store,
-        policy: (_member, rows) =>
-          policy ? Effect.succeed(policy) : authorisation.load(member, rows, mode),
-      },
-      member,
-      { includeArchived: true, limit: 200 },
-      true,
+    const profile = authorisation.profile(member, access);
+    if (access.policy?.waiting) return profile;
+    const rows = yield* store.rows(member.organisationId);
+    if (rows.size > shellDirectoryLimit) return profile;
+    const policy =
+      access.policy ?? (yield* authorisation.load(member, initiativeRowsOf(rows), access.mode));
+    const query = { includeArchived: true, limit: shellDirectoryLimit };
+    const { items } = yield* initiativePage(store, member, query, rows, policy);
+    const memberIds = (yield* memberships(store, member, rows, policy)).map(
+      ({ initiative }) => initiative.id,
     );
-    const complete = memberIds && nextCursor === null;
-    return { ...profile, directory: complete ? { items, memberIds } : undefined };
+    return { ...profile, directory: { items, memberIds } };
   });
 }
 
