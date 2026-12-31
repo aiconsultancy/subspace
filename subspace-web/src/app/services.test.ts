@@ -72,7 +72,7 @@ describe("services", () => {
     services.live.start();
     await vi.advanceTimersByTimeAsync(0);
 
-    // Scoped access: an access-only stream, live at once.
+    // Scoped sessions watch access immediately.
     expect(streams).toHaveLength(1);
     expect(services.live.getStatus()).toBe("live");
 
@@ -89,7 +89,7 @@ describe("services", () => {
     expect(loads).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the access-only stream when the access mode becomes scoped", async () => {
+  it("keeps the badge stream when the access mode becomes scoped", async () => {
     const { transport, streams } = readyTransport();
     const services = createTestServices({ transport });
 
@@ -98,7 +98,7 @@ describe("services", () => {
     await services.queryClient.query(identityQuery(services.api));
     services.live.start();
     await vi.waitFor(() => {
-      expect(services.live.getStatus()).toBe("idle");
+      expect(services.live.getStatus()).toBe("live");
     });
 
     setApiMode("accessContract");

@@ -41,6 +41,8 @@ export function createFetchTransport(
     async open({ projectKeys, signal, onEvent, onActivity }) {
       const url = new URL("/api/v1/updates", globalThis.location.origin);
 
+      url.searchParams.set("badges", "true");
+
       for (const key of projectKeys) url.searchParams.append("project", key);
 
       let token: string;

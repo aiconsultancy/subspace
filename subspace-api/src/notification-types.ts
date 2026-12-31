@@ -16,3 +16,6 @@ export const importantNotificationTypes = [
   "mentioned",
   "issueAssigned",
 ] as const satisfies readonly (typeof notificationTypes)[number][];
+
+export const inboxNotice = (organisationId: string, inboxUserId: string) =>
+  JSON.stringify({ organisationId, inboxUserId });

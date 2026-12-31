@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { useBadgeInterval } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import { channelKeys } from "./keys.ts";
@@ -75,11 +76,22 @@ function keepResult({
 export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const { api } = useServices();
 
+  const interval = useBadgeInterval(refreshMs);
+
   const result = useQuery({
-    queryKey: [...channelKeys.allStatuses, "counts"],
+    queryKey: channelKeys.counts,
     networkMode: "always",
     enabled,
-    refetchInterval: refreshMs,
+    refetchInterval: ({
+      state,
+    }: {
+      state: { error: Error | null; dataUpdatedAt: number };
+    }) => {
+      if (state.error || !state.dataUpdatedAt || interval === refreshMs)
+        return refreshMs;
+
+      return Math.max(1000, state.dataUpdatedAt + interval - Date.now());
+    },
     queryFn: async ({ signal }) => {
       const { items } = await api.unwrap(
         api.client.GET("/api/v1/me/channel-request-counts", { signal }),
@@ -117,6 +129,25 @@ function fleetStatuses({
   };
 }
 
+// A stopped officer cannot send an event when the three-minute lease expires.
+export function statusInterval(
+  items: readonly Pick<ChannelStatus, "checkedAt" | "freshness">[] | undefined,
+  interval: number,
+) {
+  let delay = interval;
+
+  for (const item of items ?? []) {
+    if (!item.checkedAt || item.freshness === "unverified") continue;
+
+    const remaining = Date.parse(item.checkedAt) + 180_000 - Date.now();
+
+    // A server-confirmed lease already past the local clock indicates clock skew.
+    if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
+  }
+
+  return delay;
+}
+
 /**
  * The statuses of every channel in these fleets, by fleet. Callers share one
  * read per fleet: the shortest `refreshMs` on screen sets the pace, and
@@ -129,11 +160,20 @@ export function useChannelStatuses(
 ): ReadonlyMap<string, FleetStatuses> {
   const { api } = useServices();
 
+  const interval = useBadgeInterval(refreshMs);
+
   return useQueries({
     queries: fleetIds.map((fleetId) => ({
       ...channelStatusesQuery(api, fleetId),
       enabled,
-      refetchInterval: refreshMs,
+      refetchInterval: ({
+        state,
+      }: {
+        state: { error: Error | null; data: ChannelStatus[] | undefined };
+      }) =>
+        state.error === null && interval > refreshMs
+          ? statusInterval(state.data, interval)
+          : refreshMs,
     })),
     combine: (results) =>
       new Map(

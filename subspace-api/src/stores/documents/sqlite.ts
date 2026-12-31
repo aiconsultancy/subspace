@@ -231,7 +231,13 @@ function commentWritesSqlite(
         .set(changes)
         .where(and(eq(comments.organisationId, organisationId), eq(comments.id, id)))
         .pipe(Effect.asVoid),
-    ...documentFollowers(sqlite, member, (statement) => tx.all(statement), publishAfterCommit),
+    ...documentFollowers(
+      sqlite,
+      member,
+      (statement) => tx.all(statement),
+      publishAfterCommit,
+      true,
+    ),
     audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
   };
 }

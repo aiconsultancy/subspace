@@ -1,3 +1,4 @@
+import { updateEvents } from "./decision-collaboration-fixture";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { agentKey, agentToken } from "./certificates";
@@ -68,7 +69,21 @@ test("the signed status contract supports a fleet and its ships on the main list
     const payload = { intervalMinutes: 240 };
     expect((await api.call(`${path}/reconcile`, human, "POST", payload)).status).toBe(403);
     expect((await lead.check({ ...payload, headline: "Unsupported input" })).status).toBe(400);
-    expect(await (await lead.check(payload)).json()).toMatchObject({ revision: 1, changed: true });
+    const stream = updateEvents(await api.call("/api/v1/updates?badges=true", human));
+    try {
+      expect(await stream.next()).toEqual({ event: "ready", data: { badges: true } });
+      expect(await (await lead.check(payload)).json()).toMatchObject({
+        revision: 1,
+        changed: true,
+      });
+      expect(await stream.next()).toEqual({
+        event: "channelStatusChanged",
+        data: { fleetId: path.split("/")[4], count: 0 },
+      });
+    } finally {
+      await stream.close();
+    }
+
     const captain = await officer("Raven", "Bridge");
     expect(await (await captain.check({})).json()).toMatchObject({
       revision: 1,

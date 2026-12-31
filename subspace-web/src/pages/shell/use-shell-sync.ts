@@ -2,6 +2,7 @@ import { useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { awaitingAccessSearch } from "@/app/landing-state.ts";
+import { applyBadge } from "@/app/live-badges.ts";
 import { useServices } from "@/app/services-context.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -18,13 +19,21 @@ import { usePullRequestRefresh } from "@/integrations/refs/pull-request-refresh.
  * page when the person waits.
  */
 export function useShellSync() {
-  const { accessResets, queryClient } = useServices();
+  const { accessResets, live, queryClient } = useServices();
   const identity = useIdentity();
   const router = useRouter();
   const navigate = useNavigate();
 
   useLiveConnection();
   usePullRequestRefresh();
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        applyBadge(queryClient, event);
+      }),
+    [live, queryClient],
+  );
 
   useEffect(
     () =>

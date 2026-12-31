@@ -32,6 +32,15 @@ import { Version } from "./initiative-contract";
 import { DocumentChangeEvent, DocumentChangeNotice } from "./updates/document-change";
 import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
 
+import { Notifications } from "./stores/notifications/contract";
+import {
+  BadgeData,
+  badgeEvent,
+  type BadgeUpdate,
+  InboxNotice,
+  FleetNotice,
+} from "./updates/badges";
+
 const Change = Schema.Struct({
   projectKey: Ref,
   issueId: Uuid,
@@ -52,6 +61,8 @@ const Notification = Schema.fromJsonString(
       ...Change.fields,
     }),
     Schema.Struct({ organisationId: Uuid, ...DecisionChangeEvent.fields }),
+    InboxNotice,
+    FleetNotice,
     ProjectEvidenceNotice,
     DocumentChangeNotice,
   ]),
@@ -79,6 +90,7 @@ type DocumentChange = typeof DocumentChangeEvent.Type;
 /** A document belongs to no project's stream. Everyone who can read it gets its changes. */
 type DocumentUpdate = { event: "documentChanged"; data: DocumentChange };
 export type Update =
+  | BadgeUpdate
   | IssueUpdate
   | DecisionUpdate
   | EvidenceUpdate
@@ -89,6 +101,16 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
   const decoded = decodeNotification(payload);
   if (Option.isNone(decoded)) return;
   const { organisationId, ...data } = decoded.value;
+  if ("inboxUserId" in data)
+    return {
+      organisationId,
+      update: { event: "notificationsChanged", inboxUserId: data.inboxUserId, data: null },
+    };
+  if ("fleetId" in data)
+    return {
+      organisationId,
+      update: { event: "channelStatusChanged", fleetId: data.fleetId, data: null },
+    };
   if ("accessChanged" in data) return { organisationId, update: "accessChanged" };
   if ("evidenceProjectKey" in data) {
     return {
@@ -115,13 +137,15 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
 }
 
 const concerns = (projects: ReadonlySet<string>, update: Exclude<Update, "accessChanged">) =>
-  update.event === "documentChanged" || projects.has(update.projectId);
+  update.event === "documentChanged" || ("projectId" in update && projects.has(update.projectId));
 
 export type Subscriber = {
   organisationId: string;
   memberId: string;
   projects: ReadonlySet<string>;
   accessRevision: number;
+  badges?: boolean;
+  operated?: Set<string>;
   queue: Queue.Queue<Update, import("effect/Cause").Done>;
 };
 
@@ -179,6 +203,15 @@ export function updateHubLayer(limits: Config["updates"]) {
               if (update === "accessChanged") {
                 subscriber.accessRevision++;
                 enqueue(subscriber, update);
+              } else if (update.event === "notificationsChanged") {
+                if (subscriber.badges && subscriber.memberId === update.inboxUserId)
+                  enqueue(subscriber, update);
+              } else if (update.event === "channelStatusChanged") {
+                if (
+                  subscriber.badges &&
+                  (!subscriber.operated || subscriber.operated.has(update.fleetId))
+                )
+                  enqueue(subscriber, update);
               } else if (concerns(subscriber.projects, update)) {
                 enqueue(subscriber, update);
               }
@@ -215,10 +248,19 @@ export function updateHubLayer(limits: Config["updates"]) {
 export const updatesGroup = HttpApiGroup.make("updates")
   .add(
     HttpApiEndpoint.get("subscribe", "/updates", {
-      query: { project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))) },
+      query: {
+        badges: Schema.optional(Schema.Literal("true")),
+        project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))),
+      },
       success: HttpApiSchema.StreamSse({
         data: Schema.NullOr(
-          Schema.Union([Change, DecisionChangeEvent, ProjectEvidenceChange, DocumentChangeEvent]),
+          Schema.Union([
+            Change,
+            DecisionChangeEvent,
+            ProjectEvidenceChange,
+            DocumentChangeEvent,
+            BadgeData,
+          ]),
         ),
         keepAlive: "15 seconds",
       }),
@@ -233,15 +275,21 @@ export type Access = {
   readonly mode: Mode;
   readonly isAdmin: boolean;
   readonly fingerprint: string;
+  readonly operated?: Set<string>;
+  readonly actor?: Member;
   readonly projects: ReadonlySet<string>;
   readonly readableProjects: ReadonlySet<string>;
   readonly data: IssueChange | DecisionChange | EvidenceChange | DocumentChange | null;
   readonly externalVersion?: string | number;
 };
 
+const operatedIds = (fleets: MyFleets) =>
+  new Set(fleets.items.filter((item) => item.role !== "observer").map((item) => item.id));
+
 type MyFleets = Effect.Success<ReturnType<typeof readMyFleets>>;
 
 function organisationAccess(
+  actor: Member,
   fleets: MyFleets,
   requested: ReadonlySet<string>,
   update?: Update,
@@ -249,6 +297,8 @@ function organisationAccess(
   return {
     mode: "organisation",
     isAdmin: true,
+    actor,
+    operated: operatedIds(fleets),
     fingerprint: JSON.stringify(["organisation", fleets]),
     projects: requested,
     readableProjects: requested,
@@ -301,6 +351,8 @@ function scopedAccess<E, R>(
     const access: Access = {
       mode: "scoped",
       isAdmin: admin,
+      actor,
+      operated: operatedIds(fleets),
       fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids, fleets]),
       projects: allowed,
       readableProjects,
@@ -322,7 +374,7 @@ function postgresStreamAccess(
         const mode = yield* initiativeMode(tx, member);
         const actor = yield* currentInitiativeActor(tx, member);
         const fleets = yield* readMyFleets(postgresRows(tx), actor);
-        if (mode === "organisation") return organisationAccess(fleets, requested, update);
+        if (mode === "organisation") return organisationAccess(actor, fleets, requested, update);
         const policy = yield* loadInitiativePolicy(tx, actor, undefined, mode);
         const rows = yield* tx
           .select({ id: projects.id })
@@ -394,7 +446,7 @@ function sqliteStreamAccess(
             member.organisationId,
             accessRevision,
           );
-          return { ...organisationAccess(fleets, requested, update), externalVersion };
+          return { ...organisationAccess(actor, fleets, requested, update), externalVersion };
         }
         const policy = yield* reads.load(actor, undefined, mode);
         const rows = yield* tx
@@ -587,7 +639,7 @@ function confirmStreamAccess<E, R>(
 
 function resolveCachedNonIssueUpdate(
   access: Access,
-  update: Exclude<Update, "accessChanged" | DocumentUpdate>,
+  update: Exclude<Update, "accessChanged" | DocumentUpdate | BadgeUpdate>,
 ): Access["data"] {
   if (!access.projects.has(update.projectId)) return null;
   if (access.mode === "organisation") return update.data;
@@ -629,6 +681,7 @@ export function subscriberChangesStream<E, R>(
   ) => Effect.Effect<ResolvedIssue | IssueChange | null, E, R>,
   readExternalVersion?: () => Effect.Effect<string | number, E, R>,
   useCache = true,
+  renderBadge?: (update: BadgeUpdate, actor: Member) => Effect.Effect<string | null, E, R>,
 ) {
   let access = initial.access;
   let cachedRevision = initial.revision;
@@ -648,12 +701,27 @@ export function subscriberChangesStream<E, R>(
             cachedExternalVersion = confirmed.externalVersion;
             if (confirmed.access.fingerprint !== access.fingerprint) {
               access = confirmed.access;
+              subscriber.operated = access.operated;
               subscriber.projects.clear();
               for (const project of access.projects) subscriber.projects.add(project);
               // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
               const discarded = yield* Queue.clear(subscriber.queue);
               if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
               return "event: accessChanged\ndata: null\n\n";
+            }
+            if (
+              refreshUpdate !== "accessChanged" &&
+              (refreshUpdate.event === "channelStatusChanged" ||
+                refreshUpdate.event === "notificationsChanged")
+            ) {
+              if (!renderBadge || !subscriber.badges || !confirmed.access.actor) return null;
+              if (
+                refreshUpdate.event === "channelStatusChanged"
+                  ? !access.operated?.has(refreshUpdate.fleetId)
+                  : subscriber.memberId !== refreshUpdate.inboxUserId
+              )
+                return null;
+              return yield* renderBadge(refreshUpdate, confirmed.access.actor);
             }
             if (refreshUpdate === "accessChanged" || !concerns(access.projects, refreshUpdate))
               return null;
@@ -668,6 +736,8 @@ export function subscriberChangesStream<E, R>(
         // The cached access names projects, not documents.
         if (
           update === "accessChanged" ||
+          update.event === "notificationsChanged" ||
+          update.event === "channelStatusChanged" ||
           update.event === "documentChanged" ||
           subscriber.accessRevision !== cachedRevision
         ) {
@@ -712,9 +782,10 @@ export function subscriberChangesStream<E, R>(
   );
 }
 
-function subscribe(references: readonly string[]) {
+function subscribe(references: readonly string[], badges: boolean) {
   return Effect.gen(function* () {
     const hub = yield* UpdateHub;
+    const store = yield* Notifications;
     const selected = yield* SelectedDatabase;
     const member = yield* CurrentMember;
     const requestedIds = yield* Effect.forEach([...new Set(references)], (reference) =>
@@ -730,6 +801,7 @@ function subscribe(references: readonly string[]) {
       organisationId: member.organisationId,
       memberId: member.id,
       projects: new Set(requested),
+      badges,
       accessRevision: 0,
       queue,
     };
@@ -749,7 +821,8 @@ function subscribe(references: readonly string[]) {
         ? () => readAccessVersionOnBackend(member.organisationId)
         : undefined;
     const initial = yield* confirmStreamAccess(subscriber, resolveAccess, undefined, readVersion);
-    if (!requested.size && initial.access.mode !== "scoped")
+    subscriber.operated = initial.access.operated;
+    if (!badges && !requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
     if (initial.access.projects.size !== requested.size)
       return yield* Effect.fail(problem(404, "Project unavailable."));
@@ -762,11 +835,14 @@ function subscribe(references: readonly string[]) {
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
       readVersion,
       selected.backend === "sqlite",
+      (update, actor) => badgeEvent(actor, store, update),
     ).pipe(
       Stream.catch(() => Stream.empty),
       Stream.provideService(SelectedDatabase, selected),
     );
-    const events = Stream.succeed("event: ready\ndata: null\n\n").pipe(
+    const events = Stream.succeed(
+      badges ? 'event: ready\ndata: {"badges":true}\n\n' : "event: ready\ndata: null\n\n",
+    ).pipe(
       Stream.concat(changes),
       Stream.interruptWhen(Effect.sleep(lifetime)),
       Stream.merge(
@@ -787,4 +863,7 @@ function subscribe(references: readonly string[]) {
 
 export const updatesHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof updatesGroup>,
-) => handlers.handle("subscribe", ({ query }) => handleDb(subscribe(query.project ?? [])));
+) =>
+  handlers.handle("subscribe", ({ query }) =>
+    handleDb(subscribe(query.project ?? [], query.badges === "true")),
+  );

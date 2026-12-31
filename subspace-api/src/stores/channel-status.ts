@@ -677,7 +677,7 @@ const denied = () =>
  * the same snapshot. The revision key fences concurrent inserts and the cursor is content-based,
  * so a retry after an uncertain response cannot produce a duplicate briefing.
  */
-export function reconcile(
+export function reconcile<E = never>(
   tx: SourceTx,
   member: Member,
   fleet: string,
@@ -694,6 +694,7 @@ export function reconcile(
     audienceVersion,
     workVersion: expectedWork,
   }: Reconciliation,
+  announce: Effect.Effect<unknown, E> = Effect.void,
 ) {
   return Effect.gen(function* () {
     if (
@@ -891,6 +892,7 @@ export function reconcile(
         actions,
         cursor: { request: next?.request ?? turnRequest, receipt },
       });
+      yield* announce;
       return receipt;
     }
     // Re-render a legacy overflow once even if the ship inputs are unchanged.
@@ -1005,6 +1007,7 @@ export function reconcile(
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
     }
+    yield* announce;
     return receipt;
   });
 }

@@ -107,11 +107,13 @@ export const channelStatusEndpoints = [
   }),
 ] as const;
 
-function countedFleets(tx: SourceTx, member: Member) {
+function countedFleets(tx: SourceTx, member: Member, only?: string) {
   return Effect.gen(function* () {
     const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
     const { items } = yield* readMyFleets(read, member);
-    const fleets = items.filter((item) => item.role !== "observer").map((item) => item.id);
+    const fleets = items
+      .filter((item) => item.role !== "observer" && (!only || item.id === only))
+      .map((item) => item.id);
     if (!fleets.length) return { items: [] };
     const ledgers = yield* read<{ fleet: string; requests: string }>(sql`
       select fleet_id as fleet,requests from channel_requests where organisation_id=${member.organisationId}
@@ -148,16 +150,16 @@ function countedFleets(tx: SourceTx, member: Member) {
   });
 }
 
-export function channelRequestCounts(member: Member) {
+export function channelRequestCounts(member: Member, only?: string) {
   return onBackend({
     postgres: (db) =>
-      db.transaction((tx) => countedFleets({ backend: "postgres", db: tx }, member), {
+      db.transaction((tx) => countedFleets({ backend: "postgres", db: tx }, member, only), {
         isolationLevel: "repeatable read",
         accessMode: "read only",
       }),
     sqlite: ({ db }) =>
       sqliteReadSnapshot(
-        db.transaction((tx) => countedFleets({ backend: "sqlite", db: tx }, member)),
+        db.transaction((tx) => countedFleets({ backend: "sqlite", db: tx }, member, only)),
       ),
   });
 }
@@ -208,14 +210,27 @@ function conflicts(error: unknown): boolean {
 
 export function reconcileChannelStatus(member: Member, fleet: string, input: typeof payload.Type) {
   const id = fleet.toLowerCase();
+  const notice = JSON.stringify({ organisationId: member.organisationId, fleetId: id });
   return onBackend({
     postgres: (db) =>
       db
-        .transaction((tx) => reconcile({ backend: "postgres", db: tx }, member, id, input), {
-          isolationLevel: "repeatable read",
-        })
+        .transaction(
+          (tx) =>
+            reconcile(
+              { backend: "postgres", db: tx },
+              member,
+              id,
+              input,
+              tx.execute(sql`select pg_notify('subspace_issues', ${notice})`),
+            ),
+          {
+            isolationLevel: "repeatable read",
+          },
+        )
         .pipe(Effect.retry({ times: 2, while: conflicts })),
-    sqlite: ({ db }) =>
-      db.transaction((tx) => reconcile({ backend: "sqlite", db: tx }, member, id, input)),
+    sqlite: ({ db, publishAfterCommit }) =>
+      db.transaction((tx) =>
+        reconcile({ backend: "sqlite", db: tx }, member, id, input, publishAfterCommit(notice)),
+      ),
   });
 }

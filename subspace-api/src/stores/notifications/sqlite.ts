@@ -1,4 +1,6 @@
 import { and, getColumns } from "drizzle-orm";
+import { inboxNotice } from "../../notification-types";
+import type { IssueActivityPublisher } from "../issue-activity/sqlite";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import {
@@ -70,7 +72,7 @@ function readsSqlite(db: Reader): NotificationReads {
   };
 }
 
-function writesSqlite(tx: SqliteTransaction): NotificationWrites {
+function writesSqlite(tx: SqliteTransaction, publish: IssueActivityPublisher): NotificationWrites {
   return {
     ...readsSqlite(tx),
     // BEGIN IMMEDIATE already holds the organisation's write lock for the whole transaction.
@@ -83,13 +85,20 @@ function writesSqlite(tx: SqliteTransaction): NotificationWrites {
         .where(inbox.visible(actor, policy, id))
         .pipe(Effect.map(([row]) => row)),
     setReadAt: (actor, id, readAt) =>
-      tx.run(inbox.setReadAt(actor, id, readAt)).pipe(Effect.asVoid),
+      tx
+        .run(inbox.setReadAt(actor, id, readAt))
+        .pipe(Effect.andThen(publish(inboxNotice(actor.organisationId, actor.id)))),
     markAllRead: (actor, policy, filters) =>
       tx
         .update(issueNotifications)
         .set({ readAt: epochMilliseconds })
         .where(inbox.matches(actor, policy, filters, true))
-        .returning({ projectId: issueNotifications.projectId }),
+        .returning({ projectId: issueNotifications.projectId })
+        .pipe(
+          Effect.tap((rows) =>
+            rows.length ? publish(inboxNotice(actor.organisationId, actor.id)) : Effect.void,
+          ),
+        ),
     subscribe: (actor, issueId, subscribed) =>
       writeSubscription(
         (statement) => tx.all(statement),
@@ -103,9 +112,12 @@ function writesSqlite(tx: SqliteTransaction): NotificationWrites {
   };
 }
 
-export function sqliteNotificationStore(db: SqliteDatabase): NotificationStore {
+export function sqliteNotificationStore(
+  db: SqliteDatabase,
+  publish: IssueActivityPublisher = () => Effect.void,
+): NotificationStore {
   return {
     ...readsSqlite(db),
-    transaction: (work) => db.transaction((tx) => work(writesSqlite(tx))),
+    transaction: (work) => db.transaction((tx) => work(writesSqlite(tx, publish))),
   };
 }

@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import { useBadgeInterval } from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import { fetchNotifications, fetchUnreadCounts } from "./api.ts";
@@ -26,26 +27,36 @@ export function inboxReadDenied(error: unknown) {
   );
 }
 
+function refreshAfter(error: unknown, interval: number) {
+  if (inboxReadDenied(error)) return false;
+
+  return error === null ? interval : refreshIntervalMs;
+}
+
 export function unreadCountsQuery(
   api: ApiClient,
   filters: NotificationFilters = {},
+  interval = refreshIntervalMs,
 ) {
   return queryOptions({
     queryKey: notificationKeys.counts(filters),
     queryFn: async ({ signal }) => fetchUnreadCounts(api, filters, signal),
-    refetchInterval: (query) =>
-      inboxReadDenied(query.state.error) ? false : refreshIntervalMs,
+    refetchInterval: (query) => refreshAfter(query.state.error, interval),
   });
 }
 
 export function useUnreadCounts(filters: NotificationFilters = {}) {
   const { api } = useServices();
 
-  return useQuery(unreadCountsQuery(api, filters));
+  const interval = useBadgeInterval(refreshIntervalMs);
+
+  return useQuery(unreadCountsQuery(api, filters, interval));
 }
 
 export function useInbox(filters: NotificationFilters, unread: boolean) {
   const { api } = useServices();
+
+  const interval = useBadgeInterval(refreshIntervalMs);
 
   return useInfiniteQuery({
     queryKey: notificationKeys.list(filters, unread),
@@ -53,7 +64,6 @@ export function useInbox(filters: NotificationFilters, unread: boolean) {
       fetchNotifications(api, filters, unread, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
-    refetchInterval: (query) =>
-      inboxReadDenied(query.state.error) ? false : refreshIntervalMs,
+    refetchInterval: (query) => refreshAfter(query.state.error, interval),
   });
 }

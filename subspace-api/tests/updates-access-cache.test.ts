@@ -169,80 +169,120 @@ describe("SSE subscriber access caching", () => {
     expect(events[0]).toContain('"parentIdentifier":"HID-9"');
   });
 
-  test("invalidates cached policy immediately on accessChanged and stops delivery to revoked subscribers", async () => {
-    const events = await Effect.runPromise(
-      Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
-        const subscriber: StreamSubscriber = {
-          organisationId: ORG,
-          memberId: USER,
-          projects: new Set([VISIBLE_PROJECT]),
-          accessRevision: 0,
-          queue,
-        };
-        const granted: Access = {
-          mode: "scoped",
-          isAdmin: false,
-          fingerprint: "scoped:granted",
-          projects: new Set([VISIBLE_PROJECT]),
-          readableProjects: new Set([VISIBLE_PROJECT]),
-          data: null,
-        };
-        const revoked: Access = {
-          mode: "scoped",
-          isAdmin: false,
-          fingerprint: "scoped:revoked",
-          projects: new Set(),
-          readableProjects: new Set(),
-          data: null,
-        };
-        let currentAccess = granted;
-        let accessReads = 0;
+  test.each(["issueChanged", "channelStatusChanged"] as const)(
+    "invalidates cached policy immediately on accessChanged and drops a queued %s",
+    async (event) => {
+      const actor: NonNullable<Access["actor"]> = {
+        id: USER,
+        organisationId: ORG,
+        subject: "lead@example.com",
+        email: "lead@example.com",
+        displayName: "Example Lead",
+        role: "member",
+        tokenRole: null,
+        active: true,
+        agentRank: null,
+        agentFleet: null,
+        agentFleetId: null,
+        agentShipId: null,
+        agentShip: null,
+        agentModel: null,
+        agentIrcNick: null,
+        username: null,
+        registeredById: null,
+        deactivatedById: null,
+        deactivatedAt: null,
+        version: 1,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      };
+      const events = await Effect.runPromise(
+        Effect.gen(function* () {
+          const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+          const subscriber: StreamSubscriber = {
+            organisationId: ORG,
+            memberId: USER,
+            badges: true,
+            projects: new Set([VISIBLE_PROJECT]),
+            accessRevision: 0,
+            queue,
+          };
+          const granted: Access = {
+            mode: "scoped",
+            actor,
+            isAdmin: false,
+            fingerprint: "scoped:granted",
+            operated: new Set([ORG]),
+            projects: new Set([VISIBLE_PROJECT]),
+            readableProjects: new Set([VISIBLE_PROJECT]),
+            data: null,
+          };
+          const revoked: Access = {
+            mode: "scoped",
+            actor,
+            isAdmin: false,
+            fingerprint: "scoped:revoked",
+            operated: new Set(),
+            projects: new Set(),
+            readableProjects: new Set(),
+            data: null,
+          };
+          let currentAccess = granted;
+          let accessReads = 0;
 
-        const stream = subscriberChangesStream(
-          subscriber,
-          { access: granted, revision: 0 },
-          () =>
-            Effect.sync(() => {
-              accessReads++;
-              return currentAccess;
-            }),
-          (update) => Effect.succeed(update.data),
-        );
+          const stream = subscriberChangesStream(
+            subscriber,
+            { access: granted, revision: 0 },
+            () =>
+              Effect.sync(() => {
+                accessReads++;
+                return currentAccess;
+              }),
+            (update) => Effect.succeed(update.data),
+            undefined,
+            true,
+            () => Effect.die("revoked fleet badge rendered"),
+          );
 
-        // First event uses cached access.
-        Queue.offerUnsafe(queue, {
-          event: "issueChanged",
-          projectId: VISIBLE_PROJECT,
-          data: issueChange({ version: 2, parentIdentifier: null }),
-        });
+          // An event was already queued when the operator lost access.
+          Queue.offerUnsafe(
+            queue,
+            event === "channelStatusChanged"
+              ? { event, fleetId: ORG, data: null }
+              : {
+                  event,
+                  projectId: VISIBLE_PROJECT,
+                  data: issueChange({ version: 2, parentIdentifier: null }),
+                },
+          );
 
-        // Revoke access and notify the subscriber as UpdateHub does.
-        currentAccess = revoked;
-        subscriber.accessRevision++;
-        Queue.offerUnsafe(queue, "accessChanged");
+          // Revoke access and notify the subscriber as UpdateHub does.
+          currentAccess = revoked;
+          subscriber.accessRevision++;
+          Queue.offerUnsafe(queue, "accessChanged");
 
-        // Subsequent event for the revoked project must never be delivered.
-        Queue.offerUnsafe(queue, {
-          event: "issueChanged",
-          projectId: VISIBLE_PROJECT,
-          data: issueChange({ version: 3, parentIdentifier: null }),
-        });
-        Queue.endUnsafe(queue);
+          // Subsequent event for the revoked project must never be delivered.
+          Queue.offerUnsafe(queue, {
+            event: "issueChanged",
+            projectId: VISIBLE_PROJECT,
+            data: issueChange({ version: 3, parentIdentifier: null }),
+          });
+          Queue.endUnsafe(queue);
 
-        const delivered = yield* Stream.runCollect(stream);
-        // Once for the stale queued event that saw accessRevision advance, and once for the
-        // preserved "accessChanged" hint re-enqueued after clearing the queue.
-        expect(accessReads).toBe(2);
-        expect(subscriber.projects.size).toBe(0);
-        return delivered;
-      }),
-    );
+          const delivered = yield* Stream.runCollect(stream);
+          // Once for the stale queued event that saw accessRevision advance, and once for the
+          // preserved "accessChanged" hint re-enqueued after clearing the queue.
+          expect(accessReads).toBe(2);
+          expect(subscriber.projects.size).toBe(0);
+          return delivered;
+        }),
+      );
 
-    // Because accessRevision was already bumped before the first event was pulled,
-    // the stream refreshes immediately, emits accessChanged, and drops queued/stale payloads.
-    expect(events).toEqual(["event: accessChanged\ndata: null\n\n"]);
-  });
+      // Because accessRevision was already bumped before the first event was pulled,
+      // the stream refreshes immediately, emits accessChanged, and drops queued/stale payloads.
+      expect(events).toEqual(["event: accessChanged\ndata: null\n\n"]);
+    },
+  );
 
   test("delivers before revocation and stops after an in-flight accessChanged invalidation", async () => {
     const events = await Effect.runPromise(

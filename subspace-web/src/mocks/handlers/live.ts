@@ -92,7 +92,11 @@ export const handlers = [
       if (keys.length > maxProjects)
         return problem(400, `Watch at most ${maxProjects} projects.`);
 
-      if (keys.length === 0 && accessMode() !== "scoped")
+      if (
+        keys.length === 0 &&
+        accessMode() !== "scoped" &&
+        !url.searchParams.has("badges")
+      )
         return problem(400, "Name at least one project to watch.");
 
       if (keys.some((key) => !canReadProject(key)))

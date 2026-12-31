@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
+import { inboxNotice } from "../../notification-types";
 import { decisionActivityFor } from "../../decision-activity";
 import { auditLogs, decisions } from "../../db/sqlite-schema";
 import { memberKind, type Member } from "../../identity";
@@ -43,7 +44,7 @@ export function recordDecisionActivitySqlite(
     const commentId =
       typeof fields.changes.commentId === "string" ? fields.changes.commentId : null;
     if (noticeType !== null || event === "comment.edited") {
-      yield* tx.run(sql`
+      const inserted = yield* tx.all<{ user_id: string }>(sql`
         with candidates as (
           select value as user_id, 1 as mentioned from json_each(${mentions})
           union all select ${decision.recordedById}, 0 where ${noticeType} is not null
@@ -71,8 +72,9 @@ export function recordDecisionActivitySqlite(
             else ' commented on a decision.' end
         from recipients r
         where true
-        on conflict do nothing
+        on conflict do nothing returning user_id
       `);
+      for (const row of inserted) yield* publishAfterCommit(inboxNotice(org, row.user_id));
     }
 
     yield* publishAfterCommit(

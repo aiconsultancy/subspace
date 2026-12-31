@@ -24,7 +24,7 @@ export function InboxRailItem({
   const counts = useUnreadCounts();
   const total = counts.data?.total ?? 0;
 
-  useActivityRefresh(notificationKeys.all);
+  useActivityRefresh(notificationKeys.all, true);
 
   if (inboxReadDenied(counts.error)) return null;
 

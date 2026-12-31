@@ -406,7 +406,7 @@ describe("the shared issue activity input", () => {
 });
 
 describe("the SQLite issue activity store", () => {
-  test("records the issue write, audit, inbox and one post-commit event", async () => {
+  test("records the issue write, audit, inbox and scoped post-commit events", async () => {
     await withSqlite((db, path) =>
       Effect.gen(function* () {
         const fixture = yield* seedSqlite(db);
@@ -536,9 +536,18 @@ describe("the SQLite issue activity store", () => {
           body: "Ada Actor mentioned you.",
         });
 
-        expect(events).toHaveLength(1);
-        expect(events[0]?.auditVisible).toBe(1);
-        expect(events[0]?.change).toMatchObject({
+        expect(events).toHaveLength(3);
+        expect(
+          events.filter(({ change }) => "inboxUserId" in change).map(({ change }) => change),
+        ).toEqual(
+          expect.arrayContaining([
+            { organisationId: fixture.org, inboxUserId: fixture.mentioned },
+            { organisationId: fixture.org, inboxUserId: fixture.assignee },
+          ]),
+        );
+        const [issueEvent] = events.filter(({ change }) => "issueId" in change);
+        expect(issueEvent?.auditVisible).toBe(1);
+        expect(issueEvent?.change).toMatchObject({
           organisationId: fixture.org,
           projectId: fixture.home.id,
           projectKey: "HOM",
@@ -550,8 +559,8 @@ describe("the SQLite issue activity store", () => {
           action: "issueCreated",
           actorType: "human",
         });
-        expect(events[0]?.change.occurredAt).toBe(activity!.createdAt.toISOString());
-        expect(result.payloads.map(parseChange)).toEqual([events[0]!.change]);
+        expect(issueEvent?.change.occurredAt).toBe(activity!.createdAt.toISOString());
+        expect(result.payloads.map(parseChange)).toEqual([issueEvent!.change]);
         expect(result.activityId).toBe(activity!.id);
       }),
     );
@@ -643,7 +652,13 @@ describe("the SQLite issue activity store", () => {
           },
         ]);
 
-        const changes = events.map(parseChange);
+        const notices: unknown[] = events
+          .map(parseChange)
+          .filter((event) => "inboxUserId" in event);
+        expect(notices).toEqual(
+          notifications.map(({ userId }) => ({ organisationId: fixture.org, inboxUserId: userId })),
+        );
+        const changes = events.map(parseChange).filter((event) => "issueId" in event);
         expect(changes.map(({ action }) => action)).toEqual([
           "issueCreated",
           "commentCreated",
@@ -1145,8 +1160,17 @@ describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
           changeId: activity?.id,
         });
 
-        const payload = yield* Effect.promise(() => listener.next());
-        expect(payload === null ? null : parseChange(payload)).toMatchObject({
+        const messages = yield* Effect.forEach([1, 2, 3], () =>
+          Effect.promise(() => listener.next()),
+        );
+        const events = messages.map((message) => parseChange(message!));
+        expect(events).toEqual(
+          expect.arrayContaining([
+            { organisationId: fixture.org, inboxUserId: fixture.assignee },
+            { organisationId: fixture.org, inboxUserId: fixture.mentioned },
+          ]),
+        );
+        expect(events.find((event) => "issueId" in event)).toMatchObject({
           organisationId: fixture.org,
           projectId: fixture.home.id,
           projectKey: "HOM",
