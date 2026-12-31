@@ -462,6 +462,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
       await stack.put(favourite(secret.id), undefined, agent, 404);
     });
 
+    if (engine === "postgres") {
+      test("different members can pin documents while one favourite list is locked", async () => {
+        const document = await stack.create(project, "Favourite list lock");
+        await stack.run("begin");
+        try {
+          await stack.run("select id from organisations for share");
+          await stack.run(`select id from users where id = '${stack.lead.id}' for no key update`);
+          await pin(document.id, stack.admin);
+        } finally {
+          await stack.run("rollback");
+        }
+        expect(ids(await pinned(stack.admin))).toContain(document.id);
+        await unpin(document.id, stack.admin);
+      });
+    }
+
     test("dates template changes and keeps the date when reading or copying", async () => {
       const made = await add(projectHome(project.id), "Launch checklist", stack.lead);
       expect(new Date(made.updatedAt).toISOString()).toBe(made.updatedAt);
