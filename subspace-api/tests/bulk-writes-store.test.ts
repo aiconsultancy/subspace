@@ -63,6 +63,14 @@ function checkWriteStatements(
     );
     const enrolledIds = [ids.child, ids.standalone, created.result.id, child.result.id];
     const beforeEnrolment = published.length;
+    const duplicate = yield* run(
+      addCycleIssues(member, cycle.id, [alias.identifier, alias.issueId]).pipe(
+        Effect.match({ onFailure: (error) => error, onSuccess: (result) => result }),
+      ),
+    );
+    expect(duplicate.result).toMatchObject({ status: 400, detail: "Choose each issue once." });
+    expect(duplicate.queries.filter((sql) => /^(update|insert|delete)\b/i.test(sql))).toEqual([]);
+    expect(published).toHaveLength(beforeEnrolment);
     const enrolled = yield* run(
       addCycleIssues(member, cycle.id, [
         "old-2",
@@ -144,6 +152,8 @@ function addBulkTodos(member: Member, selected: SelectedDatabaseValue, statement
     expect(statements.filter((sql) => /^insert into "issue_activity"/i.test(sql))).toHaveLength(
       selected.backend === "sqlite" ? 2 : 1,
     );
+    if (selected.backend === "sqlite")
+      expect(statements.filter((sql) => /^insert into "audit_logs"/i.test(sql))).toHaveLength(2);
     expect(added.items).toHaveLength(72);
     return added.items.map(({ id }) => id);
   });
