@@ -264,8 +264,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "NAV-0",
         "NAV-DOC-0",
       ];
-      const statuses = async (by: Caller): Promise<string[]> =>
-        (await resolve(references, by)).map((card): string => {
+      const statuses = async (by: Caller, asked = references): Promise<string[]> =>
+        (await resolve(asked, by)).map((card): string => {
           expect(card.kind).toBe("chatUpload");
           return card.status;
         });
@@ -274,9 +274,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(await statuses(stack.admin)).toEqual(
         shownToAll.concat("available", "available", "expired", "expired", unknown),
       );
-      expect(await statuses(stack.viewer)).toEqual(
-        shownToAll.concat("missing", "missing", "expired", "missing", unknown),
-      );
+      const shownToViewer = shownToAll.concat("missing", "missing", "expired", "missing", unknown);
+      expect(await statuses(stack.viewer)).toEqual(shownToViewer);
+      // Alone, nothing else in the batch asks for the scope that hides it.
+      const alone = references.map((reference) => statuses(stack.viewer, [reference]));
+      expect((await Promise.all(alone)).flat()).toEqual(shownToViewer);
     });
 
     test("read 50 references with the statements that one of each kind takes", async () => {
@@ -322,6 +324,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(each.flat()).toHaveLength(50);
       expect(all).toBe(await count(each.map(([first]) => first!)));
       expect(all).toBeLessThanOrEqual(14);
+      // The caller, the snapshot and the upload: no scope decides who sees this one.
+      expect(await count([await upload(null)])).toBeLessThanOrEqual(3);
     }, 30_000);
   });
 }

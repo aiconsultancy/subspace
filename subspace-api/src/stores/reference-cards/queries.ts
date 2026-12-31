@@ -48,6 +48,18 @@ type Scope = {
   readonly issueExists: (issueId: SQLWrapper) => SQL;
 } | null;
 
+/** The chat uploads with these client IDs. `chatUploadCard` decides which the reader sees. */
+export const chatUploadsWhere = (
+  { uploads }: typeof postgres | typeof sqlite,
+  organisationId: string,
+  ids: readonly string[],
+) =>
+  and(
+    eq(uploads.organisationId, organisationId),
+    inArray(uploads.clientId, ids),
+    eq(uploads.kind, "chat"),
+  );
+
 /**
  * One statement for each kind of card, whatever the number of references. A record outside the
  * reader's scope gives no row, exactly as one that does not exist.
@@ -59,7 +71,7 @@ export function referenceCardQueries(
   milliseconds: (time: SQL) => SQL,
 ) {
   const { decisions, documents, documentRevisions, issueAliases, issueDocuments, issues } = schema;
-  const { states, uploads, users } = schema;
+  const { states, users } = schema;
   const visible = (projectId: SQL) =>
     scope ? sql`and ${projectId} in ${scope.projects}` : sql.empty();
   /** At least one of the lists holds a value. */
@@ -138,11 +150,5 @@ export function referenceCardQueries(
       where issue.organisation_id = ${organisationId} and issue.id in ${ids}
         ${visible(sql`issue.project_id`)}
     `,
-    uploads: (ids: readonly string[]) =>
-      and(
-        eq(uploads.organisationId, organisationId),
-        inArray(uploads.clientId, ids),
-        eq(uploads.kind, "chat"),
-      ),
   };
 }

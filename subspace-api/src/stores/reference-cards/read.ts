@@ -1,5 +1,4 @@
 import { Effect, Schema } from "effect";
-import type { SQL } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { onBackend } from "../../db/selected";
@@ -31,6 +30,7 @@ import type { SnapshotProgress } from "../issue-snapshot/contract";
 import { readPostgresIssueProgress } from "../issue-snapshot/postgres";
 import { readSqliteIssueProgress } from "../issue-snapshot/sqlite";
 import {
+  chatUploadsWhere,
   referenceCardQueries,
   type DecisionCardRow,
   type DocumentCardRow,
@@ -55,7 +55,7 @@ type Engine = {
   readonly rows: ReadRows;
   readonly queries: ReturnType<typeof referenceCardQueries>;
   readonly progress: (ids: readonly string[]) => Query<readonly SnapshotProgress[]>;
-  readonly uploads: (where: SQL | undefined) => Query<readonly UploadRow[]>;
+  readonly uploads: readonly UploadRow[];
   readonly github: GithubReadReads;
 };
 
@@ -177,17 +177,16 @@ function decisionCards(
 }
 
 /** The uploads by client ID, with what their access rule asks. */
-function sourcedUploads({ policy, rows, queries, uploads }: Engine, ids: readonly string[]) {
+function sourcedUploads({ policy, rows, queries, uploads }: Engine) {
   return Effect.gen(function* () {
-    const found = ids.length ? yield* uploads(queries.uploads(ids)) : [];
-    const sources = [...new Set(found.flatMap((row) => row.sourceIssueId ?? []))];
+    const sources = [...new Set(uploads.flatMap((row) => row.sourceIssueId ?? []))];
     const readable = new Set(
       (sources.length ? yield* rows<{ id: string }>(queries.readableIssues(sources)) : []).map(
         ({ id }) => id,
       ),
     );
     return new Map(
-      found.map((row) => [
+      uploads.map((row) => [
         row.clientId,
         {
           row,
@@ -210,7 +209,7 @@ function cardsWith(engine: Engine, keys: ReferenceKeys) {
           : []
         ).map((card) => [card.reference, card]),
       ),
-      uploads: yield* sourcedUploads(engine, keys.uploads),
+      uploads: yield* sourcedUploads(engine),
       pulls: new Map(
         (yield* resolvePullRequestsWith(
           engine.github,
@@ -224,6 +223,24 @@ function cardsWith(engine: Engine, keys: ReferenceKeys) {
 }
 
 /**
+ * The uploads asked for, and the reader's scope if any card depends on it. Everyone in the
+ * organisation sees a verified upload that has no source issue, so those alone do not need it.
+ */
+function uploadsAndPolicy<E>(
+  { uploads: ids, ...records }: ReferenceKeys,
+  uploads: Query<readonly UploadRow[]>,
+  scoped: Effect.Effect<InitiativePolicy | null, E>,
+) {
+  return Effect.gen(function* () {
+    const found = ids.length ? yield* uploads : [];
+    const needed =
+      Object.values(records).some((keys) => keys.length > 0) ||
+      found.some((row) => !row.chatSourceVerified || row.sourceIssueId !== null);
+    return { uploads: found, policy: needed ? yield* scoped : null };
+  });
+}
+
+/**
  * Reads what reference tiles show, in one snapshot and a number of statements that does not grow
  * with the number of references.
  */
@@ -233,7 +250,14 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
-            const policy = yield* postgresInitiativeAuthorisation(tx).scoped(member);
+            const { uploads, policy } = yield* uploadsAndPolicy(
+              keys,
+              tx
+                .select()
+                .from(postgres.uploads)
+                .where(chatUploadsWhere(postgres, member.organisationId, keys.uploads)),
+              postgresInitiativeAuthorisation(tx).scoped(member),
+            );
             const projects = policy && readableProjectIds(member, policy);
             return yield* cardsWith(
               {
@@ -251,7 +275,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
                 ),
                 progress: (ids) =>
                   readPostgresIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
-                uploads: (where) => tx.select().from(postgres.uploads).where(where),
+                uploads,
                 github: githubReadsPostgres(tx),
               },
               keys,
@@ -263,7 +287,14 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
       sqliteReadSnapshot(
         db.transaction((tx) =>
           Effect.gen(function* () {
-            const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+            const { uploads, policy } = yield* uploadsAndPolicy(
+              keys,
+              tx
+                .select()
+                .from(sqlite.uploads)
+                .where(chatUploadsWhere(sqlite, member.organisationId, keys.uploads)),
+              sqliteInitiativeAuthorisation(tx).scoped(member),
+            );
             const projects = policy && readableProjectIdsSqlite(member, policy);
             return yield* cardsWith(
               {
@@ -281,7 +312,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
                 ),
                 progress: (ids) =>
                   readSqliteIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
-                uploads: (where) => tx.select().from(sqlite.uploads).where(where),
+                uploads,
                 github: githubReadsSqlite(tx),
               },
               keys,
