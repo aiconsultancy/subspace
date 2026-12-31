@@ -152,6 +152,7 @@ fn client(origin: &str, route: Route) -> crate::Client {
     let base = url::Url::parse(&format!("{origin}/")).unwrap();
     crate::Client {
         agent: crate::native::agent(None, &route).unwrap(),
+        whoami: Default::default(),
         base,
         access_jwt: None,
         device_account: None,

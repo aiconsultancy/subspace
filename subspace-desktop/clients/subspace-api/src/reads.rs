@@ -2,8 +2,7 @@
 //! their workflow states, issues and their groups, decisions, comments,
 //! relations and pull requests. NETT answers from its own routes.
 use crate::model::{
-    self, Comment, IssueDetail, IssueGroups, IssueListItem, Me, Page, Project, Relation,
-    WorkflowState,
+    self, Comment, IssueDetail, IssueGroups, IssueListItem, Page, Project, Relation, WorkflowState,
 };
 use crate::search_cache::{self, Cache, Restored, Source};
 use crate::{
@@ -15,13 +14,6 @@ use std::collections::HashSet;
 mod membership_fleets;
 
 impl Client {
-    pub fn me(&self) -> Result<Me, Error> {
-        if self.backend == Backend::Nett {
-            return self.nett_me();
-        }
-        self.get(&["me"], &[])
-    }
-
     /// Initiative memberships of the current caller. Read each assigned fleet
     /// whose details were not included. The shared initiative catalogue
     /// retries missing details with backoff.

@@ -19,11 +19,15 @@ impl Client {
     }
     pub fn create_chat_upload(&self, draft: &UploadDraft) -> Result<Upload, UploadError> {
         self.chat_service()?;
-        let user = self.me().map_err(UploadError::from)?.user_id;
+        let user = self.me_afresh().map_err(UploadError::from)?.user_id;
         if self.backend == crate::Backend::Nett {
             let upload = self.nett_create_chat_upload(draft)?;
             if !matches_draft(&upload, draft, &user)
-                || self.me().map_err(|_| UploadError::Unconfirmed)?.user_id != user
+                || self
+                    .me_afresh()
+                    .map_err(|_| UploadError::Unconfirmed)?
+                    .user_id
+                    != user
             {
                 return Err(UploadError::Unconfirmed);
             }
@@ -32,7 +36,11 @@ impl Client {
         let body = super::encoding::create(draft).map_err(|_| UploadError::Invalid)?;
         let upload: Upload = self.chat_post_bytes(&["chat", "uploads"], &body)?;
         if !matches_draft(&upload, draft, &user)
-            || self.me().map_err(|_| UploadError::Unconfirmed)?.user_id != user
+            || self
+                .me_afresh()
+                .map_err(|_| UploadError::Unconfirmed)?
+                .user_id
+                != user
         {
             return Err(UploadError::Unconfirmed);
         }
@@ -45,14 +53,14 @@ impl Client {
             crate::nett::chat_wait(draft)?;
         }
         self.chat_service()?;
-        let user = self.me().map_err(UploadError::from)?.user_id;
+        let user = self.me_afresh().map_err(UploadError::from)?.user_id;
         let upload = if self.backend == crate::Backend::Nett {
             validate(self.nett_check_chat_upload(draft)?)?
         } else {
             self.chat_upload(&draft.reference())?
         };
         if !matches_draft(&upload, draft, &user)
-            || self.me().map_err(UploadError::from)?.user_id != user
+            || self.me_afresh().map_err(UploadError::from)?.user_id != user
         {
             return Err(UploadError::Conflict);
         }

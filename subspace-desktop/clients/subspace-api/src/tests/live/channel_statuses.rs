@@ -7,7 +7,7 @@ use super::server::Server;
 use super::{client, sse};
 use crate::channel_status::{ChannelUpdate, ChannelUpdates};
 
-async fn next(updates: &mut ChannelUpdates) -> Option<ChannelUpdate> {
+pub(super) async fn next(updates: &mut ChannelUpdates) -> Option<ChannelUpdate> {
     tokio::time::timeout(Duration::from_secs(15), updates.next())
         .await
         .expect("no channel update arrived")

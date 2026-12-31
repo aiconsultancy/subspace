@@ -196,6 +196,14 @@ impl Client {
         Ok(result)
     }
 
+    /// A write is sent once, and nobody can tell whether one that fails was
+    /// saved. Asking again who is signed in finds a service that cannot be
+    /// reached before anything is sent.
+    fn document_write<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
+        self.whoami.forget();
+        self.document_request(request)
+    }
+
     /// Sends one write. A 201 confirms a new record, a 200 a changed one.
     pub(super) fn write_documents<T: DeserializeOwned>(
         &self,
@@ -203,7 +211,7 @@ impl Client {
         success: StatusCode,
         method: WriteMethod,
     ) -> Result<T, DocumentWriteError> {
-        let request = self.document_request(request)?;
+        let request = self.document_write(request)?;
         let response = self.send_write(&request, method)?;
         self.confirmed(response, success)
             .map_err(unconfirmed_status)
@@ -214,7 +222,7 @@ impl Client {
         request: Request<'_>,
         method: WriteMethod,
     ) -> Result<(), DocumentWriteError> {
-        let request = self.document_request(request)?;
+        let request = self.document_write(request)?;
         let response = self.send_write(&request, method)?;
         let result = confirm_response(response, StatusCode::NO_CONTENT)
             .map(drop)

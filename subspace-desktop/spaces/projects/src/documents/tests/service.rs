@@ -181,6 +181,22 @@ impl Service {
         self.record.lock().unwrap()
     }
 
+    /// From here on the Space's client follows live updates, as the app's
+    /// does. The service has none.
+    pub(crate) fn follow_updates(&self) {
+        let api = format!("{}/api", self.mock.base_url());
+        STAND_IN.set(Some(Client::loopback(&api, None).unwrap()));
+    }
+
+    /// How many times it was asked who is signed in.
+    pub(crate) fn asked_who(&self) -> usize {
+        let requests = self.mock.requests();
+        requests
+            .iter()
+            .filter(|seen| route(&seen.path) == "/me")
+            .count()
+    }
+
     /// How many requests it was sent.
     pub(crate) fn requests(&self) -> usize {
         self.mock.requests().len()

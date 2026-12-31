@@ -53,6 +53,9 @@ impl Session {
     ) -> Result<(), LiveError> {
         let mut stream = live::connect(http, client, projects).await?;
         stream.ready().await?;
+        // The access or the server itself may have changed while no stream
+        // was open.
+        client.whoami.forget();
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
         }

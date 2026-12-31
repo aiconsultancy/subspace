@@ -11,6 +11,9 @@ use ureq::{
 };
 use url::Url;
 
+#[cfg(any(debug_assertions, feature = "test-support"))]
+use crate::whoami::WhoAmI;
+
 pub(crate) const MAX_JSON_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const PAGE_SIZE: u32 = 50;
 const MAX_SEGMENT_BYTES: usize = 256;
@@ -123,16 +126,17 @@ pub(crate) fn validate_segments<'a>(segments: impl Iterator<Item = &'a str>) -> 
 }
 
 #[cfg(any(debug_assertions, feature = "test-support"))]
-pub(crate) fn agent_for(base: &Url) -> ureq::Agent {
-    agent_with_flow(base, None)
+pub(crate) fn agent_for(base: &Url, whoami: &WhoAmI) -> ureq::Agent {
+    agent_with_flow(base, None, whoami)
 }
 
 /// The loopback agent, and for a NETT client also NETT's flow control for
 /// `account`.
 #[cfg(any(debug_assertions, feature = "test-support"))]
-pub(crate) fn agent_with_flow(base: &Url, flow: Option<u64>) -> ureq::Agent {
+pub(crate) fn agent_with_flow(base: &Url, flow: Option<u64>, whoami: &WhoAmI) -> ureq::Agent {
     #[cfg(debug_assertions)]
     if crate::fixture::loopback_url(base.as_str()).is_ok() {
+        let whoami = whoami.clone();
         // A separate pool prevents a loopback assertion reaching an environment proxy.
         return ureq::Agent::config_builder()
             .proxy(None)
@@ -141,10 +145,10 @@ pub(crate) fn agent_with_flow(base: &Url, flow: Option<u64>) -> ureq::Agent {
                 move |mut request: ureq::http::Request<ureq::SendBody>,
                       next: ureq::middleware::MiddlewareNext| {
                     crate::nett::add_organisation_header(&mut request);
-                    match flow {
+                    whoami.heed(match flow {
                         Some(account) => crate::nett::flow::through(account, request, next),
                         None => next.handle(request),
-                    }
+                    })
                 },
             )
             .tls_config(
@@ -156,7 +160,7 @@ pub(crate) fn agent_with_flow(base: &Url, flow: Option<u64>) -> ureq::Agent {
             .build()
             .into();
     }
-    let _ = (base, flow);
+    let _ = (base, flow, whoami);
     subspace_framework::core::http::agent().clone()
 }
 

@@ -74,6 +74,7 @@ impl Client {
         Ok(Self {
             base,
             agent,
+            whoami: Default::default(),
             access_jwt: None,
             device_account: Some(account),
             live: false,

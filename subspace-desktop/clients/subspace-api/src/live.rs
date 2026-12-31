@@ -9,7 +9,7 @@ pub(crate) use follow::{News, follow_updates};
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
-use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
+use crate::{Client, Error, NativeLease, fixture, native, pacing, transport, whoami::WhoAmI};
 use protocol::Records;
 use reqwest::{
     StatusCode,
@@ -245,6 +245,7 @@ pub(crate) async fn connect(
     }
     check_response(&response, client.backend == crate::Backend::Nett)?;
     Ok(EventStream {
+        whoami: client.whoami.clone(),
         response,
         records: Records::default(),
     })
@@ -298,6 +299,7 @@ fn check_response(response: &Response, nett: bool) -> Result<(), LiveError> {
 }
 
 pub(crate) struct EventStream {
+    whoami: WhoAmI,
     response: Response,
     records: Records,
 }
@@ -328,7 +330,11 @@ impl EventStream {
             let chunk = chunk(&mut self.response).await?.ok_or(LiveError::Closed)?;
             self.records.push(&chunk)?;
         }
-        self.records.ready.pop_front().ok_or(LiveError::Protocol)
+        let record = self.records.ready.pop_front().ok_or(LiveError::Protocol)?;
+        if record == Record::AccessChanged {
+            self.whoami.forget();
+        }
+        Ok(record)
     }
 }
 
