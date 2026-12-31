@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -12,6 +12,9 @@ import { issueColumns, issueRow, subtreeIds } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
+
+// Keep the recursive row on the outside so SQLite probes by parent, even in a flat issue list.
+const joinChildren = sql`cross join issues child indexed by issues_parent_order_idx`;
 
 const projectRow = (row: typeof sqlite.projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -50,7 +53,10 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
         .where(
           and(
             eq(sqlite.issues.organisationId, canonicalId(organisationId)),
-            inArray(sqlite.issues.id, subtreeIds(canonicalId(organisationId), rootId)),
+            inArray(
+              sqlite.issues.id,
+              subtreeIds(canonicalId(organisationId), rootId, joinChildren),
+            ),
           ),
         )
         .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))

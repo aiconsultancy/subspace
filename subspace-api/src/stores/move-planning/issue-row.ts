@@ -39,12 +39,17 @@ export const issueRow = (row: IssueRecord): MoveIssueRow => ({
 
 // Follow parent links across projects and through archived issues so the planner can validate
 // the whole move. UNION also terminates if old data has a cycle.
-export const subtreeIds = (organisationId: string, rootId: string) => sql`(
+export const subtreeIds = (
+  organisationId: string,
+  rootId: string,
+  joinChildren = sql`join issues child`,
+) => sql`(
   with recursive subtree(id) as (
     select id from issues where organisation_id = ${organisationId} and id = ${rootId}
     union
     select child.id from subtree
-    join issues child on child.organisation_id = ${organisationId} and child.parent_id = subtree.id
+    ${joinChildren}
+      on child.organisation_id = ${organisationId} and child.parent_id = subtree.id
   )
   select id from subtree limit ${maximumMoveIssues + 1}
 )`;
