@@ -211,7 +211,7 @@ export function cyclesSqlite(
             ),
           );
         const activities = rows.map((issue) => cycleAssignmentActivity(member, issue, cycleId));
-        yield* append.many(activities);
+        yield* append(activities);
       }),
     audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
   };

@@ -39,7 +39,7 @@ export function sqliteTodoStore(
   return {
     ...sqliteTodoReadStore(tx),
     ...issueScopeWritesSqlite(tx, append),
-    recordActivities: append.many,
+    recordActivities: append,
     row: (organisationId, issueId, todoId) =>
       tx
         .select()
