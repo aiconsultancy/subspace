@@ -1,3 +1,4 @@
+import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import { sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import {
@@ -68,7 +69,6 @@ export type Maintenance = Bindings & {
   retry?: { tick: number; ships: readonly string[] };
   batch?: {
     outcomes?: SeenOutcomes;
-    through: number;
     summary: string;
     generated?: { headline: string; body: string; nextStep: string };
     bindings?: Bindings;
@@ -85,6 +85,27 @@ export type Maintenance = Bindings & {
     nextDueAt: string | null;
   };
 };
+// Keep the tracker marker in JSON for the history query. The API alone reads
+// this storage format and still accepts rows written as plain JSON.
+export function encodeMaintenance(state: Maintenance) {
+  const json = JSON.stringify(state);
+  if (json.length < 4096) return json;
+  const packed = JSON.stringify({
+    trackerReplacement: state.trackerReplacement,
+    packed: brotliCompressSync(json, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
+    }).toString("base64"),
+  });
+  return Buffer.byteLength(packed) < Buffer.byteLength(json) ? packed : json;
+}
+
+export function decodeMaintenance(json: string): Maintenance {
+  const state: Maintenance | { packed: string } = JSON.parse(json);
+  return "packed" in state
+    ? JSON.parse(brotliDecompressSync(Buffer.from(state.packed, "base64")).toString("utf8"))
+    : state;
+}
+
 type Task = { id: string; projectId: string; reference: string };
 type Pull = {
   id: string;

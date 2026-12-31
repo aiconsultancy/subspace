@@ -5,7 +5,12 @@ import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
-import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
+import {
+  decodeMaintenance,
+  type Maintenance,
+  type Publication,
+  type RequestLedger,
+} from "../src/stores/channel-maintenance";
 import {
   channelRequestCounts,
   channelStatus,
@@ -374,6 +379,73 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member) {
   });
 }
 
+function verifyMaintenanceSize(f: ReturnType<typeof fixture>, owner: Member, admiral: Member) {
+  return Effect.gen(function* () {
+    const fleet = f.fleet.id;
+    let previous = 1;
+    for (const count of [320, 2000]) {
+      const issues = Array.from({ length: count - previous }, (_, i) => ({
+        ...f.issue,
+        id: crypto.randomUUID(),
+        identifier: `WEB-${previous + i + 1}`,
+        number: previous + i + 1,
+        stateId: f.completed,
+      }));
+      for (let i = 0; i < issues.length; i += 100) {
+        const batch = issues.slice(i, i + 100);
+        yield* onBackend({
+          postgres: (db) => db.insert(postgres.issues).values(batch),
+          sqlite: ({ db }) =>
+            db
+              .insert(sqlite.issues)
+              .values(batch.map((issue) => ({ ...issue, ...issueTextValues(issue) }))),
+        });
+      }
+      const result = yield* reconcileChannelStatus(signed(admiral), fleet, {
+        refresh: true,
+        intervalMinutes: 240,
+      });
+      const [row] = yield* alter<{
+        maintenance: string;
+      }>(sql`select maintenance from channel_statuses
+        where fleet_id=${fleet} and channel_key='starbase' and revision=${result.revision}`);
+      const packed = row!.maintenance;
+      const decoded = decodeMaintenance(packed);
+      const plain = JSON.stringify(decoded);
+      expect(Buffer.byteLength(packed)).toBeLessThan(Buffer.byteLength(plain) * 0.6);
+      expect(Object.keys(decoded.batch?.outcomes ?? {})).toHaveLength(count);
+      const reader = () => channelStatus(owner, fleet, {});
+      const officer = () => channelStatus(signed(admiral), fleet, {});
+      const before = yield* reader();
+      const writeView = yield* officer();
+      expect(before.current?.body).toContain(`${count - 1} complete`);
+      const store = (maintenance: string) =>
+        alter(sql`update channel_statuses set maintenance=${maintenance}
+        where fleet_id=${fleet} and channel_key='starbase' and revision=${result.revision} returning revision`);
+      yield* store(plain);
+      expect(yield* reader()).toEqual(before);
+      expect(yield* officer()).toEqual(writeView);
+      yield* store(packed);
+      previous = count;
+    }
+    yield* guardWrites;
+    try {
+      yield* forbidWrites;
+      const renewal = yield* reconcileChannelStatus(signed(admiral), fleet, {
+        intervalMinutes: 240,
+      });
+      expect(renewal.changed).toBe(false);
+    } finally {
+      yield* releaseWrites;
+    }
+    yield* alter(sql`delete from channel_statuses where fleet_id=${fleet} returning revision`);
+    yield* alter(sql`delete from channel_requests where fleet_id=${fleet} returning fleet_id`);
+    yield* alter(
+      sql`delete from issues where organisation_id=${f.organisation.id} and id<>${f.issue.id} returning id`,
+    );
+  });
+}
+
 const moveIssue = (id: string, stateId: string, updatedAt: Date) =>
   onBackend({
     postgres: (db) =>
@@ -472,7 +544,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       const [stored] = yield* alter<{ maintenance: string }>(
         sql`select maintenance from channel_statuses where channel_key='starbase' order by revision desc limit 1`,
       );
-      const legacy: Maintenance = JSON.parse(stored!.maintenance);
+      const legacy = decodeMaintenance(stored!.maintenance);
       delete legacy.observations;
       yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(legacy)}
         where channel_key='starbase' returning revision`);
@@ -1852,7 +1924,7 @@ function verifyQuietRenewal(
       const held = yield* alter<{ maintenance: string }>(
         sql`select maintenance from channel_statuses where channel_key='starbase' order by revision desc`,
       );
-      expect(JSON.parse(held[0]!.maintenance).retry.ships).toEqual([captain.agentShipId]);
+      expect(decodeMaintenance(held[0]!.maintenance).retry?.ships).toEqual([captain.agentShipId!]);
 
       // These change what readers see and have no live event of their own.
       yield* renew(captain);
@@ -2065,7 +2137,7 @@ function verifyIdleShip(
     const [tracker] = yield* alter<{ maintenance: string; revision: number }>(
       sql`select maintenance, revision from channel_statuses where channel_key=${shipId} order by revision desc limit 1`,
     );
-    const changed = { ...JSON.parse(tracker!.maintenance), dependencies: ["departed"] };
+    const changed = { ...decodeMaintenance(tracker!.maintenance), dependencies: ["departed"] };
     yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(changed)}
       where channel_key=${shipId} and revision=${tracker!.revision} returning revision`);
     expect(yield* view()).toMatchObject({ current: before.current, freshness: "pending" });
@@ -2214,7 +2286,11 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         projectId: f.project.id,
         repository: "example/app",
       });
-      yield* Effect.andThen(verifyApprovalBatch(f, owner!), verifyFleetCounts(f, owner!)).pipe(
+      yield* Effect.gen(function* () {
+        yield* verifyApprovalBatch(f, owner!);
+        yield* verifyFleetCounts(f, owner!);
+        yield* verifyMaintenanceSize(f, owner!, ra!);
+      }).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2582,6 +2658,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           });
           yield* verifyApprovalBatch(f, owner!);
           yield* verifyFleetCounts(f, owner!);
+          yield* verifyMaintenanceSize(f, owner!, ra!);
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
