@@ -67,7 +67,7 @@ export function commentQueries(
     replyCount: sql`(select count(*) from ${comments} as reply where
         reply.organisation_id = ${comments.organisationId} and reply.issue_id = ${comments.issueId}
         and reply.parent_comment_id = ${comments.id})`.mapWith(Number),
-    // Both reads name the issue, so that neither goes through the comments of other issues.
+    // Both reads name the issue, so that the index that starts with it can serve them.
     firstReplies: (issueId: string, rootIds: readonly string[], limit: number) =>
       and(
         issue(issueId),
