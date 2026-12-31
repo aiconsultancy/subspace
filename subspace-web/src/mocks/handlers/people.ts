@@ -35,7 +35,11 @@ function choice(person: FixturePerson): UserChoice {
  */
 function directory(url: URL) {
   const reference = url.searchParams.get("project");
-  const keys = url.searchParams.getAll("projectKeys");
+
+  const keys = url.searchParams
+    .getAll("projectKeys")
+    .map((key) => key.toUpperCase());
+
   const kind = url.searchParams.get("kind");
 
   const matching = everyone.filter(
@@ -59,13 +63,13 @@ function directory(url: URL) {
   if (reference !== null && named.length === 0)
     return problem(404, "Project not found.");
 
-  const reach = matching.filter(
-    (person) =>
-      accessMode() !== "scoped" ||
-      named.some(
-        ({ initiativeId }) =>
-          person.isAdmin || person.roles[initiativeId ?? ""] !== undefined,
-      ),
+  const reach = matching.filter((person) =>
+    named.some(
+      ({ initiativeId }) =>
+        accessMode() !== "scoped" ||
+        person.isAdmin ||
+        person.roles[initiativeId ?? ""] !== undefined,
+    ),
   );
 
   return pageResponse(
@@ -80,6 +84,7 @@ function initiativeReviewers(homeId: string, url: URL) {
 
   if (
     query.has("project") ||
+    query.has("projectKeys") ||
     query.has("decisionAssignees") ||
     query.get("kind") === "agent"
   )
@@ -119,6 +124,9 @@ export const handlers = [
 
       if (homeId !== null)
         return initiativeReviewers(homeId.toLowerCase(), url);
+
+      if (query.has("projectKeys") && query.has("project"))
+        return problem(400, "Name one project or several, not both.");
 
       if (query.get("decisionAssignees") === "true")
         return decisionAssignees(url);

@@ -439,8 +439,9 @@ export function readableInitiatives(): Initiative[] {
  */
 export function accessView(url: URL) {
   if (
-    url.searchParams.has("project") ||
-    url.searchParams.has("decisionAssignees")
+    ["project", "projectKeys", "decisionAssignees", "reviewInitiative"].some(
+      (name) => url.searchParams.has(name),
+    )
   )
     return problem(
       400,
