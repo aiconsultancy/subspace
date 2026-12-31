@@ -3,14 +3,16 @@ import { Database as SqliteConnection } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Queue } from "effect";
+import { agentHeader } from "../src/agent-listener";
 import { postgresRuntimeTimeouts } from "../src/api";
 import { Database, databaseLayer } from "../src/db";
 import { runCommand } from "../src/db/command";
 import { onBackend } from "../src/db/selected";
 import { purgeAgentTokenIds } from "../src/agent-keys";
+import { mintEnrolmentToken } from "../src/enrolment";
 import { handleDb } from "../src/middleware";
 import { purgeChannelHistory } from "../src/stores/channel-status";
-import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import { entraTenant, freePort, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
 test.skipIf(!testDatabase)(
@@ -35,20 +37,45 @@ test.skipIf(!testDatabase)(
         for each statement execute function observe_limits();
     `);
       const tenant = await entraTenant();
-      api = await startApi(url, tenant.env, tenant.fetchRemote);
+      const agentPort = freePort();
+      const server = await startApi(
+        url,
+        {
+          ...tenant.env,
+          AGENT_PORT: String(agentPort),
+          AGENT_ORGANISATION: `entra:${tenant.tenant}`,
+        },
+        tenant.fetchRemote,
+      );
+      api = server;
       const token = await tenant.sign(crypto.randomUUID());
-      expect((await api.call("/api/v1/me", token)).status).toBe(200);
+      expect((await server.call("/api/v1/me", token)).status).toBe(200);
       const { rows } = await client.query("select distinct * from observed_limits");
       expect(rows).toEqual([{ statement: "30s", idle: "1min" }]);
 
-      for (const [table, path] of [
-        ["users", "/api/v1/me"],
-        ["projects", "/api/v1/projects"],
+      const enrolment = mintEnrolmentToken(crypto.randomUUID());
+      for (const [table, request, unlockedStatus] of [
+        ["users", () => server.call("/api/v1/me", token), 200],
+        ["projects", () => server.call("/api/v1/projects", token), 200],
+        [
+          "enrolment_tokens",
+          () => server.call("/api/v1/agents/enrol", enrolment.token, "POST", {}),
+          401,
+        ],
+        [
+          "users",
+          () =>
+            fetch(`http://127.0.0.1:${agentPort}/api/v1/me`, {
+              headers: { [agentHeader]: "example-agent" },
+              signal: AbortSignal.timeout(10_000),
+            }),
+          401,
+        ],
       ] as const) {
         await client.query("begin");
         try {
           await client.query(`lock table ${table} in access exclusive mode`);
-          const response = await api.call(path, token);
+          const response = await request();
           expect(response.status).toBe(503);
           expect(await response.json()).toMatchObject({
             status: 503,
@@ -57,7 +84,7 @@ test.skipIf(!testDatabase)(
         } finally {
           await client.query("rollback");
         }
-        expect((await api.call(path, token)).status).toBe(200);
+        expect((await request()).status).toBe(unlockedStatus);
       }
     } finally {
       await api?.close();

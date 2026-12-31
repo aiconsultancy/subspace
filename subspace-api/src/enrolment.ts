@@ -19,12 +19,12 @@ import { CurrentMember, type Member } from "./identity";
 import { mintOneTimeToken, readOneTimeToken, sameHash } from "./one-time-tokens";
 import {
   BearerAuth,
-  databaseFailure,
+  failDatabaseOperation,
   handleDb,
   ValidationErrors,
   versionedApi,
 } from "./middleware";
-import { endpointErrors, InternalError, problem, Unauthorised } from "./problems";
+import { endpointErrors, InternalError, problem, Unauthorised, Unavailable } from "./problems";
 import type {
   EnrolmentTokenStore,
   NewTokenRow,
@@ -79,7 +79,7 @@ export class EnrolmentAuth extends HttpApiMiddleware.Service<
   { provides: EnrolmentGrant }
 >()("subspace/EnrolmentAuth", {
   security: { enrolmentToken: HttpApiSecurity.bearer },
-  error: [Unauthorised, InternalError],
+  error: [Unauthorised, InternalError, Unavailable],
 }) {}
 
 /**
@@ -92,12 +92,13 @@ export const checkEnrolmentToken = (store: EnrolmentAuthStore, token: string) =>
   Effect.gen(function* () {
     const read = readEnrolmentToken(token);
     if (!read) return yield* Effect.fail(problem(401, invalidToken));
-    const row = yield* store.findGrant(read.id).pipe(
-      Effect.tapError((error) =>
-        Effect.logError("The enrolment token could not be read", databaseFailure(error)),
-      ),
-      Effect.mapError(() => problem(500, "The enrolment token could not be checked.")),
-    );
+    const row = yield* store
+      .findGrant(read.id)
+      .pipe(
+        Effect.catch((error) =>
+          failDatabaseOperation(error, "The enrolment token could not be checked."),
+        ),
+      );
     if (!row || !sameHash(read.hash, row.tokenHash))
       return yield* Effect.fail(problem(401, invalidToken));
     const reason = spent(row);
