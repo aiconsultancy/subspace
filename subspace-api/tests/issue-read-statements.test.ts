@@ -262,6 +262,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
         archivedAt: expect.any(String),
         deletedAt: expect.any(String),
       });
+      // The archived thread no longer counts.
+      expect(await stack.call(200, `/issues/${issue.id}`, stack.viewer)).toMatchObject({
+        commentCount: 2 + longReplies.length,
+      });
       for (const refused of ["0", "11"])
         await stack.call(400, `${path}?replies=${refused}`, stack.viewer);
     }, 60_000);
