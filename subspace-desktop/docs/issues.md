@@ -337,6 +337,12 @@ it cancels the old stream and opens a new one for the settled scope. The
 `ready` event confirms the subscription. The open issue and list head are
 then read again, including on reconnect.
 
+Until there is a project to follow, as before Issues first opens, the client
+follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
+`accessChanged` event says when to read the projects again. An older API
+refuses it outside scoped access. The client then reads the access every 30 s
+and asks for the stream again after five minutes.
+
 An `issueChanged` hint queues `Task::Recheck` for the open issue (when it or
 its parent matches) and `Task::ListHead` for the list (when it holds that row
 or shows that project), whatever the hint's `version`: the API keeps the

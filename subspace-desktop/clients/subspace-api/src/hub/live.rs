@@ -91,6 +91,7 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
 async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
     while let Some(scope) = settled_scope(weak).await {
+        let own = scope.projects.is_empty();
         let mut session = Session::new(scope.generation);
         let result = tokio::select! {
             biased;
@@ -114,10 +115,15 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
         {
             return;
         }
-        if error == LiveError::Unavailable {
+        let missing = error == LiveError::Unavailable;
+        if missing && !own {
             catalogue::request(weak, scope.generation, false);
         }
-        let delay = backoff.next(rand::random_range(0.0..=1.0));
+        let delay = if own && (missing || error == LiveError::Refused) {
+            live::ASK_AGAIN
+        } else {
+            backoff.next(rand::random_range(0.0..=1.0))
+        };
         tokio::select! {
             () = wait_for_scope_change(weak, &scope) => {
                 backoff.reset();
@@ -144,7 +150,8 @@ fn retry_status(error: LiveError) -> LiveStatus {
 struct StreamScope {
     generation: super::ScopeGeneration,
     projects: BTreeSet<String>,
-    access_only: bool,
+    /// Whether the person's own stream can tell of access changes meanwhile.
+    own: bool,
 }
 
 /// An empty project set means the current account has no view to follow.
@@ -162,12 +169,7 @@ fn scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     Some(StreamScope {
         generation: state.snapshot.generation,
         projects: hints::bounded(projects, &state),
-        access_only: shared.client.service() == crate::Backend::Subspace
-            && state
-                .snapshot
-                .me
-                .as_ref()
-                .is_some_and(|me| me.scoped_access().is_some()),
+        own: shared.client.service() == crate::Backend::Subspace && state.snapshot.me.is_some(),
     })
 }
 
@@ -175,7 +177,7 @@ async fn settled_scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     loop {
         let before = scope(weak)?;
         tokio::time::sleep(SCOPE_SETTLE).await;
-        if (before.access_only || !before.projects.is_empty()) && scope(weak)? == before {
+        if (before.own || !before.projects.is_empty()) && scope(weak)? == before {
             return Some(before);
         }
     }

@@ -34,3 +34,21 @@ renewal only when a reader would see a difference. A request that comes from
 the tracker rather than from the officer, such as a decision assigned to the
 reader, is announced with that renewal. It can take a minute instead of 15
 seconds unless Issues follows its project.
+
+## Access before Issues opens
+
+The shared hub asked who is signed in and which projects they can see every
+30 seconds until Issues followed a project. Only a change of access needs the
+answer: it discards what the tracker Spaces hold and keep offline. The hub now
+follows the person's own update stream until then and reads both when the API
+says that the access changed, and once as each stream opens.
+
+| Ten idle minutes without Issues | Before | After |
+|---|---:|---:|
+| Reads of the person and their projects | 40 | 8 |
+| Streams opened | 0 | 4 |
+
+`before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock`
+counts the reads on the short clock of the tests. The table gives them for the
+app's 30 seconds and streams of three minutes, and for a person with access to
+the whole organisation; scoped access already followed the stream.

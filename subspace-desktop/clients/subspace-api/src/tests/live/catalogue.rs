@@ -97,7 +97,7 @@ fn scoped_catalogue_recovers_after_a_transient_identity_failure() {
         _ => rest(seen),
     });
     let hub = Hub::from_client(client(&server), "Subspace API");
-    let mut first = server.peer();
+    let mut first = server.own_peer();
     super::ready_and_caught_up(&hub, &mut first);
 
     unavailable.store(true, Ordering::SeqCst);
@@ -107,7 +107,7 @@ fn scoped_catalogue_recovers_after_a_transient_identity_failure() {
     });
     unavailable.store(false, Ordering::SeqCst);
 
-    let mut recovered = server.peer();
+    let mut recovered = server.own_peer();
     recovered.ready();
     wait(&hub, |snapshot| {
         snapshot.me().is_some()

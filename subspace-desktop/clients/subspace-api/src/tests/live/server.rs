@@ -65,12 +65,29 @@ impl Server {
             .count()
     }
 
+    /// The next stream that follows projects. The hub may have opened the
+    /// person's own first, if the test chose a project only after a while.
     pub(crate) fn peer(&self) -> Peer {
-        self.peers
-            // A reconnection can wait out the hub's backoff, several
-            // seconds, before a busy machine adds its own delay.
-            .recv_timeout(Duration::from_secs(15))
-            .expect("no SSE stream connected")
+        self.next_peer(|path| path.contains("project="))
+    }
+
+    /// The next stream that follows no project.
+    pub(crate) fn own_peer(&self) -> Peer {
+        self.next_peer(|path| !path.contains("project="))
+    }
+
+    fn next_peer(&self, wanted: impl Fn(&str) -> bool) -> Peer {
+        loop {
+            let peer = self
+                .peers
+                // A reconnection can wait out the hub's backoff, several
+                // seconds, before a busy machine adds its own delay.
+                .recv_timeout(Duration::from_secs(15))
+                .expect("no SSE stream connected");
+            if wanted(&peer.seen.path) {
+                return peer;
+            }
+        }
     }
 }
 

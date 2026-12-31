@@ -59,7 +59,7 @@ impl Session {
         let Some(shared) = weak.upgrade() else {
             return Ok(());
         };
-        self.note_ready(&mut lock(&shared.state));
+        self.note_ready(&mut lock(&shared.state), !projects.is_empty());
         drop(shared);
         super::catalogue::request(weak, self.generation, true);
         self.forward(weak, &mut stream).await
@@ -89,7 +89,7 @@ impl Session {
         }
     }
 
-    fn note_ready(&mut self, state: &mut crate::hub::State) {
+    fn note_ready(&mut self, state: &mut crate::hub::State, follows: bool) {
         #[cfg(test)]
         {
             state.live_reads.latest_ready += 1;
@@ -101,7 +101,10 @@ impl Session {
         self.list.note(state.list_key(), now);
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
-        count(state);
+        // A stream that follows no project gives no hints to miss.
+        if follows {
+            count(state);
+        }
     }
 
     /// Decision and document changes can bring notifications, so readers of

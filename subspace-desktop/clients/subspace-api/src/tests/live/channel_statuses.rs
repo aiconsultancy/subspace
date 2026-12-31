@@ -17,7 +17,7 @@ async fn next(updates: &mut ChannelUpdates) -> Option<ChannelUpdate> {
 async fn a_follower_hears_each_fleet_a_drop_and_the_stream_opening_again() {
     let server = Server::new(sse);
     let mut updates = client(&server).follow_channel_statuses().unwrap();
-    let mut peer = server.peer();
+    let mut peer = server.own_peer();
     assert_eq!(peer.seen.path, "/api/v1/updates?badges=true");
     peer.announcing();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
@@ -29,7 +29,7 @@ async fn a_follower_hears_each_fleet_a_drop_and_the_stream_opening_again() {
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::AccessChanged));
     peer.close();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
-    server.peer().announcing();
+    server.own_peer().announcing();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
 }
 
@@ -53,7 +53,7 @@ fn a_fleet_the_person_only_observes_is_not_announced() {
 async fn an_api_without_announcements_never_claims_them() {
     let server = Server::new(sse);
     let mut updates = client(&server).follow_channel_statuses().unwrap();
-    let mut peer = server.peer();
+    let mut peer = server.own_peer();
     peer.ready();
     peer.close();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));

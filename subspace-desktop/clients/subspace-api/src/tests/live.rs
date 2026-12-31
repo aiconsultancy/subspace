@@ -1,5 +1,6 @@
 //! The desktop issue feed against loopback HTTP: authentication, event
 //! framing, reconnection, project scope and the reads that hints trigger.
+mod access;
 mod catalogue;
 mod channel_statuses;
 mod decisions;
