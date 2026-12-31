@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { server } from "../src/api";
@@ -32,6 +33,8 @@ const failing = new Proxy(
 
 const index = "<!doctype html><html><head><title>Subspace</title></head><body></body></html>";
 const script = "console.log('app');";
+const largeScript = script.repeat(200);
+const compressionAsset = "/assets/compression-fixture.js";
 const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
 const directory = join(root, "dist");
 mkdirSync(join(directory, "assets"), { recursive: true });
@@ -42,6 +45,8 @@ writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
 writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
 writeFileSync(join(directory, "assets", "index-C0ffee12.js"), script);
+writeFileSync(join(directory, compressionAsset), largeScript);
+writeFileSync(join(directory, "assets", "icon.webp"), "fixture".repeat(200));
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
 writeFileSync(join(directory, "manifest.webmanifest"), "{}");
@@ -102,7 +107,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const call = (port: number, path: string, init: RequestInit = {}) =>
+const call = (port: number, path: string, init: BunFetchRequestInit = {}) =>
   fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
 
 describe("Teams tab hosting", () => {
@@ -147,6 +152,93 @@ describe("WEB_DIR", () => {
 });
 
 describe("the web app", () => {
+  test("negotiates file encodings with a length and validator for each representation", async () => {
+    const request = (encoding: string, init: BunFetchRequestInit = {}) =>
+      call(withApp, compressionAsset, {
+        ...init,
+        decompress: false,
+        headers: { "Accept-Encoding": encoding, ...init.headers },
+      });
+    const tags = new Map<string, string>();
+    for (const [encoding, selected] of [
+      ["", "identity"],
+      ["br, gzip", "br"],
+      ["br;q=0.3, gzip;q=0.7", "gzip"],
+      ["identity;q=1, br;q=0.5", "identity"],
+      ["BR;q=0, *;q=0.8, identity;q=0", "gzip"],
+      ["*;q=0, identity;q=0.2", "identity"],
+    ] as const) {
+      const response = await request(encoding);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("vary")).toBe("Accept-Encoding");
+      expect(response.headers.get("content-encoding") ?? "identity").toBe(selected);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      expect(Number(response.headers.get("content-length"))).toBe(bytes.length);
+      const raw =
+        selected === "br"
+          ? brotliDecompressSync(bytes)
+          : selected === "gzip"
+            ? gunzipSync(bytes)
+            : bytes;
+      expect(raw.toString()).toBe(largeScript);
+      const tag = response.headers.get("etag")!;
+      expect(tag).toBeTruthy();
+      expect(tags.get(selected) ?? tag).toBe(tag);
+      tags.set(selected, tag);
+      if (selected !== "identity") expect(bytes.length).toBeLessThan(raw.length / 2);
+    }
+    expect(new Set(tags.values()).size).toBe(3);
+    expect((await request("br;q=0, *;q=0")).status).toBe(406);
+
+    const gzip = await request("gzip");
+    const head = await request("gzip", { method: "HEAD" });
+    for (const name of ["content-encoding", "content-length", "etag", "vary"])
+      expect(head.headers.get(name)).toBe(gzip.headers.get(name));
+    expect(await head.text()).toBe("");
+    const unchanged = await request("gzip", { headers: { "If-None-Match": tags.get("gzip")! } });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+    expect(unchanged.headers.get("etag")).toBe(tags.get("gzip")!);
+    expect((await request("br", { headers: { "If-None-Match": tags.get("gzip")! } })).status).toBe(
+      200,
+    );
+    expect((await request("gzip", { headers: { "If-Match": tags.get("gzip")! } })).status).toBe(
+      200,
+    );
+
+    const range = await request("br, gzip", {
+      headers: { Range: "bytes=0-6", "If-Range": tags.get("identity")! },
+    });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-encoding")).toBeNull();
+    expect(range.headers.get("content-range")).toBe(`bytes 0-6/${largeScript.length}`);
+    expect(await range.text()).toBe("console");
+    const media = await call(withApp, "/assets/icon.webp", {
+      headers: { "Accept-Encoding": "br, gzip" },
+    });
+    expect(media.headers.get("content-encoding")).toBeNull();
+  });
+
+  test("gzips large JSON on the main listener and leaves small responses alone", async () => {
+    const raw = await call(withApp, "/openapi.json", {
+      headers: { "Accept-Encoding": "identity" },
+    });
+    const response = await call(withApp, "/openapi.json", {
+      decompress: false,
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(raw.headers.get("content-encoding")).toBeNull();
+    expect(raw.headers.get("vary")).toBe("Accept-Encoding");
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(Number(response.headers.get("content-length"))).toBe(bytes.length);
+    const json = await raw.text();
+    expect(gunzipSync(bytes).toString()).toBe(json);
+    expect(bytes.length).toBeLessThan(json.length / 2);
+    const small = await call(withApp, "/config.json", { headers: { "Accept-Encoding": "gzip" } });
+    expect(small.headers.get("content-encoding")).toBeNull();
+  });
+
   test("app routes get index.html, revalidated on every use", async () => {
     for (const path of [
       "/",
