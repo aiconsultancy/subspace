@@ -183,7 +183,7 @@ export function workflow(
   };
 }
 
-function fixture() {
+function fixture(includeOtherProject: boolean) {
   const org = id();
   const people = { admin: id(), editor: id() };
   const web = id();
@@ -218,7 +218,9 @@ function fixture() {
     ],
     projectRows: [
       { id: web, key: "WEB", name: "Web", defaultStateId: states.todo },
-      { id: other, key: "OPS", name: "Operations", defaultStateId: otherStates.todo },
+      ...(includeOtherProject
+        ? [{ id: other, key: "OPS", name: "Operations", defaultStateId: otherStates.todo }]
+        : []),
     ].map((project) => ({
       ...project,
       organisationId: org,
@@ -227,8 +229,12 @@ function fixture() {
     })),
     stateRows: [
       ...stateKeys.map((key) => ({ id: states[key], projectId: web, key })),
-      { id: otherStates.todo, projectId: other, key: "todo" as const },
-      { id: otherStates.doing, projectId: other, key: "doing" as const },
+      ...(includeOtherProject
+        ? [
+            { id: otherStates.todo, projectId: other, key: "todo" as const },
+            { id: otherStates.doing, projectId: other, key: "doing" as const },
+          ]
+        : []),
     ].map(({ id, projectId, key }) => ({
       id,
       organisationId: org,
@@ -266,9 +272,9 @@ function auditFailure(store: WorkflowStore): WorkflowStore {
   };
 }
 
-function seedSqlite(db: SqliteDatabase) {
+function seedSqlite(db: SqliteDatabase, includeOtherProject: boolean) {
   return Effect.gen(function* () {
-    const data = fixture();
+    const data = fixture(includeOtherProject);
     yield* db.insert(sqlite.organisations).values(data.organisations);
     const rows = yield* db.insert(sqlite.users).values(data.users).returning();
     yield* db.insert(sqlite.projects).values(data.projectRows);
@@ -279,9 +285,9 @@ function seedSqlite(db: SqliteDatabase) {
   });
 }
 
-function seedPostgres(db: (typeof Database)["Service"]) {
+function seedPostgres(db: (typeof Database)["Service"], includeOtherProject: boolean) {
   return Effect.gen(function* () {
-    const data = fixture();
+    const data = fixture(includeOtherProject);
     yield* db.insert(postgres.organisations).values(data.organisations);
     const rows = yield* db.insert(postgres.users).values(data.users).returning();
     yield* db.insert(postgres.projects).values(data.projectRows);
@@ -290,9 +296,9 @@ function seedPostgres(db: (typeof Database)["Service"]) {
   });
 }
 
-export function sqliteBackend(db: SqliteDatabase, path: string) {
+export function sqliteBackend(db: SqliteDatabase, path: string, includeOtherProject = false) {
   return Effect.gen(function* () {
-    const { data, members } = yield* seedSqlite(db);
+    const { data, members } = yield* seedSqlite(db, includeOtherProject);
     const web = data.web;
     const published: (Published & { readonly issueId: string })[] = [];
     // The publisher runs after the transaction commits, so it sees the committed state through a second connection.
@@ -443,9 +449,13 @@ export function sqliteBackend(db: SqliteDatabase, path: string) {
   });
 }
 
-export function postgresBackend(db: (typeof Database)["Service"], notified: Notice[]) {
+export function postgresBackend(
+  db: (typeof Database)["Service"],
+  notified: Notice[],
+  includeOtherProject = false,
+) {
   return Effect.gen(function* () {
-    const { data, members } = yield* seedPostgres(db);
+    const { data, members } = yield* seedPostgres(db, includeOtherProject);
     const web = data.web;
     return {
       members,

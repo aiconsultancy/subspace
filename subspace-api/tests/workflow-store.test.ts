@@ -18,6 +18,7 @@ import {
   type StateKey,
   type WorkflowBackend,
 } from "./workflow-store-fixture";
+import { trackerRefreshCases, type WorkflowCaseRunner } from "./workflow-tracker-cases";
 
 /** The workflow cases that both engines must answer the same way. */
 function cases(
@@ -274,7 +275,10 @@ function cases(
 }
 
 describe("SQLite workflow store", () => {
-  cases((use) => withSqlite((db, path) => Effect.flatMap(sqliteBackend(db, path), use)));
+  const run: WorkflowCaseRunner = (use, includeOtherProject) =>
+    withSqlite((db, path) => Effect.flatMap(sqliteBackend(db, path, includeOtherProject), use));
+  cases(run);
+  trackerRefreshCases(run);
 
   test("publishes the removal's committed state only after it commits", () =>
     withSqlite((db, path) =>
@@ -372,13 +376,14 @@ describe.skipIf(!testDatabase)("PostgreSQL workflow store", () => {
     await database?.drop();
   });
 
-  cases((use) =>
+  const run: WorkflowCaseRunner = (use, includeOtherProject) =>
     Effect.runPromise(
-      Effect.flatMap(Database, (db) => Effect.flatMap(postgresBackend(db, notified), use)).pipe(
-        Effect.provide(databaseLayer(database!.url)),
-      ),
-    ),
-  );
+      Effect.flatMap(Database, (db) =>
+        Effect.flatMap(postgresBackend(db, notified, includeOtherProject), use),
+      ).pipe(Effect.provide(databaseLayer(database!.url))),
+    );
+  cases(run);
+  trackerRefreshCases(run);
 
   test("a version bump committed while a change waits for the organisation lock makes the change stale", async () => {
     const url = database!.url;
