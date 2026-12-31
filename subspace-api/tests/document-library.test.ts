@@ -463,18 +463,51 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
 
     if (engine === "postgres") {
-      test("different members can pin documents while one favourite list is locked", async () => {
+      test("a locked favourite list delays only that member's pin", async () => {
         const document = await stack.create(project, "Favourite list lock");
         await stack.run("begin");
+        const pending: Promise<unknown>[] = [];
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let checking = true;
         try {
           await stack.run("select id from organisations for share");
           await stack.run(`select id from users where id = '${stack.lead.id}' for no key update`);
-          await pin(document.id, stack.admin);
+          const sameMember = pin(document.id, stack.lead).then(
+            () => "pinned",
+            (error: unknown) => ({ error }),
+          );
+          const otherMember = pin(document.id, stack.admin);
+          pending.push(sameMember, otherMember);
+          const blocked = async () => {
+            while (checking) {
+              const rows = await stack.run(`
+                select pid from pg_locks
+                where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+              `);
+              if (rows.length) return "waiting";
+              await Bun.sleep(10);
+            }
+            return undefined;
+          };
+          const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error("Timed out checking favourite locks.")),
+              5000,
+            );
+          });
+          await Promise.race([otherMember, deadline]);
+          const state = await Promise.race([sameMember, blocked(), deadline]);
+          expect(state).toBe("waiting");
         } finally {
+          checking = false;
+          clearTimeout(timer);
           await stack.run("rollback");
+          await Promise.allSettled(pending);
         }
         expect(ids(await pinned(stack.admin))).toContain(document.id);
+        expect(ids(await pinned(stack.lead))).toContain(document.id);
         await unpin(document.id, stack.admin);
+        await unpin(document.id, stack.lead);
       });
     }
 

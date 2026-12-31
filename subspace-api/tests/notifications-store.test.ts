@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Effect, Exit } from "effect";
 import { listAuditWith } from "../src/audit";
 import { Database, databaseLayer } from "../src/db";
@@ -905,16 +906,34 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
         ]);
         await Effect.runPromise(
           Effect.gen(function* () {
-            const db = yield* Database;
+            const updates: string[] = [];
+            const db = yield* PgDrizzle.make().pipe(
+              Effect.provide(
+                PgDrizzle.EffectLogger.layerFromDrizzle({
+                  logQuery: (sql) => {
+                    if (/^update "issue_notifications".*returning/i.test(sql)) updates.push(sql);
+                  },
+                }),
+              ),
+              Effect.provide(PgDrizzle.DefaultServices),
+            );
             yield* db.execute("set lock_timeout = '2s'", "objects");
             const store = postgresNotificationStore(db);
             const marked = yield* markNotificationWith(store, grace, ids.g1, true);
             expect(marked.isRead).toBe(true);
             const bulk = yield* Effect.all(
-              [markAllNotificationsWith(store, ada), markAllNotificationsWith(store, ada)],
+              [
+                markAllNotificationsWith(store, ada),
+                markAllNotificationsWith(store, ada, { types: ["mentioned"] }),
+              ],
               { concurrency: 2 },
-            );
-            expect(bulk.map(({ count }) => count).sort()).toEqual([0, 4]);
+            ).pipe(Effect.timeout("5 seconds"));
+            expect(bulk.reduce((count, result) => count + result.count, 0)).toBe(4);
+            expect(updates).toHaveLength(2);
+            for (const statement of updates)
+              expect(statement).toMatch(
+                /order by "issue_notifications"\."id"(?: asc)? for update/i,
+              );
             expect(yield* chooseSubscriptionWith(store, grace, ids.nav1, false)).toMatchObject({
               issueId: ids.nav1,
               subscribed: false,
@@ -923,8 +942,13 @@ test.skipIf(!process.env.TEST_DATABASE_URL)(
         );
         expect(await unreadIds(backend, ada)).toEqual([]);
         const audits = await auditRows(backend, ada, { entityType: "NotificationInbox" });
-        expect(audits).toHaveLength(2);
-        expect(new Map(audits.map(({ projectId, changes }) => [projectId, changes.count]))).toEqual(
+        const markedByProject = new Map<string | null, number>();
+        for (const { projectId, changes } of audits)
+          markedByProject.set(
+            projectId,
+            (markedByProject.get(projectId) ?? 0) + Number(changes.count),
+          );
+        expect(markedByProject).toEqual(
           new Map([
             [ids.navProject, 3],
             [ids.opsProject, 1],
