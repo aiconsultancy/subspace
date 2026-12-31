@@ -209,8 +209,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const path = `/issues/${issue.id}/comments`;
       const roots = await discuss(issue, [1, 2, 3]);
       const [long, none, short] = roots.map(({ id }) => id) as [string, string, string];
-      // The third and the fourth are of the same minute, so the first replies end inside the tie.
-      const longReplies = await discuss(issue, [4, 5, 6, 6, 7], long);
+      const longReplies = await discuss(issue, [4, 6, 6, 7, 8], long);
+      // The last to be stored is an import, written before the second. It belongs on the first page.
+      const imported = longReplies.pop()!;
+      await stack.run(`update issue_comments set original_created_at = '${time(5)}'
+        where id = '${imported.id}'`);
+      // The third and the fourth are now of the same minute, so that page ends inside the tie.
+      longReplies.splice(1, 0, imported);
       const shortReplies = await discuss(issue, [4, 5, 6], short);
       const plain = await read<Page<Comment>>(path, stack.viewer);
       expect(plain.body.items.map((root) => "replies" in root)).toEqual([false, false, false]);
