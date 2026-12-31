@@ -81,31 +81,32 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
       visible: SQL | undefined,
     ) => {
       const entries = JSON.stringify(
-        requests.map(({ projectId, approval: { target, field } }) => [
+        requests.map(({ decisionId, projectId, approval: { target, field } }) => [
           projectId.toLowerCase(),
           target.documentId.toLowerCase(),
           target.issueId.toLowerCase(),
           target.documentRevision,
           field === "designApproval" ? 1 : 0,
+          decisionId,
         ]),
       );
       const postgres = backend === "postgres";
       const entriesTable = postgres
-        ? sql`jsonb_array_elements(${entries}::jsonb) with ordinality as entry(value, ordinal)`
+        ? sql`jsonb_array_elements(${entries}::jsonb) as entry(value)`
         : sql`json_each(${entries}) as entry`;
       // Start from the requested targets so SQLite does not scan the organisation's documents.
       const join = postgres ? sql`join` : sql`cross join`;
       const uuid = (value: SQL) => (postgres ? sql`cast(${value} as uuid)` : value);
       const rows = requests.length
         ? read<{
-            ordinal: number | string;
+            decisionId: string;
             reference: string;
             type: string;
             documentTypeId: string | null;
             readable: boolean | number;
             current: boolean | number | null;
           }>(sql`
-        select ${postgres ? sql`entry.ordinal - 1` : sql`entry.key`} as ordinal,
+        select entry.value ->> 5 as "decisionId",
           ${reference} as reference, ${type.type} as type, ${type.documentTypeId} as "documentTypeId",
           ${visible ?? sql`true`} as readable,
           (${current(
@@ -127,8 +128,8 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
               { readable: false, document: undefined },
             ]),
           );
-          for (const { ordinal, current, readable, ...document } of rows) {
-            answers.set(requests[Number(ordinal)]!.decisionId, {
+          for (const { decisionId, current, readable, ...document } of rows) {
+            answers.set(decisionId, {
               readable: Boolean(readable),
               document: current ? document : undefined,
             });

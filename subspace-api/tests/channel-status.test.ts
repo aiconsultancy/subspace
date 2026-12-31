@@ -331,13 +331,15 @@ function insertApprovals(
     originalProjectId?: string;
     projectId?: string;
     number: number;
+    design?: boolean;
   }[],
 ) {
   return Effect.gen(function* () {
     const org = f.organisation.id;
-    const entries = approvals.map(({ issue, number, projectId, originalProjectId }) => {
+    const entries = approvals.map(({ issue, number, projectId, originalProjectId, design }) => {
       const document = crypto.randomUUID();
       const identifier = `D-${number}-WEB`;
+      const field = design ? "designApproval" : "documentApproval";
       return {
         document: {
           id: document,
@@ -350,7 +352,7 @@ function insertApprovals(
           organisationId: org,
           originalProjectId: originalProjectId ?? issue.projectId,
           reference: `${issue.identifier}-S${number}`,
-          type: "spec" as const,
+          type: design ? ("design" as const) : ("spec" as const),
         },
         decision: {
           ...f.decision,
@@ -365,7 +367,7 @@ function insertApprovals(
               { id: "request-changes", label: "Request changes" },
             ],
             recommendedOptionId: "approve",
-            documentApproval: { issueId: issue.id, documentId: document, documentRevision: 1 },
+            [field]: { issueId: issue.id, documentId: document, documentRevision: 1 },
           },
         },
       };
@@ -433,7 +435,7 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
       values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
     let previous = 0;
     let one = 0;
-    const documents: string[] = [];
+    const approvals: Effect.Success<ReturnType<typeof insertApprovals>> = [];
     for (const count of [0, 1, 20, 50]) {
       if (count > previous) {
         const batch = yield* insertApprovals(
@@ -441,12 +443,26 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
           reader,
           Array.from({ length: count - previous }, (_, offset) => {
             const index = previous + offset;
-            return { issue: issues[index % issues.length]!, number: index + 100 };
+            return {
+              issue: issues[index % issues.length]!,
+              number: index + 100,
+              design: index === 0,
+            };
           }),
         );
-        documents.push(...batch.map(({ document }) => document.id));
+        approvals.push(...batch);
       }
       const { result, statements } = yield* measured(channelStatuses(reader, fleet));
+      if (count === 1) {
+        const approvalId = approvals[0]!.decision.id;
+        const detail = yield* decisionDetail(reader, approvalId);
+        const badge = yield* channelRequestCounts(reader, fleet);
+        expect(detail.canAnswer).toBe(true);
+        expect({ page: result.items[0]?.actions.map(({ id }) => id), badge: badge.items }).toEqual({
+          page: [approvalId],
+          badge: [{ fleetId: fleet, count: 1 }],
+        });
+      }
       expect(result.items[0]?.actions).toHaveLength(count);
       if (count === 1) one = statements.length;
       if (count > 1) expect(statements).toHaveLength(one);
@@ -459,13 +475,13 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
     const named = yield* measured(channelStatuses(reader, fleet));
     expect(named.result.items[0]?.actions).toHaveLength(50);
     yield* alter(
-      sql`update project_documents set revision_number=2 where id=${documents[0]} returning id`,
+      sql`update project_documents set revision_number=2 where id=${approvals[0]!.document.id} returning id`,
     );
     yield* alter(
-      sql`update issue_documents set type='design' where id=${documents[1]} returning id`,
+      sql`update issue_documents set type='design' where id=${approvals[1]!.document.id} returning id`,
     );
     yield* alter(
-      sql`update project_documents set archived_at=created_at where id=${documents[2]} returning id`,
+      sql`update project_documents set archived_at=created_at where id=${approvals[2]!.document.id} returning id`,
     );
     const { items } = yield* channelStatuses(reader, fleet);
     expect(items[0]?.actions.map((action) => action.reference).sort()).toEqual(
