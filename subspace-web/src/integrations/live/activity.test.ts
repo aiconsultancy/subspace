@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  affectsChannelStatuses,
-  affectsInbox,
-  affectsRequestCount,
-} from "./activity.ts";
+import { affectsChannelStatuses, affectsInbox } from "./activity.ts";
 
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 
@@ -24,7 +20,6 @@ const issue = (action: string): LiveEvent => ({
 
 const reads = {
   inbox: affectsInbox,
-  requestCount: affectsRequestCount,
   statuses: affectsChannelStatuses,
 };
 
@@ -33,15 +28,11 @@ describe("what a live event reads again", () => {
     [
       "a decision",
       { type: "decisionChanged", decisionId: "decision-1" },
-      ["requestCount", "statuses"],
+      ["statuses"],
     ],
     ["an issue", issue("issueUpdated"), ["statuses"]],
     ["a new action", issue("issueInvented"), ["statuses"]],
-    [
-      "a pull request",
-      issue("pullRequestUpdated"),
-      ["requestCount", "statuses"],
-    ],
+    ["a pull request", issue("pullRequestUpdated"), ["statuses"]],
     ["a comment", issue("commentCreated"), []],
     ["a to-do", issue("issueTodoCompleted"), []],
     [

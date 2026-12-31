@@ -3,7 +3,6 @@ import { channelKeys } from "@/integrations/channels/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   affectsChannelStatuses,
-  affectsRequestCount,
   useActivityRefresh,
 } from "@/integrations/live/activity.ts";
 import { useObservedFleets } from "@/pages/channels/crew/use-observed-fleets.ts";
@@ -38,10 +37,7 @@ export function ChannelsRailItem({
   const { me } = useIdentity();
   const { hasEntry } = useObservedFleets(me.userId);
 
-  useActivityRefresh(
-    channelKeys.allStatuses,
-    detailed ? affectsChannelStatuses : affectsRequestCount,
-  );
+  useActivityRefresh(channelKeys.allStatuses, affectsChannelStatuses);
 
   if (!hasEntry) return null;
 

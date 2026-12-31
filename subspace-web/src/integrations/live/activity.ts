@@ -8,7 +8,7 @@ import { changedPart } from "./issue-actions.ts";
 import { refreshReads } from "./refresh.ts";
 
 import type { QueryKey } from "@tanstack/react-query";
-import type { IssueChangeAction, LiveEvent } from "@/lib/live/live-updates.ts";
+import type { LiveEvent } from "@/lib/live/live-updates.ts";
 
 /** Whether an event can change a read. `badges`: the stream sends the counts itself. */
 type Affects = (event: LiveEvent, badges: boolean) => boolean;
@@ -19,27 +19,15 @@ export const affectsInbox: Affects = ({ type }, badges) =>
     type === "decisionChanged" ||
     type === "documentChanged");
 
-/** What an officer reports and asks follows the fleet's issues, pull requests and decisions. */
+/**
+ * What an officer reports and asks follows the fleet's issues, their documents
+ * and pull requests, and its decisions. The stream sends the count of requests
+ * only with a new report.
+ */
 export const affectsChannelStatuses: Affects = (event) =>
   event.type === "decisionChanged" ||
   (event.type === "issueChanged" &&
     changedPart(event.change.action) === "issue");
-
-const requestActions: ReadonlySet<string> = new Set<IssueChangeAction>([
-  "issueArchived",
-  "issueMoved",
-  "issueUnarchived",
-  "pullRequestLinked",
-  "pullRequestUpdated",
-]);
-
-/**
- * What can open or close a request without a new report from its officer. The
- * stream sends the count only with a report.
- */
-export const affectsRequestCount: Affects = (event) =>
-  event.type === "decisionChanged" ||
-  (event.type === "issueChanged" && requestActions.has(event.change.action));
 
 /**
  * Refreshes the reads under `queryKey` after each event that `affects` them
