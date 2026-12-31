@@ -1,5 +1,5 @@
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import { Effect, SchemaIssue } from "effect";
+import { Cause, Effect, Option, SchemaIssue } from "effect";
 import { isSqlError } from "effect/sql/SqlError";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiMiddleware, HttpApiSecurity } from "effect/http-api";
@@ -117,7 +117,10 @@ const isDomainProblem = (error: unknown): error is DomainProblem => isProblem(er
 
 /** What may be logged about a failed database operation: its category and SQL state only. */
 export function databaseFailure(error: unknown) {
-  const cause = error instanceof EffectDrizzleQueryError ? error.cause : error;
+  const wrapped = error instanceof EffectDrizzleQueryError ? error.cause : error;
+  const cause = Cause.isCause(wrapped)
+    ? Option.getOrUndefined(Cause.findErrorOption(wrapped))
+    : wrapped;
   if (cause instanceof SqliteError) return { category: cause.reason };
   if (!isSqlError(cause)) {
     return { category: cause instanceof TypeError ? "TypeError" : "UnexpectedError" };
@@ -143,11 +146,19 @@ export function databaseFailure(error: unknown) {
 }
 
 export function handleDb<A, E, R>(operation: Effect.Effect<A, E, R>) {
-  return Effect.catch(operation, (error): Effect.Effect<never, DomainProblem> =>
-    isDomainProblem(error)
-      ? Effect.fail(error)
-      : Effect.logError("Database operation failed", databaseFailure(error)).pipe(
-          Effect.andThen(Effect.fail(problem(500, "The database operation failed."))),
+  return Effect.catch(operation, (error): Effect.Effect<never, DomainProblem> => {
+    if (isDomainProblem(error)) return Effect.fail(error);
+    const failure = databaseFailure(error);
+    const { sqlState } = failure;
+    const limited = sqlState === "57014" || sqlState === "55P03" || sqlState === "25P03";
+    return Effect.logError("Database operation failed", failure).pipe(
+      Effect.andThen(
+        Effect.fail(
+          limited
+            ? problem(503, "The database operation timed out. Please retry.")
+            : problem(500, "The database operation failed."),
         ),
-  );
+      ),
+    );
+  });
 }

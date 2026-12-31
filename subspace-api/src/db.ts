@@ -7,6 +7,14 @@ export class Database extends Context.Service<Database, PgDrizzle.EffectPgDataba
   "subspace/Database",
 ) {}
 
+// Bound each statement and fail sooner on contention. Idle transactions can
+// hold locks too, but an idle LISTEN session is outside a transaction.
+const runtimeTimeouts = {
+  statement_timeout: "30s",
+  lock_timeout: "5s",
+  idle_in_transaction_session_timeout: "60s",
+};
+
 export function databaseLayer(url: string, maxConnections = 10, applicationName?: string) {
   return Layer.effectContext(
     Effect.map(PgDrizzle.makeWithDefaults(), (db) =>
@@ -18,6 +26,7 @@ export function databaseLayer(url: string, maxConnections = 10, applicationName?
         url: Redacted.make(url),
         maxConnections,
         applicationName,
+        startupParameters: runtimeTimeouts,
       }),
     ),
   );

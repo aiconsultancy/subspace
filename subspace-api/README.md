@@ -1378,6 +1378,19 @@ links.
 
 ### Configuration
 
+For PostgreSQL, start with the default pool of 10 connections per API
+process. One connection receives updates for all streams on that process.
+Keep the pool size times the number of API processes below the database's
+connection limit and leave room for migrations, administration and other
+clients. Increase the pool only if requests wait for a connection while
+PostgreSQL still has capacity.
+
+The API pool limits each statement to 30 seconds, each lock wait to 5 seconds
+and idle time inside a transaction to 60 seconds. The migration command uses
+its own connection and lock policy. Use a direct PostgreSQL connection or a
+session pooler that forwards those startup parameters. A transaction pooler
+can reject them and cannot keep the session used by `LISTEN` for updates.
+
 | Variable                                                                               | Meaning                                                                                                         |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `GITHUB_WEBHOOK_SECRET`                                                                | Optional signature secret for pull request and deployment status webhooks.                                      |
