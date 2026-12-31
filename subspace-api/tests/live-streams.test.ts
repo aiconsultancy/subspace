@@ -43,12 +43,16 @@ setDefaultTimeout(30_000);
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
+/** A stream's events, without the comment that keeps a quiet one open. */
 function liveFrames(member: (typeof CurrentMember)["Service"], project: Project) {
   return subscribe([project.key], true).pipe(
     Effect.provideService(CurrentMember, member),
     Effect.map(({ body }) => {
       if (body._tag !== "Stream") throw new Error("Expected an event stream.");
-      return body.stream.pipe(Stream.decodeText);
+      return body.stream.pipe(
+        Stream.decodeText,
+        Stream.filter((frame) => !frame.startsWith(":")),
+      );
     }),
   );
 }
@@ -314,13 +318,6 @@ function seedFleetRequest(fixture: Fixture, author: LiveMember, contributor: Liv
   });
 }
 
-/** Leaves out the comment that keeps a quiet stream open. */
-const queueEvents = <E, R>(stream: Stream.Stream<string, E, R>, frames: Queue.Queue<string>) =>
-  stream.pipe(
-    Stream.filter((frame) => !frame.startsWith(":")),
-    Stream.runForEach((frame) => Queue.offer(frames, frame)),
-  );
-
 const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
   withLiveHub((deliver) =>
     Effect.gen(function* () {
@@ -340,7 +337,9 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
             Effect.gen(function* () {
               const frames = yield* Queue.unbounded<string>();
               yield* liveFrames(viewer, fixture.home).pipe(
-                Effect.flatMap((stream) => queueEvents(stream, frames)),
+                Effect.flatMap((stream) =>
+                  Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)),
+                ),
                 Effect.provideService(Statement.CurrentTransformer, count),
                 Effect.scoped,
                 Effect.forkScoped,
@@ -513,7 +512,9 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
             Effect.gen(function* () {
               const frames = yield* Queue.unbounded<string>();
               const stream = yield* liveFrames(viewer, project);
-              yield* queueEvents(stream, frames).pipe(Effect.forkScoped);
+              yield* Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)).pipe(
+                Effect.forkScoped,
+              );
               expect(yield* Queue.take(frames)).toBe(liveReady);
               return frames;
             });
