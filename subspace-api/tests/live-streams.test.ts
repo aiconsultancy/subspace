@@ -336,7 +336,7 @@ test.skipIf(!testDatabase)("a slow inbox count does not hold back a revocation",
         const stream = yield* liveFrames(viewer, fixture.home).pipe(
           Effect.provideService(Notifications, {
             ...notifications,
-            unreadCounts: () => Effect.never,
+            scope: () => Effect.never,
           }),
         );
         yield* db.db
@@ -378,7 +378,6 @@ function seedFleetRequest(fixture: Fixture, author: (typeof CurrentMember)["Serv
 const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
   withLiveHub((deliver) =>
     Effect.gen(function* () {
-      const selected = yield* SelectedDatabase;
       const { author, viewer } = yield* liveMembers(fixture);
       const fleetId = yield* seedFleetRequest(fixture, author);
       let unread = 0;
