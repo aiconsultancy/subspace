@@ -324,8 +324,9 @@ export function threadResolutions(entries: readonly ActivityEntry[]) {
   const resolutions = new Map<string, boolean>();
 
   for (const [id, events] of byThread) {
-    const ordered = events.toSorted((a, b) =>
-      a.occurredAt.localeCompare(b.occurredAt),
+    const ordered = events.toSorted(
+      (a, b) =>
+        a.occurredAt.localeCompare(b.occurredAt) || a.id.localeCompare(b.id),
     );
 
     const now = ordered.findLast((entry) => entry.comment !== null)?.comment
@@ -374,5 +375,5 @@ export function describeActivity(
         },
       ];
     })
-    .toSorted((a, b) => a.at.localeCompare(b.at));
+    .toSorted((a, b) => a.at.localeCompare(b.at) || b.id.localeCompare(a.id));
 }

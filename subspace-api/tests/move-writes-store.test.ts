@@ -5,6 +5,7 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { Effect } from "effect";
+import { listAudit } from "../src/audit";
 import { addCycleIssues } from "../src/cycles";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
@@ -12,14 +13,17 @@ import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
-import { createIssue, editIssue } from "../src/issues";
+import { createIssue, editIssue, getIssue, issueTimeline } from "../src/issues";
 import { moveIssue, previewMove } from "../src/moves";
+import { encodeInboxCursor } from "../src/paging";
 import * as postgres from "../src/schema";
 import { add as addTodos, reorder } from "../src/todos";
 import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
+import { AuditReader } from "../src/stores/audit/contract";
+import { sqliteAuditStore } from "../src/stores/audit/sqlite";
 import { previewMoveSqlite } from "../src/stores/move-planning/sqlite";
 import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
@@ -754,6 +758,7 @@ function checkWriteStatements(
   member: Member,
   selected: SelectedDatabaseValue,
   statements: string[],
+  published: readonly string[] = [],
 ) {
   return Effect.gen(function* () {
     const run = Effect.fnUntraced(function* <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) {
@@ -775,6 +780,8 @@ function checkWriteStatements(
         title: "Updated work item",
       }),
     );
+    const enrolledIds = [ids.child, ids.standalone, created.result.id, child.result.id];
+    const beforeEnrolment = published.length;
     const enrolled = yield* run(
       addCycleIssues(member, cycle.id, [
         "old-2",
@@ -783,6 +790,7 @@ function checkWriteStatements(
         child.result.id,
       ]),
     );
+    const cycleEvents = published.slice(beforeEnrolment);
     const added = yield* run(
       addTodos(member, child.result.id, {
         items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
@@ -804,7 +812,43 @@ function checkWriteStatements(
     expect(count(added.queries, /^insert into "issue_activity"/i)).toBe(1);
     expect(reordered.result.items.map(({ text }) => text)).toEqual(["Four", "Three", "Two", "One"]);
     expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
+    return { enrolledIds, cycleEvents };
   });
+}
+
+function checkCycleActivity(
+  enrolledIds: string[],
+  activityRows: readonly {
+    id: string;
+    issueId: string;
+    kind: string;
+    data: Record<string, unknown>;
+  }[],
+  auditRows: readonly {
+    id: string;
+    entityId: string | null;
+    action: string;
+    changes: Record<string, unknown>;
+  }[],
+) {
+  const activities = activityRows.filter(({ data }) => data.cycleId === cycle.id);
+  expect(activities.map(({ issueId }) => issueId).sort()).toEqual(enrolledIds.toSorted());
+  for (const { kind, data } of activities) {
+    expect(kind).toBe("issue.changed");
+    expect(data).toMatchObject({ fields: ["cycleId"], previousCycleId: null, cycleId: cycle.id });
+  }
+  const audits = auditRows.filter(({ changes }) => changes.cycleId === cycle.id);
+  expect(
+    audits.map(({ id, entityId, action, changes }) => ({ id, entityId, action, changes })),
+  ).toEqual(
+    activities.map(({ id, issueId, data }) => ({
+      id,
+      entityId: issueId,
+      action: "issueUpdated",
+      changes: data,
+    })),
+  );
+  return activities;
 }
 
 test("SQLite batches issue writes and preserves timeline and audit order", () =>
@@ -830,27 +874,97 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
           published.push(json);
         }),
       );
-      yield* checkWriteStatements(
-        { ...row!, source: "rest" },
-        { backend: "sqlite", ...activity },
+      const member: Member = { ...row!, source: "rest" };
+      const selected = { backend: "sqlite", ...activity } as const;
+      const { enrolledIds, cycleEvents } = yield* checkWriteStatements(
+        member,
+        selected,
         statements,
+        published,
       );
-      const events = published
-        .map((json) => JSON.parse(json) as { auditId?: string })
-        .flatMap(({ auditId }) => (auditId ? [auditId] : []));
       const activityRows = yield* db
-        .select({ id: sqlite.issueActivity.id })
+        .select()
         .from(sqlite.issueActivity)
-        .orderBy(asc(sqlite.issueActivity.createdAt), asc(sqlite.issueActivity.id));
+        .orderBy(asc(sqlite.issueActivity.id));
       const audits = yield* db
-        .select({ id: sqlite.auditLogs.id })
+        .select()
         .from(sqlite.auditLogs)
         .where(eq(sqlite.auditLogs.entityType, "Issue"))
-        .orderBy(asc(sqlite.auditLogs.occurredAt), asc(sqlite.auditLogs.id));
-      expect(events.length).toBeGreaterThan(4);
-      expect(events.every((id) => id[14] === "7")).toBe(true);
-      expect(activityRows.map(({ id }) => id)).toEqual(events);
-      expect(audits.map(({ id }) => id)).toEqual(events);
+        .orderBy(asc(sqlite.auditLogs.id));
+      const activities = checkCycleActivity(enrolledIds, activityRows, audits);
+      expect(cycleEvents.map((json) => JSON.parse(json))).toMatchObject(
+        activities.map(({ id, issueId }) => ({ auditId: id, issueId, action: "issueUpdated" })),
+      );
+
+      const issueId = ids.standalone;
+      const run = Effect.provideService(SelectedDatabase, selected);
+      statements.length = 0;
+      // Exercise two activity insert chunks through the write service in one transaction.
+      const added = yield* addTodos(member, issueId, {
+        items: Array.from({ length: 72 }, (_, index) => ({ text: `To-do ${index + 1}` })),
+      }).pipe(run);
+      expect(statements.filter((sql) => /^insert into "issue_activity"/i.test(sql))).toHaveLength(
+        2,
+      );
+      const newestFirst = added.items.map(({ id }) => id).reverse();
+      expect(newestFirst).toHaveLength(72);
+
+      // Make both chunks tie so pagination does not depend on clock resolution or execution speed.
+      const time = new Date("2099-01-01T00:00:00.000Z");
+      yield* db
+        .update(sqlite.issueActivity)
+        .set({ createdAt: time })
+        .where(eq(sqlite.issueActivity.kind, "item.created"));
+      yield* db
+        .update(sqlite.auditLogs)
+        .set({ occurredAt: time })
+        .where(eq(sqlite.auditLogs.action, "issueTodoAdded"));
+
+      const timelineScope = { org: member.organisationId, timeline: issueId, kind: "item.created" };
+      const timeline = (limit: number, cursor?: string) =>
+        issueTimeline(member, issueId, { kind: timelineScope.kind, limit, cursor }).pipe(run);
+      const auditFilter = { entityId: issueId, action: ["issueTodoAdded"] };
+      const audit = (limit: number, cursor?: string) =>
+        listAudit(member, { ...auditFilter, limit, cursor }).pipe(
+          Effect.provideService(AuditReader, sqliteAuditStore(db)),
+        );
+
+      const first = yield* timeline(2);
+      const firstAudit = yield* audit(2);
+      expect(first.items.map(({ data }) => data.todoId)).toEqual(newestFirst.slice(0, 2));
+      expect(firstAudit.items.map(({ changes }) => changes.todoId)).toEqual(
+        newestFirst.slice(0, 2),
+      );
+      expect(first.nextCursor).not.toBeNull();
+      expect(firstAudit.nextCursor).not.toBeNull();
+      const rest = yield* timeline(100, first.nextCursor ?? undefined);
+      const restAudit = yield* audit(100, firstAudit.nextCursor ?? undefined);
+      expect(rest.items.map(({ data }) => data.todoId)).toEqual(newestFirst.slice(2));
+      expect(restAudit.items.map(({ changes }) => changes.todoId)).toEqual(newestFirst.slice(2));
+      expect(rest.nextCursor).toBeNull();
+      expect(restAudit.nextCursor).toBeNull();
+      expect([...firstAudit.items, ...restAudit.items].map(({ id }) => id)).toEqual(
+        [...first.items, ...rest.items].map(({ id }) => id),
+      );
+      expect((yield* getIssue(member, issueId).pipe(run)).lastActivity).toMatchObject({
+        kind: "item.created",
+        id: first.items[0]?.id,
+        data: { todoId: newestFirst[0] },
+      });
+
+      // This row could anchor the old ascending-ID page over the same tied timestamp.
+      const anchor = { createdAt: time, id: rest.items.at(-2)!.id };
+      const legacyTimeline = encodeInboxCursor(timelineScope, anchor);
+      const legacyAudit = encodeInboxCursor(
+        { org: member.organisationId, member: member.id, ...auditFilter },
+        anchor,
+      );
+      expect((yield* timeline(2, legacyTimeline)).items.map(({ data }) => data.todoId)).toEqual(
+        newestFirst.slice(-1),
+      );
+      expect((yield* audit(2, legacyAudit)).items.map(({ changes }) => changes.todoId)).toEqual(
+        newestFirst.slice(-1),
+      );
     }),
   ));
 
@@ -877,11 +991,21 @@ test.skipIf(!testDatabase)(
             .select()
             .from(postgres.users)
             .where(eq(postgres.users.id, ids.member));
-          yield* checkWriteStatements(
+          const { enrolledIds } = yield* checkWriteStatements(
             { ...row!, source: "rest" },
             { backend: "postgres", db },
             statements,
           );
+          const activities = yield* db
+            .select()
+            .from(postgres.issueActivity)
+            .orderBy(asc(postgres.issueActivity.id));
+          const audits = yield* db
+            .select()
+            .from(postgres.auditLogs)
+            .where(eq(postgres.auditLogs.entityType, "Issue"))
+            .orderBy(asc(postgres.auditLogs.id));
+          checkCycleActivity(enrolledIds, activities, audits);
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );
     } finally {

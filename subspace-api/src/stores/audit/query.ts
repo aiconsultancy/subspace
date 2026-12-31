@@ -1,9 +1,7 @@
 import {
   and,
-  asc,
   desc,
   eq,
-  gt,
   gte,
   inArray,
   isNotNull,
@@ -67,10 +65,10 @@ export function auditSelection(
         filter.from ? gte(logs.occurredAt, filter.from) : undefined,
         filter.to ? lte(logs.occurredAt, filter.to) : undefined,
         after && afterTime
-          ? or(lt(milliseconds, afterTime), and(eq(milliseconds, afterTime), gt(logs.id, after.id)))
+          ? or(lt(milliseconds, afterTime), and(eq(milliseconds, afterTime), lt(logs.id, after.id)))
           : undefined,
       ),
-      orderBy: [desc(milliseconds), asc(logs.id)],
+      orderBy: [desc(milliseconds), desc(logs.id)],
       limit: filter.limit,
     });
   };

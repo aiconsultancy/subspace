@@ -91,9 +91,9 @@ describe("issue activity links", () => {
         .getAllByRole("link")
         .map((item) => item.getAttribute("href")),
     ).toStrictEqual([
-      "https://github.com/example-org/example-repo/pull/42",
-      "https://github.com/example-org/example-repo/pull/43",
       "https://github.com/example-org/another-repo/pull/45",
+      "https://github.com/example-org/example-repo/pull/43",
+      "https://github.com/example-org/example-repo/pull/42",
     ]);
     expect(
       within(container).getAllByText(/^GitHub: (?:un)?linked a pull request$/u),

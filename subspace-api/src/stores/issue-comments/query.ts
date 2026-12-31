@@ -74,7 +74,7 @@ export function commentQueries(
     thread: (issueId: string, rootId: string) => or(row(issueId, rootId), replies(issueId, rootId)),
     authorJoin: and(eq(users.organisationId, org), eq(users.id, comments.authorId)),
     actorJoin: and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)),
-    timelineOrder: [desc(timelineMilliseconds), asc(issueActivity.id)] as const,
+    timelineOrder: [desc(timelineMilliseconds), desc(issueActivity.id)] as const,
     timeline: (issueId: string, after?: InboxCursorAnchor, kind?: string) => {
       const afterTime = after ? sql.param(after.createdAt, issueActivity.createdAt) : undefined;
       return and(
@@ -90,7 +90,7 @@ export function commentQueries(
         after && afterTime
           ? or(
               lt(timelineMilliseconds, afterTime),
-              and(eq(timelineMilliseconds, afterTime), gt(issueActivity.id, after.id)),
+              and(eq(timelineMilliseconds, afterTime), lt(issueActivity.id, after.id)),
             )
           : undefined,
       );
