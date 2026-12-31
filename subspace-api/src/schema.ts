@@ -1090,6 +1090,7 @@ export const issues = pgTable(
       .on(table.organisationId, table.createdById, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} is not null`),
     index().on(table.organisationId, table.projectId),
+    index("issues_organisation_cycle_idx").on(table.organisationId, table.cycleId),
     index("issues_created_order_idx").on(
       table.organisationId,
       issueTimeOrder(table.createdAt),
@@ -1278,7 +1279,6 @@ export const issueActivity = pgTable(
     createdAt: createdAt(),
   },
   (table) => [
-    index().on(table.organisationId, table.issueId, table.createdAt),
     index("issue_activity_head_idx").on(
       table.organisationId,
       table.issueId,

@@ -1288,6 +1288,7 @@ export const issues = sqliteTable(
       .on(t.organisationId, t.createdById, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} is not null`),
     index("issues_organisation_id_project_id_index").on(t.organisationId, t.projectId),
+    index("issues_organisation_cycle_idx").on(t.organisationId, t.cycleId),
     index("issues_created_order_idx").on(t.organisationId, timeDescending(t.createdAt), t.id),
     index("issues_priority_order_idx").on(
       t.organisationId,
@@ -1485,11 +1486,6 @@ export const issueActivity = sqliteTable(
     ...canonicalUuids("issue_activity", t.id, t.organisationId, t.issueId, t.actorId),
     enumCheck("issue_activity", t.source, activitySources),
     jsonCheck("issue_activity", t.data, "object"),
-    index("issue_activity_organisation_id_issue_id_created_at_index").on(
-      t.organisationId,
-      t.issueId,
-      t.createdAt,
-    ),
     index("issue_activity_head_idx").on(t.organisationId, t.issueId, t.createdAt, t.id),
     foreignKey({
       columns: [t.organisationId, t.issueId],
