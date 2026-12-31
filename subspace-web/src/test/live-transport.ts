@@ -73,6 +73,7 @@ export function liveTestTransport(badges = false) {
       issueId: string,
       identifier: string,
       action: IssueChangeAction = "issueUpdated",
+      parentIdentifier: string | null = null,
     ) => {
       streams.at(-1)?.onEvent({
         event: "issueChanged",
@@ -80,7 +81,7 @@ export function liveTestTransport(badges = false) {
           projectKey,
           issueId,
           identifier,
-          parentIdentifier: null,
+          parentIdentifier,
           version: 2,
           action,
           actorType: "user",

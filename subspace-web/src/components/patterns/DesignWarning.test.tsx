@@ -196,8 +196,10 @@ describe("Design context", { timeout: 30_000 }, () => {
     );
     live.decisionChanged();
     pending.resolve();
-    await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
-    expect(gallery().queryByRole("link", { name: newer })).toBeNull();
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+      expect(gallery().queryByRole("link", { name: newer })).toBeNull();
+    });
   });
 
   it.each([
