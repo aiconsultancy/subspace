@@ -1,0 +1,151 @@
+import { expect, test } from "bun:test";
+import { eq, sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { Statement } from "effect/sql";
+import * as sqlite from "../src/db/sqlite-schema";
+import { users } from "../src/schema";
+import { databaseLayer } from "../src/db";
+import { onBackend, SelectedDatabase } from "../src/db/selected";
+import { CurrentMember } from "../src/identity";
+import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
+import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { notificationsLayer } from "../src/stores/notifications/layer";
+import { subscribe, UpdateHub } from "../src/updates";
+import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { withSqlite } from "./local-sqlite";
+
+const checkAdmission = Effect.gen(function* () {
+  const selected = yield* SelectedDatabase;
+  const read =
+    selected.backend === "postgres" ? postgresRows(selected.db) : sqliteRows(selected.db);
+  const org = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  const initiative = crypto.randomUUID();
+  yield* read(
+    sql`insert into organisations (id, provider, external_id) values (${org}, 'dev', ${org})`,
+  );
+  yield* read(sql`insert into users (id, organisation_id, subject, display_name)
+    values (${id}, ${org}, 'viewer', 'Example Viewer')`);
+  yield* read(sql`insert into initiatives (id, organisation_id, name, owner_id)
+    values (${initiative}, ${org}, 'Example initiative', ${id})`);
+  const projects = Array.from({ length: 32 }, (_, index) => ({
+    id: crypto.randomUUID(),
+    key: `PROJ${index}`,
+    stateId: crypto.randomUUID(),
+  }));
+  yield* read(sql`insert into projects (id, organisation_id, key, name, lead_id, created_by_user_id, default_state_id, initiative_id)
+    values ${sql.join(
+      projects.map(
+        (project, index) => sql`(
+      ${project.id}, ${org}, ${project.key}, 'Example project', ${id}, ${id}, ${project.stateId},
+      ${index === 31 ? null : initiative})`,
+      ),
+      sql`, `,
+    )}`);
+  yield* read(
+    sql`update projects set archived_at = CURRENT_TIMESTAMP where id = ${projects[30]!.id}`,
+  );
+  const [actor] = yield* onBackend({
+    postgres: (db) => db.select().from(users).where(eq(users.id, id)),
+    sqlite: ({ db }) => db.select().from(sqlite.users).where(eq(sqlite.users.id, id)),
+  });
+  const member = {
+    ...actor!,
+    roleSource: "provisioned" as const,
+    tokenGrant: null,
+    tokenExpiresAt: Math.floor(Date.now() / 1000) + 60,
+  };
+  let admission: ReturnType<(typeof UpdateHub)["Service"]["subscribe"]> = "accepted";
+  let statements = 0;
+  let admittedProjects: ReadonlySet<string> = new Set();
+  const open = (references: readonly string[], badges = true) =>
+    subscribe(references, badges).pipe(
+      Effect.provide(notificationsLayer),
+      Effect.provideService(CurrentMember, member),
+      Effect.provideService(UpdateHub, {
+        subscribe: (subscriber) => {
+          admittedProjects = subscriber.projects;
+          return admission;
+        },
+        remove: () => {},
+      }),
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          statements++;
+          return statement;
+        }),
+      ),
+      Effect.scoped,
+    );
+
+  for (const mode of ["organisation", "scoped"] as const) {
+    yield* read(sql`update organisations set initiative_access_mode = ${mode} where id = ${org}`);
+    for (const role of ["admin", "member"] as const) {
+      yield* read(sql`update users set role = ${role} where id = ${id}`);
+      member.role = role;
+      const counts: number[] = [];
+      for (const size of [0, 1, 10, 30]) {
+        statements = 0;
+        const refs = projects.slice(0, size).map(({ key }) => key.toLowerCase());
+        expect((yield* open(refs)).status).toBe(200);
+        expect(admittedProjects.size).toBe(size);
+        counts.push(statements);
+      }
+      expect(counts[0]).toBeLessThanOrEqual(counts[1]!);
+      expect(counts.slice(1)).toEqual(Array(3).fill(counts[1]));
+    }
+    const first = projects[0]!;
+    expect((yield* open([first.key, first.key.toLowerCase(), first.id.toUpperCase()])).status).toBe(
+      200,
+    );
+    expect([...admittedProjects]).toEqual([first.id]);
+    const rejects = (refs: string[], badges = true) => Effect.flip(open(refs, badges));
+    expect(yield* rejects(["MISSING"])).toMatchObject({
+      status: 404,
+      detail: "Project not found.",
+    });
+    expect(yield* rejects([projects[30]!.key])).toMatchObject({
+      status: 404,
+      detail: "Project unavailable.",
+    });
+    if (mode === "scoped") {
+      expect(yield* rejects([projects[31]!.key])).toMatchObject({
+        status: 404,
+        detail: "Project not found.",
+      });
+      expect((yield* open([], false)).status).toBe(200);
+    } else {
+      expect(yield* rejects([], false)).toMatchObject({ status: 400 });
+    }
+    admission = "offline";
+    expect(yield* rejects([], false)).toMatchObject({ status: 503 });
+    expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
+    admission = "full";
+    expect(yield* rejects([first.key])).toMatchObject({ status: 429 });
+    expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
+    admission = "accepted";
+  }
+});
+
+test("SQLite stream admission uses a bounded number of statements", () =>
+  withSqlite((db) =>
+    checkAdmission.pipe(
+      Effect.provideService(SelectedDatabase, {
+        backend: "sqlite",
+        ...sqliteIssueActivity(db, () => Effect.void),
+      }),
+    ),
+  ));
+
+test.skipIf(!testDatabase)(
+  "PostgreSQL stream admission uses a bounded number of statements",
+  async () => {
+    const fixture = await isolatedDatabase("stream_admission");
+    try {
+      await Effect.runPromise(checkAdmission.pipe(Effect.provide(databaseLayer(fixture.url))));
+    } finally {
+      await fixture.drop();
+    }
+  },
+  30_000,
+);
