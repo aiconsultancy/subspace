@@ -63,9 +63,10 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     where ${repositoryMapping(projectRepositories, organisationId, issues.projectId, pullRequests.repository)})`;
 
   /**
-   * What takes one row for each issue, in one statement: its comments, to-dos and open blockers,
-   * and each parent that the reader can see. An issue without any has no row. The parents are bound
-   * one by one: with a JSON list, SQLite walks every issue that a scoped member can see.
+   * What takes one row for each issue, in one statement: its comments, its to-dos, that an open
+   * issue blocks it, and each parent that the reader can see. An issue without any has no row. The
+   * parents are bound one by one: with a JSON list, SQLite walks every issue that a scoped member
+   * can see.
    */
   const counts = (
     includeIds: ReferenceIds,
@@ -93,7 +94,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       where ${belongs(todos, todos.issueId)}
       group by ${todos.issueId}
       union all
-      select ${issueRelations.targetId}, 'blocker', cast(count(*) as integer), 0
+      select distinct ${issueRelations.targetId}, 'blocker', 1, 0
       from ${issueRelations}
       join ${issues} on ${issues.id} = ${issueRelations.sourceId} and ${visibleIssue}
       join ${states} on ${and(
@@ -104,7 +105,6 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       where ${belongs(issueRelations, issueRelations.targetId)}
         and ${issueRelations.kind} = 'blocks' and ${issues.archivedAt} is null
         and ${states.type} not in ('completed', 'canceled', 'duplicate')
-      group by ${issueRelations.targetId}
       union all
       select ${issues.id}, 'parent', 1, 0
       from ${issues}

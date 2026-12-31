@@ -73,7 +73,10 @@ export const emptySnapshotFacts: IssueSnapshotFacts = {
   visibleParents: [],
 };
 
-/** One row of the statement that counts what each issue has. A `parent` row holds its own ID. */
+/**
+ * One row of the statement that counts what each issue has. A `parent` row holds its own ID, and
+ * the totals of a `blocker` or `parent` row mean nothing.
+ */
 export type SnapshotCount = {
   readonly issueId: string;
   readonly fact: "comment" | "todo" | "blocker" | "parent";
