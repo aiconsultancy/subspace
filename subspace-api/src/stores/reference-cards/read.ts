@@ -11,6 +11,11 @@ import * as postgres from "../../schema";
 import { dateTime } from "../../validation";
 import type { UploadRow } from "../chat-uploads/contract";
 import { postgresRows, sqliteRows, type ReadRows } from "../fleet-reads/queries";
+import type { PullRequestReference } from "../../project-repositories";
+import type { GithubReadReads } from "../github-read-settings/contract";
+import { resolvePullRequestsWith } from "../github-read-settings/policy";
+import { readsPostgres as githubReadsPostgres } from "../github-read-settings/postgres";
+import { readsSqlite as githubReadsSqlite } from "../github-read-settings/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import {
   postgresInitiativeAuthorisation,
@@ -39,16 +44,19 @@ export type ReferenceKeys = {
   readonly decisionIds: readonly string[];
   readonly documents: readonly string[];
   readonly uploads: readonly string[];
+  readonly pulls: readonly PullRequestReference[];
 };
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
 type Engine = {
+  readonly organisationId: string;
   readonly policy: InitiativePolicy | null;
   readonly rows: ReadRows;
   readonly queries: ReturnType<typeof referenceCardQueries>;
   readonly progress: (ids: readonly string[]) => Query<readonly SnapshotProgress[]>;
   readonly uploads: (where: SQL | undefined) => Query<readonly UploadRow[]>;
+  readonly github: GithubReadReads;
 };
 
 /** The design revision that a decision approves. */
@@ -169,18 +177,25 @@ function decisionCards(
 }
 
 /** The uploads by client ID, with what their access rule asks. */
-function uploadFacts({ policy, rows, queries, uploads }: Engine, ids: readonly string[]) {
+function sourcedUploads({ policy, rows, queries, uploads }: Engine, ids: readonly string[]) {
   return Effect.gen(function* () {
     const found = ids.length ? yield* uploads(queries.uploads(ids)) : [];
     const sources = [...new Set(found.flatMap((row) => row.sourceIssueId ?? []))];
-    const readable = sources.length
-      ? yield* rows<{ id: string }>(queries.readableIssues(sources))
-      : [];
-    return {
-      byClientId: new Map(found.map((row) => [row.clientId, row])),
-      readableIssues: new Map(readable.map((issue) => [issue.id, issue])),
-      scoped: policy !== null,
-    };
+    const readable = new Set(
+      (sources.length ? yield* rows<{ id: string }>(queries.readableIssues(sources)) : []).map(
+        ({ id }) => id,
+      ),
+    );
+    return new Map(
+      found.map((row) => [
+        row.clientId,
+        {
+          row,
+          scoped: policy !== null,
+          sourceReadable: row.sourceIssueId !== null && readable.has(row.sourceIssueId),
+        },
+      ]),
+    );
   });
 }
 
@@ -195,25 +210,25 @@ function cardsWith(engine: Engine, keys: ReferenceKeys) {
           : []
         ).map((card) => [card.reference, card]),
       ),
-      uploads: yield* uploadFacts(engine, keys.uploads),
+      uploads: yield* sourcedUploads(engine, keys.uploads),
+      pulls: new Map(
+        (yield* resolvePullRequestsWith(
+          engine.github,
+          engine.organisationId,
+          engine.policy,
+          keys.pulls,
+        )).map((card) => [`${card.repository}#${card.number}`, card]),
+      ),
     };
   });
 }
-
-const noCards: Effect.Success<ReturnType<typeof cardsWith>> = {
-  issues: new Map(),
-  decisions: new Map(),
-  documents: new Map(),
-  uploads: { byClientId: new Map(), readableIssues: new Map(), scoped: false },
-};
 
 /**
  * Reads what reference tiles show, in one snapshot and a number of statements that does not grow
  * with the number of references.
  */
-export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
-  if (!Object.values(keys).some(({ length }) => length > 0)) return Effect.succeed(noCards);
-  return onBackend({
+export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
+  onBackend({
     postgres: (db) =>
       db.transaction(
         (tx) =>
@@ -222,6 +237,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
             const projects = policy && readableProjectIds(member, policy);
             return yield* cardsWith(
               {
+                organisationId: member.organisationId,
                 policy,
                 rows: postgresRows(tx),
                 queries: referenceCardQueries(
@@ -236,6 +252,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
                 progress: (ids) =>
                   readPostgresIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
                 uploads: (where) => tx.select().from(postgres.uploads).where(where),
+                github: githubReadsPostgres(tx),
               },
               keys,
             );
@@ -250,6 +267,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
             const projects = policy && readableProjectIdsSqlite(member, policy);
             return yield* cardsWith(
               {
+                organisationId: member.organisationId,
                 policy,
                 rows: sqliteRows(tx),
                 queries: referenceCardQueries(
@@ -264,6 +282,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
                 progress: (ids) =>
                   readSqliteIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
                 uploads: (where) => tx.select().from(sqlite.uploads).where(where),
+                github: githubReadsSqlite(tx),
               },
               keys,
             );
@@ -271,4 +290,3 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) => {
         ),
       ),
   });
-};

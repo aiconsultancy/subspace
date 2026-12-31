@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
-import { pullRequestFields, resolvePullRequests } from "./github";
+import { pullRequestFields } from "./github";
 import type { Member } from "./identity";
-import { chatUploadId, resolveChatUploadWith } from "./media";
+import { chatUploadCard, chatUploadId } from "./media";
 import { ChatUpload } from "./media-contract";
 import { parsePullRequestReference } from "./project-repositories";
 import { StateType } from "./projects";
@@ -25,7 +25,8 @@ const CardPerson = Schema.NullOr(
   }).annotate({ identifier: "ReferenceCardPerson" }),
 );
 
-// The fields of these cards have the names and values that the record's own endpoint gives them.
+// The fields of these cards have the names and values that the record's own endpoint gives them,
+// but `progress` is for trackers only: it is null for an issue, even one with sub-issues.
 const IssueCard = Schema.Struct({
   identifier: Schema.String,
   type: Schema.Literals(["issue", "tracker"]),
@@ -132,11 +133,6 @@ const statusOf = (card: object | null) => (card ? ("available" as const) : ("mis
 export const resolveReferences = (member: Member, refs: readonly string[]) =>
   Effect.gen(function* () {
     const parsed = refs.map(parseReference);
-    const pullCards = yield* resolvePullRequests(
-      member,
-      parsed.flatMap((entry) => (entry.kind === "pullRequest" ? [entry.pull] : [])),
-    );
-    const pulls = new Map(pullCards.map((card) => [`${card.repository}#${card.number}`, card]));
     const keys = (kind: (typeof parsed)[number]["kind"]) => [
       ...new Set(parsed.flatMap((entry) => (entry.kind === kind && entry.key ? [entry.key] : []))),
     ];
@@ -146,41 +142,30 @@ export const resolveReferences = (member: Member, refs: readonly string[]) =>
       decisionIds: keys("decisionId"),
       documents: keys("document"),
       uploads: keys("chatUpload"),
+      pulls: parsed.flatMap((entry) => (entry.kind === "pullRequest" ? [entry.pull] : [])),
     });
-    const { byClientId, readableIssues, scoped } = cards.uploads;
-    // The rows are read already, so that one rule decides what a reader sees of an upload.
-    const media = {
-      scopedAccess: () => Effect.succeed(scoped),
-      readableIssue: (_member: Member, id: string) => Effect.succeed(readableIssues.get(id)),
-    };
-    const chats = {
-      findByClientId: (_organisationId: string, id: string) => Effect.succeed(byClientId.get(id)),
-    };
-    const items = yield* Effect.forEach(
-      parsed,
-      Effect.fnUntraced(function* ({ reference, kind, key }) {
-        switch (kind) {
-          case "pullRequest": {
-            const pullRequest = pulls.get(key) ?? null;
-            return { reference, kind, status: statusOf(pullRequest), pullRequest };
-          }
-          case "issue": {
-            const issue = cards.issues.get(key) ?? null;
-            return { reference, kind, status: statusOf(issue), issue };
-          }
-          case "decision":
-          case "decisionId": {
-            const decision = cards.decisions.get(key) ?? null;
-            return { reference, kind: "decision" as const, status: statusOf(decision), decision };
-          }
-          case "document": {
-            const document = cards.documents.get(key) ?? null;
-            return { reference, kind, status: statusOf(document), document };
-          }
-          case "chatUpload":
-            return yield* resolveChatUploadWith(media, chats, member, reference);
+    const items = parsed.map(({ reference, kind, key }) => {
+      switch (kind) {
+        case "pullRequest": {
+          const pullRequest = cards.pulls.get(key) ?? null;
+          return { reference, kind, status: statusOf(pullRequest), pullRequest };
         }
-      }),
-    );
+        case "issue": {
+          const issue = cards.issues.get(key) ?? null;
+          return { reference, kind, status: statusOf(issue), issue };
+        }
+        case "decision":
+        case "decisionId": {
+          const decision = cards.decisions.get(key) ?? null;
+          return { reference, kind: "decision" as const, status: statusOf(decision), decision };
+        }
+        case "document": {
+          const document = cards.documents.get(key) ?? null;
+          return { reference, kind, status: statusOf(document), document };
+        }
+        case "chatUpload":
+          return { reference, kind, ...chatUploadCard(key ? cards.uploads.get(key) : undefined) };
+      }
+    });
     return { items };
   });

@@ -113,15 +113,14 @@ const imageDto = (row: Row, member: Member) => ({
   relayedCrew: row.relayedCrew,
 });
 
-export type ChatSourceReads = Pick<MediaReadStore, "scopedAccess"> & {
-  readonly readableIssue: (
-    ...args: Parameters<MediaReadStore["readableIssue"]>
-  ) => Effect.Effect<
-    { readonly id: string } | undefined,
-    Effect.Error<ReturnType<MediaReadStore["readableIssue"]>>
-  >;
+type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;
+type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
+/** A chat upload, with what its reader's initiative scope says of its source. */
+export type SourcedChatUpload = {
+  readonly row: Row;
+  readonly scoped: boolean;
+  readonly sourceReadable: boolean;
 };
-export type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
 
 /** The issue the member can read, or the 404 the read path reports for an unreadable one. */
 const requireReadableIssue = (media: ChatSourceReads, member: Member, reference: string) =>
@@ -133,25 +132,41 @@ const requireReadableIssue = (media: ChatSourceReads, member: Member, reference:
  * A chat upload not verified from its chat source is hidden from anyone whose initiative scope limits
  * them. A shared attachment also needs its source issue to remain readable.
  */
-function requireChatSource(media: ChatSourceReads, member: Member, row: Row) {
-  return Effect.gen(function* () {
-    if (!row.chatSourceVerified && (yield* media.scopedAccess(member)))
-      return yield* Effect.fail(problem(404, "Upload not found."));
-    if (row.sourceIssueId) yield* requireReadableIssue(media, member, row.sourceIssueId);
-  });
+function chatSourceProblem({ row, scoped, sourceReadable }: SourcedChatUpload) {
+  if (!row.chatSourceVerified && scoped) return problem(404, "Upload not found.");
+  return row.sourceIssueId && !sourceReadable ? problem(404, "Issue not found.") : null;
 }
+
+/** Why a reader does not get a chat upload, or null when they do. */
+function chatUploadProblem(upload: SourcedChatUpload | undefined) {
+  if (!upload) return problem(404, "Upload not found.");
+  const { expiresAt, state } = upload.row;
+  const hidden = chatSourceProblem(upload);
+  if (hidden) return hidden;
+  if (expiresAt && expiresAt.valueOf() <= Date.now() && state !== "pending")
+    return problem(410, "This upload has expired.");
+  return state === "ready" ? null : problem(404, "Upload not found.");
+}
+
+const withSource = (media: ChatSourceReads, member: Member, row: Row) =>
+  Effect.gen(function* () {
+    return {
+      row,
+      scoped: !row.chatSourceVerified && (yield* media.scopedAccess(member)),
+      sourceReadable:
+        row.sourceIssueId !== null &&
+        (yield* media.readableIssue(member, row.sourceIssueId)) !== undefined,
+    };
+  });
 
 function readChat(media: ChatSourceReads, chats: FindChatUpload, member: Member, key: string) {
   return Effect.gen(function* () {
     const id = chatUploadId(key);
     if (!id) return yield* Effect.fail(problem(404, "Upload not found."));
     const row = yield* chats.findByClientId(member.organisationId, id, "chat");
-    if (row) yield* requireChatSource(media, member, row);
-    if (row?.expiresAt && row.expiresAt.valueOf() <= Date.now() && row.state !== "pending") {
-      return yield* Effect.fail(problem(410, "This upload has expired."));
-    }
-    if (row?.state !== "ready") return yield* Effect.fail(problem(404, "Upload not found."));
-    return row;
+    if (!row) return yield* Effect.fail(problem(404, "Upload not found."));
+    const refused = chatUploadProblem(yield* withSource(media, member, row));
+    return refused ? yield* Effect.fail(refused) : row;
   });
 }
 
@@ -246,7 +261,8 @@ function storeChatUpload(
       ) {
         return yield* Effect.fail(problem(409, "An upload with that ID already exists."));
       }
-      yield* requireChatSource(media, member, current);
+      const hidden = chatSourceProblem(yield* withSource(media, member, current));
+      if (hidden) return yield* Effect.fail(hidden);
       if (current.expiresAt && current.expiresAt.valueOf() <= Date.now()) {
         return yield* Effect.fail(problem(410, "This upload has expired."));
       }
@@ -361,30 +377,15 @@ export const readChatUploadWith = (
 export const readChatUpload = (member: Member, ref: string, offset: number) =>
   withStores(({ chats, reads }) => readChatUploadWith(reads, chats, member, ref, offset));
 
-export const resolveChatUploadWith = (
-  media: ChatSourceReads,
-  chats: FindChatUpload,
-  member: Member,
-  reference: string,
-) =>
-  readChat(media, chats, member, reference).pipe(
-    Effect.map((row) => ({
-      reference,
-      kind: "chatUpload" as const,
-      status: "available" as const,
-      upload: chatDto(row),
-    })),
-    Effect.catchIf(
-      (error) => "status" in error,
-      (error) =>
-        Effect.succeed({
-          reference,
-          kind: "chatUpload" as const,
-          status: error.status === 410 ? ("expired" as const) : ("missing" as const),
-          upload: null,
-        }),
-    ),
-  );
+export function chatUploadCard(upload: SourcedChatUpload | undefined) {
+  const refused = chatUploadProblem(upload);
+  return upload && !refused
+    ? { status: "available" as const, upload: chatDto(upload.row) }
+    : {
+        status: refused?.status === 410 ? ("expired" as const) : ("missing" as const),
+        upload: null,
+      };
+}
 
 export const deleteChatWith = (
   media: MediaReadStore,
