@@ -27,9 +27,10 @@ export function lookupIssuesSqlite(
   references: readonly string[],
   policy: InitiativePolicy | null,
 ) {
+  const select = (where?: SQL) => db.select().from(issues).where(where);
   return issueBatchLookup(
     { issues, issueAliases, projects },
-    (where) => db.select().from(issues).where(where),
+    (first, second) => (second ? select(first).unionAll(select(second)) : select(first)),
     (where) =>
       db
         .select({ identifier: issueAliases.identifier, issueId: issueAliases.issueId })

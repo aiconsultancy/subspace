@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { eq } from "drizzle-orm";
+import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
@@ -7,8 +9,9 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { readIssue } from "../src/issues";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
-import { lookupIssueSqlite } from "../src/stores/issue-lookup/sqlite";
+import { lookupIssueSqlite, lookupIssuesSqlite } from "../src/stores/issue-lookup/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { id, ids, seedSqlite, seedSqlitePlanIssues } from "./issue-write-fixture";
 import { withSqlite } from "./local-sqlite";
 
 function seedRows() {
@@ -177,3 +180,57 @@ describe("issue reference lookup", () => {
     },
   );
 });
+
+test("SQLite bulk references probe the issue ID and identifier indexes with and without statistics", () =>
+  withSqlite((connection) =>
+    Effect.gen(function* () {
+      yield* seedSqlite(connection);
+      yield* seedSqlitePlanIssues(connection);
+      const statements: { sql: string; params: unknown[] }[] = [];
+      const db = yield* SqliteDrizzle.make().pipe(
+        Effect.provide(
+          SqliteDrizzle.EffectLogger.layerFromDrizzle({
+            logQuery: (sql, params) => statements.push({ sql, params }),
+          }),
+        ),
+        Effect.provide(SqliteDrizzle.DefaultServices),
+        Effect.provideService(SqliteClient, connection.$client),
+      );
+      const cases = [
+        { references: [id(1000)], expected: [id(1000)], columns: ["id"] },
+        { references: ["SRC-1001"], expected: [id(1001)], columns: ["identifier"] },
+        {
+          references: [id(1000), "SRC-1001"],
+          expected: [id(1000), id(1001)],
+          columns: ["id", "identifier"],
+        },
+      ];
+      const plans = [];
+      for (const analysed of [false, true]) {
+        if (analysed) yield* connection.$client.unsafe("ANALYZE");
+        for (const { references, expected, columns } of cases) {
+          statements.length = 0;
+          const rows = yield* lookupIssuesSqlite(db, ids.org, references, null);
+          expect(rows.map((row) => row?.id)).toEqual(expected);
+          const issueQueries = statements.filter(({ sql }) => sql.includes('from "issues"'));
+          expect(issueQueries).toHaveLength(1);
+          const { sql, params } = issueQueries[0]!;
+          const plan = yield* connection.$client.unsafe<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${sql}`,
+            params,
+          );
+          plans.push({ analysed, columns, details: plan.map(({ detail }) => detail) });
+        }
+      }
+      for (const { analysed, columns, details } of plans) {
+        const accesses = details.filter((detail) => /^(SEARCH|SCAN) issues\b/.test(detail));
+        expect(accesses, JSON.stringify({ analysed, columns, details })).toEqual(
+          columns.map((column) =>
+            expect.stringMatching(
+              new RegExp(`^SEARCH issues USING .*\\((organisation_id=\\? AND )?${column}=\\?\\)$`),
+            ),
+          ),
+        );
+      }
+    }),
+  ));

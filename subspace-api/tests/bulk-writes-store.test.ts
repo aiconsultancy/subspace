@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, sql } from "drizzle-orm";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
@@ -105,6 +105,37 @@ function checkWriteStatements(
     return { enrolledIds, cycleEvents };
   });
 }
+
+const initiative = id(83);
+const hiddenAlias = "OLD-9";
+
+function checkHiddenCycleIssue(
+  member: Member,
+  selected: SelectedDatabaseValue,
+  statements: string[],
+  published: readonly string[] = [],
+) {
+  return Effect.gen(function* () {
+    const before = published.length;
+    statements.length = 0;
+    const outcome = yield* addCycleIssues(member, cycle.id, ["SRC-1", hiddenAlias]).pipe(
+      Effect.provideService(SelectedDatabase, selected),
+      Effect.match({ onFailure: (error) => error, onSuccess: (result) => result }),
+    );
+    expect(outcome).toMatchObject({ status: 404, detail: "Issue not found." });
+    expect(statements.filter((query) => /^(update|insert|delete)\b/i.test(query))).toEqual([]);
+    expect(published).toHaveLength(before);
+  });
+}
+
+const scopedCycleFixture = [
+  sql`insert into initiatives (id, organisation_id, owner_id, name)
+      values (${initiative}, ${ids.org}, ${ids.member}, 'Source initiative')`,
+  sql`update projects set initiative_id = ${initiative} where id = ${ids.src}`,
+  sql`update organisations set initiative_access_mode = 'scoped' where id = ${ids.org}`,
+  sql`insert into issue_identifier_aliases (organisation_id, identifier, issue_id)
+      values (${ids.org}, ${hiddenAlias}, ${ids.blocker})`,
+];
 
 function checkCycleActivity(
   enrolledIds: string[],
@@ -370,6 +401,8 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
         .set({ occurredAt: olderTime })
         .where(inArray(sqlite.auditLogs.id, olderIds));
       yield* Effect.promise(() => checkLegacyCursors({ path }, member, rows));
+      for (const statement of scopedCycleFixture) yield* db.run(statement);
+      yield* checkHiddenCycleIssue(member, selected, statements, published);
     }),
   ));
 
@@ -437,6 +470,8 @@ test.skipIf(!testDatabase)(
             .set({ occurredAt: olderTime })
             .where(inArray(postgres.auditLogs.id, olderIds));
           yield* Effect.promise(() => checkLegacyCursors(database, member, rows));
+          for (const statement of scopedCycleFixture) yield* db.execute(statement);
+          yield* checkHiddenCycleIssue(member, selected, statements);
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );
     } finally {

@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, type SQL } from "drizzle-orm";
+import { and, eq, inArray, type SQL } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
@@ -51,20 +51,29 @@ export function issueBatchLookup<Row extends { id: string; identifier: string }>
     issueAliases,
     projects,
   }: Pick<typeof postgres | typeof sqlite, "issues" | "issueAliases" | "projects">,
-  readIssues: Reader<Row>,
+  readIssues: (first: SQL | undefined, second?: SQL) => ReturnType<Reader<Row>>,
   readAliases: Reader<{ readonly identifier: string; readonly issueId: string }>,
   organisationId: string,
   references: readonly string[],
   policy: InitiativePolicy | null,
 ) {
   const visible = policy
-    ? inArray(issues.id, readableIds(projects, issues).readableIssues({ organisationId }, policy))
+    ? inArray(
+        issues.projectId,
+        readableIds(projects, issues).readableProjects({ organisationId }, policy),
+      )
     : undefined;
   const where = lookupPredicates(issues, issueAliases, organisationId, visible);
   return resolveIssueReferences(
     references,
     (identifiers) => readAliases(where.alias(inArray(issueAliases.identifier, identifiers))),
-    (ids, identifiers) =>
-      readIssues(where.issue(or(inArray(issues.id, ids), inArray(issues.identifier, identifiers)))),
+    (ids, identifiers) => {
+      const byId = ids.length ? where.issue(inArray(issues.id, ids)) : undefined;
+      const byIdentifier = identifiers.length
+        ? where.issue(inArray(issues.identifier, identifiers))
+        : undefined;
+      if (byId) return readIssues(byId, byIdentifier);
+      return byIdentifier ? readIssues(byIdentifier) : Effect.succeed([]);
+    },
   );
 }
