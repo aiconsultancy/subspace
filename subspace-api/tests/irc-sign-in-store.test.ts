@@ -1,8 +1,10 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
+import { Database as SqliteFile } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
 import { Database, databaseLayer } from "../src/db";
+import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import { decideIrcSignInWith, mintIrcCredential } from "../src/irc";
 import * as postgres from "../src/schema";
@@ -111,14 +113,20 @@ type CredentialWrites = {
   revoke: (id: string) => Effect.Effect<unknown, unknown>;
 };
 
-function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes: CredentialWrites) {
-  const secret = Redacted.make(crypto.randomUUID());
-  const hook = { provider: "dev" as const, externalOrganisation: localName };
-  const decide = (body: object) =>
-    decideIrcSignInWith(store, hook, secret, [host], JSON.stringify(body));
-  const password = (id: string, key?: string) =>
-    mintIrcCredential(secret, id, host, Date.now(), key).password;
+const hook = { provider: "dev" as const, externalOrganisation: localName };
 
+function signIns(store: IrcSignInStore) {
+  const secret = Redacted.make(crypto.randomUUID());
+  return {
+    decide: (body: object) =>
+      decideIrcSignInWith(store, hook, secret, [host], JSON.stringify(body)),
+    password: (id: string, key?: string) =>
+      mintIrcCredential(secret, id, host, Date.now(), key).password,
+  };
+}
+
+function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes: CredentialWrites) {
+  const { decide, password } = signIns(store);
   return Effect.gen(function* () {
     expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
     expect(yield* store.headquarters(hook)).toEqual({
@@ -166,17 +174,39 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
   });
 }
 
+const seedSqlite = (db: SqliteDatabase) =>
+  Effect.gen(function* () {
+    const data = fixture();
+    yield* db.insert(sqlite.organisations).values(data.organisations);
+    yield* db.insert(sqlite.users).values(data.people);
+    yield* db.insert(sqlite.fleets).values(data.fleets);
+    yield* db
+      .insert(sqlite.users)
+      .values([data.agent, { id: crypto.randomUUID(), ...data.rearAdmiral }]);
+    yield* db.insert(sqlite.agentCredentials).values(data.credentials);
+    return data;
+  });
+
+test("SQLite IRC sign-in with a key used this minute does not wait for the write lock", () =>
+  withSqlite((db, path) =>
+    Effect.gen(function* () {
+      const data = yield* seedSqlite(db);
+      const { decide, password } = signIns(ircSignInStoreSqlite(db));
+      const bodies = [
+        { certfp: agentFp },
+        { accountName: "ada", passphrase: password(data.human, data.device) },
+      ];
+      for (const body of bodies) expect(yield* decide(body)).toMatchObject({ ok: true });
+      using writer = new SqliteFile(path);
+      writer.run("begin immediate");
+      for (const body of bodies) expect(yield* decide(body)).toMatchObject({ ok: true });
+    }),
+  ));
+
 test("SQLite IRC sign-in checks scoped identities and updates last use", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
-      const data = fixture();
-      yield* db.insert(sqlite.organisations).values(data.organisations);
-      yield* db.insert(sqlite.users).values(data.people);
-      yield* db.insert(sqlite.fleets).values(data.fleets);
-      yield* db
-        .insert(sqlite.users)
-        .values([data.agent, { id: crypto.randomUUID(), ...data.rearAdmiral }]);
-      yield* db.insert(sqlite.agentCredentials).values(data.credentials);
+      const data = yield* seedSqlite(db);
       yield* verify(ircSignInStoreSqlite(db), data, {
         lastUsed: (id) =>
           db

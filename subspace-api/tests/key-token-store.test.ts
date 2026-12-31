@@ -558,7 +558,14 @@ function keyTokenTests(open: () => Promise<Backend>) {
         .verify(token, (store) => ({
           ...store,
           findCredentials: (fingerprint) =>
-            Effect.ensuring(Effect.andThen(wrong, store.findCredentials(fingerprint)), right),
+            // Suspended, so that a time bound while the query is built is the wrong one too.
+            Effect.ensuring(
+              Effect.andThen(
+                wrong,
+                Effect.suspend(() => store.findCredentials(fingerprint)),
+              ),
+              right,
+            ),
           claim: (claim) => Effect.tap(store.claim(claim), () => wrong),
           touch: (id) => {
             touches++;

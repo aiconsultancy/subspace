@@ -17,7 +17,7 @@ import type { KeyTokenStore } from "./store";
 import { activityJoin, credentialQuery } from "../sign-in-queries";
 
 /** Whether the credential's last use is over a minute old, by the database clock. */
-const stampDue = sql<boolean>`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`;
+export const stampDue = sql<boolean>`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`;
 
 /** The key token queries and database clock PostgreSQL has always used, behind the store operations. */
 export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {

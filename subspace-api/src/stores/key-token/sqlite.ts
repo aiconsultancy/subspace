@@ -7,7 +7,7 @@ import type { KeyTokenStore } from "./store";
 import { activityJoin, credentialQuery } from "../sign-in-queries";
 
 /** Whether the credential's last use is over a minute old, by the database clock. */
-const stampDue =
+export const stampDue =
   sql`(${schema.agentCredentials.lastUsedAt} is null or ${schema.agentCredentials.lastUsedAt} < ${schema.epochMilliseconds} - ${60 * 1000})`.mapWith(
     Boolean,
   );
