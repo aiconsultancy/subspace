@@ -100,6 +100,8 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
       const entriesTable = postgres
         ? sql`jsonb_array_elements(${entries}::jsonb) with ordinality as entry(value, ordinal)`
         : sql`json_each(${entries}) as entry`;
+      // Start from the requested targets so SQLite does not scan the organisation's documents.
+      const join = postgres ? sql`join` : sql`cross join`;
       const uuid = (value: SQL) => (postgres ? sql`cast(${value} as uuid)` : value);
       const rows = refs.length
         ? read<{
@@ -119,10 +121,10 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
             sql`(${type.type} = 'design') = (cast(entry.value ->> 4 as integer) <> 0)`,
           )}) as current
         from ${entriesTable}
-        join ${schema.documents} on ${documents.organisationId} = ${organisationId}
+        ${join} ${schema.documents} on ${documents.organisationId} = ${organisationId}
           and ${documents.id} = ${uuid(sql`entry.value ->> 1`)} and ${documents.homeIssueId} = ${uuid(sql`entry.value ->> 2`)}
-        join ${schema.issueDocuments} on ${issueDocumentJoin(schema)}
-        join ${schema.issues} on ${homeIssueJoin(schema)}`)
+        ${join} ${schema.issueDocuments} on ${issueDocumentJoin(schema)}
+        ${join} ${schema.issues} on ${homeIssueJoin(schema)}`)
         : Effect.succeed([]);
       return rows.pipe(
         Effect.map((rows) => {
