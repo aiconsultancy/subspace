@@ -537,16 +537,27 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
   });
 
-  test.each(["findCredentials", "claim"] as const)("%s timeout is retryable", async (operation) => {
+  test("lookup and claim timeouts are retryable, and a failed stamp cannot undo a claim", async () => {
     const timeout = new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) });
+    for (const operation of ["findCredentials", "claim"] as const) {
+      const before = await backend.records(fixture.credential);
+      const token = await agentToken(fixture.key, audience);
+      const result = await backend.verify(token, (store) => ({
+        ...store,
+        [operation]: () => Effect.fail(timeout),
+      }));
+      expect(result, operation).toEqual({ ok: false, status: 503, type: "about:blank" });
+      expect(await backend.records(fixture.credential)).toEqual(before);
+      expect(await backend.verify(token)).toMatchObject({ ok: true });
+    }
+
     const token = await agentToken(fixture.key, audience);
     const result = await backend.verify(token, (store) => ({
       ...store,
-      [operation]: () => Effect.fail(timeout),
+      touch: () => Effect.fail(timeout),
     }));
-    expect(result).toEqual({ ok: false, status: 503, type: "about:blank" });
-    expect(await backend.records(fixture.credential)).toEqual([]);
-    expect(await backend.verify(token)).toMatchObject({ ok: true });
+    expect(result).toMatchObject({ ok: true });
+    expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
   });
 
   test("a credential is touched at most once a minute", async () => {

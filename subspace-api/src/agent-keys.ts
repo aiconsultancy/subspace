@@ -363,13 +363,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
     });
     if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
-    yield* store
-      .touch(credential.id)
-      .pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Could not record key use.", databaseFailure(error)),
-        ),
-      );
+    yield* touchKeyBestEffort(store, credential.id);
 
     return {
       member: {
@@ -383,6 +377,16 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: payload.exp!,
     } satisfies KeyPrincipal;
   });
+
+/** Signing in succeeds even when the last-use timestamp cannot be written. */
+export const touchKeyBestEffort = (store: Pick<KeyTokenStore, "touch">, credentialId: string) =>
+  store
+    .touch(credentialId)
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not record key use.", databaseFailure(error)),
+      ),
+    );
 
 type Refusal = ReturnType<typeof problem<401>> | ReturnType<typeof problem<403>>;
 type Failure = Refusal | ReturnType<typeof problem<500>> | ReturnType<typeof problem<503>>;

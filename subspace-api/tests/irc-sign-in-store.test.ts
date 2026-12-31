@@ -2,6 +2,7 @@ import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import { Database, databaseLayer } from "../src/db";
 import * as sqlite from "../src/db/sqlite-schema";
 import { decideIrcSignInWith, mintIrcCredential } from "../src/irc";
@@ -114,12 +115,26 @@ type CredentialWrites = {
 function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes: CredentialWrites) {
   const secret = Redacted.make(crypto.randomUUID());
   const hook = { provider: "dev" as const, externalOrganisation: localName };
-  const decide = (body: object) =>
-    decideIrcSignInWith(store, hook, secret, [host], JSON.stringify(body));
+  const decide = (body: object, signInStore = store) =>
+    decideIrcSignInWith(signInStore, hook, secret, [host], JSON.stringify(body));
   const password = (id: string, key?: string) =>
     mintIrcCredential(secret, id, host, Date.now(), key).password;
 
   return Effect.gen(function* () {
+    const failingTouch = {
+      ...store,
+      touch: () =>
+        Effect.fail(new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) })),
+    };
+    expect(yield* decide({ certfp: agentFp }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "agent",
+    });
+    const passphrase = password(data.human, data.device);
+    expect(yield* decide({ accountName: "ada", passphrase }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "ada",
+    });
     expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
     expect(yield* store.headquarters(hook)).toEqual({
       organisationId: data.organisations[0]!.id,
@@ -147,7 +162,6 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
       reason: "unknown certificate",
     });
 
-    const passphrase = password(data.human, data.device);
     expect(yield* decide({ accountName: "ADA@EXAMPLE.COM", passphrase })).toEqual({
       ok: true,
       accountName: "ada",
