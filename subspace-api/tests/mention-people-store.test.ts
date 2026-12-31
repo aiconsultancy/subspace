@@ -153,6 +153,11 @@ describe.skipIf(!testDatabase)("PostgreSQL mention people", () => {
           );
           expect(people.map(({ id }) => id).sort()).toEqual([active.id, inactive.id]);
           assertPlacement(people);
+          // A page of threads can name more people than one statement has bind parameters.
+          const many = Array.from({ length: 66_000 }, () => crypto.randomUUID());
+          expect(yield* mentionPeople(db, member!, [...many, active.id])).toMatchObject([
+            { id: active.id },
+          ]);
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
     } finally {

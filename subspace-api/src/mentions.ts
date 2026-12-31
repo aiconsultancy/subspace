@@ -1,7 +1,8 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { marked, type Token } from "marked";
 import { type Database } from "./db";
+import { postgresReferenceIds } from "./db/reference-ids";
 import { memberKind, type Member } from "./identity";
 import { problem } from "./problems";
 import { fleets, ships, users } from "./schema";
@@ -70,7 +71,12 @@ export function mentionPeople(db: Db, member: Member, ids: string[]) {
           .from(users)
           .leftJoin(fleets, query.fleetJoin)
           .leftJoin(ships, query.shipJoin)
-          .where(and(eq(users.organisationId, member.organisationId), inArray(users.id, ids))),
+          .where(
+            and(
+              eq(users.organisationId, member.organisationId),
+              postgresReferenceIds(users.id, ids),
+            ),
+          ),
         (rows) => rows.map(withAgentPlacement),
       )
     : Effect.succeed([] as Member[]);
