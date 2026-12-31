@@ -200,7 +200,9 @@ The command runs in one transaction that takes the organisation's row
 that lock while holding fleet, ship or officer rows. Ordinary fleet and ship
 creation take the same row before inserting, as other writes to an
 organisation's members and agents do. A request that overlaps a run waits for
-it and then commits or gets the usual 409.
+it and then commits or gets the usual 409. A briefing takes the organisation's
+row `KEY SHARE` first, so it waits for a run too; it retries on a serialisation
+failure, and is refused if the run deactivated its officer.
 
 ## Decisions
 
