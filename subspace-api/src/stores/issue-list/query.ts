@@ -138,6 +138,7 @@ export function issueWhere(
     const cycleIds = values.filter(isCanonicalLowerUuid);
     const numbers = projectId ? values.filter((value) => /^(?:0|-?[1-9][0-9]*)$/u.test(value)) : [];
     const matchingCycles = or(
+      cycleIds.length ? inArray(cycles.id, cycleIds) : undefined,
       numbers.length ? inArray(sql`cast(${cycles.number} as text)`, numbers) : undefined,
       values.includes("current") ? eq(cycles.state, "current") : undefined,
       values.includes("next") ? adjacent("upcoming") : undefined,
@@ -145,7 +146,6 @@ export function issueWhere(
     );
     return (
       or(
-        cycleIds.length ? inArray(issues.cycleId, cycleIds) : undefined,
         matchingCycles
           ? inArray(
               issues.cycleId,

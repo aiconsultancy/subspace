@@ -5,7 +5,7 @@ import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import { type Database, withExtendedStatementTimeout } from "./db";
 import { recordReview, GitSha } from "./stores/pull-reviews";
-import { onBackend } from "./db/selected";
+import { onBackend, SelectedDatabase } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
 import { fleetRepositories } from "./fleet-repositories";
 import { FleetRef } from "./fleets";
@@ -302,13 +302,11 @@ export function recordDeployment(
   event: typeof DeploymentWebhook.Type,
   organisationId: string,
 ) {
-  return withExtendedStatementTimeout(db, (tx) =>
-    recordDeploymentWith(
-      postgresDeploymentStore(tx),
-      organisationId,
-      event.repository.full_name.toLowerCase(),
-      event,
-    ),
+  return recordDeploymentWith(
+    postgresDeploymentStore(db),
+    organisationId,
+    event.repository.full_name.toLowerCase(),
+    event,
   );
 }
 
@@ -507,6 +505,19 @@ export const githubHandlers = (
 /** One event waits for a lock at a time, so that waiting events cannot take every connection. */
 const webhookSlot = Semaphore.makeUnsafe(1);
 
+/**
+ * GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
+ * A failure is logged here: once GitHub has gone, nothing after the save runs.
+ */
+const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) =>
+      withExtendedStatementTimeout(db, (tx) =>
+        Effect.provideService(save, SelectedDatabase, { backend: "postgres", db: tx }),
+      ),
+    sqlite: () => save,
+  }).pipe(webhookSlot.withPermit, handleDb, Effect.uninterruptible);
+
 function saveWebhook({
   type,
   body,
@@ -518,7 +529,6 @@ function saveWebhook({
   organisationId: string;
   installationId: string | undefined;
 }) {
-  // GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
   return Effect.gen(function* () {
     if (type === "pull_request") {
       const event = decode(body);
@@ -528,7 +538,7 @@ function saveWebhook({
         return yield* Effect.fail(
           problem(403, "Webhook installation does not match this integration."),
         );
-      yield* recordPullRequestEvent(event.value, organisationId);
+      yield* saveEvent(recordPullRequestEvent(event.value, organisationId));
     }
     if (type === "pull_request_review") {
       const event = decodeReview(body);
@@ -539,11 +549,13 @@ function saveWebhook({
           problem(403, "Webhook installation does not match this integration."),
         );
       const { repository, pull_request, review } = event.value;
-      yield* recordReview(
-        organisationId,
-        repository.full_name.toLowerCase(),
-        pull_request.number,
-        review,
+      yield* saveEvent(
+        recordReview(
+          organisationId,
+          repository.full_name.toLowerCase(),
+          pull_request.number,
+          review,
+        ),
       );
     }
     if (type === "deployment_status") {
@@ -554,9 +566,9 @@ function saveWebhook({
         return yield* Effect.fail(
           problem(403, "Webhook installation does not match this integration."),
         );
-      yield* recordDeploymentEvent(event.value, organisationId);
+      yield* saveEvent(recordDeploymentEvent(event.value, organisationId));
     }
-  }).pipe(webhookSlot.withPermit, Effect.uninterruptible);
+  });
 }
 
 export const githubEventHandlers = (

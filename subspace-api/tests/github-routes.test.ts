@@ -108,6 +108,22 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
     expect(issueCreated.status).toBe(201);
     const issue = await issueCreated.json();
 
+    await database.client.query(`
+      create function require_event_budget() returns trigger language plpgsql as $$
+      begin
+        if current_setting('statement_timeout') <> '10min' then
+          raise exception 'expected ten minutes for a GitHub event';
+        end if;
+        return null;
+      end;
+      $$;
+      create trigger pull_budget before insert on github_pull_requests
+        for each statement execute function require_event_budget();
+      create trigger review_budget before insert on github_pull_reviews
+        for each statement execute function require_event_budget();
+      create trigger deployment_budget before insert on github_deployment_statuses
+        for each statement execute function require_event_budget();
+    `);
     expect((await webhook("pull_request", pullRequest(10, null), false)).status).toBe(401);
     expect(
       (await webhook("pull_request", pullRequest(10, `Fixes ${issue.identifier}`))).status,
@@ -117,23 +133,23 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
       items: [{ number: 10, referenceKind: "closes" }],
     });
 
+    const review = {
+      ...pullRequest(10, null),
+      review: {
+        id: 601,
+        commit_id: "a".repeat(40),
+        user: { login: "reviewer" },
+        state: "approved",
+        submitted_at: new Date().toISOString(),
+      },
+    };
+    expect((await webhook("pull_request_review", review)).status).toBe(204);
+
     const deployment = {
       repository: { full_name: repository },
       deployment: { id: 501, sha: "a".repeat(40), environment: "production" },
       deployment_status: { id: 701, state: "success", created_at: new Date().toISOString() },
     };
-    await database.client.query(`
-      create function require_deployment_budget() returns trigger language plpgsql as $$
-      begin
-        if current_setting('statement_timeout') <> '10min' then
-          raise exception 'expected ten minutes for a deployment status';
-        end if;
-        return null;
-      end;
-      $$;
-      create trigger deployment_budget before insert on github_deployment_statuses
-        for each statement execute function require_deployment_budget();
-    `);
     expect((await webhook("deployment_status", deployment)).status).toBe(204);
     const statuses = await github.call(`/api/v1/projects/${project.id}/deployment-statuses`, admin);
     expect(await statuses.json()).toMatchObject({
@@ -142,34 +158,40 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
     const status = await github.call("/api/v1/integrations/github/status", admin);
     expect(await status.json()).toMatchObject({ repositoryCount: 1, pullRequestCount: 1 });
 
+    const deliver = (statusId: number, signal?: AbortSignal) =>
+      webhook(
+        "deployment_status",
+        {
+          ...deployment,
+          deployment_status: { ...deployment.deployment_status, id: statusId },
+        },
+        true,
+        signal,
+      );
     const abort = new AbortController();
-    // More deliveries than the pool has connections.
-    const deliveries = Array.from({ length: 12 }, (_, index) => ({
-      ...deployment,
-      deployment_status: { ...deployment.deployment_status, id: 702 + index },
-    }));
     await database.client.query("begin");
+    let burst: Promise<Response[]>;
     try {
       await database.client.query("select id from organisations for update");
-      const requests = deliveries.map((delivery) =>
-        webhook("deployment_status", delivery, true, abort.signal).catch((error: unknown) => error),
-      );
+      const disconnected = deliver(702, abort.signal).catch((error: unknown) => error);
       await lockWaiters(database.client, 1);
-      await Bun.sleep(250);
-      expect((await github.call("/api/v1/projects", admin)).status).toBe(200);
       abort.abort();
-      for (const request of requests) expect(await request).toMatchObject({ name: "AbortError" });
+      expect(await disconnected).toMatchObject({ name: "AbortError" });
+      // More deliveries than the pool has connections.
+      burst = Promise.all(Array.from({ length: 12 }, (_, index) => deliver(703 + index)));
+      burst.catch(() => {});
+      await Bun.sleep(250);
+      expect((await webhook("ping", {})).status).toBe(204);
+      expect((await github.call("/api/v1/projects", admin)).status).toBe(200);
     } finally {
       await database.client.query("rollback");
     }
 
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const { rowCount } = await database.client.query(
-        "select 1 from github_deployment_statuses where status_id >= 702",
-      );
-      if (rowCount === deliveries.length) return;
-      await Bun.sleep(25);
-    }
-    throw new Error("The disconnected deployment statuses were not all saved");
+    // Events are saved in turn, so the disconnected one was saved before these.
+    expect((await burst).map(({ status }) => status)).toEqual(Array(12).fill(204));
+    const { rowCount } = await database.client.query(
+      "select 1 from github_deployment_statuses where status_id >= 702",
+    );
+    expect(rowCount).toBe(13);
   });
 });

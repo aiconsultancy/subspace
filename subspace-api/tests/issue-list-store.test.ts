@@ -18,6 +18,7 @@ import {
   groupIssuesSqlite,
   listIssuesSqlite,
 } from "../src/stores/issue-list/sqlite";
+import { issueConditions } from "../src/issue-filter";
 import { issueConditionsSqlite } from "../src/stores/issue-list/filter";
 import { boundedIssueCount } from "../src/stores/issue-list/query";
 import { today } from "../src/validation";
@@ -1208,6 +1209,14 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
           const data = fixture();
           const owner = yield* insertPostgres(data);
           const db = yield* Database;
+          // Several cycle filters stay one join, which can use the cycle index on a large table.
+          const { where } = yield* issueConditions(db, owner, {
+            cycle: ["current", ids.cycles.c1],
+          });
+          const plan = yield* db.execute(
+            sql`explain ${boundedIssueCount(postgres, ids.org, where)}`,
+          );
+          expect(JSON.stringify(plan)).not.toContain("SubPlan");
           return yield* exercise(postgresEngine(db, owner), namesOf(data));
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
