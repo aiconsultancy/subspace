@@ -329,6 +329,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         fleetCheckoutEnabled: false,
         version: child.version,
       });
+      expect<unknown>(catalogue).toEqual({ version: child.version + 1 });
       await call(
         "subspace_set_initiative_repository",
         {
@@ -445,9 +446,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/platform",
         version: latest.version,
       });
-      expect(removed).toMatchObject({
-        items: [{ repository: "example/temp", fleetCheckoutEnabled: false }],
-      });
+      expect<unknown>(removed).toEqual({ version: latest.version + 1 });
+      expect(
+        await call("subspace_list_initiative_repositories", { initiativeId: child.id }),
+      ).toMatchObject({ items: [{ repository: "example/temp", fleetCheckoutEnabled: false }] });
       await call("subspace_remove_project_member", {
         projectId: project.id,
         userId: member.id,
@@ -475,6 +477,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ...states.items.map(({ id, name, type, isDefault }) => ({ id, name, type, isDefault })),
           { name: "Checking", type: "started", isDefault: false },
         ],
+      });
+      expect<unknown>(edited).toEqual({
+        id: project.id,
+        key: "FLOW",
+        version: project.version + 1,
+        defaultStateId: defaultState.id,
       });
       const current = await call<Page<State>>("subspace_list_issue_statuses", { project: "FLOW" });
       const target = current.items.find(({ name }) => name === "Checking")!;

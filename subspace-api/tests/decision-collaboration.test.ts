@@ -602,6 +602,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           status: "proposed",
           version: decision.version + 1,
           canAnswer: false,
+          requiredApprovers: approvers.map((userId) => ({ userId })),
           approvalProgress: { mode: "all", ruleVersion, approvers, approvedBy: [admin.id] },
         });
         const approved = await mcp(lead, "subspace_set_decision_status", {
@@ -615,7 +616,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           version: first.version + 1,
           acceptedByUserId: lead.id,
           answerProvenance: { channel: "mcpAgent", agentModel: vote.onBehalf.agentModel },
-          approvalProgress: { approvedBy: approvers },
+          approvalProgress: { approvedBy: [admin.id, lead.id] },
         });
         expect(await json(200, admin, gate)).toMatchObject({ allMet: true });
         const rejected = await change(

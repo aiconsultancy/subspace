@@ -40,6 +40,7 @@ const decisionReceipt = {
         "projectId",
         "assigneeId",
         "primaryIssueId",
+        "requiredApprovers",
         "canAnswer",
         "canChangeAnswer",
         "selectedOptionId",

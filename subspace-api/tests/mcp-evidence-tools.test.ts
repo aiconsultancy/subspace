@@ -914,6 +914,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       expect(saved.media.map(({ id }) => id)).not.toContain(entry.media[0]!.id);
       expect(await value<EvidenceReceipt>("update_issue_evidence", retry)).toEqual(saved);
+      expect((await list(issue)).items[0]).toMatchObject({ title: edit.title, ...saved });
       expect(writes).toHaveBeenCalledTimes(3);
     });
 

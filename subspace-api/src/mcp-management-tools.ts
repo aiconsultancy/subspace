@@ -29,7 +29,7 @@ import {
 import { tool } from "./mcp-tool";
 import { assignProject, createProject, ProjectAssignment, ProjectInput } from "./projects";
 import { Ref, Uuid } from "./validation";
-import { deleteState, DeleteState } from "./workflow";
+import { deleteState, DeleteState, type replaceWorkflow } from "./workflow";
 
 const initiativeField = { initiativeId: Uuid };
 const projectField = { project: Ref };
@@ -59,6 +59,15 @@ const initiativeReceipt = {
       "archived",
       "fleetIds",
     ]),
+};
+const catalogueReceipt = {
+  receipt: ({ version }: Effect.Success<ReturnType<typeof changeInitiativeRepository>>) => ({
+    version,
+  }),
+};
+export const workflowReceipt = {
+  receipt: (project: Effect.Success<ReturnType<typeof replaceWorkflow>>) =>
+    Struct.pick(project, ["id", "key", "version", "defaultStateId"]),
 };
 const projectReceipt = {
   receipt: (project: Effect.Success<ReturnType<typeof createProject>>) =>
@@ -169,6 +178,7 @@ export const managementTools = {
     Schema.Struct({ ...initiativeField, repository: Repo, ...UpdateInitiativeRepository.fields }),
     (member, { initiativeId, repository, ...input }) =>
       changeInitiativeRepository(member, initiativeId, repository, input),
+    catalogueReceipt,
   ),
   subspace_remove_initiative_repository: tool(
     "Remove a repository from an initiative at its current version. Unlink it from projects first. Requires a human organisation administrator.",
@@ -176,6 +186,7 @@ export const managementTools = {
     Schema.Struct({ ...initiativeField, repository: Repo, version: Version }),
     (member, { initiativeId, repository, version }) =>
       changeInitiativeRepository(member, initiativeId, repository, { version, remove: true }),
+    catalogueReceipt,
   ),
   subspace_list_repository_projects: tool(
     "Find visible projects linked to an owner/repository name. Pass includeArchived to include archived projects.",
@@ -202,8 +213,6 @@ export const managementTools = {
     false,
     Schema.Struct({ ...projectField, stateId: Uuid, ...DeleteState.fields }),
     (member, { project, stateId, ...input }) => deleteState(member, project, stateId, input),
-    {
-      receipt: (project) => Struct.pick(project, ["id", "key", "version", "defaultStateId"]),
-    },
+    workflowReceipt,
   ),
 };

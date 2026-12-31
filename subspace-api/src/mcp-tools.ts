@@ -4,7 +4,7 @@ import { documentCommentTools } from "./mcp-document-comment-tools";
 import { documentTransferTools } from "./mcp-document-transfer-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
-import { managementTools } from "./mcp-management-tools";
+import { managementTools, workflowReceipt } from "./mcp-management-tools";
 import { planningTools } from "./mcp-planning-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import type { largeUploadTools } from "./mcp-limits";
@@ -269,6 +269,7 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...project, ...ReplaceWorkflow.fields }),
     (member, { project, ...input }) => replaceWorkflow(member, project, input),
+    workflowReceipt,
   ),
   subspace_preview_estimate_scale: tool(
     "Preview changes from selecting an estimate scale.",
@@ -838,16 +839,11 @@ export const mcpTools = {
     list(member, args.issue),
   ),
   subspace_add_todos: tool(
-    "Add checklist items. Use them for small follow-ups on their issue. Each receipt item includes its text and new ID.",
+    "Add checklist items. Use them for small follow-ups on their issue. The receipt gives their new IDs and versions; position follows the order you sent.",
     false,
     Schema.Struct({ ...issue, ...Add.fields }),
     (member, { issue, ...args }) => add(member, issue, args),
-    {
-      receipt: ({ items, nextCursor }) => ({
-        items: items.map((item) => ({ ...todoReceipt(item), text: item.text })),
-        nextCursor,
-      }),
-    },
+    { receipt: ({ items, nextCursor }) => ({ items: items.map(todoReceipt), nextCursor }) },
   ),
   subspace_update_todo: tool(
     "Edit a checklist item using its version.",

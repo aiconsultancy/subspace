@@ -41,17 +41,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
           status: 400,
         });
         const readTodos = () => tool<Page>(captain, "list_todos", { issue });
-        const added = await tool<{ items: (Receipt & Pick<Item, "text">)[] }>(
-          captain,
-          "add_todos",
-          {
-            issue,
-            ...input,
-          },
-        );
-        expect(added.items).toMatchObject(input.items);
+        const added = await tool<{ items: Receipt[] }>(captain, "add_todos", { issue, ...input });
         expect((await readTodos()).items).toMatchObject(
-          added.items.map((row) => ({ ...row, relayedCrew: author, updatedRelayedCrew: null })),
+          added.items.map((row, position) => ({
+            ...row,
+            ...input.items[position],
+            position,
+            relayedCrew: author,
+            updatedRelayedCrew: null,
+          })),
         );
         const [first, second, third] = added.items;
         const todoId = first!.id;
