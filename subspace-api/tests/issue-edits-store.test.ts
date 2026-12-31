@@ -651,7 +651,7 @@ function sqliteHarness(
 ): Harness {
   const publish: IssueActivityPublisher = (payload) =>
     Effect.sync(() => {
-      events.push(eventOf(payload));
+      if (isIssueChange(payload)) events.push(eventOf(payload));
     });
   const memberOf = (who: Who) =>
     db
@@ -1737,7 +1737,7 @@ test("keeps the comparison key with an edited title and the foreign keys intact 
           const events: string[] = [];
           const publish: IssueActivityPublisher = (payload) =>
             Effect.sync(() => {
-              events.push(eventOf(payload));
+              if (isIssueChange(payload)) events.push(eventOf(payload));
             });
           const activity = sqliteIssueActivity(db, publish);
           const member = yield* db

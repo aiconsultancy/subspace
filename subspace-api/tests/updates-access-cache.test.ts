@@ -176,6 +176,7 @@ describe("SSE subscriber access caching", () => {
         const subscriber: StreamSubscriber = {
           organisationId: ORG,
           memberId: USER,
+          badges: true,
           projects: new Set([VISIBLE_PROJECT]),
           accessRevision: 0,
           queue,
@@ -184,6 +185,7 @@ describe("SSE subscriber access caching", () => {
           mode: "scoped",
           isAdmin: false,
           fingerprint: "scoped:granted",
+          operated: new Set([ORG]),
           projects: new Set([VISIBLE_PROJECT]),
           readableProjects: new Set([VISIBLE_PROJECT]),
           data: null,
@@ -192,6 +194,7 @@ describe("SSE subscriber access caching", () => {
           mode: "scoped",
           isAdmin: false,
           fingerprint: "scoped:revoked",
+          operated: new Set(),
           projects: new Set(),
           readableProjects: new Set(),
           data: null,
@@ -208,14 +211,13 @@ describe("SSE subscriber access caching", () => {
               return currentAccess;
             }),
           (update) => Effect.succeed(update.data),
+          undefined,
+          true,
+          () => Effect.die("revoked fleet badge rendered"),
         );
 
-        // First event uses cached access.
-        Queue.offerUnsafe(queue, {
-          event: "issueChanged",
-          projectId: VISIBLE_PROJECT,
-          data: issueChange({ version: 2, parentIdentifier: null }),
-        });
+        // A fleet event was already queued when the operator lost access.
+        Queue.offerUnsafe(queue, { event: "channelStatusChanged", fleetId: ORG, data: null });
 
         // Revoke access and notify the subscriber as UpdateHub does.
         currentAccess = revoked;

@@ -420,7 +420,7 @@ function sqliteHarness(
 ): Harness {
   const publish: IssueActivityPublisher = (payload) =>
     Effect.sync(() => {
-      events.push(eventOf(payload));
+      if (isIssueChange(payload)) events.push(eventOf(payload));
     });
   const activity = sqliteIssueActivity(db, publish);
   const otherActivity = sqliteIssueActivity(other, publish);

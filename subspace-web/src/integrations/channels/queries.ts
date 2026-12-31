@@ -121,6 +121,25 @@ function fleetStatuses({
   };
 }
 
+// A stopped officer cannot send an event when the three-minute lease expires.
+export function statusInterval(
+  items: readonly Pick<ChannelStatus, "checkedAt" | "freshness">[] | undefined,
+  interval: number,
+) {
+  let delay = interval;
+
+  for (const item of items ?? []) {
+    if (!item.checkedAt || item.freshness === "unverified") continue;
+
+    const remaining = Date.parse(item.checkedAt) + 180_000 - Date.now();
+
+    // A server-confirmed lease already past the local clock indicates clock skew.
+    if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
+  }
+
+  return delay;
+}
+
 /**
  * The statuses of every channel in these fleets, by fleet. Callers share one
  * read per fleet: the shortest `refreshMs` on screen sets the pace, and
@@ -139,8 +158,14 @@ export function useChannelStatuses(
     queries: fleetIds.map((fleetId) => ({
       ...channelStatusesQuery(api, fleetId),
       enabled,
-      refetchInterval: (query: { state: { error: Error | null } }) =>
-        query.state.error === null ? interval : refreshMs,
+      refetchInterval: ({
+        state,
+      }: {
+        state: { error: Error | null; data: ChannelStatus[] | undefined };
+      }) =>
+        state.error === null && interval > refreshMs
+          ? statusInterval(state.data, interval)
+          : refreshMs,
     })),
     combine: (results) =>
       new Map(

@@ -208,7 +208,7 @@ function sqliteHarness(
 ): Harness {
   const publish: IssueActivityPublisher = (payload) =>
     Effect.sync(() => {
-      events.push(JSON.parse(payload));
+      if (isIssueChange(payload)) events.push(JSON.parse(payload));
     });
   const activity = sqliteIssueActivity(db, publish);
   let sequence = 0;

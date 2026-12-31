@@ -207,7 +207,10 @@ export function updateHubLayer(limits: Config["updates"]) {
                 if (subscriber.badges && subscriber.memberId === update.inboxUserId)
                   enqueue(subscriber, update);
               } else if (update.event === "channelStatusChanged") {
-                if (subscriber.badges && subscriber.operated?.has(update.fleetId))
+                if (
+                  subscriber.badges &&
+                  (!subscriber.operated || subscriber.operated.has(update.fleetId))
+                )
                   enqueue(subscriber, update);
               } else if (concerns(subscriber.projects, update)) {
                 enqueue(subscriber, update);

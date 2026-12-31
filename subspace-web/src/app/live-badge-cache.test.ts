@@ -1,0 +1,76 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
+
+import { channelKeys } from "@/integrations/channels/keys.ts";
+import { statusInterval } from "@/integrations/channels/queries.ts";
+import { notificationKeys } from "@/integrations/notifications/keys.ts";
+
+import { applyBadge } from "./live-badges.ts";
+
+describe("live badge cache", () => {
+  it.each(
+    [
+      channelKeys.counts,
+      channelKeys.statuses("a"),
+      notificationKeys.list({}, false),
+    ].map((queryKey) => ({ queryKey })),
+  )("discards the older first response for $queryKey", async ({ queryKey }) => {
+    const client = new QueryClient();
+    const old = Promise.withResolvers<string>();
+
+    const queryFn = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(old.promise)
+      .mockResolvedValue("fresh");
+
+    const observer = new QueryObserver(client, { queryKey, queryFn });
+    const stop = observer.subscribe(() => {});
+
+    applyBadge(client, {
+      type: "channelStatusChanged",
+      data: { fleetId: "a", count: 1 },
+    });
+    applyBadge(client, {
+      type: "notificationsChanged",
+      data: { total: 1, groups: [] },
+    });
+    old.resolve("stale");
+    await vi.waitFor(() => expect(client.getQueryData(queryKey)).toBe("fresh"));
+    stop();
+    client.clear();
+  });
+
+  it("keeps a newer full fleet read ahead of an older directory when another fleet changes", () => {
+    const client = new QueryClient();
+
+    client.setQueryData(
+      channelKeys.counts,
+      [
+        { fleetId: "a", count: 1 },
+        { fleetId: "b", count: 3 },
+      ],
+      { updatedAt: 10 },
+    );
+    client.setQueryData(channelKeys.statuses("b"), [], { updatedAt: 20 });
+    applyBadge(client, {
+      type: "channelStatusChanged",
+      data: { fleetId: "a", count: 0 },
+    });
+    expect(client.getQueryState(channelKeys.counts)).toMatchObject({
+      dataUpdatedAt: 10,
+      isInvalidated: true,
+    });
+    client.clear();
+  });
+
+  it("checks a silent officer's lease before the normal reconciliation", () => {
+    const checkedAt = new Date(Date.now() - 150_000).toISOString();
+
+    expect(
+      statusInterval([{ checkedAt, freshness: "current" }], 120_000),
+    ).toBeLessThanOrEqual(30_000);
+    expect(
+      statusInterval([{ checkedAt, freshness: "unverified" }], 120_000),
+    ).toBe(120_000);
+  });
+});

@@ -1,7 +1,4 @@
-/**
- * `accessChanged` control messages share the issue stream with issue changes. They name an
- * organisation and no issue, so assertions about issue events keep only the issue changes.
- */
+/** Access changes and badge notices also travel over the issue stream. */
 export function isIssueChange(payload: string) {
-  return !Object.hasOwn(JSON.parse(payload), "accessChanged");
+  return Object.hasOwn(JSON.parse(payload), "issueId");
 }

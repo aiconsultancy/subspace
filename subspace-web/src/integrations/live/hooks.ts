@@ -9,7 +9,7 @@ export function useBadgeInterval(fallback: number) {
   const { live } = useServices();
   const enabled = useSyncExternalStore(live.subscribeStatus, live.hasBadges);
 
-  return enabled ? 5 * 60_000 : fallback;
+  return enabled ? 2 * 60_000 : fallback;
 }
 
 /** The live connection's status, for the account menu. */

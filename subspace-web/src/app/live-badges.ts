@@ -4,7 +4,11 @@ import { channelKeys } from "@/integrations/channels/keys.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type {
+  QueryClient,
+  QueryFilters,
+  QueryKey,
+} from "@tanstack/react-query";
 import type { operations } from "@/lib/api/generated/schema.d.ts";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 
@@ -18,6 +22,12 @@ const count = (value: unknown): value is number =>
 function replace(client: QueryClient, queryKey: QueryKey, value: unknown) {
   void client.cancelQueries({ queryKey, exact: true });
   client.setQueryData(queryKey, value);
+}
+
+// Invalidation alone joins a pending first read, even if it predates the event.
+function refresh(client: QueryClient, filters: QueryFilters) {
+  void client.cancelQueries(filters);
+  void client.invalidateQueries(filters);
 }
 
 function inbox(client: QueryClient, data: unknown) {
@@ -46,7 +56,7 @@ function inbox(client: QueryClient, data: unknown) {
   replace(client, all, data);
   // Only the server defines important and filtered counts. Refresh active
   // breakdowns and lists, leaving inactive pages stale for their next visit.
-  void client.invalidateQueries({
+  refresh(client, {
     queryKey: notificationKeys.all,
     predicate: (query) => query.queryHash !== hashKey(all),
   });
@@ -60,12 +70,22 @@ function channel(client: QueryClient, data: unknown) {
   if (typeof fleetId !== "string" || !count(next)) return;
 
   const queryKey = channelKeys.counts;
-  const items = client.getQueryData<Counts>(queryKey);
+  const directory = client.getQueryState<Counts>(queryKey);
+  const items = directory?.data;
 
   // A single fleet is never a complete replacement for the directory.
   if (
     items?.some((item) => item.fleetId === fleetId) &&
-    !client.isFetching({ queryKey })
+    directory &&
+    !directory.isInvalidated &&
+    directory.fetchStatus === "idle" &&
+    // Patching the aggregate would date every fleet as new, including any
+    // whose detailed read has already superseded the directory.
+    items.every(
+      (item) =>
+        (client.getQueryState(channelKeys.statuses(item.fleetId))
+          ?.dataUpdatedAt ?? 0) <= directory.dataUpdatedAt,
+    )
   ) {
     replace(
       client,
@@ -75,10 +95,10 @@ function channel(client: QueryClient, data: unknown) {
       ),
     );
   } else {
-    void client.invalidateQueries({ queryKey });
+    refresh(client, { queryKey });
   }
 
-  void client.invalidateQueries({ queryKey: channelKeys.statuses(fleetId) });
+  refresh(client, { queryKey: channelKeys.statuses(fleetId) });
 }
 
 export function applyBadge(client: QueryClient, event: LiveEvent) {
