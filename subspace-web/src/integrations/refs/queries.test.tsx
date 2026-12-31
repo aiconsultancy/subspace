@@ -2,8 +2,13 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { identityQuery } from "@/integrations/identity/queries.ts";
+import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import { liveTestTransport } from "@/test/live-transport.ts";
-import { answerCalls, readDecision } from "@/test/reference-cards.ts";
+import {
+  answerCalls,
+  readDecision,
+  withoutReferenceCards,
+} from "@/test/reference-cards.ts";
 import { renderWithProviders } from "@/test/render.tsx";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
@@ -89,5 +94,57 @@ describe("reference tiles", () => {
 
     expect(JSON.stringify(cached)).not.toContain("Secret");
     expect(screen.getByText("Activity: none")).toBeVisible();
+  });
+
+  it("shows a change that arrives during a tile's first read", async () => {
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    const reads = answerCalls({ title: "Before", held }, { title: "After" });
+    const { live, services } = await renderTiles();
+
+    await waitFor(() => {
+      expect(reads.calls).toHaveLength(1);
+    });
+    act(() => {
+      live.change("PLAT", issueIdOf("PLAT-3"), "PLAT-3");
+      live.decisionChanged();
+    });
+    await waitFor(() => {
+      expect(reads.calls).toHaveLength(2);
+    });
+    release();
+    await settled(services, reads, 2);
+
+    expect(screen.getByText("Issue: After")).toBeVisible();
+    expect(screen.getByText("Decision: After")).toBeVisible();
+  });
+
+  it("reads the decisions again in one call when one changes", async () => {
+    const reads = answerCalls({ title: "Before" }, { title: "After" });
+    const { live, id } = await renderTiles();
+
+    await screen.findByText("Decision: Before");
+    act(() => {
+      live.decisionChanged(id);
+    });
+
+    await screen.findByText("Decision: After");
+    expect(reads.calls).toHaveLength(2);
+    expect(reads.calls[1]?.toSorted()).toStrictEqual(
+      [id, decisionKey].toSorted(),
+    );
+    expect(screen.getByText("Issue: Before")).toBeVisible();
+  });
+
+  it("leaves decisions alone where each would be a request of its own", async () => {
+    await withoutReferenceCards();
+    const { live, services } = await renderTiles();
+
+    await screen.findByText(`Activity: ${decisionKey}`);
+
+    act(() => {
+      live.decisionChanged();
+    });
+
+    expect(services.queryClient.isFetching()).toBe(0);
   });
 });
