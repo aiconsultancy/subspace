@@ -307,6 +307,15 @@ export function projectDocumentStoreSqlite({
   withIssueActivity,
   publishAfterCommit,
 }: SqliteIssueActivity): ProjectDocumentStore {
+  const transaction: ProjectDocumentStore["transaction"] = (member, work) =>
+    withIssueActivity((tx, append) =>
+      Effect.gen(function* () {
+        const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+        return yield* work(
+          yield* projectDocumentEditsSqlite(tx, actor, append, publishAfterCommit),
+        );
+      }),
+    );
   return {
     reads: (member, work) =>
       sqliteReadSnapshot(
@@ -316,14 +325,7 @@ export function projectDocumentStoreSqlite({
           ),
         ),
       ),
-    transaction: (member, work) =>
-      withIssueActivity((tx, append) =>
-        Effect.gen(function* () {
-          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(
-            yield* projectDocumentEditsSqlite(tx, actor, append, publishAfterCommit),
-          );
-        }),
-      ),
+    transaction,
+    favouritesTransaction: transaction,
   };
 }

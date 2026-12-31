@@ -64,6 +64,7 @@ import {
   issueTimelineSqlite,
 } from "./stores/issue-comments/sqlite";
 import {
+  completeIssueReply,
   issueDetailDto,
   issueDetailRelationsLimit,
   linkedRelationPage,
@@ -83,7 +84,10 @@ import {
   setIssueArchivedSqlite,
 } from "./stores/issue-edits/sqlite";
 import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
-import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
+import {
+  lookupReadableIssuePostgres,
+  postgresInitiativeAuthorisation,
+} from "./stores/initiative-access/postgres";
 import {
   finishIssuePage,
   issueCursorScope,
@@ -144,6 +148,43 @@ function joinedIssues(db: Db, org: string) {
 export function detailFrom(db: Db, member: Member, id: string) {
   return Effect.map(loadDetail(db, member, id, id), ({ detail }) => detail);
 }
+
+export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: string }, E>(
+  db: Db,
+  member: Member,
+  write: (tx: Db) => Effect.Effect<A, E>,
+) {
+  const { result, row } = yield* db.transaction((tx) =>
+    Effect.gen(function* () {
+      const result = yield* write(tx);
+      const [row] = yield* joinedIssues(tx, member.organisationId).where(
+        and(inOrg(member), eq(issues.id, result.id)),
+      );
+      if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+      return { result, row };
+    }),
+  );
+  const issue = yield* completeIssueReply(
+    row,
+    db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+          return yield* detailFrom(tx, actor, result.id);
+        }),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ),
+  );
+  return { result, issue };
+});
+
+const lockedIssueReply = <E>(db: Db, member: Member, write: (tx: Db) => Effect.Effect<string, E>) =>
+  issueWritePostgres(db, member, (tx) =>
+    lockIssues(tx, member).pipe(
+      Effect.andThen(write(tx)),
+      Effect.map((id) => ({ id })),
+    ),
+  ).pipe(Effect.map(({ issue }) => issue));
 
 function loadDetail(db: Db, member: Member, reference: string, cursorParent?: string) {
   return Effect.gen(function* () {
@@ -472,17 +513,8 @@ export const createIssue = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* createIssueWith(
-            issueCreatePostgres(tx, member),
-            member,
-            payload,
-            idempotencyKey,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        createIssueWith(issueCreatePostgres(tx, member), member, payload, idempotencyKey),
       ),
     sqlite: (activity) => createIssueSqlite(activity, member, payload, idempotencyKey),
   });
@@ -495,18 +527,8 @@ export const editIssue = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* editIssueWith(
-            issueEditsPostgres(tx, member),
-            member,
-            reference,
-            payload,
-            fleetOfferId,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        editIssueWith(issueEditsPostgres(tx, member), member, reference, payload, fleetOfferId),
       ),
     sqlite: (activity) => editIssueSqlite(activity, member, reference, payload, fleetOfferId),
   });
@@ -660,18 +682,8 @@ export const setIssueArchived = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* setIssueArchivedWith(
-            issueEditsPostgres(tx, member),
-            member,
-            reference,
-            archive,
-            version,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        setIssueArchivedWith(issueEditsPostgres(tx, member), member, reference, archive, version),
       ),
     sqlite: (activity) => setIssueArchivedSqlite(activity, member, reference, archive, version),
   });

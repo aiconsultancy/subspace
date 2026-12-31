@@ -8,7 +8,7 @@ import type { Database } from "../../db";
 import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Member } from "../../identity";
 import { mentionPeople } from "../../mentions";
-import { lockInitiativeWrites } from "../../organisation-lock";
+import { lockInitiativeWrites, lockOrganisation } from "../../organisation-lock";
 import { readProject } from "../../projects";
 import * as postgres from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
@@ -286,6 +286,15 @@ export const projectDocumentEditsPostgres = (tx: Db, actor: Member) =>
   );
 
 export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
+  const withActor = <A, E>(
+    tx: Db,
+    member: Member,
+    work: (edits: ProjectDocumentEdits) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+      return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
+    });
   return {
     reads: (member, work) =>
       db.transaction(
@@ -297,10 +306,26 @@ export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
       ),
     transaction: (member, work) =>
       db.transaction((tx) =>
+        lockInitiativeWrites(tx, member.organisationId).pipe(
+          Effect.andThen(withActor(tx, member, work)),
+        ),
+      ),
+    favouritesTransaction: (member, work) =>
+      db.transaction((tx) =>
         Effect.gen(function* () {
-          yield* lockInitiativeWrites(tx, member.organisationId);
-          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-          return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
+          // Keep document visibility stable and serialise rank allocation for this list.
+          yield* lockOrganisation(tx, member.organisationId, "share");
+          yield* tx
+            .select({ id: postgres.users.id })
+            .from(postgres.users)
+            .where(
+              and(
+                eq(postgres.users.organisationId, member.organisationId),
+                eq(postgres.users.id, member.id),
+              ),
+            )
+            .for("no key update");
+          return yield* withActor(tx, member, work);
         }),
       ),
   };

@@ -3,7 +3,7 @@ import { onBackend } from "./db/selected";
 import { type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { IssueDetail } from "./issue-contract";
-import { detailFrom } from "./issues";
+import { issueWritePostgres } from "./issues";
 import { planMoveWith } from "./stores/move-planning/policy";
 import { movePlanningPostgres } from "./stores/move-planning/postgres";
 import { previewMoveSqlite } from "./stores/move-planning/sqlite";
@@ -54,16 +54,8 @@ export const previewMove = (member: Member, reference: string, input: typeof Mov
 export const moveIssue = (member: Member, reference: string, input: typeof MoveRequest.Type) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          const moved = yield* moveIssueWith(
-            moveWritesPostgres(tx, member),
-            member,
-            reference,
-            input,
-          );
-          return { issue: yield* detailFrom(tx, member, moved.id), moved: moved.moved };
-        }),
-      ),
+      issueWritePostgres(db, member, (tx) =>
+        moveIssueWith(moveWritesPostgres(tx, member), member, reference, input),
+      ).pipe(Effect.map(({ issue, result }) => ({ issue, moved: result.moved }))),
     sqlite: (activity) => moveIssueSqlite(activity, member, reference, input),
   });

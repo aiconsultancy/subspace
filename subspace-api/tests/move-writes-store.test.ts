@@ -3,11 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { asc, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
-import type { SelectedDatabase } from "../src/db/selected";
+import { SelectedDatabase } from "../src/db/selected";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
+import { editIssue } from "../src/issues";
 import { moveIssue, previewMove } from "../src/moves";
 import * as postgres from "../src/schema";
 import {
@@ -383,6 +384,19 @@ async function openSqliteBackend(): Promise<Backend> {
   };
 }
 
+function seedPostgres(db: (typeof Database)["Service"]) {
+  const rows = seedRows();
+  return db.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.insert(postgres.organisations).values(rows.organisations);
+      yield* tx.insert(postgres.users).values(rows.users);
+      yield* tx.insert(postgres.projects).values(rows.projects);
+      yield* tx.insert(postgres.states).values(rows.states);
+      yield* tx.insert(postgres.issues).values(rows.issues);
+    }),
+  );
+}
+
 async function openPostgresBackend(): Promise<Backend> {
   const database = await isolatedDatabase("move_writes");
   const layer = databaseLayer(database.url, 2);
@@ -424,20 +438,7 @@ async function openPostgresBackend(): Promise<Backend> {
         .where(eq(postgres.issueActivity.kind, "issue.moved")),
     }),
   );
-  await run(
-    Effect.flatMap(Database, (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          const rows = seedRows();
-          yield* tx.insert(postgres.organisations).values(rows.organisations);
-          yield* tx.insert(postgres.users).values(rows.users);
-          yield* tx.insert(postgres.projects).values(rows.projects);
-          yield* tx.insert(postgres.states).values(rows.states);
-          yield* tx.insert(postgres.issues).values(rows.issues);
-        }),
-      ),
-    ),
-  );
+  await run(Effect.flatMap(Database, seedPostgres));
   return {
     events: [],
     preview: (reference, input) =>
@@ -689,3 +690,87 @@ describe("the SQLite move write", () => {
 describe.skipIf(!testDatabase)("the PostgreSQL move write", () => {
   scenarios(openPostgresBackend);
 });
+
+test.skipIf(!testDatabase)(
+  "a committed edit replies after another connection archives or hides it",
+  async () => {
+    const database = await isolatedDatabase("issue_write_reply");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          yield* seedPostgres(db);
+          const [row] = yield* db
+            .select()
+            .from(postgres.users)
+            .where(eq(postgres.users.id, ids.member));
+          const member: Member = { ...row!, source: "rest" };
+          const editAfter = (
+            id: string,
+            version: number,
+            title: string,
+            afterCommit: () => Promise<void>,
+          ) => {
+            const observed: typeof db = Object.create(db);
+            observed.transaction = (work, config) =>
+              Effect.andThen(
+                config?.accessMode === "read only" ? Effect.promise(afterCommit) : Effect.void,
+                db.transaction(work, config),
+              );
+            return editIssue(member, id, { version, title }).pipe(
+              Effect.provideService(SelectedDatabase, { backend: "postgres", db: observed }),
+            );
+          };
+          const intervene = async (after: () => Promise<void>) => {
+            await database.client.query("begin");
+            try {
+              await database.client.query("set local lock_timeout = '2s'");
+              await database.client.query("select id from organisations where id = $1 for update", [
+                ids.org,
+              ]);
+              await after();
+            } finally {
+              await database.client.query("commit");
+            }
+          };
+          let archived = false;
+          const latest = yield* editAfter(ids.root, 3, "Edited before archive", () =>
+            intervene(async () => {
+              await database.client.query(
+                "update issues set archived_at = now(), version = version + 1 where id = $1",
+                [ids.root],
+              );
+              archived = true;
+            }),
+          );
+          expect(archived).toBe(true);
+          expect(latest).toMatchObject({ title: "Edited before archive", version: 5 });
+          expect(latest.archivedAt).not.toBeNull();
+
+          let moved = false;
+          const committed = yield* editAfter(ids.standalone, 1, "Edited before move", () =>
+            intervene(async () => {
+              await database.client.query(
+                "update issues set project_id = $1, state_id = $2, title = 'Hidden edit', version = version + 1 where id = $3",
+                [ids.dst, ids.dstBacklog, ids.standalone],
+              );
+              await database.client.query("update users set active = false where id = $1", [
+                ids.member,
+              ]);
+              moved = true;
+            }),
+          );
+          expect(moved).toBe(true);
+          expect(committed).toMatchObject({
+            projectId: ids.src,
+            title: "Edited before move",
+            version: 2,
+          });
+        }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+      );
+    } finally {
+      await database.drop();
+    }
+  },
+  30_000,
+);

@@ -15,7 +15,11 @@ import { cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
 import { readHumanApprovalStatusWith } from "../human-approvals/policy";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
-import type { SqliteIssueTransaction } from "../issue-activity/sqlite";
+import type {
+  AppendSqliteIssueActivity,
+  SqliteIssueActivity,
+  SqliteIssueTransaction,
+} from "../issue-activity/sqlite";
 import { readableIssuesSqlite } from "../issue-list/references";
 import { issueCursorScope } from "../issue-page/cursor";
 import { issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
@@ -34,16 +38,43 @@ import {
 } from "../initiative-access/sqlite";
 import { visibleProjectFilter } from "../initiative-access/query";
 import {
+  completeIssueReply,
   issueDetailDto,
   issueDetailRelationsLimit,
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
 
-/**
- * One issue's detail on the caller's transaction, which it does not open. Reads in that
- * transaction see one snapshot and any writes made earlier in it.
- */
+export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
+  activity: SqliteIssueActivity,
+  member: Member,
+  write: (tx: SqliteIssueTransaction, append: AppendSqliteIssueActivity) => Effect.Effect<A, E>,
+) {
+  const org = member.organisationId;
+  const { result, row } = yield* activity.withIssueActivity((tx, append) =>
+    Effect.gen(function* () {
+      const result = yield* write(tx, append);
+      const [row] = yield* joinedIssuesSqlite(tx, org).where(
+        and(eq(issues.organisationId, org), eq(issues.id, result.id)),
+      );
+      if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+      return { result, row };
+    }),
+  );
+  const issue = yield* completeIssueReply(
+    row,
+    sqliteReadSnapshot(
+      activity.db.transaction((tx) =>
+        Effect.gen(function* () {
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* issueDetailSqlite(tx, actor, result.id);
+        }),
+      ),
+    ),
+  );
+  return { result, issue };
+});
+
 export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id: string) {
   return Effect.map(loadDetail(tx, member, id, id), ({ detail }) => detail);
 }

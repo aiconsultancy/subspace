@@ -189,7 +189,7 @@ export function markNotificationWith(
 ) {
   return store.transaction((tx) =>
     Effect.gen(function* () {
-      yield* tx.lockIssues(member.organisationId);
+      yield* tx.guardAccess(member.organisationId);
       const actor = yield* tx.currentScopedActor(member);
       const policy = yield* tx.scope(actor);
       const row = yield* tx.lockInboxItem(actor, id, policy);
@@ -217,7 +217,7 @@ export function markAllNotificationsWith(
 ) {
   return store.transaction((tx) =>
     Effect.gen(function* () {
-      yield* tx.lockIssues(member.organisationId);
+      yield* tx.guardAccess(member.organisationId);
       const actor = yield* tx.currentScopedActor(member);
       const policy = yield* tx.scope(actor);
       if (policy?.waiting) return yield* Effect.fail(waitingForInitiative());
@@ -260,7 +260,7 @@ export function chooseSubscriptionWith(
 ) {
   return store.transaction((tx) =>
     Effect.gen(function* () {
-      yield* tx.lockIssues(member.organisationId);
+      yield* tx.guardAccess(member.organisationId);
       const actor = yield* tx.currentScopedActor(member);
       const policy = yield* tx.scope(actor);
       const issue = yield* readIssue(tx, actor, policy, reference);

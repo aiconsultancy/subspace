@@ -1,17 +1,49 @@
+import { Cause, Effect } from "effect";
 import type { HumanApprovalStatus } from "../../human-approvals";
-import type { IssueSubscriptionState, Relation } from "../../issue-contract";
+import type { IssueDetail, IssueSubscriptionState, Relation } from "../../issue-contract";
 import { mentionStatuses } from "../../mentions";
 import { cursorAfter } from "../../paging";
 import { person } from "../../projects";
 import { dateTimeOrNull } from "../../validation";
 import type { LinkedRelationRow } from "../issue-relations/selection";
-import type { IssueSnapshot } from "../issue-snapshot/contract";
+import {
+  assembleIssueSnapshot,
+  emptySnapshotFacts,
+  type IssueSnapshot,
+} from "../issue-snapshot/contract";
 import { issueDto, issueReference, type SummaryRow } from "../issue-summary/summary";
 
 export const visibleApprovalStatus = (approval?: typeof HumanApprovalStatus.Type) =>
   approval && (approval.items.length || approval.frontendDesignRequired) ? approval : undefined;
 
 export const issueDetailRelationsLimit = 20;
+
+/** A committed write can acknowledge its own row even if it can no longer read the issue. */
+export function completeIssueReply<E>(
+  committed: SummaryRow,
+  detail: Effect.Effect<typeof IssueDetail.Type, E>,
+) {
+  return detail.pipe(
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      () =>
+        Effect.as(
+          Effect.logDebug("Returning the committed issue without related detail."),
+          issueDetailDto(
+            committed,
+            { rows: [] },
+            { items: [], nextCursor: null },
+            {
+              snapshot: assembleIssueSnapshot(emptySnapshotFacts, [], []),
+              todos: [],
+              relations: { items: [], nextCursor: null },
+              subscription: undefined,
+            },
+          ),
+        ),
+    ),
+  );
+}
 
 /** Shapes an issue detail from rows that a backend has read on the caller's snapshot. */
 export function issueDetailDto<Todo>(

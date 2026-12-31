@@ -284,4 +284,5 @@ export type ProjectDocumentStore = {
     member: Member,
     work: (tx: ProjectDocumentEdits) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | ReadError | SqlError>;
+  readonly favouritesTransaction: ProjectDocumentStore["transaction"];
 };

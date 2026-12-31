@@ -42,7 +42,7 @@ export const setFavouriteWith = (
   id: string,
   position?: typeof DocumentPosition.Type,
 ) =>
-  store.transaction(member, (tx) =>
+  store.favouritesTransaction(member, (tx) =>
     Effect.gen(function* () {
       const { document, favouriteRank } = yield* requireDocument(tx, id);
       if (!position && favouriteRank !== null) return;
@@ -54,4 +54,4 @@ export const setFavouriteWith = (
   );
 
 export const removeFavouriteWith = (store: ProjectDocumentStore, member: Member, id: string) =>
-  store.transaction(member, (tx) => tx.removeFavourite(id.toLowerCase()));
+  store.favouritesTransaction(member, (tx) => tx.removeFavourite(id.toLowerCase()));

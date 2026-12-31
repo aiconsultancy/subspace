@@ -890,3 +890,39 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
     );
   },
 );
+
+test.skipIf(!process.env.TEST_DATABASE_URL)(
+  "read marks and follows run beside an organisation reader",
+  async () => {
+    const database = await (await import("./entra-stack")).isolatedDatabase("inbox_lock");
+    const backend = await postgresBackend(database);
+    try {
+      const { ids, grace } = await backend.seed();
+      await database.client.query("begin");
+      try {
+        await database.client.query("select id from organisations where id = $1 for share", [
+          ids.org,
+        ]);
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const db = yield* Database;
+            yield* db.execute("set lock_timeout = '2s'", "objects");
+            const store = postgresNotificationStore(db);
+            const marked = yield* markNotificationWith(store, grace, ids.g1, true);
+            expect(marked.isRead).toBe(true);
+            expect(yield* markAllNotificationsWith(store, grace)).toEqual({ count: 0 });
+            expect(yield* chooseSubscriptionWith(store, grace, ids.nav1, false)).toMatchObject({
+              issueId: ids.nav1,
+              subscribed: false,
+            });
+          }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+        );
+      } finally {
+        await database.client.query("rollback");
+      }
+    } finally {
+      await backend.close();
+    }
+  },
+  30_000,
+);
