@@ -10,6 +10,8 @@ type Issue = { id: string; identifier: string };
 const accessMode = '"initiative_access_mode"';
 const initiativeGrants = 'from "initiatives" left join "initiative_memberships"';
 const projectGrants = 'from "project_memberships"';
+/** A read of the caller's initiatives alone, which scoped access already has in their grants. */
+const memberInitiatives = 'from "initiative_memberships"';
 
 for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`access loads on ${engine}`, () => {
@@ -104,6 +106,7 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       for (const by of [api.admin, api.viewer]) {
         const me = await loadsAccessOnce<Me>(path, by);
         expect(me.directory?.items.map(({ name }) => name)).toEqual(["Work"]);
+        expect(statements.filter((sql) => sql.includes(memberInitiatives))).toEqual([]);
       }
       const waiting = await loadsAccessOnce<Me>(path, api.waiting);
       expect(waiting.accessStatus).toBe("waitingForInitiative");

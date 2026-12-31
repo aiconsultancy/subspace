@@ -258,10 +258,14 @@ function memberships(
   policy: InitiativePolicy,
 ) {
   return Effect.gen(function* () {
-    const ids = new Set(yield* store.memberInitiativeIds(member.organisationId, member.id));
+    // Under scoped access the policy's grants already come from the memberships.
+    const scoped = policy.mode === "scoped";
+    const ids = new Set(
+      scoped ? [] : yield* store.memberInitiativeIds(member.organisationId, member.id),
+    );
     return [...rows.values()].filter(
       ({ initiative }) =>
-        (policy.mode === "scoped"
+        (scoped
           ? policy.grants.has(initiative.id)
           : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
         !inArchivedBranch(initiative, rows),
