@@ -14,6 +14,7 @@ import {
   InternalError,
   isProblem,
   problem,
+  Unavailable,
   validationProblem,
 } from "./problems";
 
@@ -24,7 +25,7 @@ export class BearerAuth extends HttpApiMiddleware.Service<
   { provides: CurrentMember }
 >()("subspace/BearerAuth", {
   security: { bearer: HttpApiSecurity.bearer },
-  error: [BearerUnauthorised, Forbidden, InternalError],
+  error: [BearerUnauthorised, Forbidden, InternalError, Unavailable],
 }) {}
 
 export class ValidationErrors extends HttpApiMiddleware.Service<ValidationErrors>()(
@@ -145,22 +146,25 @@ export function databaseFailure(error: unknown) {
   };
 }
 
-export function handleDb<A, E, R>(operation: Effect.Effect<A, E, R>) {
-  return Effect.catch(operation, (error): Effect.Effect<never, DomainProblem> => {
-    if (isDomainProblem(error)) return Effect.fail(error);
-    const failure = databaseFailure(error);
-    const limited =
-      failure.category === "LockTimeoutError" ||
-      failure.category === "StatementTimeoutError" ||
-      failure.sqlState === "25P03";
-    return Effect.logError("Database operation failed", failure).pipe(
-      Effect.andThen(
-        Effect.fail(
-          limited
-            ? problem(503, "The database operation timed out. Please retry.")
-            : problem(500, "The database operation failed."),
-        ),
+export function failDatabaseOperation(error: unknown, detail = "The database operation failed.") {
+  const failure = databaseFailure(error);
+  const limited =
+    failure.category === "LockTimeoutError" ||
+    failure.category === "StatementTimeoutError" ||
+    failure.sqlState === "25P03";
+  return Effect.logError(detail, failure).pipe(
+    Effect.andThen(
+      Effect.fail(
+        limited
+          ? problem(503, "The database operation timed out. Please retry.")
+          : problem(500, detail),
       ),
-    );
-  });
+    ),
+  );
+}
+
+export function handleDb<A, E, R>(operation: Effect.Effect<A, E, R>) {
+  return Effect.catch(operation, (error): Effect.Effect<never, DomainProblem> =>
+    isDomainProblem(error) ? Effect.fail(error) : failDatabaseOperation(error),
+  );
 }

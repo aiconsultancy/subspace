@@ -157,13 +157,9 @@ function pollGitHubOnce<E, R>(
     for (const repository of repositories) {
       yield* pollRepository(organisationId, client, store, recordPull, repository).pipe(
         Effect.tap(() => store.recordCoverage(organisationId, repository, "ok")),
-        Effect.tapError((error) =>
+        Effect.tapError((error: unknown) =>
           error === "denied" || error === "offline"
-            ? store.recordCoverage(
-                organisationId,
-                repository,
-                error === "denied" ? "denied" : "offline",
-              )
+            ? store.recordCoverage(organisationId, repository, error)
             : Effect.void,
         ),
         Effect.catch(() =>

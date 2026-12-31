@@ -7,7 +7,7 @@ import { SelectedDatabase } from "./db/selected";
 import { CurrentMember, otherSignInRoleSource, signedInAs, type Member } from "./identity";
 import { recordActiveMember, recordActiveMemberSqlite } from "./initiative-people";
 import { isMcpRequest } from "./mcp-access";
-import { BearerAuth, databaseFailure } from "./middleware";
+import { BearerAuth, failDatabaseOperation } from "./middleware";
 import { problem } from "./problems";
 import { signedInMember, type SignInPolicy } from "./registration";
 import { serviceMayCall, serviceRouteRefusal } from "./service-access";
@@ -72,10 +72,9 @@ export function bearerAuthLayer(config: Config, verify: ReturnType<typeof jwtVer
               );
             const member = yield* signedInMember(identity, signIn).pipe(
               Effect.provideService(SelectedDatabase, database),
-              Effect.tapError((error) =>
-                Effect.logError("The membership could not be resolved", databaseFailure(error)),
+              Effect.catch((error) =>
+                failDatabaseOperation(error, "The membership could not be resolved."),
               ),
-              Effect.mapError(() => problem(500, "The membership could not be resolved.")),
             );
             if (member?.agentRank && !member.active)
               return yield* Effect.fail(

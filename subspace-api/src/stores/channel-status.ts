@@ -16,6 +16,7 @@ import { digest, channelStatusSources, type SourceTx } from "../channel-status-s
 import type { Cutoff, Observations } from "./briefing-cutoff";
 import { briefingExcerpt, orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
+import { withExtendedStatementTimeout } from "../db";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
 import { problem } from "../problems";
@@ -1019,11 +1020,7 @@ export const purgeChannelHistory = Effect.suspend(() => {
  where s.published_at<=${Date.now() - retention} and s.audience_version<>''
  and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)`;
   return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        // Let retention finish even when a backlog exceeds the API statement budget.
-        Effect.andThen(tx.execute(sql`set local statement_timeout = 0`), tx.execute(statement)),
-      ),
+    postgres: (db) => withExtendedStatementTimeout(db, (tx) => tx.execute(statement)),
     sqlite: ({ db }) => db.run(statement),
   }).pipe(Effect.asVoid);
 });

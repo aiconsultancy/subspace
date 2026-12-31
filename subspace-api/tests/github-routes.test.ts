@@ -121,6 +121,18 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
       deployment: { id: 501, sha: "a".repeat(40), environment: "production" },
       deployment_status: { id: 701, state: "success", created_at: new Date().toISOString() },
     };
+    await database.client.query(`
+      create function require_deployment_budget() returns trigger language plpgsql as $$
+      begin
+        if current_setting('statement_timeout') <> '10min' then
+          raise exception 'expected ten minutes for a deployment status';
+        end if;
+        return null;
+      end;
+      $$;
+      create trigger deployment_budget before insert on github_deployment_statuses
+        for each statement execute function require_deployment_budget();
+    `);
     expect((await webhook("deployment_status", deployment)).status).toBe(204);
     const statuses = await github.call(`/api/v1/projects/${project.id}/deployment-statuses`, admin);
     expect(await statuses.json()).toMatchObject({

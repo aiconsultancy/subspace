@@ -10,8 +10,61 @@ import { onBackend } from "../src/db/selected";
 import { purgeAgentTokenIds } from "../src/agent-keys";
 import { handleDb } from "../src/middleware";
 import { purgeChannelHistory } from "../src/stores/channel-status";
-import { isolatedDatabase, testDatabase } from "./entra-stack";
+import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+
+test.skipIf(!testDatabase)(
+  "the HTTP server pool applies its limits and returns 503 on lock timeout",
+  async () => {
+    const { url, client, drop } = await isolatedDatabase("http_limits");
+    let api: Awaited<ReturnType<typeof startApi>> | undefined;
+    try {
+      const database = new URL(url).pathname.slice(1);
+      await client.query(`alter database "${database}" set lock_timeout = '250ms'`);
+      await client.query(`
+      create table observed_limits (statement text, idle text);
+      create function observe_limits() returns trigger language plpgsql as $$
+      begin
+        insert into observed_limits values (
+          current_setting('statement_timeout'), current_setting('idle_in_transaction_session_timeout')
+        );
+        return null;
+      end;
+      $$;
+      create trigger membership_budget before insert on users
+        for each statement execute function observe_limits();
+    `);
+      const tenant = await entraTenant();
+      api = await startApi(url, tenant.env, tenant.fetchRemote);
+      const token = await tenant.sign(crypto.randomUUID());
+      expect((await api.call("/api/v1/me", token)).status).toBe(200);
+      const { rows } = await client.query("select distinct * from observed_limits");
+      expect(rows).toEqual([{ statement: "30s", idle: "1min" }]);
+
+      for (const [table, path] of [
+        ["users", "/api/v1/me"],
+        ["projects", "/api/v1/projects"],
+      ] as const) {
+        await client.query("begin");
+        try {
+          await client.query(`lock table ${table} in access exclusive mode`);
+          const response = await api.call(path, token);
+          expect(response.status).toBe(503);
+          expect(await response.json()).toMatchObject({
+            status: 503,
+            detail: "The database operation timed out. Please retry.",
+          });
+        } finally {
+          await client.query("rollback");
+        }
+        expect((await api.call(path, token)).status).toBe(200);
+      }
+    } finally {
+      await api?.close();
+      await drop();
+    }
+  },
+);
 
 test.skipIf(!testDatabase)(
   "PostgreSQL bounds runtime work and recovers the pool after a timeout",
@@ -136,36 +189,39 @@ test.skipIf(!testDatabase)("PostgreSQL host commands have no API timeouts", asyn
   }
 });
 
-test.skipIf(!testDatabase)("PostgreSQL cleanup can exceed its local statement budget", async () => {
-  const { url, client, drop } = await isolatedDatabase("cleanup_limits");
-  try {
-    await client.query(`
-      create function require_unlimited_statement() returns trigger language plpgsql as $$
+test.skipIf(!testDatabase)(
+  "both PostgreSQL cleanups use a local ten-minute statement budget",
+  async () => {
+    const { url, client, drop } = await isolatedDatabase("cleanup_limits");
+    try {
+      await client.query(`
+      create function require_cleanup_budget() returns trigger language plpgsql as $$
       begin
-        if current_setting('statement_timeout') <> '0' then
-          raise exception 'cleanup has a statement timeout';
+        if current_setting('statement_timeout') <> '10min' then
+          raise exception 'expected ten minutes for %', TG_TABLE_NAME;
         end if;
         return null;
       end;
       $$;
       create trigger retention_budget before update on channel_statuses
-        for each statement execute function require_unlimited_statement();
+        for each statement execute function require_cleanup_budget();
       create trigger token_budget before delete on agent_token_ids
-        for each statement execute function require_unlimited_statement();
+        for each statement execute function require_cleanup_budget();
     `);
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        yield* purgeChannelHistory;
-        yield* purgeAgentTokenIds;
-        const db = yield* Database;
-        const [settings] = yield* db.execute(sql`show statement_timeout`, "objects");
-        expect(settings).toEqual({ statement_timeout: "30s" });
-      }).pipe(Effect.provide(databaseLayer(url, 1, undefined, postgresRuntimeTimeouts))),
-    );
-  } finally {
-    await drop();
-  }
-});
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* purgeChannelHistory;
+          yield* purgeAgentTokenIds;
+          const db = yield* Database;
+          const [settings] = yield* db.execute(sql`show statement_timeout`, "objects");
+          expect(settings).toEqual({ statement_timeout: "30s" });
+        }).pipe(Effect.provide(databaseLayer(url, 1, undefined, postgresRuntimeTimeouts))),
+      );
+    } finally {
+      await drop();
+    }
+  },
+);
 
 test("SQLite maps a blocked writer to a retryable database problem", () =>
   withSqlite((db, path) =>

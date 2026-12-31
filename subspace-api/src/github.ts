@@ -3,7 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { Context, Effect, Option, Redacted, Schema } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
-import type { Database } from "./db";
+import { type Database, withExtendedStatementTimeout } from "./db";
 import { recordReview, GitSha } from "./stores/pull-reviews";
 import { onBackend } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
@@ -302,11 +302,14 @@ export function recordDeployment(
   event: typeof DeploymentWebhook.Type,
   organisationId: string,
 ) {
-  return recordDeploymentWith(
-    postgresDeploymentStore(db),
-    organisationId,
-    event.repository.full_name.toLowerCase(),
-    event,
+  // GitHub does not redeliver failed webhooks automatically.
+  return withExtendedStatementTimeout(db, (tx) =>
+    recordDeploymentWith(
+      postgresDeploymentStore(tx),
+      organisationId,
+      event.repository.full_name.toLowerCase(),
+      event,
+    ),
   );
 }
 

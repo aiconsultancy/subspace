@@ -931,7 +931,6 @@ type ResourceServices =
 export type Resources = Layer.Layer<ResourceServices, SqliteError | SqlError>;
 
 export const postgresRuntimeTimeouts = {
-  // Let statements wait for bulk writes because a refused GitHub deployment event is lost.
   statement_timeout: "30s",
   idle_in_transaction_session_timeout: "60s",
 };

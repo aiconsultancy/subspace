@@ -1,9 +1,10 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { decodeJwt } from "jose";
 import { Effect, Result } from "effect";
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import {
   type KeyPrincipal,
   type KeyTokenPolicy,
@@ -536,6 +537,18 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
   });
 
+  test.each(["findCredentials", "claim"] as const)("%s timeout is retryable", async (operation) => {
+    const timeout = new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) });
+    const token = await agentToken(fixture.key, audience);
+    const result = await backend.verify(token, (store) => ({
+      ...store,
+      [operation]: () => Effect.fail(timeout),
+    }));
+    expect(result).toEqual({ ok: false, status: 503, type: "about:blank" });
+    expect(await backend.records(fixture.credential)).toEqual([]);
+    expect(await backend.verify(token)).toMatchObject({ ok: true });
+  });
+
   test("a credential is touched at most once a minute", async () => {
     const now = Date.now();
     await backend.touch(fixture.credential);
@@ -572,37 +585,32 @@ describe.skipIf(!testDatabase)("key token verification on a fresh PostgreSQL dat
   keyTokenTests(() => postgresBackend());
 });
 
-test.skipIf(!testDatabase)(
-  "a locked credential does not fail sign-in after the token is claimed",
-  async () => {
-    const database = await isolatedDatabase("key_touch_lock");
-    try {
-      const backend = await postgresBackend(database);
-      const fixture = await backend.seed();
-      const token = await agentToken(fixture.key, audience);
-      await database.client.query("begin");
-      await database.client.query(
-        "select id from agent_credentials where id = $1 for no key update",
-        [fixture.credential],
-      );
-      const layer = databaseLayer(database.url, 1);
-      const result = await Effect.runPromise(
-        Effect.gen(function* () {
-          const db = yield* Database;
-          // Bound only the lock wait so the claim can commit before the stamp is blocked.
-          yield* db.execute(sql`set lock_timeout = '1ms'`);
-          return yield* verdict(verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy));
-        }).pipe(Effect.provide(layer)),
-      );
-      expect(result).toMatchObject({
-        ok: true,
-        principal: { credential: { id: fixture.credential } },
-      });
-      expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
-      await database.client.query("rollback");
-      expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
-    } finally {
-      await database.drop();
-    }
-  },
-);
+test.skipIf(!testDatabase)("sign-in finishes while the credential is still locked", async () => {
+  const database = await isolatedDatabase("key_touch_lock");
+  try {
+    const backend = await postgresBackend(database);
+    const fixture = await backend.seed();
+    const token = await agentToken(fixture.key, audience);
+    await database.client.query("begin");
+    await database.client.query(
+      "select id from agent_credentials where id = $1 for no key update",
+      [fixture.credential],
+    );
+    const layer = databaseLayer(database.url, 1, undefined, { statement_timeout: "5s" });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* Database;
+        return yield* verdict(verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy));
+      }).pipe(Effect.provide(layer), Effect.timeout("2 seconds")),
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      principal: { credential: { id: fixture.credential } },
+    });
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+    await database.client.query("rollback");
+    expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
+  } finally {
+    await database.drop();
+  }
+});
