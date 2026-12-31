@@ -144,9 +144,8 @@ interface Connection {
  * which projects they show with `watch` and react to `subscribe`d events.
  * The connection covers the union of watched keys (at most 64) and opens
  * again when new keys need coverage. A live superset can serve a narrower
- * watch until the next reconnect. With no keys it stays closed, except in
- * scoped access mode, where an access-only stream still brings
- * `accessChanged`.
+ * watch until the next reconnect. With no keys a signed-in client still receives
+ * badge events and access changes.
  *
  * A 404 means a watched project is archived or unreadable. Keys the loaded
  * directory already leaves out are dropped quietly. Otherwise the first 404
@@ -156,64 +155,64 @@ interface Connection {
  * again or nobody watches it any more.
  */
 export class LiveUpdates {
-  private readonly options: LiveUpdatesOptions;
-  private readonly watchers = new Map<number, readonly string[]>();
-  private readonly eventListeners = new Set<Listener<LiveEvent>>();
-  private readonly statusListeners = new Set<() => void>();
-  private keys: readonly string[] = [];
-  private unreadable = new Set<string>();
-  private status: LiveStatus = "off";
-  private badges = false;
-  private nextWatcher = 1;
-  private holders = 0;
-  private running = false;
-  private controller: AbortController | null = null;
-  private scopeTimer: ReturnType<typeof setTimeout> | null = null;
-  private connectedKeys: readonly string[] = [];
-  private timer: ReturnType<typeof setTimeout> | null = null;
-  private stallTimer: ReturnType<typeof setTimeout> | null = null;
-  private attempt = 0;
-  private failures = 0;
-  private unauthorised = 0;
-  private connectedBefore = false;
-  private notFoundAnnounced: string | null = null;
+  readonly #options: LiveUpdatesOptions;
+  readonly #watchers = new Map<number, readonly string[]>();
+  readonly #eventListeners = new Set<Listener<LiveEvent>>();
+  readonly #statusListeners = new Set<() => void>();
+  #keys: readonly string[] = [];
+  #unreadable = new Set<string>();
+  #status: LiveStatus = "off";
+  #badges = false;
+  #nextWatcher = 1;
+  #holders = 0;
+  #running = false;
+  #controller: AbortController | null = null;
+  #scopeTimer: ReturnType<typeof setTimeout> | null = null;
+  #connectedKeys: readonly string[] = [];
+  #timer: ReturnType<typeof setTimeout> | null = null;
+  #stallTimer: ReturnType<typeof setTimeout> | null = null;
+  #attempt = 0;
+  #failures = 0;
+  #unauthorised = 0;
+  #connectedBefore = false;
+  #notFoundAnnounced: string | null = null;
 
   public constructor(options: LiveUpdatesOptions) {
-    this.options = options;
+    this.#options = options;
   }
 
   public readonly subscribeStatus = (listener: () => void) => {
-    this.statusListeners.add(listener);
+    this.#statusListeners.add(listener);
 
     return () => {
-      this.statusListeners.delete(listener);
+      this.#statusListeners.delete(listener);
     };
   };
 
-  public readonly getStatus = () => this.status;
+  public readonly getStatus = () => this.#status;
 
   /** Older servers do not advertise direct count events. */
-  public readonly hasBadges = () => this.status === "live" && this.badges;
+  public readonly hasBadges = () => this.#status === "live" && this.#badges;
 
   /** The project keys the stream covers now. */
   public get projectKeys() {
-    return this.keys;
+    return this.#keys;
   }
 
   /** Listens to events; returns the function that stops listening. */
   public subscribe(listener: Listener<LiveEvent>) {
-    this.eventListeners.add(listener);
+    this.#eventListeners.add(listener);
 
     return () => {
-      this.eventListeners.delete(listener);
+      this.#eventListeners.delete(listener);
     };
   }
 
   /** Adds project keys to the stream until the returned function runs. */
   public watch(projectKeys: readonly string[]) {
-    const id = this.nextWatcher++;
+    const id = this.#nextWatcher++;
 
-    this.watchers.set(
+    this.#watchers.set(
       id,
       projectKeys.flatMap((key) => {
         const normal = key.trim().toUpperCase();
@@ -221,32 +220,32 @@ export class LiveUpdates {
         return normal === "" ? [] : [normal];
       }),
     );
-    this.keysChanged();
+    this.#keysChanged();
 
     return () => {
-      if (this.watchers.delete(id)) this.keysChanged();
+      if (this.#watchers.delete(id)) this.#keysChanged();
     };
   }
 
   /** Holds the connection open until the returned function runs. */
   public start() {
-    this.holders += 1;
-    this.open();
+    this.#holders += 1;
+    this.#open();
     let released = false;
 
     return () => {
       if (released) return;
 
       released = true;
-      this.holders = Math.max(0, this.holders - 1);
+      this.#holders = Math.max(0, this.#holders - 1);
 
-      if (this.holders === 0) this.close();
+      if (this.#holders === 0) this.#close();
     };
   }
 
   /** Closes the connection whoever holds it (sign-out). */
   public stop() {
-    this.close();
+    this.#close();
   }
 
   /**
@@ -256,67 +255,67 @@ export class LiveUpdates {
    * watched, an access-only stream is now wanted or no longer allowed.
    */
   public refresh() {
-    if (!this.running) return;
+    if (!this.#running) return;
 
-    const readable = this.options.readableKeys();
+    const readable = this.#options.readableKeys();
 
-    if (readable && [...this.unreadable].some((key) => readable.has(key))) {
-      this.unreadable = new Set(
-        [...this.unreadable].filter((key) => !readable.has(key)),
+    if (readable && [...this.#unreadable].some((key) => readable.has(key))) {
+      this.#unreadable = new Set(
+        [...this.#unreadable].filter((key) => !readable.has(key)),
       );
-      this.keysChanged();
+      this.#keysChanged();
 
       return;
     }
 
-    if (this.keys.length > 0) return;
+    if (this.#keys.length > 0) return;
 
-    const accessOnly = this.options.accessOnlyAllowed();
+    const accessOnly = this.#options.accessOnlyAllowed();
 
-    if (accessOnly === (this.status === "idle")) this.schedule(0);
+    if (accessOnly === (this.#status === "idle")) this.#schedule(0);
   }
 
   /** Tells listeners that access changed outside the stream. */
   public announceAccessChanged() {
-    this.emit({ type: "accessChanged" });
+    this.#emit({ type: "accessChanged" });
   }
 
-  private open() {
-    if (this.running) return;
+  #open() {
+    if (this.#running) return;
 
-    this.running = true;
-    this.connectedBefore = false;
-    this.notFoundAnnounced = null;
+    this.#running = true;
+    this.#connectedBefore = false;
+    this.#notFoundAnnounced = null;
 
-    this.failures = 0;
-    this.unauthorised = 0;
+    this.#failures = 0;
+    this.#unauthorised = 0;
     // Give the page time to register projects before opening a badge-only stream.
-    this.schedule(
-      this.keys.length === 0 && this.options.waitForProjects?.()
+    this.#schedule(
+      this.#keys.length === 0 && this.#options.waitForProjects?.()
         ? keyChangeDebounceMs
         : 0,
     );
   }
 
-  private close() {
-    this.running = false;
-    this.clearTimers();
-    this.abort();
-    this.setStatus("off");
+  #close() {
+    this.#running = false;
+    this.#clearTimers();
+    this.#abort();
+    this.#setStatus("off");
   }
 
-  private keysChanged() {
+  #keysChanged() {
     const union = new Set<string>();
 
-    for (const keys of this.watchers.values())
+    for (const keys of this.#watchers.values())
       for (const key of keys) union.add(key);
 
-    this.unreadable = new Set(
-      [...this.unreadable].filter((key) => union.has(key)),
+    this.#unreadable = new Set(
+      [...this.#unreadable].filter((key) => union.has(key)),
     );
 
     const wanted = [...union]
-      .filter((key) => !this.unreadable.has(key))
+      .filter((key) => !this.#unreadable.has(key))
       .toSorted();
 
     const next = wanted.slice(0, maxWatchedProjects);
@@ -326,53 +325,53 @@ export class LiveUpdates {
         `Live updates cover the first ${maxWatchedProjects} of ${wanted.length} watched projects.`,
       );
 
-    if (next.join(",") === this.keys.join(",")) return;
+    if (next.join(",") === this.#keys.join(",")) return;
 
-    this.keys = next;
+    this.#keys = next;
 
-    if (this.running) {
-      this.failures = 0;
+    if (this.#running) {
+      this.#failures = 0;
 
       // Route transitions briefly remove all watchers. Keep the healthy stream
       // until the new page declares its scope. A narrower page is covered
       // until the next normal reconnect, when the subscription shrinks.
       if (
-        this.status === "live" &&
-        this.controller &&
-        !this.controller.signal.aborted
+        this.#status === "live" &&
+        this.#controller &&
+        !this.#controller.signal.aborted
       ) {
-        if (this.scopeTimer !== null) clearTimeout(this.scopeTimer);
-        this.scopeTimer = null;
+        if (this.#scopeTimer !== null) clearTimeout(this.#scopeTimer);
+        this.#scopeTimer = null;
 
         if (
           (next.length > 0 || this.hasBadges()) &&
-          next.every((key) => this.connectedKeys.includes(key))
+          next.every((key) => this.#connectedKeys.includes(key))
         )
           return;
-        this.scopeTimer = setTimeout(() => {
-          this.schedule(0);
+        this.#scopeTimer = setTimeout(() => {
+          this.#schedule(0);
         }, keyChangeDebounceMs);
-      } else this.schedule(keyChangeDebounceMs);
+      } else this.#schedule(keyChangeDebounceMs);
     }
   }
 
-  private schedule(delayMs: number) {
-    this.clearTimers();
-    this.abort();
-    this.attempt += 1;
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.connect();
+  #schedule(delayMs: number) {
+    this.#clearTimers();
+    this.#abort();
+    this.#attempt += 1;
+    this.#timer = setTimeout(() => {
+      this.#timer = null;
+      void this.#connect();
     }, delayMs);
   }
 
-  private async connect() {
-    if (!this.running) return;
+  async #connect() {
+    if (!this.#running) return;
 
-    const { keys } = this;
+    const keys = this.#keys;
 
-    if (keys.length === 0 && !this.options.accessOnlyAllowed()) {
-      this.setStatus("idle");
+    if (keys.length === 0 && !this.#options.accessOnlyAllowed()) {
+      this.#setStatus("idle");
 
       return;
     }
@@ -380,52 +379,52 @@ export class LiveUpdates {
     const controller = new AbortController();
     const connection: Connection = { sawReady: false, keys };
 
-    this.controller = controller;
+    this.#controller = controller;
 
-    if (this.status !== "unavailable")
-      this.setStatus(this.connectedBefore ? "reconnecting" : "connecting");
+    if (this.#status !== "unavailable")
+      this.#setStatus(this.#connectedBefore ? "reconnecting" : "connecting");
 
-    this.watchStall(controller);
+    this.#watchStall(controller);
 
     try {
-      await this.options.transport.open({
+      await this.#options.transport.open({
         projectKeys: keys,
         signal: controller.signal,
         onEvent: (event) => {
-          this.handle(event, controller, connection);
+          this.#handle(event, controller, connection);
         },
         onActivity: () => {
-          this.watchStall(controller);
+          this.#watchStall(controller);
         },
       });
 
-      if (controller.signal.aborted && this.controller !== controller) return;
+      if (controller.signal.aborted && this.#controller !== controller) return;
 
       // The server ends every stream within three minutes; open the next one.
       // One that hung or closed before it was ready has failed.
-      this.controller = null;
-      this.setStatus(connection.sawReady ? "reconnecting" : "unavailable");
-      this.schedule(connection.sawReady ? 0 : this.nextBackoff());
+      this.#controller = null;
+      this.#setStatus(connection.sawReady ? "reconnecting" : "unavailable");
+      this.#schedule(connection.sawReady ? 0 : this.#nextBackoff());
     } catch (error) {
-      if (controller.signal.aborted && this.controller !== controller) return;
+      if (controller.signal.aborted && this.#controller !== controller) return;
 
-      this.controller = null;
-      this.handleFailure(error, keys);
+      this.#controller = null;
+      this.#handleFailure(error, keys);
     }
   }
 
   /** Aborts a connection that has been silent for too long; it then reconnects. */
-  private watchStall(controller: AbortController) {
-    if (this.stallTimer !== null) clearTimeout(this.stallTimer);
+  #watchStall(controller: AbortController) {
+    if (this.#stallTimer !== null) clearTimeout(this.#stallTimer);
 
-    this.stallTimer = setTimeout(() => {
-      this.stallTimer = null;
+    this.#stallTimer = setTimeout(() => {
+      this.#stallTimer = null;
 
-      if (this.controller === controller) controller.abort();
+      if (this.#controller === controller) controller.abort();
     }, stallTimeoutMs);
   }
 
-  private handle(
+  #handle(
     event: SseEvent,
     controller: AbortController,
     connection: Connection,
@@ -434,24 +433,24 @@ export class LiveUpdates {
 
     switch (event.event) {
       case "ready": {
-        this.badges = parseChange(event.data)?.["badges"] === true;
-        this.connectedKeys = connection.keys;
+        this.#badges = parseChange(event.data)?.["badges"] === true;
+        this.#connectedKeys = connection.keys;
         connection.sawReady = true;
-        this.failures = 0;
-        this.unauthorised = 0;
+        this.#failures = 0;
+        this.#unauthorised = 0;
 
-        if (this.notFoundAnnounced === connection.keys.join(","))
-          this.notFoundAnnounced = null;
+        if (this.#notFoundAnnounced === connection.keys.join(","))
+          this.#notFoundAnnounced = null;
 
-        this.setStatus("live");
+        this.#setStatus("live");
 
-        const reconnected = this.connectedBefore;
+        const reconnected = this.#connectedBefore;
 
-        this.connectedBefore = true;
+        this.#connectedBefore = true;
 
         if (reconnected)
-          void this.afterIdentity({ type: "ready", reconnected: true });
-        else this.emit({ type: "ready", reconnected: false });
+          void this.#afterIdentity({ type: "ready", reconnected: true });
+        else this.#emit({ type: "ready", reconnected: false });
 
         break;
       }
@@ -459,7 +458,7 @@ export class LiveUpdates {
       case "notificationsChanged":
       case "channelStatusChanged": {
         if (this.hasBadges())
-          this.emit({ type: event.event, data: parseChange(event.data) });
+          this.#emit({ type: event.event, data: parseChange(event.data) });
 
         break;
       }
@@ -467,14 +466,14 @@ export class LiveUpdates {
       case "issueChanged": {
         const change = parseChange(event.data);
 
-        if (isIssueChange(change)) this.emit({ type: "issueChanged", change });
+        if (isIssueChange(change)) this.#emit({ type: "issueChanged", change });
 
         break;
       }
 
       case "decisionChanged": {
         const id = parseChange(event.data)?.["decisionId"];
-        this.emit({
+        this.#emit({
           type: "decisionChanged",
           decisionId: typeof id === "string" ? id : null,
         });
@@ -486,14 +485,14 @@ export class LiveUpdates {
         const key = parseChange(event.data)?.["projectKey"];
 
         if (typeof key === "string")
-          this.emit({ type: "projectEvidenceChanged", projectKey: key });
+          this.#emit({ type: "projectEvidenceChanged", projectKey: key });
 
         break;
       }
 
       case "documentChanged": {
         const { documentId, commentId } = parseChange(event.data) ?? {};
-        this.emit({
+        this.#emit({
           type: "documentChanged",
           documentId: typeof documentId === "string" ? documentId : null,
           commentId: typeof commentId === "string" ? commentId : null,
@@ -503,7 +502,7 @@ export class LiveUpdates {
       }
 
       case "accessChanged": {
-        void this.afterIdentity({ type: "accessChanged" });
+        void this.#afterIdentity({ type: "accessChanged" });
 
         break;
       }
@@ -518,17 +517,17 @@ export class LiveUpdates {
    * Reloads identity, then emits: listeners see the new access. When the
    * reload fails the event still goes out, so pages refetch what they show.
    */
-  private async afterIdentity(event: LiveEvent) {
+  async #afterIdentity(event: LiveEvent) {
     try {
-      await this.options.reloadIdentity();
+      await this.#options.reloadIdentity();
     } catch {
       // Identity keeps its last good value until the next reload.
     }
 
-    this.emit(event);
+    this.#emit(event);
   }
 
-  private handleFailure(error: unknown, keys: readonly string[]) {
+  #handleFailure(error: unknown, keys: readonly string[]) {
     // No token: the session has already ended.
     if (error instanceof AuthenticationRequiredError) {
       this.stop();
@@ -538,29 +537,29 @@ export class LiveUpdates {
 
     const failure = toApiError(error);
 
-    this.setStatus("unavailable");
+    this.#setStatus("unavailable");
 
     switch (failure.kind) {
       case "accessRequired": {
-        this.options.onAccessRequired();
+        this.#options.onAccessRequired();
         break;
       }
 
       case "unauthorised": {
-        this.unauthorised += 1;
+        this.#unauthorised += 1;
 
-        if (this.unauthorised >= unauthorisedLimit) {
-          this.unauthorised = 0;
-          this.options.onUnauthorised();
+        if (this.#unauthorised >= unauthorisedLimit) {
+          this.#unauthorised = 0;
+          this.#options.onUnauthorised();
 
-          if (!this.running) return;
+          if (!this.#running) return;
         }
 
         break;
       }
 
       case "notFound": {
-        void this.leaveOutUnreadable(keys);
+        void this.#leaveOutUnreadable(keys);
 
         return;
       }
@@ -577,7 +576,7 @@ export class LiveUpdates {
       }
     }
 
-    this.schedule(this.nextBackoff());
+    this.#schedule(this.#nextBackoff());
   }
 
   /**
@@ -586,87 +585,87 @@ export class LiveUpdates {
    * could be reloaded. A reload that fails (a brief outage) leaves the keys
    * as they are; the next 404 tries again.
    */
-  private async leaveOutUnreadable(keys: readonly string[]) {
-    const { attempt } = this;
+  async #leaveOutUnreadable(keys: readonly string[]) {
+    const attempt = this.#attempt;
 
     try {
-      await this.dropUnreadable(keys);
+      await this.#dropUnreadable(keys);
     } catch {
       // Nothing was reloaded; the next connection asks again.
     }
 
-    if (this.running && attempt === this.attempt)
-      this.schedule(this.nextBackoff());
+    if (this.#running && attempt === this.#attempt)
+      this.#schedule(this.#nextBackoff());
   }
 
-  private async dropUnreadable(keys: readonly string[]) {
-    const known = this.options.readableKeys();
+  async #dropUnreadable(keys: readonly string[]) {
+    const known = this.#options.readableKeys();
     const expected = known ? keys.filter((key) => !known.has(key)) : [];
 
     if (expected.length > 0) {
-      this.leaveOut(expected);
+      this.#leaveOut(expected);
 
       return;
     }
 
-    if (this.notFoundAnnounced !== keys.join(",")) {
-      this.notFoundAnnounced = keys.join(",");
-      await this.options.reloadIdentity();
-      this.emit({ type: "accessChanged" });
+    if (this.#notFoundAnnounced !== keys.join(",")) {
+      this.#notFoundAnnounced = keys.join(",");
+      await this.#options.reloadIdentity();
+      this.#emit({ type: "accessChanged" });
     }
 
-    const readable = await this.options.reloadReadableKeys();
+    const readable = await this.#options.reloadReadableKeys();
 
-    if (!this.running) return;
+    if (!this.#running) return;
 
     const gone = readable ? keys.filter((key) => !readable.has(key)) : [];
 
-    if (gone.length > 0) this.leaveOut(gone);
+    if (gone.length > 0) this.#leaveOut(gone);
   }
 
-  private leaveOut(keys: readonly string[]) {
-    this.unreadable = new Set([...this.unreadable, ...keys]);
-    this.keysChanged();
+  #leaveOut(keys: readonly string[]) {
+    this.#unreadable = new Set([...this.#unreadable, ...keys]);
+    this.#keysChanged();
   }
 
-  private nextBackoff() {
-    const wait = backoffMs(this.failures, backoffMaxMs, this.options.random);
+  #nextBackoff() {
+    const wait = backoffMs(this.#failures, backoffMaxMs, this.#options.random);
 
-    this.failures += 1;
+    this.#failures += 1;
 
     return wait;
   }
 
-  private emit(event: LiveEvent) {
-    if (!this.running) return;
+  #emit(event: LiveEvent) {
+    if (!this.#running) return;
 
-    for (const listener of this.eventListeners) listener(event);
+    for (const listener of this.#eventListeners) listener(event);
   }
 
-  private setStatus(status: LiveStatus) {
-    if (this.status === status) return;
+  #setStatus(status: LiveStatus) {
+    if (this.#status === status) return;
 
-    this.status = status;
+    this.#status = status;
 
-    for (const listener of this.statusListeners) listener();
+    for (const listener of this.#statusListeners) listener();
   }
 
-  private abort() {
-    const { controller } = this;
+  #abort() {
+    const controller = this.#controller;
 
-    this.controller = null;
+    this.#controller = null;
     controller?.abort();
   }
 
-  private clearTimers() {
-    if (this.scopeTimer !== null) clearTimeout(this.scopeTimer);
-    this.scopeTimer = null;
+  #clearTimers() {
+    if (this.#scopeTimer !== null) clearTimeout(this.#scopeTimer);
+    this.#scopeTimer = null;
 
-    if (this.timer !== null) clearTimeout(this.timer);
+    if (this.#timer !== null) clearTimeout(this.#timer);
 
-    if (this.stallTimer !== null) clearTimeout(this.stallTimer);
+    if (this.#stallTimer !== null) clearTimeout(this.#stallTimer);
 
-    this.timer = null;
-    this.stallTimer = null;
+    this.#timer = null;
+    this.#stallTimer = null;
   }
 }
