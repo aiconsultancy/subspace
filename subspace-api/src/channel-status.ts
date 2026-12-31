@@ -12,6 +12,7 @@ import {
   decodeLedger,
   OfficerBriefing,
   requestId,
+  requestIssues,
   requestStatus,
   ThreadRootId,
 } from "./stores/channel-maintenance";
@@ -133,12 +134,11 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
         .actions.filter((ask) => ask.assigneeId === member.id)
         .map((ask) => ({ fleet, channel, ask })),
     );
-    const savedIds = [...new Set(asks.flatMap(({ ask }) => ask.issueId ?? []))];
     const { decisions, fleetProjects, bindings, linked } = yield* channelRequestSources(
       tx,
       member,
       fleets,
-      savedIds,
+      requestIssues(asks.map(({ ask }) => ask)),
     );
     const asksByFleet = Map.groupBy(asks, ({ fleet }) => fleet);
     const decisionsByProject = Map.groupBy(decisions, (decision) => decision.projectId);

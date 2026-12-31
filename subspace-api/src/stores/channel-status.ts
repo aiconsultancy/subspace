@@ -7,11 +7,11 @@ import {
   disposition,
   requestStatus,
   requestId,
+  requestIssues,
   savedRequests,
   storeRequests,
   type Bindings,
   type RequestLedger,
-  type SavedAsk,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
@@ -261,9 +261,6 @@ function covers(facts: Facts, bindings?: Bindings | null) {
 function valid(row: Stored, facts: Facts) {
   return row.audienceVersion === facts.audienceVersion && covers(facts, meta(row));
 }
-const requestIssues = (asks: readonly SavedAsk[]) => [
-  ...new Set(asks.flatMap((a) => a.issueId ?? [])),
-];
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }

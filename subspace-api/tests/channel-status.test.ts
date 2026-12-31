@@ -531,36 +531,53 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       yield* alter(sql`insert into initiative_fleets (organisation_id, initiative_id, fleet_id)
         values (${org}, ${f.initiative.id}, ${id}) returning fleet_id`);
     }
-    const pull = crypto.randomUUID();
-    const pullRow = {
-      id: pull,
+    const extraIssues = fleets.slice(1).map((_, index) => ({
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: index + 2,
+      identifier: `WEB-${index + 2}`,
+    }));
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(extraIssues),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.issues)
+          .values(extraIssues.map((issue) => ({ ...issue, ...issueTextValues(issue) }))),
+    });
+    const issues = [f.issue, ...extraIssues];
+    const pulls = issues.map((_, index) => ({
+      id: crypto.randomUUID(),
       organisationId: org,
       repository: "example/app",
-      number: 8,
+      number: index + 8,
       title: "Change",
       state: "open" as const,
       isDraft: false,
       headBranch: "task",
       baseBranch: "main",
       githubUpdatedAt: new Date("2026-01-02T00:00:00Z"),
-    };
+    }));
     yield* onBackend({
-      postgres: (db) => db.insert(postgres.pullRequests).values(pullRow),
-      sqlite: ({ db }) => db.insert(sqlite.pullRequests).values(pullRow),
+      postgres: (db) => db.insert(postgres.pullRequests).values(pulls),
+      sqlite: ({ db }) => db.insert(sqlite.pullRequests).values(pulls),
     });
-    yield* alter(sql`insert into issue_pull_request_links
-      (organisation_id, issue_id, pull_request_id, kind, sources)
-      values (${org}, ${f.issue.id}, ${pull}, 'mentions', '[]') returning issue_id`);
-    const merge = {
-      ...question(owner.id, f.issue),
-      kind: "merge" as const,
-      reference: "example/app#8",
-      pullId: pull,
-    };
+    const asks: SavedAsk[] = [];
+    for (const [index, pull] of pulls.entries()) {
+      const issue = issues[index]!;
+      yield* alter(sql`insert into issue_pull_request_links
+        (organisation_id, issue_id, pull_request_id, kind, sources)
+        values (${org}, ${issue.id}, ${pull.id}, 'mentions', '[]') returning issue_id`);
+      asks.push({
+        ...question(owner.id, issue),
+        kind: "merge",
+        reference: `${pull.repository}#${pull.number}`,
+        pullId: pull.id,
+      });
+    }
     let previous = 0;
     let withLinks = 0;
     for (const count of [0, 1, 2, 5]) {
-      for (const id of fleets.slice(previous, count)) yield* saveAsks(org, id, [merge]);
+      for (let i = previous; i < count; i++) yield* saveAsks(org, fleets[i]!, [asks[i]!]);
       const { result, statements } = yield* measured(channelRequestCounts(owner));
       expect(result.items).toHaveLength(fleets.length);
       expect(new Map(result.items.map(({ fleetId, count }) => [fleetId, count]))).toEqual(
@@ -571,9 +588,11 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       previous = count;
     }
     expect((yield* channelStatus(owner, fleet, {})).actions.map(({ id }) => id).sort()).toEqual(
-      [f.decision.id, requestId(null, merge.id)].sort(),
+      [f.decision.id, requestId(null, asks[0]!.id)].sort(),
     );
-    yield* alter(sql`delete from github_pull_requests where id=${pull} returning id`);
+    yield* alter(sql`delete from github_pull_requests where organisation_id=${org} returning id`);
+    for (const issue of extraIssues)
+      yield* alter(sql`delete from issues where id=${issue.id} returning id`);
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
     yield* alter(
       sql`delete from initiative_fleets where initiative_id=${f.initiative.id} returning fleet_id`,
@@ -585,9 +604,10 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     const hidden = crypto.randomUUID();
     yield* alter(sql`insert into initiatives (id, organisation_id, owner_id, fleet_id, name) values
       (${moved}, ${org}, ${owner.id}, ${fleet}, 'Moved'),
-      (${hidden}, ${org}, ${owner.id}, ${third}, 'Hidden') returning id`);
+      (${hidden}, ${org}, ${owner.id}, null, 'Hidden') returning id`);
     const movedIssue = yield* addProject(f, "MOVED", moved);
     const hiddenIssue = yield* addProject(f, "HIDDEN", hidden);
+    const localIssue = yield* addProject(f, "LOCAL");
     yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role) values
       (${org}, ${f.initiative.id}, ${reader.id}, 'contributor'),
       (${org}, ${moved}, ${reader.id}, 'contributor'),
@@ -603,8 +623,28 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     };
     const other = question(observer.id);
     const stale = question(reader.id, movedIssue);
-    yield* saveAsks(org, fleet, [addressed, other, stale]);
-    yield* saveAsks(org, third, [question(reader.id)]);
+    const local = question(reader.id, localIssue);
+    const unrouted = question(reader.id);
+    yield* saveAsks(org, fleet, [addressed, other, stale, local]);
+    yield* saveAsks(org, third, [unrouted]);
+    const beforeMove = yield* measured(channelStatus(reader, fleet, {}));
+    const beforeCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect(beforeMove.result.actions.map(({ id }) => id)).toContain(requestId(null, local.id));
+    expect(beforeCount.result.items).toEqual([{ fleetId: fleet, count: 3 }]);
+    expect(
+      [beforeMove, beforeCount].map(({ statements }) =>
+        statements.some((statement) => statement.includes("join issue_pull_request_links")),
+      ),
+    ).toEqual([false, false]);
+    yield* moveToProject(owner, localIssue, movedIssue.projectId);
+    const afterMove = yield* channelStatus(reader, fleet, {});
+    const afterCount = yield* channelRequestCounts(reader, fleet);
+    expect({ page: afterMove.actions.map(({ id }) => id).sort(), badge: afterCount.items }).toEqual(
+      {
+        page: [requestId(null, addressed.id), requestId(null, stale.id)].sort(),
+        badge: [{ fleetId: fleet, count: 2 }],
+      },
+    );
     yield* alter(sql`update initiatives set fleet_id=${second} where id=${moved} returning id`);
 
     const decision = {
@@ -624,7 +664,6 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     expect(first.actions.map(({ id }) => id)).toEqual([requestId(null, addressed.id)]);
     const next = yield* channelStatus(reader, second, {});
     expect(next.actions.map(({ id }) => id)).toEqual([decision.id]);
-    expect(yield* Effect.flip(channelStatus(reader, third, {}))).toMatchObject({ status: 404 });
     expect((yield* channelRequestCounts(reader)).items).toEqual([
       { fleetId: fleet, count: 1 },
       { fleetId: second, count: 1 },
@@ -656,8 +695,15 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       (yield* channelRequestCounts(reader)).items.find(({ fleetId }) => fleetId === second)?.count,
     ).toBe(0);
 
+    expect(yield* Effect.flip(channelStatus(reader, third, {}))).toMatchObject({ status: 404 });
     yield* alter(sql`update organisations set initiative_access_mode='organisation'
       where id=${org} returning id`);
+    const unroutedPage = yield* channelStatus(reader, third, {});
+    const unroutedBadge = yield* channelRequestCounts(reader, third);
+    expect({
+      page: unroutedPage.actions.map(({ id }) => id),
+      badge: unroutedBadge.items,
+    }).toEqual({ page: [requestId(null, unrouted.id)], badge: [{ fleetId: third, count: 1 }] });
     const unplaced = yield* addProject(f, "UNPLACED", null);
     const [transferred] = yield* insertApprovals(f, reader, [
       { issue: unplaced, projectId: movedIssue.projectId, number: 202 },
@@ -666,12 +712,14 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     const approvalId = transferred!.decision.id;
     expect((yield* decisionDetail(reader, approvalId)).canAnswer).toBe(true);
     const transferredPage = yield* channelStatus(reader, second, {});
-    expect(transferredPage.actions.map(({ id }) => id).sort()).toEqual(
-      [decision.id, approvalId].sort(),
-    );
-    expect((yield* channelRequestCounts(reader, second)).items).toEqual([
-      { fleetId: second, count: transferredPage.actions.length },
-    ]);
+    const transferredBadge = yield* channelRequestCounts(reader, second);
+    expect({
+      page: transferredPage.actions.map(({ id }) => id).sort(),
+      badge: transferredBadge.items,
+    }).toEqual({
+      page: [decision.id, approvalId].sort(),
+      badge: [{ fleetId: second, count: 2 }],
+    });
     yield* alter(sql`update organisations set initiative_access_mode='scoped'
       where id=${org} returning id`);
     yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
@@ -679,6 +727,7 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
     yield* alter(sql`delete from users where id in (${reader.id}, ${observer.id}) returning id`);
     yield* removeProject(unplaced);
+    yield* removeProject(localIssue);
     yield* removeProject(movedIssue);
     yield* removeProject(hiddenIssue);
     yield* alter(sql`delete from initiatives where id in (${moved}, ${hidden}) returning id`);

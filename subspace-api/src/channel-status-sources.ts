@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "./db";
 import { approvalTarget } from "./decision-choices";
@@ -8,6 +8,7 @@ import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
 import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
+import type { requestIssues } from "./stores/channel-maintenance";
 import { effectiveFleetRole, readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
@@ -223,20 +224,8 @@ function work(
 
 // Keep signed evidence independent of PR ingestion order. Only an active
 // link through a current project mapping can expose it to this channel.
-function pullSources(
-  tx: SourceTx,
-  org: string,
-  fleet: string | null,
-  projects: Project[],
-  savedIds: string[],
-  ships?: string[],
-) {
+function pullSources(tx: SourceTx, org: string, projects: Project[], scope: SQL) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
-  const assigned = ships
-    ? ships.length
-      ? sql`u.agent_fleet_id=${fleet} and u.agent_ship_id in (${ids(ships)})`
-      : sql`false`
-    : sql`u.agent_fleet_id=${fleet}`;
   return read<{
     shipId: string | null;
     issue: string;
@@ -260,7 +249,7 @@ function pullSources(
   join project_repositories m on m.organisation_id=i.organisation_id and m.project_id=i.project_id and m.repository=p.repository
   left join github_poll_failures f on f.organisation_id=p.organisation_id and f.repository=p.repository
   left join github_pull_reviews r on r.organisation_id=p.organisation_id and r.repository=p.repository and r.number=p.number and r.head_sha=p.head_sha
-  where i.organisation_id=${org} and i.archived_at is null and i.type='issue' and ((${assigned}) ${savedIds.length ? sql`or i.id in (${ids(savedIds)})` : sql``})
+  where i.organisation_id=${org} and i.archived_at is null and i.type='issue' and ${scope}
     and i.project_id in (${ids(projects.map((p) => p.id))})
     and (f.failure is null or f.failure<>'denied')
   order by i.identifier,p.id,r.login`);
@@ -419,12 +408,29 @@ function requestBindings(tx: SourceTx, org: string, projects: Project[], savedId
       and project_id in (${ids(projects.map((p) => p.id))})`);
 }
 
+function requestLinks(
+  tx: SourceTx,
+  org: string,
+  projects: Project[],
+  saved: ReturnType<typeof requestIssues>,
+  assigned?: SQL,
+) {
+  return Effect.gen(function* () {
+    const bindings = yield* requestBindings(tx, org, projects, saved.issues);
+    const bound = new Set(bindings.map(({ id }) => id));
+    const pullIds = saved.pulls.filter((id) => bound.has(id));
+    const scope = or(assigned, pullIds.length ? sql`i.id in (${ids(pullIds)})` : undefined);
+    const linked = projects.length && scope ? yield* pullSources(tx, org, projects, scope) : [];
+    return { bindings, linked };
+  });
+}
+
 /** Load only what the fleet badge shares with the page's actions. */
 export function channelRequestSources(
   tx: SourceTx,
   member: Member,
   fleets: string[],
-  savedIds: string[],
+  saved: ReturnType<typeof requestIssues>,
 ) {
   return Effect.gen(function* () {
     const auth =
@@ -448,10 +454,7 @@ export function channelRequestSources(
         fleetProjects.set(fleet, new Set(inFleet.map((project) => project.id)));
     }
     const decisions = yield* requests(tx, actor, policy, visible, null);
-    const bindings = yield* requestBindings(tx, actor.organisationId, visible, savedIds);
-    const linked = bindings.length
-      ? yield* pullSources(tx, actor.organisationId, null, visible, savedIds)
-      : [];
+    const { bindings, linked } = yield* requestLinks(tx, actor.organisationId, visible, saved);
     return { fleetProjects, decisions, bindings, linked };
   });
 }
@@ -463,7 +466,7 @@ export function channelStatusSources(
   tx: SourceTx,
   member: Member,
   fleet: string,
-  savedIds: string[] = [],
+  saved: ReturnType<typeof requestIssues> = { issues: [], pulls: [] },
   workShips?: string[],
 ) {
   return Effect.gen(function* () {
@@ -531,11 +534,16 @@ export function channelStatusSources(
         : yield* work(tx, actor.organisationId, fleet, visible, workShips);
     // Keep scheduling metadata out of live officer write tokens.
     const authorised = visibleWork.map(({ sortAt: _sortAt, ...row }) => row);
-    const bindings = yield* requestBindings(tx, actor.organisationId, visible, savedIds);
-    const linked =
-      visible.length && (observe || savedIds.length)
-        ? yield* pullSources(tx, actor.organisationId, fleet, visible, savedIds, workShips)
-        : [];
+    const assigned = observe
+      ? sql`u.agent_fleet_id=${fleet} ${workShips ? sql`and u.agent_ship_id in (${ids(workShips)})` : sql``}`
+      : undefined;
+    const { bindings, linked } = yield* requestLinks(
+      tx,
+      actor.organisationId,
+      visible,
+      saved,
+      assigned,
+    );
     const decisionShip = sql`coalesce(u.agent_ship_id,w.agent_ship_id)`;
     const decisions =
       observe && visible.length
