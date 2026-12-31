@@ -385,7 +385,6 @@ const groupIssuesPostgres = (db: Db, member: Member, query: typeof GroupQuery.Ty
             .from(issues)
             .innerJoin(projects, joins.project)
             .innerJoin(states, joins.state)
-            .leftJoin(cycles, joins.cycle)
             .where(where)
             .groupBy(dimension);
           const countsByGroup = new Map(counts.map(({ group, count }) => [group, count]));

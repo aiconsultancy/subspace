@@ -73,13 +73,12 @@ export const IssueCountLimit = 200;
 
 export function boundedIssueCount(tables: JoinTables, org: string, where: SQL | undefined) {
   if (!where) throw new Error("Issue counts require a scoped predicate.");
-  const { issues, projects, states, cycles } = tables;
+  const { issues, projects, states } = tables;
   const joins = issueJoins(tables, org);
   return sql`select cast(count(*) as integer) as count from (
     select 1 from ${issues}
     inner join ${projects} on ${joins.project}
     inner join ${states} on ${joins.state}
-    left join ${cycles} on ${joins.cycle}
     where ${where}
     limit ${IssueCountLimit + 1}
   ) as matches`;

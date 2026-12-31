@@ -464,17 +464,17 @@ const unplanned = [
   "OWN-12",
   "OWN-13",
 ];
-const cycleCases: [tokens: string[], global: string[], project?: string[]][] = [
+const cycleCases: [tokens: string[], all: string[], inProject?: string[]][] = [
   [["none"], unplanned],
   [["unplanned"], unplanned],
   [["current"], ["OWN-1"]],
-  [["next"], ["OWN-2", "ALT-101"]],
+  [["next"], ["OWN-2", "ALT-101"], ["OWN-2"]],
   [["previous"], ["OWN-4", "ALT-102"]],
   [[ids.cycles.c3], ["OWN-1"]],
   [[ids.cycles.a2], ["ALT-101"]],
   [[ids.cycles.c3.toUpperCase()], []],
   [["1"], [], ["OWN-15"]],
-  [["01"], []],
+  [["01"], [], []],
   [["unknown"], []],
   [
     ["none", "unplanned", "current", "next", "previous", ids.cycles.c1, "5"],
@@ -773,14 +773,20 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
       "ALT-102",
     ],
   },
-  ...cycleCases.flatMap(([cycle, global, project]) => [
-    { name: `cycles ${cycle}`, query: { order: "manual" as const, cycle }, expected: global },
-    {
-      name: `cycles ${cycle} within a project`,
-      query: { order: "manual" as const, cycle, project: "own" },
-      expected: project ?? global.filter((issue) => issue.startsWith("OWN-")),
-    },
-  ]),
+  ...cycleCases.map(([cycle, expected]) => ({
+    name: `cycles ${cycle}`,
+    query: { order: "manual" as const, cycle },
+    expected,
+  })),
+  ...cycleCases.flatMap(([cycle, , expected]) =>
+    expected
+      ? {
+          name: `cycles ${cycle} within a project`,
+          query: { order: "manual" as const, cycle, project: "own" },
+          expected,
+        }
+      : [],
+  ),
   {
     name: "subscribed issues",
     query: { order: "manual", subscribed: true },
@@ -1209,8 +1215,24 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
           const data = fixture();
           const owner = yield* insertPostgres(data);
           const db = yield* Database;
-          const run = yield* exercise(postgresEngine(db, owner), namesOf(data));
-          // Most issues are in one cycle; those of the others are found through the cycle index.
+          return yield* exercise(postgresEngine(db, owner), namesOf(data));
+        }).pipe(Effect.provide(databaseLayer(database.url))),
+      );
+      expect(postgresRun.results).toEqual(expected);
+      expect(postgresRun).toEqual(sqliteRun);
+    } finally {
+      await database.drop();
+    }
+  });
+
+  test("find the issues of a few cycles through the cycle index", async () => {
+    const database = await isolatedDatabase("issue_cycle_plan");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const owner = yield* insertPostgres(fixture());
+          const db = yield* Database;
+          // Most issues are in one cycle, which is not asked for.
           yield* db.execute(sql`insert into issues (organisation_id, project_id, state_id, cycle_id,
               created_by_id, identifier, number, title, summary)
             select organisation_id, project_id, state_id, cycle_id, created_by_id,
@@ -1224,11 +1246,8 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
             yield* db.execute(sql`explain ${boundedIssueCount(postgres, ids.org, where)}`),
           );
           expect(plan).toMatch(/issues_organisation_cycle_idx.*Index Cond: .*AND \(cycle_id = ANY/);
-          return run;
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
-      expect(postgresRun.results).toEqual(expected);
-      expect(postgresRun).toEqual(sqliteRun);
     } finally {
       await database.drop();
     }

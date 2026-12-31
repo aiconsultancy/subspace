@@ -1,41 +1,42 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Deferred, Effect, Fiber } from "effect";
 import { SelectedDatabase } from "../src/db/selected";
 import { saveEvent } from "../src/github";
-import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { entraTenant, isolatedDatabase, lockWaiters, startApi, testDatabase } from "./entra-stack";
-import { withSqlite } from "./local-sqlite";
 
 const secret = "github-routes-fixture";
 const repository = "example/routes";
 
 type Api = Awaited<ReturnType<typeof startApi>>;
 
-test("a GitHub event waits its turn, and is saved even if GitHub disconnects meanwhile", () =>
-  withSqlite((db) =>
+test("a GitHub event waits its turn without a connection, and is saved even if GitHub disconnects", () =>
+  Effect.runPromise(
     Effect.gen(function* () {
       const now = { startImmediately: true };
-      const saved: string[] = [];
-      const save = (event: string) => Effect.sync(() => saved.push(event));
+      const events: string[] = [];
+      const log = (event: string) => Effect.sync(() => void events.push(event));
+      const tx = { execute: () => Effect.void };
+      const db: EffectPgDatabase = Object.create({
+        transaction: (work: (db: object) => Effect.Effect<unknown>) =>
+          Effect.andThen(log("connected"), work(tx)),
+      });
+      const save = (event: Effect.Effect<unknown>) =>
+        saveEvent(event).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+          Effect.forkChild(now),
+        );
       const unlocked = yield* Deferred.make<void>();
-      const first = yield* Effect.forkChild(
-        saveEvent(Effect.andThen(Deferred.await(unlocked), save("first"))),
-        now,
-      );
-      const second = yield* Effect.forkChild(saveEvent(save("second")), now);
-      const disconnect = yield* Effect.forkChild(Fiber.interrupt(second), now);
-      expect(saved).toEqual([]);
+      const first = yield* save(Effect.andThen(Deferred.await(unlocked), log("first")));
+      const second = yield* save(log("second"));
+      const disconnected = yield* Effect.forkChild(Fiber.interrupt(second), now);
+      yield* log("unlocked");
       yield* Deferred.succeed(unlocked, undefined);
       yield* Fiber.join(first);
-      yield* Fiber.join(disconnect);
-      expect(saved).toEqual(["first", "second"]);
-    }).pipe(
-      Effect.provideService(SelectedDatabase, {
-        backend: "sqlite",
-        ...sqliteIssueActivity(db, () => Effect.void),
-      }),
-    ),
+      yield* Fiber.join(disconnected);
+      expect(events).toEqual(["connected", "unlocked", "first", "connected", "second"]);
+    }),
   ));
 
 describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {

@@ -146,18 +146,18 @@ export function databaseFailure(error: unknown) {
   };
 }
 
-export function failDatabaseOperation(error: unknown, detail = "The database operation failed.") {
+export function failDatabaseOperation(error: unknown, detail?: string) {
   const failure = databaseFailure(error);
   const limited =
     failure.category === "LockTimeoutError" ||
     failure.category === "StatementTimeoutError" ||
     failure.sqlState === "25P03";
-  return Effect.logError(detail, failure).pipe(
+  return Effect.logError(detail ?? "Database operation failed", failure).pipe(
     Effect.andThen(
       Effect.fail(
         limited
           ? problem(503, "The database operation timed out. Please retry.")
-          : problem(500, detail),
+          : problem(500, detail ?? "The database operation failed."),
       ),
     ),
   );
