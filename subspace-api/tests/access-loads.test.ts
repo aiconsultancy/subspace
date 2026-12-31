@@ -1,6 +1,6 @@
 /** A read loads the caller's access once and passes it on, however many parts of it need it. */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
+import { type Doc, documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
 import { testDatabase } from "./entra-stack";
 
 type Issue = { id: string; identifier: string };
@@ -10,6 +10,8 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
     let api: DocumentsStack;
     let tracker: Issue;
     let child: Issue;
+    let page: Doc;
+    let plan: { id: string; reference: string };
 
     beforeAll(async () => {
       api = await documentsStack(engine);
@@ -24,6 +26,9 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         );
       tracker = await issue("Tracker", { type: "tracker" });
       child = await issue("Child", { parentId: tracker.id });
+      page = await api.create({ kind: "project", ...project }, "Page");
+      const text = { type: "spec", title: "Plan", content: "Text." };
+      plan = await api.post(`/issues/${child.id}/documents`, text, api.admin, 201);
       for (const name of ["First", "Second"]) {
         const definition = { version: 2, tab: "all", projectId: project.id };
         await api.post(
@@ -77,6 +82,17 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       const waiting = await loadsAccessOnce<Me>(path, api.waiting);
       expect(waiting.accessStatus).toBe("waitingForInitiative");
       expect(waiting.directory).toBeUndefined();
+    });
+
+    test("a document by its ID or key, of either kind", async () => {
+      expect(await loadsAccessOnce<Doc>(`/documents/${page.id}`)).toMatchObject({ title: "Page" });
+      for (const reference of [plan.id, plan.reference]) {
+        const found = await loadsAccessOnce<Doc>(`/documents/${reference}`);
+        expect(found).toMatchObject({ id: plan.id, title: "Plan" });
+      }
+      for (const { id } of [page, plan])
+        await loadsAccessOnce(`/documents/${id}`, api.waiting, 404);
+      await loadsAccessOnce(`/issues/${child.id}/documents`);
     });
   });
 }

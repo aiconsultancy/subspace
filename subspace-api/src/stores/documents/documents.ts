@@ -64,9 +64,12 @@ function savedSummary(row: DocumentSummary, people: People) {
   };
 }
 
-export function documentDetail(reads: ProjectDocumentReads, id: string) {
+export const documentDetail = (reads: ProjectDocumentReads, id: string) =>
+  Effect.flatMap(requireDocument(reads, id), (row) => foundDocumentDetail(reads, row));
+
+/** The detail of a document that the same snapshot already found. */
+export function foundDocumentDetail(reads: ProjectDocumentReads, row: DocumentSummary) {
   return Effect.gen(function* () {
-    const row = yield* requireDocument(reads, id);
     const { document } = row;
     const { content } = yield* currentRevision(reads, document);
     const people = yield* peopleNamed(reads, [
@@ -247,9 +250,6 @@ export const listFavouritesWith = (
       cursor,
     ),
   );
-
-export const documentWith = (store: ProjectDocumentStore, member: Member, id: string) =>
-  store.reads(member, (reads) => documentDetail(reads, id));
 
 /** Whether the ID names a core document that the caller can read. */
 export const isCoreDocumentWith = (store: ProjectDocumentStore, member: Member, id: string) =>
