@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Tracer } from "effect";
 import type { ReferenceCards } from "../src/references";
 import { chatUploadReferencePrefix, shortReference } from "../src/short-reference";
 import {
@@ -62,6 +63,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
     let captain: Caller;
     let nav: string;
     let hidden: string;
+    /** The spans of a request that a test measures; null keeps none. */
+    let traced: Tracer.Span[] | null = null;
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        traced?.push(span);
+        return span;
+      },
+    });
 
     const resolve = async (references: readonly string[], by?: Caller) =>
       (await stack.post<Cards>("/resolve", { references }, by)).items;
@@ -116,6 +126,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
           ${verified}, ${expiresAt}, ${now})`);
       return shortReference(chatUploadReferencePrefix, id);
     }
+    /** An open pull request of a repository that NAV maps, linked to an issue. */
+    async function pullRequest(issueId: string) {
+      const id = crypto.randomUUID();
+      const repository = "example/widget";
+      const now = engine === "sqlite" ? Date.now() : "now()";
+      await stack.run(`insert into project_repositories (organisation_id, project_id, repository)
+        values ('${stack.organisationId}', '${nav}', '${repository}')`);
+      await stack.run(`insert into github_pull_requests (id, organisation_id, repository, number, title,
+          state, is_draft, head_branch, base_branch, github_updated_at, last_observed_at)
+        values ('${id}', '${stack.organisationId}', '${repository}', 1, 'Counted change',
+          'open', false, 'feature', 'main', ${now}, ${now})`);
+      await stack.run(`insert into issue_pull_request_links (organisation_id, issue_id,
+          pull_request_id, kind, sources)
+        values ('${stack.organisationId}', '${issueId}', '${id}', 'closes', '["title"]')`);
+      return `${repository}#1`;
+    }
     /** What the record's own endpoint says to this reader, as the card that must match it. */
     async function expected(kind: keyof typeof collections, reference: string, by: Caller) {
       const { status, body } = await stack.send(`/${collections[kind]}/${reference}`, by, "GET");
@@ -125,7 +151,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     }
 
     beforeAll(async () => {
-      stack = await documentsStack(engine);
+      stack = await documentsStack(engine, tracer);
       const initiative = await stack.initiative("Atlas");
       const secret = await stack.post<Versioned>(
         "/initiatives",
@@ -157,12 +183,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const spec = await createDocument(secret.identifier, "Secret spec", "spec");
       const leaving = await createIssue(nav, "Leaves with its design");
       const leftDesign = await createDocument(leaving.identifier, "Design that left");
+      // Its issue is now in NAV, but the document still belongs to the hidden project it began in.
+      const arriving = await createIssue(hidden, "Arrives with its design");
+      const hiddenDesign = await createDocument(arriving.identifier, "Design from elsewhere");
+      const { identifier: arrivedAt } = await move(arriving.identifier, nav);
       const decisions = [
         await propose(nav, "An agent's", { status: "accepted" }, captain),
         await propose(nav, "A person's"),
         await propose(nav, "Design", approve(design), captain),
         await propose(nav, "Design that moves", approve(leftDesign), captain),
         await propose(hidden, "Secret"),
+        await propose(nav, "Design from elsewhere", approve(hiddenDesign), captain),
       ];
       await move(leaving.identifier, hidden);
 
@@ -175,6 +206,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           movedTo,
           secret.identifier,
           leaving.identifier,
+          arrivedAt,
           "NAV-9999",
         ],
         decision: [
@@ -190,6 +222,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           design.reference.toLowerCase(),
           spec.reference,
           leftDesign.reference,
+          hiddenDesign.reference,
           "NAV-DOC-9999",
         ],
       };
@@ -206,7 +239,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(cards, name).toEqual(wanted);
         seen[name] = wanted.filter(({ status }) => status === "available").length;
       }
-      expect(seen).toEqual({ admin: 19, viewer: 13, waiting: 0, captain: 13 });
+      expect(seen).toEqual({ admin: 22, viewer: 15, waiting: 0, captain: 15 });
+      const [issue, decision, document] = await resolve(
+        [arrivedAt, decisions[5]!.identifier, hiddenDesign.reference],
+        viewer,
+      );
+      expect(issue).toMatchObject({ status: "available" });
+      expect(decision).toMatchObject({ status: "available", decision: { designApproval: null } });
+      expect(document).toMatchObject({ status: "missing" });
     }, 30_000);
 
     test("apply the chat upload rule to every upload in a batch", async () => {
@@ -241,11 +281,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
     test("read 50 references with the statements that one of each kind takes", async () => {
       const tracker = await createIssue(nav, "Counted tracker", { type: "tracker" });
-      const keys: Record<Exclude<Card["kind"], "pullRequest">, string[]> = {
+      const keys: Record<Card["kind"], string[]> = {
         issue: [tracker.identifier],
         decision: [],
         document: [],
         chatUpload: [],
+        pullRequest: [await pullRequest(tracker.id)],
       };
       for (let made = 0; made < 12; made++) {
         const issue = await createIssue(nav, `Counted ${made}`, { parentId: tracker.id });
@@ -258,16 +299,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
         keys.chatUpload.push(await upload(issue.id));
       }
       const count = async (references: readonly string[]) => {
-        stack.statements();
-        const cards = await resolve(references, stack.viewer);
+        const spans: Tracer.Span[] = (traced = []);
+        const cards = await resolve(references, stack.viewer).finally(() => (traced = null));
         expect(cards.map(({ status }) => status)).toEqual(references.map(() => "available"));
-        return stack.statements().length;
+        const statements = spans.flatMap((span) => {
+          const text = span.attributes.get("db.query.text");
+          return typeof text === "string" ? [text] : [];
+        });
+        // Without this, a count of nothing would pass.
+        expect(statements.some((text) => text.includes('from "uploads"'))).toBe(true);
+        return statements.length;
       };
       const each = Object.values(keys);
       const all = await count(each.flat());
-      expect(each.flat()).toHaveLength(49);
+      expect(each.flat()).toHaveLength(50);
       expect(all).toBe(await count(each.map(([first]) => first!)));
-      expect(all).toBeLessThanOrEqual(13);
+      expect(all).toBeLessThanOrEqual(14);
     }, 30_000);
   });
 }

@@ -190,24 +190,14 @@ export async function startApi(
   fetchRemote?: RemoteFetch,
   store = {} as (typeof Storage)["Service"],
   devKey: Uint8Array | null = null,
+  tracer?: Tracer.Tracer,
 ) {
   const port = freePort();
   const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
   const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
-  const spans: Tracer.Span[] = [];
-  const tracer = Tracer.make({
-    span(options) {
-      const span = new Tracer.NativeSpan(options);
-      spans.push(span);
-      return span;
-    },
-  });
-  await Effect.runPromise(
-    Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope).pipe(
-      Effect.withTracer(tracer),
-    ),
-  );
+  const started = Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope);
+  await Effect.runPromise(tracer ? Effect.withTracer(started, tracer) : started);
   const origin = `http://127.0.0.1:${port}`;
   return {
     origin,
@@ -224,9 +214,6 @@ export async function startApi(
         signal: AbortSignal.timeout(10_000),
       });
     },
-    /** The SQL statements that ran since the last call. */
-    statements: () =>
-      spans.splice(0).flatMap((span) => span.attributes.get("db.query.text") ?? []) as string[],
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   };
 }
