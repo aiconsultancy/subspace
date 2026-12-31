@@ -8,6 +8,7 @@ import { documents, issueDocuments, issues, users } from "../../db/sqlite-schema
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
+import { issueDocumentVisible } from "../documents/issue-home";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalDocument, ApprovalReads } from "./policy";
@@ -112,7 +113,8 @@ export function decisionApprovalReadsSqlite(
         .where(
           and(
             target.scope(org, stored(ref)),
-            target.visible(
+            issueDocumentVisible(
+              { issueDocuments },
               readableProjectIdsSqlite(member, policy),
               readableIssueExistsSqlite(member, policy, documents.homeIssueId),
             ),

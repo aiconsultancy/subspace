@@ -1,8 +1,7 @@
 import { and, eq, inArray, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import { approvalTargetQueries } from "../decision-access/query";
-import { issueDocumentJoin } from "../documents/issue-home";
+import { issueDocumentJoin, issueDocumentVisible } from "../documents/issue-home";
 import { currentDocumentRevision } from "../documents/query";
 
 export type IssueCardRow = {
@@ -78,10 +77,7 @@ export function referenceCardQueries(
       sql` or `,
     )})`;
   const documentVisible = scope
-    ? approvalTargetQueries(schema).visible(
-        scope.projects,
-        scope.issueExists(documents.homeIssueId),
-      )
+    ? issueDocumentVisible(schema, scope.projects, scope.issueExists(documents.homeIssueId))
     : undefined;
   return {
     aliases: (identifiers: readonly string[]) => sql`

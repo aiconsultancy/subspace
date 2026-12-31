@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, isNull, ne, sql, type SQLWrapper } from "drizzle-orm";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
@@ -63,7 +63,5 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
         eq(issues.projectId, projectId),
         isNull(issues.archivedAt),
       ),
-    visible: (projectIds: SQL, issueVisible: SQL) =>
-      and(inArray(metadata.originalProjectId, projectIds), issueVisible),
   };
 }

@@ -1,5 +1,4 @@
 import { readProject } from "../../projects";
-import { and, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import type { Member } from "../../identity";
@@ -20,6 +19,7 @@ import {
   lookupReadableIssuePostgres,
   postgresInitiativeAuthorisation,
 } from "../initiative-access/postgres";
+import { issueDocumentVisible } from "../documents/issue-home";
 import { currentRevisionPostgres } from "../documents/current-revision";
 import { documentDialect, documentRevisionReadsPostgres } from "../documents/postgres";
 import type { DocumentReadStore } from "./contract";
@@ -42,8 +42,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use);
   const visible = (policy: InitiativePolicy | null) =>
     policy
-      ? and(
-          inArray(issueDocuments.originalProjectId, readableProjectIds(member, policy)),
+      ? issueDocumentVisible(
+          { issueDocuments },
+          readableProjectIds(member, policy),
           readableIssueExists(member, policy, stored.homeIssueId),
         )
       : undefined;
