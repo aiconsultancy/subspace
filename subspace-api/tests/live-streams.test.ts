@@ -346,26 +346,26 @@ test.skipIf(!testDatabase)("each tab keeps to its own project after access chang
             return frames;
           });
         const [home, other] = yield* Effect.all([open(fixture.home), open(fixture.other)]);
-        const evidence = ({ id, key }: Project) =>
-          JSON.stringify({
-            organisationId: fixture.org,
-            projectId: id,
-            trackerProjectId: id,
-            evidenceProjectKey: key,
-          });
         yield* db.db
           .update(postgres.initiativeMemberships)
           .set({ role: "contributor" })
           .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
-        yield* deliver(evidence(fixture.home));
-        yield* deliver(evidence(fixture.other));
+        // One event for both tabs, so that they share the read of the new access.
+        yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
         for (const frames of [home, other])
           expect(yield* Queue.take(frames)).toBe("event: accessChanged\ndata: null\n\n");
 
         yield* createComment(author, fixture.issue, { body: "An example comment" });
         const comment = yield* nextComment(notices, fixture);
         yield* deliver(comment);
-        yield* deliver(evidence(fixture.other));
+        yield* deliver(
+          JSON.stringify({
+            organisationId: fixture.org,
+            projectId: fixture.other.id,
+            trackerProjectId: fixture.other.id,
+            evidenceProjectKey: fixture.other.key,
+          }),
+        );
         expectComment(yield* Queue.take(home), comment);
         expect(yield* Queue.take(other)).toStartWith("event: projectEvidenceChanged\n");
       }).pipe(Effect.scoped),
@@ -399,8 +399,10 @@ test.skipIf(!testDatabase)("a slow inbox count does not hold back a revocation",
   ),
 );
 
-/** The administrator operates the fleet, and one decision of its project waits for them. */
-function seedFleetRequest(fixture: Fixture, author: (typeof CurrentMember)["Service"]) {
+type LiveMember = (typeof CurrentMember)["Service"];
+
+/** A contributor with scoped access operates the fleet, and one decision of its project waits for them. */
+function seedFleetRequest(fixture: Fixture, author: LiveMember, contributor: LiveMember) {
   return Effect.gen(function* () {
     const selected = yield* SelectedDatabase;
     const read =
@@ -413,12 +415,18 @@ function seedFleetRequest(fixture: Fixture, author: (typeof CurrentMember)["Serv
       values (${initiativeId}, ${fixture.org}, 'Example initiative', ${author.id}, ${fleetId})`);
     yield* read(sql`update projects set initiative_id = ${initiativeId}
       where id = ${fixture.home.id}`);
+    yield* read(sql`update organisations set initiative_access_mode = 'scoped'
+      where id = ${fixture.org}`);
+    yield* read(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role)
+      values (${fixture.org}, ${initiativeId}, ${contributor.id}, 'contributor')`);
+    yield* read(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+      values (${fixture.org}, ${fleetId}, ${contributor.id}, 'admiral')`);
     yield* createDecision(author, {
       projectId: fixture.home.id,
       title: "Choose an example",
       decidedOn: "2026-01-02",
       decision: "Use the first example.",
-      assigneeId: author.id,
+      assigneeId: contributor.id,
     });
     return fleetId;
   });
@@ -428,7 +436,7 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
   withLiveHub((deliver) =>
     Effect.gen(function* () {
       const { author, viewer } = yield* liveMembers(fixture);
-      const fleetId = yield* seedFleetRequest(fixture, author);
+      const fleetId = yield* seedFleetRequest(fixture, author, viewer);
       let unread = 0;
       let statements = 0;
       const count: Statement.Transformer = (statement) =>
@@ -442,7 +450,7 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
           const tabs = yield* Effect.forEach(Array.from({ length: connections }), () =>
             Effect.gen(function* () {
               const frames = yield* Queue.unbounded<string>();
-              yield* liveFrames(author, fixture.home).pipe(
+              yield* liveFrames(viewer, fixture.home).pipe(
                 Effect.flatMap((stream) =>
                   Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)),
                 ),
@@ -455,8 +463,8 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
             }),
           );
           const comment = (body: string) =>
-            createComment(viewer, fixture.issue, {
-              body: `@[Ada](member:${author.id}) ${body}`,
+            createComment(author, fixture.issue, {
+              body: `@[Ada](member:${viewer.id}) ${body}`,
             }).pipe(
               Effect.tap(() => Effect.sync(() => unread++)),
               Effect.provideService(Statement.CurrentTransformer, count),
@@ -469,7 +477,7 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
           const commentStatements = statements;
 
           statements = 0;
-          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: author.id }));
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
           for (const frames of tabs) {
             const frame = yield* Queue.take(frames);
             expect(frame).toStartWith("event: notificationsChanged\n");
@@ -502,18 +510,18 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
     }),
   );
 
-function expectSharedStatements(totals: number[][], shareComments: boolean) {
+function expectSharedStatements(totals: number[][], commentReadsPerTab: number) {
   const [one, five, twenty] = totals;
   expect(five!.slice(1)).toEqual(one!.slice(1));
   expect(twenty!.slice(1)).toEqual(one!.slice(1));
   const comment = one![0]!;
-  expect(five![0]).toBe(comment + (shareComments ? 0 : 4));
-  expect(twenty![0]).toBe(comment + (shareComments ? 0 : 19));
+  expect(five![0]).toBe(comment + 4 * commentReadsPerTab);
+  expect(twenty![0]).toBe(comment + 19 * commentReadsPerTab);
 }
 
 test.skipIf(!testDatabase)(
   "shares PostgreSQL comment and badge reads across a member's streams",
-  async () => expectSharedStatements(await withPostgresLive(countLiveStatements), true),
+  async () => expectSharedStatements(await withPostgresLive(countLiveStatements), 0),
 );
 
 test("shares SQLite badge reads across a member's streams", async () => {
@@ -526,5 +534,6 @@ test("shares SQLite badge reads across a member's streams", async () => {
       );
     }),
   );
-  expectSharedStatements(totals, false);
+  // Each tab checks the version of its access and whether it may see the issue.
+  expectSharedStatements(totals, 2);
 });

@@ -784,9 +784,7 @@ export function subscribe(references: readonly string[], badges: boolean) {
     const selected = yield* SelectedDatabase;
     const member = yield* CurrentMember;
     // The hub needs the projects first, or an opening stream would queue the whole organisation's changes.
-    const requested: ReadonlySet<string> = references.length
-      ? yield* activeProjectIds(member, references)
-      : new Set();
+    const requested: ReadonlySet<string> = yield* activeProjectIds(member, references);
     const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(128);
     const subscriber: Subscriber = {
       organisationId: member.organisationId,

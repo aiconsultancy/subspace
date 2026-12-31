@@ -44,6 +44,7 @@ function lookupProjects(
 
 /** The IDs of active projects that the member can see, read together however many there are. */
 export function activeProjectIds(member: Member, references: readonly string[]) {
+  if (!references.length) return Effect.succeed(new Set<string>());
   const org = member.organisationId;
   return onBackend({
     postgres: (db) =>
