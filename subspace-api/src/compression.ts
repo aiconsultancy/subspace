@@ -10,20 +10,30 @@ const compress = HttpMiddleware.compression({
     ),
 });
 
-/** HEAD keeps the length of the file itself. A gzip reply is made as it is sent, so it offers no ranges. */
+/** A gzip reply is made as it is sent, so it has a weak tag and offers no ranges. A 304 repeats that tag. */
+function matchEncoding(
+  request: HttpServerRequest.HttpServerRequest,
+  response: HttpServerResponse.HttpServerResponse,
+) {
+  if (response.headers["content-encoding"] === "gzip")
+    return HttpServerResponse.removeHeader(response, "accept-ranges");
+  if (response.status !== 304) return response;
+  const { etag } = response.headers;
+  const gzipped = request.headers["if-none-match"]?.includes(`W/${etag}`);
+  return HttpServerResponse.setHeaders(response, {
+    Vary: "Accept-Encoding",
+    ...(gzipped && { ETag: `W/${etag}` }),
+  });
+}
+
+/** HEAD is not compressed. It describes the file itself, with its length. */
 export const compressResponses = <E, R>(
   next: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
-) =>
-  HttpServerRequest.HttpServerRequest.use(({ method }) =>
-    method === "HEAD"
-      ? next
-      : compress(
-          HttpEffect.withPreResponseHandler(next, (_request, response) =>
-            Effect.succeed(
-              response.headers["content-encoding"] === "gzip"
-                ? HttpServerResponse.removeHeader(response, "accept-ranges")
-                : response,
-            ),
-          ),
-        ),
+) => {
+  const reply = HttpEffect.withPreResponseHandler(next, (request, response) =>
+    Effect.succeed(matchEncoding(request, response)),
   );
+  return HttpServerRequest.HttpServerRequest.use(({ method }) =>
+    method === "HEAD" ? reply : compress(reply),
+  );
+};

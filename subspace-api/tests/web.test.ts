@@ -230,8 +230,9 @@ describe("the web app", () => {
     }
     const manifest = await call(withApp, "/manifest.webmanifest");
     expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
+    // An exact tag, so that a plain download can be resumed.
     const etag = asset.headers.get("etag");
-    expect(etag).toBeTruthy();
+    expect(etag).toStartWith('"');
     const unchanged = await call(withApp, mainScript, {
       headers: { "If-None-Match": etag! },
     });
@@ -272,8 +273,14 @@ describe("the web app", () => {
       const health = await call(port, "/health");
       expect(health.status).toBe(503);
       expect(health.headers.get("content-type")).toContain("json");
-      const openapi = await call(port, "/openapi.json");
+      const openapi = await call(port, "/openapi.json", {
+        decompress: false,
+        headers: { "Accept-Encoding": "gzip" },
+      });
       expect(openapi.headers.get("content-type")).toContain("application/json");
+      expect(openapi.headers.get("content-encoding")).toBe("gzip");
+      const document = gunzipSync(Buffer.from(await openapi.arrayBuffer())).toString();
+      expect(JSON.parse(document)).toHaveProperty("openapi");
       expect((await call(port, "/api/v1/me")).status).toBe(401);
     }
     for (const [method, path] of [

@@ -143,8 +143,6 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       signal: AbortSignal.timeout(2000),
     });
     expect(stream.status).toBe(200);
-    expect(stream.headers.get("content-type")).toContain("text/event-stream");
-    expect(stream.headers.get("content-encoding")).toBeNull();
     const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
     let received = "";
     const readUntil = async (event: string) => {
@@ -155,6 +153,8 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       }
     };
     try {
+      expect(stream.headers.get("content-type")).toContain("text/event-stream");
+      expect(stream.headers.get("content-encoding")).toBeNull();
       await readUntil("ready");
       const grant = await fetch(
         `http://127.0.0.1:${main}/api/v1/initiatives/${initiativeId}/members/${viewerId}`,
