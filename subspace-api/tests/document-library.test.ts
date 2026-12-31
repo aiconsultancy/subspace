@@ -12,7 +12,7 @@ import {
   type Saved,
   type Versioned,
 } from "./documents-stack";
-import { testDatabase } from "./entra-stack";
+import { acrossOrganisationLock, testDatabase } from "./entra-stack";
 
 type Layout = typeof Template.Type;
 type Templates = Page<Layout> & { canManage: boolean };
@@ -463,6 +463,23 @@ for (const engine of ["sqlite", "postgres"] as const) {
     });
 
     if (engine === "postgres") {
+      test("a favourite write sees access granted while waiting for the organisation lock", async () => {
+        const document = await stack.create(project, "Favourite access");
+        const response = await acrossOrganisationLock(
+          stack.databaseUrl!,
+          stack.organisationId,
+          () => stack.send(favourite(document.id), stack.waiting, "PUT"),
+          () =>
+            stack.run(`insert into initiative_memberships (organisation_id, initiative_id, user_id, role)
+              values ('${stack.organisationId}', '${initiative.id}', '${stack.waiting.id}', 'viewer')`),
+        );
+        expect(response?.status).toBe(204);
+        expect(ids(await pinned(stack.waiting))).toEqual([document.id]);
+        await unpin(document.id, stack.waiting);
+        await stack.run(`delete from initiative_memberships
+          where initiative_id = '${initiative.id}' and user_id = '${stack.waiting.id}'`);
+      });
+
       test("a locked favourite list delays only that member's pin", async () => {
         const document = await stack.create(project, "Favourite list lock");
         await stack.run("begin");

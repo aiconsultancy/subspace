@@ -197,6 +197,7 @@ export async function documentsStack(engine: Engine) {
     ...people,
     captain,
     call,
+    databaseUrl: url,
     grant,
     initiative,
     organisationId: String(organisation!.id),

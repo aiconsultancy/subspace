@@ -893,6 +893,38 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
 );
 
 test.skipIf(!process.env.TEST_DATABASE_URL)(
+  "an inbox write sees membership deactivated while waiting for the organisation lock",
+  async () => {
+    const { acrossOrganisationLock, isolatedDatabase } = await import("./entra-stack");
+    const database = await isolatedDatabase("inbox_access");
+    const backend = await postgresBackend(database);
+    try {
+      const { ids, ada } = await backend.seed();
+      await database.client.query(
+        "update organisations set initiative_access_mode = 'scoped' where id = $1",
+        [ids.org],
+      );
+      const result = await acrossOrganisationLock(
+        database.url,
+        ids.org,
+        () =>
+          backend.run(({ store }) => Effect.flip(markNotificationWith(store, ada, ids.n1, true))),
+        () => database.client.query("update users set active = false where id = $1", [ids.ada]),
+      );
+      expect(result).toMatchObject({ status: 403, detail: "This membership is inactive." });
+      const { rows } = await database.client.query(
+        "select read_at from issue_notifications where id = $1",
+        [ids.n1],
+      );
+      expect(rows).toEqual([{ read_at: null }]);
+    } finally {
+      await backend.close();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!process.env.TEST_DATABASE_URL)(
   "read marks and follows run beside an organisation reader",
   async () => {
     const database = await (await import("./entra-stack")).isolatedDatabase("inbox_lock");
