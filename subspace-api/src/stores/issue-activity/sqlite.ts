@@ -1,5 +1,6 @@
 import { type SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { Effect, Option } from "effect";
 import { inboxNotice } from "../../notification-types";
 import { type SqliteDatabase } from "../../db/sqlite";
@@ -50,9 +51,12 @@ export type SqliteIssueActivityAppend = {
   readonly payloads: readonly string[];
 };
 
-export type AppendSqliteIssueActivity = (
-  activity: IssueActivity,
-) => ReturnType<typeof appendSqliteIssueActivity>;
+export type AppendSqliteIssueActivity = {
+  (activity: IssueActivity): Effect.Effect<SqliteIssueActivityAppend, ActivityError>;
+  /** All records belong to one actor and organisation. */
+  readonly many: (activities: readonly IssueActivity[]) => Effect.Effect<void, ActivityError>;
+};
+type ActivityError = Effect.Error<ReturnType<typeof appendSqliteIssueActivities>>;
 
 const inboxKinds = new Set([
   "issue.created",
@@ -65,6 +69,7 @@ const inboxKinds = new Set([
 // SQLite's older variable limit is 999. Reads bind one value per id; writes bind every column.
 const readBatch = 400;
 const writeBatch = 80;
+const activityBatch = 70;
 
 function* batches<T>(values: readonly T[], size: number) {
   for (let start = 0; start < values.length; start += size) yield values.slice(start, start + size);
@@ -120,13 +125,28 @@ export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPu
         Effect.gen(function* () {
           const owner = Option.getOrUndefined(yield* Effect.serviceOption(scope));
           if (!owner) return yield* Effect.die("The SQLite issue transaction was not opened.");
-          return yield* work(transaction, (activity) =>
+          const append = (activities: readonly IssueActivity[]) =>
             Effect.gen(function* () {
               const active = Option.getOrUndefined(yield* Effect.serviceOption(scope));
               if (active !== owner)
                 return yield* Effect.die("Issue activity must be appended in its own transaction.");
-              return yield* appendSqliteIssueActivity(db.$client, transaction, activity, publish);
-            }),
+              return yield* appendSqliteIssueActivities(
+                db.$client,
+                transaction,
+                activities,
+                publish,
+              );
+            });
+          return yield* work(
+            transaction,
+            Object.assign(
+              (activity: IssueActivity) =>
+                append([activity]).pipe(Effect.map(([result]) => result!)),
+              {
+                many: (activities: readonly IssueActivity[]) =>
+                  append(activities).pipe(Effect.asVoid),
+              },
+            ),
           );
         }),
       ),
@@ -150,85 +170,152 @@ export function sqliteIssueActivity(db: SqliteDatabase, publish: IssueActivityPu
 
 export type SqliteIssueActivity = ReturnType<typeof sqliteIssueActivity>;
 
-/**
- * Appends activity inside the caller's SQLite transaction, derives the audit, inbox and live
- * payload rows that PostgreSQL's triggers produce, and publishes only after that transaction
- * commits.
- */
-function appendSqliteIssueActivity(
+const parents = alias(issues, "activity_parent");
+
+function activityIssues(tx: SqliteIssueTransaction, organisationId: string, ids: string[]) {
+  return tx
+    .select({
+      id: issues.id,
+      projectId: issues.projectId,
+      projectKey: projects.key,
+      identifier: issues.identifier,
+      title: issues.title,
+      assigneeId: issues.assigneeId,
+      parentIdentifier: parents.identifier,
+      version: issues.version,
+    })
+    .from(issues)
+    .innerJoin(
+      projects,
+      and(eq(projects.organisationId, issues.organisationId), eq(projects.id, issues.projectId)),
+    )
+    .leftJoin(
+      parents,
+      and(eq(parents.organisationId, issues.organisationId), eq(parents.id, issues.parentId)),
+    )
+    .where(and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)));
+}
+
+function appendSqliteIssueActivities(
   client: SqliteClient,
   tx: SqliteTransaction,
-  activity: IssueActivity,
+  activities: readonly IssueActivity[],
   publish: IssueActivityPublisher,
 ) {
   return Effect.gen(function* () {
-    const [stored] = yield* tx
-      .insert(issueActivity)
-      .values({
-        organisationId: activity.organisationId,
-        issueId: activity.issueId,
-        actorId: activity.actorId,
-        source: activity.source,
-        kind: activity.kind,
-        data: activityData(activity),
-      })
-      .returning({
-        id: issueActivity.id,
-        createdAt: issueActivity.createdAt,
-        data: issueActivity.data,
-      });
-    if (!stored) return yield* Effect.die("The activity row was not returned.");
-    // Derive from the JSON SQLite stored, not the raw input: JSON serialization omits undefined
-    // properties, and the PostgreSQL triggers only ever see the serialized value.
-    const data = stored.data;
-    const storedActivity = { ...activity, data };
-
-    const [issue] = yield* tx
-      .select({
-        id: issues.id,
-        organisationId: issues.organisationId,
-        projectId: issues.projectId,
-        identifier: issues.identifier,
-        title: issues.title,
-        assigneeId: issues.assigneeId,
-        parentId: issues.parentId,
-        version: issues.version,
-      })
-      .from(issues)
-      .where(
-        and(eq(issues.organisationId, activity.organisationId), eq(issues.id, activity.issueId)),
-      );
-    // The composite foreign key keeps this row, but the PostgreSQL trigger also stays silent
-    // when the issue is outside the organisation.
-    if (!issue) return { activityId: stored.id, payloads: [] };
-
-    const [actor] = activity.actorId
+    const first = activities[0];
+    if (!first) return [];
+    const { organisationId, actorId } = first;
+    if (
+      activities.some(
+        (activity) => activity.organisationId !== organisationId || activity.actorId !== actorId,
+      )
+    )
+      return yield* Effect.die("A batch of issue activity must have one organisation and actor.");
+    const [actor] = actorId
       ? yield* tx
           .select({ displayName: users.displayName, agentRank: users.agentRank })
           .from(users)
-          .where(
-            and(eq(users.organisationId, activity.organisationId), eq(users.id, activity.actorId)),
-          )
+          .where(and(eq(users.organisationId, organisationId), eq(users.id, actorId)))
       : [];
-    const actorType = activityActorType(activity.actorId, actor?.agentRank ?? null);
+    const actorType = activityActorType(actorId, actor?.agentRank ?? null);
+    const actorName = actor?.displayName ?? "GitHub";
+    const results: SqliteIssueActivityAppend[] = [];
 
-    yield* tx.insert(auditLogs).values({
-      id: stored.id,
-      organisationId: activity.organisationId,
-      occurredAt: stored.createdAt,
-      action: auditAction(storedActivity),
-      actorType,
-      actorId: activity.actorId,
-      actorDisplayName: actor?.displayName ?? "GitHub",
-      actorRank: actor?.agentRank ?? null,
-      source: activity.source,
-      entityType: "Issue",
-      entityId: activity.issueId,
-      projectId: issue.projectId,
-      summary: activity.kind,
-      changes: data,
-    });
+    for (const batch of batches(activities, activityBatch)) {
+      // SQLite does not guarantee RETURNING order. Keep the requested event order by ID.
+      const values = batch.map((activity) => ({
+        id: crypto.randomUUID(),
+        organisationId,
+        issueId: activity.issueId,
+        actorId,
+        source: activity.source,
+        kind: activity.kind,
+        data: activityData(activity),
+      }));
+      const stored = yield* tx.insert(issueActivity).values(values).returning();
+      const byId = new Map(stored.map((row) => [row.id, row]));
+      const issueRows = yield* activityIssues(tx, organisationId, [
+        ...new Set(values.map(({ issueId }) => issueId)),
+      ]);
+      const byIssueId = new Map(issueRows.map((row) => [row.id, row]));
+      const audits: (typeof auditLogs.$inferInsert)[] = [];
+      const events: string[] = [];
+      for (const [index, { id }] of values.entries()) {
+        const row = byId.get(id);
+        if (!row) return yield* Effect.die("The activity row was not returned.");
+        const payloads: string[] = [];
+        results.push({ activityId: id, payloads });
+        const issue = byIssueId.get(row.issueId);
+        if (!issue) continue;
+        // Match the trigger's input, including the JSON serialisation of undefined fields.
+        const activity = { ...batch[index]!, data: row.data };
+        audits.push({
+          id,
+          organisationId,
+          occurredAt: row.createdAt,
+          action: auditAction(activity),
+          actorType,
+          actorId,
+          actorDisplayName: actorName,
+          actorRank: actor?.agentRank ?? null,
+          source: activity.source,
+          entityType: "Issue",
+          entityId: issue.id,
+          projectId: issue.projectId,
+          summary: activity.kind,
+          changes: activity.data,
+        });
 
+        yield* appendInbox(client, tx, activity, id, issue, actorName, publish);
+        const change = {
+          organisationId,
+          projectId: issue.projectId,
+          projectKey: issue.projectKey,
+          issueId: issue.id,
+          identifier: issue.identifier,
+          parentIdentifier: issue.parentIdentifier,
+          version: issue.version,
+          auditId: id,
+          action: eventAction(activity.kind),
+          actorType,
+          occurredAt: row.createdAt.toISOString(),
+        };
+        payloads.push(JSON.stringify(change));
+        const sourceProjectId = activity.data.sourceProjectId;
+        if (activity.kind === "issue.moved" && typeof sourceProjectId === "string") {
+          const [source] = yield* tx
+            .select({ id: projects.id, key: projects.key })
+            .from(projects)
+            .where(
+              and(eq(projects.organisationId, organisationId), eq(projects.id, sourceProjectId)),
+            );
+          if (source)
+            payloads.push(
+              JSON.stringify({ ...change, projectId: source.id, projectKey: source.key }),
+            );
+        }
+        events.push(...payloads);
+      }
+      if (audits.length) yield* tx.insert(auditLogs).values(audits);
+      if (events.length)
+        yield* client.afterCommit(Effect.forEach(events, publish, { discard: true }));
+    }
+    return results;
+  });
+}
+
+function appendInbox(
+  client: SqliteClient,
+  tx: SqliteTransaction,
+  activity: IssueActivity,
+  activityId: string,
+  issue: { id: string; projectId: string; title: string; assigneeId: string | null },
+  actorName: string,
+  publish: IssueActivityPublisher,
+) {
+  return Effect.gen(function* () {
+    const { data } = activity;
     // Match the PostgreSQL inbox trigger. Progress still emits normal audit and live events.
     const skipInbox =
       (activity.kind === "comment.created" || activity.kind === "comment.edited") &&
@@ -265,7 +352,7 @@ function appendSqliteIssueActivity(
             })),
           )
           .onConflictDoNothing();
-      const noticeType = notificationTypeOf(storedActivity);
+      const noticeType = notificationTypeOf(activity);
       const candidates = new Map<string, keyof typeof noticeMessages>();
       for (const userId of mentionedIdsOf(data)) candidates.set(userId, "mentioned");
       if (
@@ -303,7 +390,6 @@ function appendSqliteIssueActivity(
               ),
             )),
         );
-      const actorName = actor?.displayName ?? "GitHub";
       const notificationRows = recipients.flatMap(({ id }) => {
         const type = candidates.get(id);
         if (!type) return [];
@@ -315,7 +401,7 @@ function appendSqliteIssueActivity(
             projectId: issue.projectId,
             commentId: commentIdOf(data),
             actorUserId: activity.actorId,
-            changeId: stored.id,
+            changeId: activityId,
             type,
             title: issue.title,
             body: actorName + noticeMessages[type],
@@ -337,60 +423,5 @@ function appendSqliteIssueActivity(
         );
       }
     }
-
-    const [project] = yield* tx
-      .select({ id: projects.id, key: projects.key })
-      .from(projects)
-      .where(
-        and(eq(projects.organisationId, activity.organisationId), eq(projects.id, issue.projectId)),
-      );
-    const [parent] = issue.parentId
-      ? yield* tx
-          .select({ identifier: issues.identifier })
-          .from(issues)
-          .where(
-            and(eq(issues.organisationId, activity.organisationId), eq(issues.id, issue.parentId)),
-          )
-      : [];
-    const payloads: string[] = [];
-    if (project) {
-      const change = {
-        organisationId: activity.organisationId,
-        projectId: project.id,
-        projectKey: project.key,
-        issueId: issue.id,
-        identifier: issue.identifier,
-        parentIdentifier: parent?.identifier ?? null,
-        version: issue.version,
-        auditId: stored.id,
-        action: eventAction(activity.kind),
-        actorType,
-        occurredAt: stored.createdAt.toISOString(),
-      };
-      payloads.push(JSON.stringify(change));
-      const sourceProjectId = data.sourceProjectId;
-      if (activity.kind === "issue.moved" && typeof sourceProjectId === "string") {
-        const [source] = yield* tx
-          .select({ id: projects.id, key: projects.key })
-          .from(projects)
-          .where(
-            and(
-              eq(projects.organisationId, activity.organisationId),
-              eq(projects.id, sourceProjectId),
-            ),
-          );
-        if (source)
-          payloads.push(
-            JSON.stringify({ ...change, projectId: source.id, projectKey: source.key }),
-          );
-      }
-    }
-    if (payloads.length)
-      yield* client.afterCommit(
-        Effect.gen(function* () {
-          for (const payload of payloads) yield* publish(payload);
-        }),
-      );
-    return { activityId: stored.id, payloads };
   });
 }
