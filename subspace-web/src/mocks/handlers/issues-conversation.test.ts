@@ -27,6 +27,7 @@ describe("the comments mock", () => {
     await expect(call(`${comments}?replies=11`)).resolves.toMatchObject({
       status: 400,
     });
+    expect((await call(`${comments}?replies=01`)).status).toBe(200);
   });
 });
 

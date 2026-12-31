@@ -373,11 +373,13 @@ export const handlers = [
       const url = new URL(request.url);
       const archived = url.searchParams.get("archived");
 
-      const replies = url.searchParams.get("replies");
+      const asked = url.searchParams.get("replies");
+      const replies = asked === null ? null : Number(asked);
 
       if (
         (archived !== null && archived !== "true" && archived !== "false") ||
-        (replies !== null && !/^(?:[1-9]|10)$/u.test(replies))
+        (replies !== null &&
+          !(Number.isInteger(replies) && replies >= 1 && replies <= 10))
       )
         return problem(400, "The request contains invalid fields.");
 
