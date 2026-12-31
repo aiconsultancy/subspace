@@ -5,6 +5,7 @@ import { documentTransferTools } from "./mcp-document-transfer-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
 import { managementTools } from "./mcp-management-tools";
+import { planningTools } from "./mcp-planning-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import type { largeUploadTools } from "./mcp-limits";
 import { issueMediaTools } from "./mcp-issue-media-tools";
@@ -127,17 +128,10 @@ import { problem } from "./problems";
 import {
   getProject,
   createLabel,
-  createMilestone,
   LabelInput,
   LabelList,
   DirectorySearch,
-  CycleQuery,
-  listCycles,
   listLabels,
-  MilestoneQuery,
-  listMilestones,
-  Milestone,
-  MilestoneInput,
   listProjects,
   listUsers,
   ProjectQuery,
@@ -151,16 +145,6 @@ import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
 import { fleetRepositories } from "./fleet-repositories";
 import { changeView, EditView, getView, IssueView, listViews, NewView } from "./views";
 import {
-  addCycleIssues,
-  AddCycleIssues,
-  advanceCycles,
-  cycleDetail,
-  listCycleResults,
-  listCycleTrackers,
-  reconcileCycles,
-  SetCycleSettings,
-} from "./cycles";
-import {
   changeEstimateScale,
   EstimateInput,
   previewEstimates,
@@ -168,47 +152,11 @@ import {
   ReplaceWorkflow,
 } from "./workflow";
 import { EstimateScale } from "./estimates";
-import {
-  changeLabel,
-  changeMilestone,
-  changeProjectUpdate,
-  listProjectUpdates,
-  MilestoneChange,
-  ProjectUpdateEdit,
-  ProjectUpdateInput,
-  ProjectUpdateQuery,
-  SavedProjectUpdate,
-} from "./planning";
+import { changeLabel } from "./planning";
 
 const issue = { issue: Ref };
 const viewReceipt = {
   receipt: Schema.Struct(Struct.pick(IssueView.fields, ["id", "name", "visibility", "version"])),
-};
-const milestoneReceipt = {
-  receipt: Schema.Struct(
-    Struct.pick(Milestone.fields, [
-      "id",
-      "projectId",
-      "name",
-      "status",
-      "targetDate",
-      "version",
-      "sortOrder",
-    ]),
-  ),
-};
-const updateReceipt = {
-  receipt: Schema.Struct({
-    ...Struct.pick(SavedProjectUpdate.fields, ["outcome"]),
-    update: Schema.Struct(
-      Struct.pick(SavedProjectUpdate.fields.update.fields, [
-        "id",
-        "projectId",
-        "health",
-        "version",
-      ]),
-    ),
-  }),
 };
 const todoReceipt = Schema.Struct(
   Struct.pick(Todo.fields, ["id", "issueId", "position", "done", "version"]),
@@ -282,9 +230,6 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 const document = { document: Ref };
 const comment = { ...issue, commentId: Uuid };
 const view = { viewId: Uuid };
-const cycle = { cycleId: Uuid };
-const milestone = { ...project, milestoneId: Uuid };
-const update = { ...project, updateId: Uuid };
 const fleetReceipt = {
   receipt: Schema.Struct(Struct.pick(Fleet.fields, ["id", "slug", "name", "version"])),
 };
@@ -323,107 +268,7 @@ export const mcpTools = {
       changeView(member, { id: viewId, remove: version, relayedCrew }),
     viewReceipt,
   ),
-  subspace_list_milestones: tool(
-    "List a project's milestones by manual order or target date. Supply from and through together as inclusive calendar dates.",
-    true,
-    Schema.Struct({ ...project, ...MilestoneQuery }),
-    (member, { project, ...query }) => listMilestones(member, project, query),
-  ),
-  subspace_create_milestone: tool(
-    "Create a project milestone.",
-    false,
-    Schema.Struct({ ...project, ...MilestoneInput.fields }),
-    (member, { project, ...input }) => createMilestone(member, project, input),
-    milestoneReceipt,
-  ),
-  subspace_update_milestone: tool(
-    "Update a project milestone.",
-    false,
-    Schema.Struct({ ...milestone, ...MilestoneChange.fields }),
-    (member, { project, milestoneId, ...input }) =>
-      changeMilestone(member, project, milestoneId, input),
-    milestoneReceipt,
-  ),
-  subspace_delete_milestone: tool(
-    "Delete a project milestone and remove issue assignments.",
-    false,
-    Schema.Struct({ ...milestone, version: Version, relayedCrew: OptionalRelay }),
-    (member, { project, milestoneId, ...input }) =>
-      changeMilestone(member, project, milestoneId, { ...input, remove: true }),
-    milestoneReceipt,
-  ),
-  subspace_list_project_updates: tool(
-    "Read project progress updates.",
-    true,
-    Schema.Struct({ ...project, ...ProjectUpdateQuery.fields }),
-    (member, { project, ...query }) => listProjectUpdates(member, project, query),
-  ),
-  subspace_create_project_update: tool(
-    "Post a project progress update.",
-    false,
-    Schema.Struct({ ...project, ...ProjectUpdateInput.fields }),
-    (member, { project, ...create }) => changeProjectUpdate(member, project, { create }),
-    updateReceipt,
-  ),
-  subspace_update_project_update: tool(
-    "Edit a project progress update.",
-    false,
-    Schema.Struct({ ...update, ...ProjectUpdateEdit.fields }),
-    (member, { project, updateId, ...edit }) =>
-      changeProjectUpdate(member, project, { id: updateId, edit }),
-    updateReceipt,
-  ),
-  subspace_delete_project_update: tool(
-    "Delete a project progress update.",
-    false,
-    Schema.Struct({ ...update, version: Version, relayedCrew: OptionalRelay }),
-    (member, { project, updateId, version, relayedCrew }) =>
-      changeProjectUpdate(member, project, { id: updateId, remove: version, relayedCrew }),
-    updateReceipt,
-  ),
-  subspace_list_cycles: tool(
-    "List issue cycles by project, stored state and positive number. Finished cycles are returned as closed.",
-    true,
-    Schema.Struct(CycleQuery),
-    listCycles,
-  ),
-  subspace_get_cycle: tool(
-    "Get an issue cycle.",
-    true,
-    Schema.Struct(cycle),
-    (member, { cycleId }) => cycleDetail(member, cycleId),
-  ),
-  subspace_list_cycle_results: tool(
-    "Read the immutable issue outcomes for a finished cycle.",
-    true,
-    Schema.Struct({ ...cycle, ...PageQuery }),
-    (member, { cycleId, ...query }) => listCycleResults(member, cycleId, query),
-  ),
-  subspace_list_cycle_trackers: tool(
-    "List trackers with children in a cycle.",
-    true,
-    Schema.Struct({ ...cycle, ...PageQuery }),
-    (member, { cycleId, ...query }) => listCycleTrackers(member, cycleId, query),
-  ),
-  subspace_update_cycle_settings: tool(
-    "Change a project's issue cycle schedule.",
-    false,
-    Schema.Struct({ ...project, ...SetCycleSettings.fields }),
-    (member, { project, ...input }) => reconcileCycles(member, project, input),
-  ),
-  subspace_reconcile_cycles: tool(
-    "Advance a project's cycle schedule.",
-    false,
-    Schema.Struct({ ...project, relayedCrew: OptionalRelay }),
-    (member, { project, relayedCrew }) => advanceCycles(member, project, relayedCrew),
-  ),
-  subspace_add_issues_to_cycle: tool(
-    "Assign issues to a current or upcoming cycle.",
-    false,
-    Schema.Struct({ ...cycle, ...AddCycleIssues.fields }),
-    (member, { cycleId, issues, relayedCrew }) =>
-      addCycleIssues(member, cycleId, issues, relayedCrew),
-  ),
+  ...planningTools,
   subspace_replace_issue_statuses: tool(
     "Replace project workflow state settings.",
     false,
