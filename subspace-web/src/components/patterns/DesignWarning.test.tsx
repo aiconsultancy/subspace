@@ -162,19 +162,27 @@ describe("Design context", { timeout: 30_000 }, () => {
     );
   });
 
-  it("keeps the warning when a later check of the approvals fails", async () => {
-    await setupDesigns();
-    const { live } = await renderLive(issue);
-    await screen.findByRole("link", { name: newer });
-    server.use(
-      http.post("*/api/v1/resolve", () =>
-        HttpResponse.json({}, { status: 503 }),
-      ),
-    );
-    live.decisionChanged();
-    await gallery().findByText("Some design approvals could not be checked.");
-    expect(gallery().getByRole("link", { name: newer })).toBeVisible();
-  });
+  it.each([403, 503])(
+    "keeps the warning when a later check of the approvals fails, until access changes (%i)",
+    async (status) => {
+      await setupDesigns();
+      const { live, services } = await renderLive(issue);
+      await screen.findByRole("link", { name: newer });
+      server.use(
+        http.post("*/api/v1/resolve", () => HttpResponse.json({}, { status })),
+      );
+      live.decisionChanged();
+      await gallery().findByText("Some design approvals could not be checked.");
+      expect(gallery().getByRole("link", { name: newer })).toBeVisible();
+      live.accessChanged();
+      await waitFor(() =>
+        expect(gallery().queryByRole("link", { name: newer })).toBeNull(),
+      );
+      await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
+      await gallery().findByText("Some design approvals could not be checked.");
+      expect(gallery().queryByRole("link", { name: newer })).toBeNull();
+    },
+  );
 
   it("ignores an earlier response when a decision is settled during the initial approval read", async () => {
     await setupDesigns();
