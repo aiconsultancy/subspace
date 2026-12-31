@@ -655,7 +655,7 @@ function confirmStreamAccess<A extends Access, E, R>(
 }
 
 function resolveCachedNonIssueUpdate(
-  access: Access,
+  access: Omit<Access, "data">,
   update: Exclude<Update, "accessChanged" | DocumentUpdate | BadgeUpdate>,
 ): Access["data"] {
   if (!access.projects.has(update.projectId)) return null;
@@ -695,7 +695,7 @@ export function subscriberChangesStream<E, R>(
   readExternalVersion?: () => Effect.Effect<string | number, E, R>,
   useCache = true,
 ) {
-  let access = initial.access;
+  let access: Omit<Access, "data"> = initial.access;
   let cachedRevision = initial.revision;
   let cachedExternalVersion = initial.externalVersion;
   return Stream.fromEffectRepeat(Queue.take(subscriber.queue)).pipe(
@@ -711,8 +711,9 @@ export function subscriberChangesStream<E, R>(
             );
             cachedRevision = confirmed.revision;
             cachedExternalVersion = confirmed.externalVersion;
-            if (confirmed.access.fingerprint !== access.fingerprint) {
-              access = confirmed.access;
+            const { badge, data, ...current } = confirmed.access;
+            if (current.fingerprint !== access.fingerprint) {
+              access = current;
               subscriber.operated = access.operated;
               subscriber.projects = access.projects;
               // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
@@ -720,8 +721,7 @@ export function subscriberChangesStream<E, R>(
               if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
               return "event: accessChanged\ndata: null\n\n";
             }
-            if (confirmed.access.badge && subscriber.badges) return yield* confirmed.access.badge;
-            const { data } = confirmed.access;
+            if (badge && subscriber.badges) return yield* badge;
             if (refreshUpdate === "accessChanged" || !data) return null;
             return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
           });

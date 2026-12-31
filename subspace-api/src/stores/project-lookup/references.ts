@@ -9,11 +9,11 @@ import {
   visibleProjectFilter,
 } from "../../initiative-policy";
 import { problem } from "../../problems";
-import { projects, users } from "../../schema";
+import { projects } from "../../schema";
 import { postgresRows, type ReadRows, sqliteRows } from "../fleet-reads/queries";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { projectReference } from "./lookup";
-import { projectLeadJoin, projectsScope } from "./query";
+import { projectsScope } from "./query";
 
 function lookupProjects(
   read: ReadRows,
@@ -24,7 +24,7 @@ function lookupProjects(
   return Effect.gen(function* () {
     const rows = yield* read<{ id: string; key: string; archived: boolean | number }>(sql`
       select projects.id, projects.key, projects.archived_at is not null as archived
-      from ${projects} join ${users} on ${projectLeadJoin(projects, users)}
+      from ${projects}
       where ${and(
         projectsScope(projects, organisationId, references),
         visibleProjectFilter(policy, projects.id, projects.initiativeId),

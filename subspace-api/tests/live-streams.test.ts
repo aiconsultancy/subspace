@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Queue, type Scope, Stream } from "effect";
 import type { Done } from "effect/Cause";
@@ -36,11 +36,7 @@ import {
 import { withSqlite } from "./local-sqlite";
 
 // Each case seeds its own organisation, so they can share one migrated PostgreSQL database.
-let database: Awaited<ReturnType<typeof isolatedDatabase>> | undefined;
-beforeAll(async () => {
-  if (testDatabase) database = await isolatedDatabase("live_streams");
-}, 30_000);
-afterAll(() => database?.drop());
+let database: Awaited<ReturnType<typeof isolatedDatabase>>;
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
@@ -115,7 +111,7 @@ function withPostgresLive<A, E>(
     }).pipe(
       Effect.scoped,
       Effect.provide(postgresChangeSourceLayer()),
-      Effect.provide(databaseLayer(database!.url)),
+      Effect.provide(databaseLayer(database.url)),
     ),
   );
 }
@@ -216,14 +212,6 @@ test("a stream opening in a busy SQLite organisation keeps its own project's eve
     }),
   ));
 
-test.skipIf(!testDatabase)(
-  "a stream opening in a busy PostgreSQL organisation keeps its own project's event",
-  () =>
-    withPostgresLive((fixture, notices) =>
-      Effect.flatMap(SelectedDatabase, (writer) => checkLiveAdmission(fixture, notices, writer)),
-    ),
-);
-
 /** Only an administrator sees the other projects now. The viewer is a member of the home project's. */
 function limitViewer(db: (typeof Database)["Service"], fixture: Fixture) {
   return Effect.gen(function* () {
@@ -251,154 +239,6 @@ function limitViewer(db: (typeof Database)["Service"], fixture: Fixture) {
     return initiativeId;
   });
 }
-
-test.skipIf(!testDatabase)(
-  "streams of one member signed in with different grants do not share an event",
-  () =>
-    withPostgresLive((fixture, notices) =>
-      withLiveHub((deliver) =>
-        Effect.gen(function* () {
-          const db = yield* SelectedDatabase;
-          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
-          yield* limitViewer(db.db, fixture);
-          yield* db.db
-            .update(postgres.users)
-            .set({ role: "admin", tokenRole: "admin" })
-            .where(eq(postgres.users.id, fixture.assignee));
-          const { author, viewer } = yield* liveMembers(fixture);
-          const open = (grant: "admin" | "member") =>
-            liveFrames({ ...viewer, ...signedInAs(viewer, "token", grant) }, fixture.home);
-          const [limited, administrator] = yield* Effect.all([open("member"), open("admin")]);
-          yield* createComment(author, fixture.issue, { body: "An example comment" });
-          const comment = yield* nextComment(notices, fixture);
-          yield* deliver(
-            JSON.stringify({
-              organisationId: fixture.org,
-              projectId: fixture.home.id,
-              trackerProjectId: fixture.other.id,
-              evidenceProjectKey: fixture.home.key,
-            }),
-          );
-          yield* deliver(comment);
-          const [limitedFrames, administratorFrames] = yield* Effect.all(
-            [
-              limited.pipe(Stream.take(2), Stream.runCollect),
-              administrator.pipe(Stream.take(3), Stream.runCollect),
-            ],
-            { concurrency: "unbounded" },
-          );
-          expectComment(limitedFrames[1]!, comment);
-          expect(administratorFrames[1]).toStartWith("event: projectEvidenceChanged\n");
-          expectComment(administratorFrames[2]!, comment);
-        }).pipe(Effect.scoped),
-      ),
-    ),
-);
-
-test.skipIf(!testDatabase)(
-  "a slow stream rechecks access after another tab delivers the same event",
-  () =>
-    withPostgresLive((fixture, notices) =>
-      withLiveHub((deliver) =>
-        Effect.gen(function* () {
-          const db = yield* SelectedDatabase;
-          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
-          const { author, viewer } = yield* liveMembers(fixture);
-          const initiativeId = yield* limitViewer(db.db, fixture);
-          const slow = yield* liveFrames(viewer, fixture.home);
-          const fast = yield* liveFrames(viewer, fixture.home);
-          yield* createComment(author, fixture.issue, { body: "An example comment" });
-          const notice = yield* nextComment(notices, fixture);
-          yield* deliver(notice);
-          const [, comment] = yield* fast.pipe(Stream.take(2), Stream.runCollect);
-          expectComment(comment!, notice);
-          // Keep the access notice on the database listener. The slow tab relies on its own read.
-          yield* db.db
-            .delete(postgres.initiativeMemberships)
-            .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
-          const [ready, frame] = yield* slow.pipe(Stream.take(2), Stream.runCollect);
-          expect(ready).toBe(liveReady);
-          expect(frame).toBe("event: accessChanged\ndata: null\n\n");
-        }).pipe(Effect.scoped),
-      ),
-    ),
-);
-
-test.skipIf(!testDatabase)("each tab keeps to its own project after access changes", () =>
-  withPostgresLive((fixture, notices) =>
-    withLiveHub((deliver) =>
-      Effect.gen(function* () {
-        const db = yield* SelectedDatabase;
-        if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
-        const { author, viewer } = yield* liveMembers(fixture);
-        const initiativeId = yield* limitViewer(db.db, fixture);
-        yield* db.db
-          .update(postgres.projects)
-          .set({ initiativeId })
-          .where(eq(postgres.projects.id, fixture.other.id));
-        const open = (project: Project) =>
-          Effect.gen(function* () {
-            const frames = yield* Queue.unbounded<string>();
-            const stream = yield* liveFrames(viewer, project);
-            yield* Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)).pipe(
-              Effect.forkScoped,
-            );
-            expect(yield* Queue.take(frames)).toBe(liveReady);
-            return frames;
-          });
-        const [home, other] = yield* Effect.all([open(fixture.home), open(fixture.other)]);
-        yield* db.db
-          .update(postgres.initiativeMemberships)
-          .set({ role: "contributor" })
-          .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
-        // One event for both tabs, so that they share the read of the new access.
-        yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
-        for (const frames of [home, other])
-          expect(yield* Queue.take(frames)).toBe("event: accessChanged\ndata: null\n\n");
-
-        yield* createComment(author, fixture.issue, { body: "An example comment" });
-        const comment = yield* nextComment(notices, fixture);
-        yield* deliver(comment);
-        yield* deliver(
-          JSON.stringify({
-            organisationId: fixture.org,
-            projectId: fixture.other.id,
-            trackerProjectId: fixture.other.id,
-            evidenceProjectKey: fixture.other.key,
-          }),
-        );
-        expectComment(yield* Queue.take(home), comment);
-        expect(yield* Queue.take(other)).toStartWith("event: projectEvidenceChanged\n");
-      }).pipe(Effect.scoped),
-    ),
-  ),
-);
-
-test.skipIf(!testDatabase)("a slow inbox count does not hold back a revocation", () =>
-  withPostgresLive((fixture) =>
-    withLiveHub((deliver) =>
-      Effect.gen(function* () {
-        const db = yield* SelectedDatabase;
-        if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
-        const { viewer } = yield* liveMembers(fixture);
-        const initiativeId = yield* limitViewer(db.db, fixture);
-        const notifications = yield* Notifications;
-        const stream = yield* liveFrames(viewer, fixture.home).pipe(
-          Effect.provideService(Notifications, {
-            ...notifications,
-            scope: () => Effect.never,
-          }),
-        );
-        yield* db.db
-          .delete(postgres.initiativeMemberships)
-          .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
-        yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
-        const [, frame] = yield* stream.pipe(Stream.take(2), Stream.runCollect);
-        expect(frame).toBe("event: accessChanged\ndata: null\n\n");
-      }).pipe(Effect.scoped),
-    ),
-  ),
-);
 
 type LiveMember = (typeof CurrentMember)["Service"];
 
@@ -520,12 +360,6 @@ function expectSharedStatements(totals: number[][], commentReadsPerTab: number) 
   expect(twenty![0]).toBe(comment + 19 * commentReadsPerTab);
 }
 
-test.skipIf(!testDatabase)(
-  "shares PostgreSQL comment and badge reads across a member's streams",
-  async () => expectSharedStatements(await withPostgresLive(countLiveStatements), 0),
-  30_000,
-);
-
 test("shares SQLite badge reads across a member's streams", async () => {
   const totals = await withSqlite((db) =>
     Effect.gen(function* () {
@@ -538,4 +372,162 @@ test("shares SQLite badge reads across a member's streams", async () => {
   );
   // Each tab checks the version of its access and whether it may see the issue.
   expectSharedStatements(totals, 2);
+});
+
+describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
+  beforeAll(async () => {
+    database = await isolatedDatabase("live_streams");
+  }, 30_000);
+  afterAll(() => database.drop());
+
+  test("a stream opening in a busy PostgreSQL organisation keeps its own project's event", () =>
+    withPostgresLive((fixture, notices) =>
+      Effect.flatMap(SelectedDatabase, (writer) => checkLiveAdmission(fixture, notices, writer)),
+    ));
+
+  test("streams of one member signed in with different grants do not share an event", () =>
+    withPostgresLive((fixture, notices) =>
+      withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const db = yield* SelectedDatabase;
+          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+          yield* limitViewer(db.db, fixture);
+          yield* db.db
+            .update(postgres.users)
+            .set({ role: "admin", tokenRole: "admin" })
+            .where(eq(postgres.users.id, fixture.assignee));
+          const { author, viewer } = yield* liveMembers(fixture);
+          const open = (grant: "admin" | "member") =>
+            liveFrames({ ...viewer, ...signedInAs(viewer, "token", grant) }, fixture.home);
+          const [limited, administrator] = yield* Effect.all([open("member"), open("admin")]);
+          yield* createComment(author, fixture.issue, { body: "An example comment" });
+          const comment = yield* nextComment(notices, fixture);
+          yield* deliver(
+            JSON.stringify({
+              organisationId: fixture.org,
+              projectId: fixture.home.id,
+              trackerProjectId: fixture.other.id,
+              evidenceProjectKey: fixture.home.key,
+            }),
+          );
+          yield* deliver(comment);
+          const [limitedFrames, administratorFrames] = yield* Effect.all(
+            [
+              limited.pipe(Stream.take(2), Stream.runCollect),
+              administrator.pipe(Stream.take(3), Stream.runCollect),
+            ],
+            { concurrency: "unbounded" },
+          );
+          expectComment(limitedFrames[1]!, comment);
+          expect(administratorFrames[1]).toStartWith("event: projectEvidenceChanged\n");
+          expectComment(administratorFrames[2]!, comment);
+        }).pipe(Effect.scoped),
+      ),
+    ));
+
+  test("a slow stream rechecks access after another tab delivers the same event", () =>
+    withPostgresLive((fixture, notices) =>
+      withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const db = yield* SelectedDatabase;
+          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+          const { author, viewer } = yield* liveMembers(fixture);
+          const initiativeId = yield* limitViewer(db.db, fixture);
+          const slow = yield* liveFrames(viewer, fixture.home);
+          const fast = yield* liveFrames(viewer, fixture.home);
+          yield* createComment(author, fixture.issue, { body: "An example comment" });
+          const notice = yield* nextComment(notices, fixture);
+          yield* deliver(notice);
+          const [, comment] = yield* fast.pipe(Stream.take(2), Stream.runCollect);
+          expectComment(comment!, notice);
+          // Keep the access notice on the database listener. The slow tab relies on its own read.
+          yield* db.db
+            .delete(postgres.initiativeMemberships)
+            .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+          const [ready, frame] = yield* slow.pipe(Stream.take(2), Stream.runCollect);
+          expect(ready).toBe(liveReady);
+          expect(frame).toBe("event: accessChanged\ndata: null\n\n");
+        }).pipe(Effect.scoped),
+      ),
+    ));
+
+  test("each tab keeps to its own project after access changes", () =>
+    withPostgresLive((fixture, notices) =>
+      withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const db = yield* SelectedDatabase;
+          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+          const { author, viewer } = yield* liveMembers(fixture);
+          const initiativeId = yield* limitViewer(db.db, fixture);
+          yield* db.db
+            .update(postgres.projects)
+            .set({ initiativeId })
+            .where(eq(postgres.projects.id, fixture.other.id));
+          const open = (project: Project) =>
+            Effect.gen(function* () {
+              const frames = yield* Queue.unbounded<string>();
+              const stream = yield* liveFrames(viewer, project);
+              yield* Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)).pipe(
+                Effect.forkScoped,
+              );
+              expect(yield* Queue.take(frames)).toBe(liveReady);
+              return frames;
+            });
+          const [home, other] = yield* Effect.all([open(fixture.home), open(fixture.other)]);
+          yield* db.db
+            .update(postgres.initiativeMemberships)
+            .set({ role: "contributor" })
+            .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+          // One event for both tabs, so that they share the read of the new access.
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
+          for (const frames of [home, other])
+            expect(yield* Queue.take(frames)).toBe("event: accessChanged\ndata: null\n\n");
+
+          yield* createComment(author, fixture.issue, { body: "An example comment" });
+          const comment = yield* nextComment(notices, fixture);
+          yield* deliver(comment);
+          yield* deliver(
+            JSON.stringify({
+              organisationId: fixture.org,
+              projectId: fixture.other.id,
+              trackerProjectId: fixture.other.id,
+              evidenceProjectKey: fixture.other.key,
+            }),
+          );
+          expectComment(yield* Queue.take(home), comment);
+          expect(yield* Queue.take(other)).toStartWith("event: projectEvidenceChanged\n");
+        }).pipe(Effect.scoped),
+      ),
+    ));
+
+  test("a slow inbox count does not hold back a revocation", () =>
+    withPostgresLive((fixture) =>
+      withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const db = yield* SelectedDatabase;
+          if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+          const { viewer } = yield* liveMembers(fixture);
+          const initiativeId = yield* limitViewer(db.db, fixture);
+          const notifications = yield* Notifications;
+          const stream = yield* liveFrames(viewer, fixture.home).pipe(
+            Effect.provideService(Notifications, {
+              ...notifications,
+              scope: () => Effect.never,
+            }),
+          );
+          yield* db.db
+            .delete(postgres.initiativeMemberships)
+            .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
+          const [, frame] = yield* stream.pipe(Stream.take(2), Stream.runCollect);
+          expect(frame).toBe("event: accessChanged\ndata: null\n\n");
+        }).pipe(Effect.scoped),
+      ),
+    ));
+
+  test(
+    "shares PostgreSQL comment and badge reads across a member's streams",
+    async () => expectSharedStatements(await withPostgresLive(countLiveStatements), 0),
+    30_000,
+  );
 });

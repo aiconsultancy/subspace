@@ -8,10 +8,9 @@ import { readProject } from "../src/projects";
 import * as postgres from "../src/schema";
 import type { ProjectLookup } from "../src/stores/project-lookup/lookup";
 import { lookupProjectPostgres } from "../src/stores/project-lookup/postgres";
-import { projectsScope } from "../src/stores/project-lookup/query";
 import { lookupProjectSqlite } from "../src/stores/project-lookup/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
+import { isolatedSqliteDatabase } from "./local-sqlite";
 
 type PgDb = (typeof Database)["Service"];
 type PostgresDatabase = Awaited<ReturnType<typeof isolatedDatabase>>;
@@ -283,24 +282,6 @@ function lookupStoreTests(open: () => Promise<Store>) {
 describe("project lookup on a migrated SQLite file", () => {
   lookupStoreTests(sqliteStore);
 });
-
-test("SQLite finds a mixed list of projects by its indexes", () =>
-  withSqlite((db) =>
-    Effect.gen(function* () {
-      const query = db
-        .select()
-        .from(sqlite.projects)
-        .where(projectsScope(sqlite.projects, id(), [id(), "ONE", "TWO"]))
-        .toSQL();
-      const plan = yield* db.$client.unsafe<{ readonly detail: string }>(
-        `EXPLAIN QUERY PLAN ${query.sql}`,
-        query.params,
-      );
-      const details = plan.map(({ detail }) => detail).join("\n");
-      expect(details).toContain("(organisation_id=? AND id=?)");
-      expect(details).toContain("(organisation_id=? AND key=?)");
-    }),
-  ));
 
 describe.skipIf(!testDatabase)("project lookup on a fresh PostgreSQL database", () => {
   lookupStoreTests(async () => postgresStore(await isolatedDatabase("project_lookup")));

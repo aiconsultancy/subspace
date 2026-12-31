@@ -86,6 +86,7 @@ const checkAdmission = Effect.gen(function* () {
   };
   let admission: ReturnType<(typeof UpdateHub)["Service"]["subscribe"]> = "accepted";
   let statements = 0;
+  let lookup: ReturnType<Statement.Statement<unknown>["compile"]> | undefined;
   let admitted: Parameters<(typeof UpdateHub)["Service"]["subscribe"]>[0];
   const open = (references: readonly string[], badges = true) =>
     subscribe(references, badges).pipe(
@@ -102,6 +103,8 @@ const checkAdmission = Effect.gen(function* () {
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
           statements++;
+          const compiled = statement.compile();
+          if (compiled[0].includes("as archived")) lookup = compiled;
           return statement;
         }),
       ),
@@ -141,6 +144,16 @@ const checkAdmission = Effect.gen(function* () {
       200,
     );
     expect([...admitted!.projects]).toEqual([first.id]);
+    if (selected.backend === "sqlite") {
+      const [text, params] = lookup!;
+      const plan = yield* selected.db.$client.unsafe<{ readonly detail: string }>(
+        `EXPLAIN QUERY PLAN ${text}`,
+        params,
+      );
+      const details = plan.map(({ detail }) => detail).join("\n");
+      expect(details).toContain("(organisation_id=? AND id=?)");
+      expect(details).toContain("(organisation_id=? AND key=?)");
+    }
     const rejects = (refs: string[], badges = true) => Effect.flip(open(refs, badges));
     for (const unknown of ["MISSING", foreign.key, foreign.id])
       for (const named of [first.key, first.id])
