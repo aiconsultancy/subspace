@@ -68,6 +68,7 @@ const Notification = Schema.fromJsonString(
   ]),
 );
 const decodeNotification = Schema.decodeUnknownOption(Notification);
+const queueCapacity = 64;
 type Db = (typeof Database)["Service"];
 type Mode = "organisation" | "scoped";
 
@@ -89,13 +90,8 @@ type EvidenceUpdate = {
 type DocumentChange = typeof DocumentChangeEvent.Type;
 /** A document belongs to no project's stream. Everyone who can read it gets its changes. */
 type DocumentUpdate = { event: "documentChanged"; data: DocumentChange };
-export type Update =
-  | BadgeUpdate
-  | IssueUpdate
-  | DecisionUpdate
-  | EvidenceUpdate
-  | DocumentUpdate
-  | "accessChanged";
+type StreamEvent = BadgeUpdate | IssueUpdate | DecisionUpdate | EvidenceUpdate | DocumentUpdate;
+export type Update = StreamEvent | "accessChanged";
 
 function decodeUpdate(payload: string): { organisationId: string; update: Update } | undefined {
   const decoded = decodeNotification(payload);
@@ -136,8 +132,16 @@ function decodeUpdate(payload: string): { organisationId: string; update: Update
   };
 }
 
-const concerns = (projects: ReadonlySet<string>, update: Exclude<Update, "accessChanged">) =>
+const concerns = (projects: ReadonlySet<string>, update: StreamEvent) =>
   update.event === "documentChanged" || ("projectId" in update && projects.has(update.projectId));
+
+type BatchRead = ReturnType<typeof postgresBatchAccess>;
+type BatchReader = (updates: ReadonlySet<StreamEvent>) => BatchRead;
+type ShareAccess = {
+  key: string;
+  read: BatchReader;
+  pending: WeakMap<StreamEvent, { revision: number; read: BatchRead }>;
+};
 
 export type Subscriber = {
   organisationId: string;
@@ -147,6 +151,7 @@ export type Subscriber = {
   badges?: boolean;
   operated?: Set<string>;
   queue: Queue.Queue<Update, import("effect/Cause").Done>;
+  shareAccess?: ShareAccess;
 };
 
 /** Opens the backend's issue change notifications as a scoped payload stream. */
@@ -174,6 +179,56 @@ function enqueue(subscriber: Subscriber, update: Update) {
   if (!Queue.offerUnsafe(subscriber.queue, update)) Queue.shutdownUnsafe(subscriber.queue);
 }
 
+function accepts(subscriber: Subscriber, update: Update) {
+  if (update === "accessChanged") return true;
+  if (update.event === "notificationsChanged")
+    return subscriber.badges && subscriber.memberId === update.inboxUserId;
+  if (update.event === "channelStatusChanged")
+    return subscriber.badges && (!subscriber.operated || subscriber.operated.has(update.fleetId));
+  return concerns(subscriber.projects, update);
+}
+
+function dispatchUpdates(subscribers: ReadonlySet<Subscriber>, payloads: readonly string[]) {
+  return Effect.gen(function* () {
+    const groups = new Map<string, { read: BatchReader; updates: Set<StreamEvent> }>();
+    const deliveries: { subscriber: Subscriber; update: Update }[] = [];
+    for (const payload of payloads) {
+      const notice = decodeUpdate(payload);
+      if (!notice) continue;
+      const { organisationId, update } = notice;
+      for (const subscriber of subscribers) {
+        if (subscriber.organisationId !== organisationId || !accepts(subscriber, update)) continue;
+        if (update === "accessChanged") subscriber.accessRevision++;
+        const sharing = subscriber.shareAccess;
+        if (sharing && update !== "accessChanged") {
+          let group = groups.get(sharing.key);
+          if (!group) {
+            group = { read: sharing.read, updates: new Set() };
+            groups.set(sharing.key, group);
+          }
+          group.updates.add(update);
+        }
+        deliveries.push({ subscriber, update });
+      }
+    }
+
+    // Every event in the batch has committed before any subscriber can start this snapshot.
+    // A later batch always starts a new read, even when its access hint has yet to arrive.
+    const reads = new Map<string, BatchRead>();
+    for (const [key, { read, updates }] of groups) {
+      reads.set(key, yield* Effect.cached(read(updates)));
+    }
+    for (const { subscriber, update } of deliveries) {
+      const sharing = subscriber.shareAccess;
+      if (sharing && update !== "accessChanged") {
+        const read = reads.get(sharing.key)!;
+        sharing.pending.set(update, { revision: subscriber.accessRevision, read });
+      }
+      enqueue(subscriber, update);
+    }
+  });
+}
+
 export function updateHubLayer(limits: Config["updates"]) {
   return Layer.effect(
     UpdateHub,
@@ -193,28 +248,10 @@ export function updateHubLayer(limits: Config["updates"]) {
               for (const subscriber of subscribers) Queue.shutdownUnsafe(subscriber.queue);
             }),
         );
-        yield* Stream.runForEach(changes, (payload) =>
-          Effect.sync(() => {
-            const notice = decodeUpdate(payload);
-            if (!notice) return;
-            const { organisationId, update } = notice;
-            for (const subscriber of subscribers) {
-              if (subscriber.organisationId !== organisationId) continue;
-              if (update === "accessChanged") {
-                subscriber.accessRevision++;
-                enqueue(subscriber, update);
-              } else if (update.event === "notificationsChanged") {
-                if (subscriber.badges && subscriber.memberId === update.inboxUserId)
-                  enqueue(subscriber, update);
-              } else if (update.event === "channelStatusChanged") {
-                if (
-                  subscriber.badges &&
-                  (!subscriber.operated || subscriber.operated.has(update.fleetId))
-                )
-                  enqueue(subscriber, update);
-              } else if (concerns(subscriber.projects, update)) {
-                enqueue(subscriber, update);
-              }
+        yield* Stream.runForEachArray(changes, (payloads) =>
+          Effect.gen(function* () {
+            for (let offset = 0; offset < payloads.length; offset += queueCapacity) {
+              yield* dispatchUpdates(subscribers, payloads.slice(offset, offset + queueCapacity));
             }
           }),
         );
@@ -292,7 +329,6 @@ function organisationAccess(
   actor: Member,
   fleets: MyFleets,
   requested: ReadonlySet<string>,
-  update?: Update,
 ): Access {
   return {
     mode: "organisation",
@@ -302,71 +338,63 @@ function organisationAccess(
     fingerprint: JSON.stringify(["organisation", fleets]),
     projects: requested,
     readableProjects: requested,
-    data: update && update !== "accessChanged" ? update.data : null,
+    data: null,
   };
 }
 
-function scopedAccess<E, R>(
+function scopedAccess(
   actor: Member,
   policy: Pick<InitiativePolicy, "grants" | "projectGrants">,
   readable: readonly string[],
   fleets: MyFleets,
   requested: ReadonlySet<string>,
+): Access {
+  const ids = [...readable].sort();
+  const grants = [...policy.grants.entries()].sort(([left], [right]) => left.localeCompare(right));
+  const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  return {
+    mode: "scoped",
+    isAdmin: isAdministrator(actor),
+    actor,
+    operated: operatedIds(fleets),
+    fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids, fleets]),
+    projects: new Set(ids.filter((id) => requested.has(id))),
+    readableProjects: new Set(ids),
+    data: null,
+  };
+}
+
+function scopedUpdate<E, R>(
+  access: Access,
   update: Update | undefined,
   visibleUpdate: (
     update: IssueUpdate,
     visible: string[],
   ) => Effect.Effect<IssueChange | null, E, R>,
   documentVisible: (documentId: string) => Effect.Effect<boolean, E, R>,
-): Effect.Effect<Access, E, R> {
+): Effect.Effect<Access["data"], E, R> {
   return Effect.gen(function* () {
-    const ids = [...readable].sort();
-    const readableProjects = new Set(ids);
-    const admin = isAdministrator(actor);
-    const grants = [...policy.grants.entries()].sort(([left], [right]) =>
-      left.localeCompare(right),
-    );
-    const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
-      left.localeCompare(right),
-    );
-    const allowed = new Set(ids.filter((id) => requested.has(id)));
-    let data: Access["data"] = null;
-    if (update && update !== "accessChanged" && concerns(allowed, update)) {
-      switch (update.event) {
-        case "decisionChanged":
-          data = update.data;
-          break;
-        case "issueChanged":
-          data = admin ? update.data : yield* visibleUpdate(update, ids);
-          break;
-        case "projectEvidenceChanged":
-          // A subscriber who cannot see the tracker cannot see its changes either.
-          if (readableProjects.has(update.trackerProjectId)) data = update.data;
-          break;
-        case "documentChanged":
-          if (admin || (yield* documentVisible(update.data.documentId))) data = update.data;
-          break;
-      }
+    if (!update || update === "accessChanged" || !concerns(access.projects, update)) return null;
+    if (update.event === "documentChanged")
+      return access.isAdmin || (yield* documentVisible(update.data.documentId))
+        ? update.data
+        : null;
+    if (update.event === "issueChanged" && !access.isAdmin)
+      return yield* visibleUpdate(update, [...access.readableProjects]);
+    if (update.event !== "channelStatusChanged" && update.event !== "notificationsChanged") {
+      return resolveCachedNonIssueUpdate(access, update);
     }
-    const access: Access = {
-      mode: "scoped",
-      isAdmin: admin,
-      actor,
-      operated: operatedIds(fleets),
-      fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids, fleets]),
-      projects: allowed,
-      readableProjects,
-      data,
-    };
-    return access;
+    return null;
   });
 }
 
-function postgresStreamAccess(
+function postgresAccessSnapshot(
   db: Db,
   member: Member,
   selection: ProjectSelection,
-  update?: Update,
+  updates: Iterable<StreamEvent>,
 ) {
   return db.transaction(
     (tx) =>
@@ -377,7 +405,11 @@ function postgresStreamAccess(
           mode === "scoped" ? yield* loadInitiativePolicy(tx, actor, undefined, mode) : null;
         const requested = yield* selectedProjects(postgresRows(tx), actor, policy, selection);
         const fleets = yield* readMyFleets(postgresRows(tx), actor);
-        if (!policy) return organisationAccess(actor, fleets, requested, update);
+        const data = new Map<StreamEvent, Access["data"]>();
+        if (!policy) {
+          for (const update of updates) data.set(update, update.data);
+          return { access: organisationAccess(actor, fleets, requested), data };
+        }
         const rows = yield* tx
           .select({ id: projects.id })
           .from(projects)
@@ -390,32 +422,39 @@ function postgresStreamAccess(
                 : inArray(projects.id, readableProjectIds(actor, policy)),
             ),
           );
-        return yield* scopedAccess(
+        const access = scopedAccess(
           actor,
           policy,
           rows.map(({ id }) => id),
           fleets,
           requested,
-          update,
-          (change, visible) =>
-            visiblePostgresUpdate(
-              tx,
-              actor.organisationId,
-              isAdministrator(actor),
-              change,
-              visible,
-            ),
-          (documentId) =>
-            tx
-              .execute(
-                sql`select 1 where ${readableDocumentExists.postgres(actor, policy, sql`${documentId}`)}`,
-                "objects",
-              )
-              .pipe(Effect.map((found) => found.length > 0)),
         );
+        for (const update of updates) {
+          const visible = yield* scopedUpdate(
+            access,
+            update,
+            (change, projects) =>
+              visiblePostgresUpdate(tx, actor.organisationId, false, change, projects),
+            (documentId) =>
+              tx
+                .execute(
+                  sql`select 1 where ${readableDocumentExists.postgres(actor, policy, sql`${documentId}`)}`,
+                  "objects",
+                )
+                .pipe(Effect.map((found) => found.length > 0)),
+          );
+          data.set(update, visible);
+        }
+        return { access, data };
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+}
+
+function postgresBatchAccess(db: Db, member: Member, updates: ReadonlySet<StreamEvent>) {
+  const projects = new Set<string>();
+  for (const update of updates) if ("projectId" in update) projects.add(update.projectId);
+  return postgresAccessSnapshot(db, member, projects, updates);
 }
 
 function sqliteSnapshotVersion(
@@ -450,7 +489,11 @@ function sqliteStreamAccess(
             member.organisationId,
             accessRevision,
           );
-          return { ...organisationAccess(actor, fleets, requested, update), externalVersion };
+          return {
+            ...organisationAccess(actor, fleets, requested),
+            data: update && update !== "accessChanged" ? update.data : null,
+            externalVersion,
+          };
         }
         const rows = yield* tx
           .select({ id: sqlite.projects.id })
@@ -464,15 +507,18 @@ function sqliteStreamAccess(
                 : inArray(sqlite.projects.id, readableProjectIdsSqlite(actor, policy)),
             ),
           );
-        const access = yield* scopedAccess(
+        const access = scopedAccess(
           actor,
           policy,
           rows.map(({ id }) => id),
           fleets,
           requested,
+        );
+        const data = yield* scopedUpdate(
+          access,
           update,
           (change, visible) =>
-            visibleSqliteUpdate(tx, actor.organisationId, isAdministrator(actor), change, visible),
+            visibleSqliteUpdate(tx, actor.organisationId, false, change, visible),
           (documentId) =>
             tx
               .all(
@@ -485,7 +531,7 @@ function sqliteStreamAccess(
           member.organisationId,
           accessRevision,
         );
-        return { ...access, externalVersion };
+        return { ...access, data, externalVersion };
       }),
     ),
   );
@@ -512,7 +558,15 @@ function selectedProjects(
 /** The live access of a stream's requested projects, read from the selected database's snapshot. */
 export function streamAccess(member: Member, requested: ProjectSelection, update?: Update) {
   return onBackend({
-    postgres: (db) => postgresStreamAccess(db, member, requested, update),
+    postgres: (db) => {
+      const event = update === "accessChanged" ? undefined : update;
+      return postgresAccessSnapshot(db, member, requested, event ? [event] : []).pipe(
+        Effect.map(({ access, data }) => ({
+          ...access,
+          data: event ? (data.get(event) ?? null) : null,
+        })),
+      );
+    },
     sqlite: ({ db, accessRevision }) =>
       sqliteStreamAccess(db, accessRevision, member, requested, update),
   });
@@ -684,8 +738,8 @@ export type StreamSubscriber = Subscriber & {
  * the organisation's synchronous SQLite access revision, or an external SQLite writer increments
  * `data_version`. Scoped non-admin issue updates verify placement and read the snapshot version in
  * one SQLite read snapshot so no extra database acquisition happens after checking placement. When
- * disabled (PostgreSQL), re-reads access transactionally per event so async `LISTEN` delivery
- * cannot race ahead of a committed revocation.
+ * disabled (PostgreSQL), confirms access in a snapshot taken after the event was received so
+ * async `LISTEN` delivery cannot race ahead of a committed revocation.
  */
 export function subscriberChangesStream<E, R>(
   subscriber: StreamSubscriber,
@@ -809,7 +863,22 @@ export function subscribe(references: readonly string[], badges: boolean) {
     const store = yield* Notifications;
     const selected = yield* SelectedDatabase;
     const member = yield* CurrentMember;
-    const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(64);
+    const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(queueCapacity);
+    const shareAccess: ShareAccess | undefined =
+      selected.backend === "postgres"
+        ? {
+            // Two tokens for one member can confer different authority.
+            key: JSON.stringify([
+              member.organisationId,
+              member.id,
+              member.roleSource,
+              member.tokenGrant,
+              member.service,
+            ]),
+            read: (updates) => postgresBatchAccess(selected.db, member, updates),
+            pending: new WeakMap(),
+          }
+        : undefined;
     const subscriber: StreamSubscriber = {
       organisationId: member.organisationId,
       memberId: member.id,
@@ -817,6 +886,7 @@ export function subscribe(references: readonly string[], badges: boolean) {
       badges,
       accessRevision: 0,
       queue,
+      shareAccess,
     };
     const admission = yield* Effect.acquireRelease(
       Effect.sync(() => hub.subscribe(subscriber)),
@@ -846,11 +916,25 @@ export function subscribe(references: readonly string[], badges: boolean) {
     subscriber.operated = initial.access.operated;
     if (!badges && !requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
+    const resolveAccess = (update?: Update) => {
+      const event = update === "accessChanged" ? undefined : update;
+      const shared = event && shareAccess?.pending.get(event);
+      if (!shared || shared.revision !== subscriber.accessRevision)
+        return streamAccess(member, requested, update);
+      return Effect.map(shared.read, ({ access, data }): Access => ({
+        ...access,
+        projects:
+          access.mode === "organisation"
+            ? requested
+            : new Set([...requested].filter((id) => access.readableProjects.has(id))),
+        data: data.get(event) ?? null,
+      }));
+    };
     const lifetime = Math.max(0, Math.min(180_000, member.tokenExpiresAt * 1000 - Date.now()));
     const changes = subscriberChangesStream(
       subscriber,
       initial,
-      (update) => streamAccess(member, requested, update),
+      resolveAccess,
       (update, visible, admin) =>
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
       readVersion,

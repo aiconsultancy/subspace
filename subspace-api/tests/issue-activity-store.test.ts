@@ -1,14 +1,18 @@
 import { Database as SqliteReader } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import type { PgClient } from "@effect/sql-pg";
 import { and, eq, sql } from "drizzle-orm";
 import { Deferred, Duration, Effect, Exit, Fiber, Option, Queue, type Scope, Stream } from "effect";
 import type { Done } from "effect/Cause";
+import { Statement } from "effect/sql";
 import { Client } from "pg";
 import { Database, databaseLayer } from "../src/db";
+import type { SelectedDatabase } from "../src/db/selected";
 import * as sqlite from "../src/db/sqlite-schema";
 import { openReadonlySqlite, parseAbsolutePath, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
-import { addActivity } from "../src/issues";
+import { CurrentMember } from "../src/identity";
+import { addActivity, createComment } from "../src/issues";
 import * as postgres from "../src/schema";
 import {
   auditAction,
@@ -19,14 +23,17 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
+import { notificationsLayer } from "../src/stores/notifications/layer";
 import {
   IssueChangeSource,
+  subscribe,
   UpdateHub,
   updateHubLayer,
   type IssueChange,
   type Subscriber,
   type Update,
 } from "../src/updates";
+import { postgresChangeSourceLayer } from "../src/updates/postgres";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
 
@@ -52,7 +59,10 @@ type Fixture = {
 const id = () => crypto.randomUUID();
 
 async function withPostgres<A, E>(
-  use: (db: PgDb, url: string) => Effect.Effect<A, E, Scope.Scope>,
+  use: (
+    db: PgDb,
+    url: string,
+  ) => Effect.Effect<A, E, Scope.Scope | PgClient.PgClient | SelectedDatabase>,
 ): Promise<A> {
   const fixture = await isolatedDatabase("issue_activity");
   try {
@@ -1060,6 +1070,156 @@ describe("the SQLite issue activity store", () => {
 });
 
 describe.skipIf(!testDatabase)("the PostgreSQL issue activity path", () => {
+  test("shares stream access per member and batch while a revocation notice is delayed", async () => {
+    await withPostgres((db) =>
+      Effect.gen(function* () {
+        const fixture = yield* seedPostgres(db);
+        const initiativeId = id();
+        yield* db.insert(postgres.initiatives).values({
+          id: initiativeId,
+          organisationId: fixture.org,
+          name: "Example initiative",
+          ownerId: fixture.actor,
+        });
+        yield* db
+          .update(postgres.organisations)
+          .set({ initiativeAccessMode: "scoped" })
+          .where(eq(postgres.organisations.id, fixture.org));
+        yield* db
+          .update(postgres.projects)
+          .set({ initiativeId })
+          .where(eq(postgres.projects.id, fixture.home.id));
+        yield* db.insert(postgres.initiativeMemberships).values({
+          organisationId: fixture.org,
+          initiativeId,
+          userId: fixture.assignee,
+          role: "viewer",
+        });
+        const members = yield* db
+          .select()
+          .from(postgres.users)
+          .where(eq(postgres.users.organisationId, fixture.org));
+        const author = members.find((member) => member.id === fixture.actor)!;
+        const viewer = {
+          ...members.find((member) => member.id === fixture.assignee)!,
+          roleSource: "provisioned" as const,
+          tokenGrant: null,
+          tokenExpiresAt: Math.floor(Date.now() / 1000) + 60,
+        };
+        const actual = yield* (yield* IssueChangeSource).open();
+        const commentNotices = yield* Queue.unbounded<string>();
+        yield* Stream.runForEach(actual, (payload) => {
+          const change = parseChange(payload);
+          return change.issueId === fixture.issue && change.action === "commentCreated"
+            ? Queue.offer(commentNotices, payload).pipe(Effect.asVoid)
+            : Effect.void;
+        }).pipe(Effect.forkScoped);
+
+        const deliveries = yield* Queue.unbounded<string, Done>();
+        const online = yield* Deferred.make<void>();
+        const source = IssueChangeSource.of({
+          open: () =>
+            Effect.succeed(
+              Stream.fromEffect(Deferred.succeed(online, void 0)).pipe(
+                Stream.drain,
+                Stream.concat(Stream.fromQueue(deliveries)),
+              ),
+            ),
+        });
+        yield* Effect.gen(function* () {
+          yield* Deferred.await(online);
+          let statements = 0;
+          let streamAccessReads = 0;
+          const count =
+            (stream: boolean): Statement.Transformer =>
+            (statement) =>
+              Effect.sync(() => {
+                statements++;
+                if (stream && statement.compile()[0].includes('"initiative_access_mode"')) {
+                  streamAccessReads++;
+                }
+                return statement;
+              });
+          const open = (frames: number) =>
+            Effect.gen(function* () {
+              const ready = yield* Deferred.make<void>();
+              const firstBatch = yield* Deferred.make<void>();
+              const received: string[] = [];
+              const fibre = yield* subscribe([fixture.home.key], false).pipe(
+                Effect.flatMap(({ body }) => {
+                  if (body._tag !== "Stream") return Effect.die("Expected an event stream.");
+                  return body.stream.pipe(
+                    Stream.decodeText,
+                    Stream.take(frames),
+                    Stream.runForEach((event) => {
+                      received.push(event);
+                      if (received.length === 1) return Deferred.succeed(ready, void 0);
+                      if (received.length === 3) return Deferred.succeed(firstBatch, void 0);
+                      return Effect.succeed(false);
+                    }),
+                    Effect.as(received),
+                  );
+                }),
+                Effect.provideService(CurrentMember, viewer),
+                Effect.provideService(Statement.CurrentTransformer, count(true)),
+                Effect.scoped,
+                Effect.forkScoped,
+              );
+              yield* Deferred.await(ready);
+              return { fibre, firstBatch };
+            });
+          const comment = (body: string) =>
+            createComment(author, fixture.issue, { body }).pipe(
+              Effect.provideService(Statement.CurrentTransformer, count(false)),
+              Effect.andThen(Queue.take(commentNotices)),
+            );
+          const totals: number[] = [];
+          for (const connections of [0, 1, 5, 20]) {
+            const readers = yield* Effect.forEach(Array.from({ length: connections }), () =>
+              open(2),
+            );
+            statements = 0;
+            yield* Queue.offer(deliveries, yield* comment("An example comment"));
+            for (const { fibre } of readers) {
+              const [ready, event] = yield* Fiber.join(fibre);
+              expect(ready).toContain("event: ready");
+              expect(event).toContain('"action":"commentCreated"');
+            }
+            totals.push(statements);
+          }
+          expect(totals[1]).toBeGreaterThan(totals[0]!);
+          expect(totals.slice(1)).toEqual(Array(3).fill(totals[1]));
+
+          const readers = yield* Effect.forEach([1, 2], () => open(4));
+          streamAccessReads = 0;
+          const first = yield* comment("First queued comment");
+          const second = yield* comment("Second queued comment");
+          yield* Queue.offerAll(deliveries, [first, second]);
+          // Wait for this batch's access snapshot to finish before committing the revocation.
+          for (const { firstBatch } of readers) yield* Deferred.await(firstBatch);
+          yield* db.transaction((tx) =>
+            tx
+              .delete(postgres.initiativeMemberships)
+              .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId)),
+          );
+          // Forward the later comment without forwarding the accessChanged notice.
+          yield* Queue.offer(deliveries, yield* comment("A comment after revocation"));
+          for (const { fibre } of readers) {
+            const [, before, alsoBefore, after] = yield* Fiber.join(fibre);
+            expect(before).toContain('"action":"commentCreated"');
+            expect(alsoBefore).toContain('"action":"commentCreated"');
+            expect(after).toBe("event: accessChanged\ndata: null\n\n");
+          }
+          expect(streamAccessReads).toBe(2);
+        }).pipe(
+          Effect.provide(updateHubLayer({ perUser: 24, total: 32 })),
+          Effect.provideService(IssueChangeSource, source),
+          Effect.provide(notificationsLayer),
+        );
+      }).pipe(Effect.scoped, Effect.provide(postgresChangeSourceLayer())),
+    );
+  }, 30_000);
+
   test("addActivity keeps the audit, inbox and post-commit event behaviour", async () => {
     await withPostgres((db, url) =>
       Effect.gen(function* () {
