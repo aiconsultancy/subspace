@@ -16,17 +16,24 @@ async function listed(query: string) {
 }
 
 describe("the people of several projects", () => {
-  it("lists those that each project lists, once, whatever the case of its key", async () => {
-    setPersona("contributor");
-    const platform = await listed("project=PLAT");
-    const mobile = await listed("project=MOB");
-    const both = await listed("projectKeys=plat&projectKeys=MOB");
+  it.each([
+    ["contributor", people.rui],
+    // Their only access is to the projects themselves.
+    ["many-projects", people.tom],
+  ] as const)(
+    "lists those that each project lists, once, whatever the case of its key, to %s",
+    async (persona, self) => {
+      setPersona(persona);
+      const platform = await listed("project=PLAT");
+      const mobile = await listed("project=MOB");
+      const both = await listed("projectKeys=plat&projectKeys=MOB");
 
-    expect(both.toSorted()).toStrictEqual(
-      [...new Set([...platform, ...mobile])].toSorted(),
-    );
-    expect(both).toContain(people.rui.id);
-  });
+      expect(both.toSorted()).toStrictEqual(
+        [...new Set([...platform, ...mobile])].toSorted(),
+      );
+      expect(both).toContain(self.id);
+    },
+  );
 
   it("lists nobody for a key that names no project, in both access modes", async () => {
     await expect(listed("projectKeys=NONE")).resolves.toStrictEqual([]);
@@ -35,6 +42,22 @@ describe("the people of several projects", () => {
     await expect(
       listed("projectKeys=NONE&projectKeys=plat"),
     ).resolves.toStrictEqual(await listed("project=PLAT"));
+  });
+
+  it("takes 1 to 100 keys, none of them empty", async () => {
+    const keys = Array.from({ length: 100 }, () => "projectKeys=PLAT").join(
+      "&",
+    );
+
+    await expect(listed(keys)).resolves.toStrictEqual(
+      await listed("project=PLAT"),
+    );
+
+    for (const query of [`${keys}&projectKeys=MOB`, "projectKeys="])
+      await expect(call(`/users?${query}`)).resolves.toMatchObject({
+        status: 400,
+        body: { detail: "The request contains invalid fields." },
+      });
   });
 
   it.each([

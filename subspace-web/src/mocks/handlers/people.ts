@@ -7,7 +7,7 @@ import { http } from "msw";
 
 import { everyone } from "@/mocks/fixtures/people.ts";
 import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
-import { accessMode, readableProjects } from "@/mocks/scope.ts";
+import { accessMode, readableProjects, signedInPerson } from "@/mocks/scope.ts";
 
 import { accessView, readableInitiatives } from "./admin.ts";
 import { eligibleReviewer, policyFor } from "./document-reviews-store.ts";
@@ -42,9 +42,12 @@ function directory(url: URL) {
 
   const kind = url.searchParams.get("kind");
 
-  const matching = everyone.filter(
-    (person) => kind === null || person.kind === kind,
-  );
+  const self = signedInPerson();
+
+  // Only the signed-in persona carries its grants to single projects.
+  const matching = everyone
+    .map((person) => (person.id === self.id ? self : person))
+    .filter((person) => kind === null || person.kind === kind);
 
   if (reference === null && keys.length === 0)
     return pageResponse(
@@ -65,10 +68,11 @@ function directory(url: URL) {
 
   const reach = matching.filter((person) =>
     named.some(
-      ({ initiativeId }) =>
+      ({ initiativeId, key }) =>
         accessMode() !== "scoped" ||
         person.isAdmin ||
-        person.roles[initiativeId ?? ""] !== undefined,
+        person.roles[initiativeId ?? ""] !== undefined ||
+        person.contributingProjectKeys?.includes(key),
     ),
   );
 
@@ -111,6 +115,10 @@ export const handlers = [
     mockRoute(({ request }) => {
       const url = new URL(request.url);
       const query = url.searchParams;
+      const keys = query.getAll("projectKeys");
+
+      if (keys.length > 100 || keys.includes(""))
+        return problem(400, "The request contains invalid fields.");
 
       if (query.get("view") === "initiativeAccess") return accessView(url);
 
