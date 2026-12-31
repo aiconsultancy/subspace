@@ -63,8 +63,6 @@ export type Maintenance = Bindings & {
   observed: string;
   // Private renewal evidence cannot grant officer confirmation.
   observations?: Observations;
-  // Digest of what readers saw at the last check. A renewal announces a change.
-  seen?: string;
   pendingOutcome?: string;
   trackerReplacement?: boolean;
   retry?: { tick: number; ships: readonly string[] };
@@ -158,6 +156,8 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
 
 export type RequestLedger = {
   actions: SavedAsk[];
+  // Digest of what readers saw at the last check. A renewal announces a change.
+  seen?: string;
   cursor?: {
     request: string;
     receipt: {

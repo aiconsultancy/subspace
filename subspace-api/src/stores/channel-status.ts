@@ -9,6 +9,7 @@ import {
   storeRequests,
   type Bindings,
   type RequestLedger,
+  type SavedAsk,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
@@ -256,6 +257,15 @@ function valid(row: Stored, facts: Facts) {
 const requestIssues = (ledgers: Iterable<RequestLedger>) => [
   ...new Set(Array.from(ledgers).flatMap((r) => r.actions.flatMap((a) => a.issueId ?? []))),
 ];
+/** Whether a saved request is still open, for readers and for the officer's renewal alike. */
+function requestStatus(
+  a: SavedAsk,
+  { bindings, linked }: Effect.Success<ReturnType<typeof channelStatusSources>>,
+) {
+  return a.issue && !bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
+    ? "unverified"
+    : disposition(a, linked);
+}
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }
@@ -479,10 +489,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
             member.keyCredential?.scopes.includes("api")
           : member.id === a.assigneeId;
         if (!addressed) return [];
-        const status =
-          a.issue && !source.bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
-            ? "unverified"
-            : disposition(a, source.linked);
+        const status = requestStatus(a, source);
         if (status === "unverified" || status === "uncertain") {
           uncertain.add(shipId);
           uncertain.add(null);
@@ -879,6 +886,10 @@ export function reconcile<E = never>(
         dependencies: source.authoredDependencies(maintenance.issueReferences),
       };
     }
+    // A scheduled batch can cover an older cut-off than the work visible to
+    // readers and to the next officer edit. Both follow the live view.
+    const live = cutoff === undefined ? source : liveSnapshot(liveHeads, officers);
+    const seen = digest([observed(live), actions.map((a) => requestStatus(a, sources))]);
     if (privateWrite) {
       const receipt = {
         changed: false as const,
@@ -890,6 +901,7 @@ export function reconcile<E = never>(
       };
       yield* storeRequests(tx, org, fleet, ship, {
         actions,
+        seen,
         cursor: { request: next?.request ?? turnRequest, receipt },
       });
       yield* announce;
@@ -925,7 +937,9 @@ export function reconcile<E = never>(
     // Every write advancing the cursor must touch the same row. Otherwise
     // concurrent first renewals and private turns can both claim version 1
     // on separate PostgreSQL snapshots without triggering a retry.
-    if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions });
+    if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions, seen });
+    else if (ledger?.seen !== seen)
+      yield* storeRequests(tx, org, fleet, ship, { ...ledger, actions, seen });
     const writeRevision = previous + Number(changed || !!write);
     // A ship can stay offline across several intervals. Hold only the most
     // recent tick so the rest of the fleet still advances on schedule.
@@ -934,12 +948,6 @@ export function reconcile<E = never>(
     const nextDue =
       interval === undefined ? null : (retry?.tick ?? deadline(now, oldDue, interval));
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
-    // What readers see of this channel beyond its text: the work, its pull
-    // requests with their reviews, and whether each saved request is still open.
-    const seen = digest([observed(source), actions.map((a) => disposition(a, sources.linked))]);
-    // A scheduled batch can cover an older cut-off than the work visible
-    // to the next officer edit. Issue the same write tokens as a live GET.
-    const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
     const receipt = {
       changed,
       revision,
@@ -956,7 +964,6 @@ export function reconcile<E = never>(
       next.observations = source.observations;
       next.receipt = receipt;
       next.retry = retry;
-      next.seen = seen;
       next.batch =
         material || !metadata?.batch || metadata.batch.generated ? batch : metadata.batch;
     }
@@ -975,7 +982,6 @@ export function reconcile<E = never>(
           : undefined;
       const state: Maintenance = next ?? {
         retry,
-        seen,
         authored: !!preserve,
         observations: source.observations,
         trackerReplacement: replace || metadata?.trackerReplacement || !!retain,
@@ -1005,10 +1011,9 @@ export function reconcile<E = never>(
       const maintenance =
         next ??
         (metadata &&
-        (metadata.seen !== seen ||
-          metadata.pendingOutcome !== pendingOutcome ||
+        (metadata.pendingOutcome !== pendingOutcome ||
           digest(metadata.retry ?? null) !== digest(retry ?? null))
-          ? { ...metadata, seen, pendingOutcome, retry }
+          ? { ...metadata, pendingOutcome, retry }
           : null);
       // Officers renew every minute. Leave the long maintenance text out of a
       // quiet renewal: PostgreSQL stores a copy of every value it is given.
@@ -1020,8 +1025,8 @@ export function reconcile<E = never>(
       // Nothing that readers see has changed. A late officer still announces,
       // as readers may have seen the lease expire before this check commits.
       if (
-        metadata &&
         !maintenance &&
+        ledger?.seen === seen &&
         nextDue === oldDue &&
         now - Number(prior.checkedAt) < 2 * minute
       )

@@ -5,9 +5,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppProviders } from "@/app/AppProviders.tsx";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
 import { statusOf } from "@/test/channels.ts";
-import { statusesPath } from "@/test/fleet-requests.ts";
-import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { countRequests, liveTestTransport } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
+import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { statusInterval, useChannelStatuses } from "./queries.ts";
 
@@ -44,26 +44,24 @@ describe("fleet status reads", () => {
   it("reads a fleet again two minutes after the last read, whatever renders in between", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
     const checkedAt = new Date(Date.now() - 30_000).toISOString();
+    const path = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
 
     server.use(
-      http.get(statusesPath(exampleFleet.id), () =>
+      http.get(`*${path}`, () =>
         HttpResponse.json({
           items: [statusOf({ checkedAt })],
         }),
       ),
     );
 
-    const read = countRequests(
-      server.events,
-      `/api/v1/fleets/${exampleFleet.id}/channel-statuses`,
-    );
+    const read = countRequests(server.events, path);
 
-    const { services } = await renderLive("/issues/mine", {
-      api: "organisation",
-      badges: true,
-    });
+    const live = liveTestTransport(true);
+    const services = createTestServices({ transport: live.transport });
 
-    // The faked interval stops Testing Library's own waitFor.
+    await signInAs(services);
+    services.live.watch(["PLAT"]);
+    services.live.start();
     await vi.waitFor(() => expect(services.live.hasBadges()).toBe(true));
 
     const { result, rerender } = renderHook(
@@ -92,5 +90,6 @@ describe("fleet status reads", () => {
       vi.advanceTimersByTime(2000);
     });
     await vi.waitFor(() => expect(read()).toBe(2));
+    services.live.stop();
   });
 });

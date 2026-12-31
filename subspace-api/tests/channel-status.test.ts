@@ -1518,7 +1518,12 @@ function verifyCondensed(
 
 // Every officer renews once a minute, so a quiet renewal must neither wake
 // readers nor write its maintenance text again.
-function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
+function verifyQuietRenewal(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  f: ReturnType<typeof fixture>,
+) {
   return Effect.gen(function* () {
     const org = owner.organisationId;
     const fleet = admiral.agentFleetId!;
@@ -1581,30 +1586,34 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
         user: { login: "reviewer" },
         submitted_at: { epochMilliseconds: submitted },
       });
+    const request = {
+      id: crypto.randomUUID(),
+      assigneeId: owner.id,
+      kind: "review" as const,
+      reference: "example/app#78",
+      title: "Review the change",
+      reviewerLogin: "reviewer",
+    };
+    const publish = (changes: Partial<Publication>) =>
+      Effect.gen(function* () {
+        const shipId = captain.agentShipId!;
+        const view = yield* channelStatus(signed(captain), fleet, { shipId });
+        yield* reconcileChannelStatus(signed(captain), fleet, {
+          briefing: {
+            ...fence(view),
+            headline: "Working on the release.",
+            body: "",
+            nextStep: "Check the build.",
+            confirmed: true,
+            issueReferences: ["WEB-1"],
+            ...changes,
+          },
+        });
+      });
     try {
       setSystemTime(started);
       yield* push(reviewed, 0);
-      const view = yield* channelStatus(signed(captain), fleet, { shipId: captain.agentShipId! });
-      yield* reconcileChannelStatus(signed(captain), fleet, {
-        briefing: {
-          ...fence(view),
-          headline: "Working on the release.",
-          body: "",
-          nextStep: "Check the build.",
-          confirmed: true,
-          issueReferences: ["WEB-1"],
-          actions: [
-            {
-              id: crypto.randomUUID(),
-              assigneeId: owner.id,
-              kind: "review",
-              reference: "example/app#78",
-              title: "Review the change",
-              reviewerLogin: "reviewer",
-            },
-          ],
-        },
-      });
+      yield* publish({ actions: [request] });
       for (const officer of [captain, admiral]) yield* renew(officer);
 
       notices = 0;
@@ -1617,6 +1626,17 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
         started + minute,
         started + minute,
       ]);
+
+      // Publishing or editing a request already told readers.
+      const question = { ...request, id: crypto.randomUUID(), kind: "question" as const };
+      yield* publish({
+        headline: "",
+        nextStep: "",
+        confirmed: false,
+        actions: [{ ...question, reference: "WEB-1", reviewerLogin: undefined }],
+      });
+      yield* renew(captain);
+      expect(notices).toBe(0);
       yield* allowMaintenanceWrites;
 
       // Readers may have seen a late officer's lease expire.
@@ -1626,6 +1646,12 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
       // A passed deadline moves even when there is no news.
       yield* alter(sql`update channel_statuses set next_due_at=${started}
         where channel_key='starbase' returning revision`);
+      yield* expectAnnouncedOnce(admiral);
+
+      // The next summary leaves out a later update, which readers already have.
+      yield* alter(sql`update channel_statuses set next_due_at=${Date.now() - minute}
+        where channel_key='starbase' returning revision`);
+      yield* publish({ headline: "Checking the release." });
       yield* expectAnnouncedOnce(admiral);
 
       // A ship that misses the deadline keeps the fleet's next summary waiting.
@@ -1641,14 +1667,22 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
 
       // These change what readers see and have no live event of their own.
       yield* renew(captain);
+      for (const change of [review("approved", Date.now()), review("dismissed", Date.now() + 1)]) {
+        yield* change;
+        yield* expectAnnouncedOnce(captain);
+      }
+
+      // A saved request outlives the captain's hold on its issue.
+      yield* alter(sql`update issues set assignee_id=null where id=${f.issue.id} returning id`);
+      for (let settled = 0; settled < 3; settled++) yield* renew(captain);
       for (const change of [
-        review("approved", Date.now()),
-        review("dismissed", Date.now() + 1),
         review("approved", Date.now() + 2),
         push("e".repeat(40), 1),
         alter(sql`insert into github_poll_failures (organisation_id, repository, failure)
           values (${org}, 'example/app', 'unavailable') returning repository`),
         alter(sql`delete from github_poll_failures returning repository`),
+        alter(sql`update issue_pull_request_links set active=false returning issue_id`),
+        alter(sql`update issues set archived_at=created_at where id=${f.issue.id} returning id`),
       ]) {
         yield* change;
         yield* expectAnnouncedOnce(captain);
@@ -1656,6 +1690,8 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
     } finally {
       setSystemTime();
       yield* allowMaintenanceWrites;
+      yield* alter(sql`update issues set assignee_id=${captain.id}, archived_at=null
+        where id=${f.issue.id} returning id`);
       yield* alter(sql`delete from channel_requests returning channel_key`);
       yield* alter(sql`delete from github_pull_reviews where number=78 returning number`);
       yield* alter(sql`delete from github_pull_requests where number=78 returning number`);
@@ -1972,7 +2008,7 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         }),
       );
       yield* db.delete(sqlite.channelStatuses);
-      yield* verifyQuietRenewal(owner!, ra!, captain!).pipe(
+      yield* verifyQuietRenewal(owner!, ra!, captain!, f).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2323,7 +2359,7 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
-          yield* verifyQuietRenewal(owner!, ra!, captain!);
+          yield* verifyQuietRenewal(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
