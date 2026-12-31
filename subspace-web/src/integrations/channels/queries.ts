@@ -82,8 +82,16 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
     queryKey: channelKeys.counts,
     networkMode: "always",
     enabled,
-    refetchInterval: (query: { state: { error: Error | null } }) =>
-      query.state.error === null ? interval : refreshMs,
+    refetchInterval: ({
+      state,
+    }: {
+      state: { error: Error | null; dataUpdatedAt: number };
+    }) => {
+      if (state.error || !state.dataUpdatedAt || interval === refreshMs)
+        return refreshMs;
+
+      return Math.max(1000, state.dataUpdatedAt + interval - Date.now());
+    },
     queryFn: async ({ signal }) => {
       const { items } = await api.unwrap(
         api.client.GET("/api/v1/me/channel-request-counts", { signal }),

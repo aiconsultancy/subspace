@@ -43,22 +43,44 @@ describe("live badge cache", () => {
   it("keeps a newer full fleet read ahead of an older directory when another fleet changes", () => {
     const client = new QueryClient();
 
+    const updatedAt = Date.now() - 10;
+
     client.setQueryData(
       channelKeys.counts,
       [
         { fleetId: "a", count: 1 },
         { fleetId: "b", count: 3 },
       ],
-      { updatedAt: 10 },
+      { updatedAt },
     );
-    client.setQueryData(channelKeys.statuses("b"), [], { updatedAt: 20 });
+    client.setQueryData(channelKeys.statuses("b"), [], {
+      updatedAt: updatedAt + 5,
+    });
     applyBadge(client, {
       type: "channelStatusChanged",
       data: { fleetId: "a", count: 0 },
     });
     expect(client.getQueryState(channelKeys.counts)).toMatchObject({
-      dataUpdatedAt: 10,
+      dataUpdatedAt: updatedAt,
       isInvalidated: true,
+    });
+    client.clear();
+  });
+
+  it("keeps the last full read time when one fleet sends updates", () => {
+    const client = new QueryClient();
+    const updatedAt = Date.now() - 60_000;
+
+    client.setQueryData(channelKeys.counts, [{ fleetId: "a", count: 1 }], {
+      updatedAt,
+    });
+    applyBadge(client, {
+      type: "channelStatusChanged",
+      data: { fleetId: "a", count: 0 },
+    });
+    expect(client.getQueryState(channelKeys.counts)).toMatchObject({
+      dataUpdatedAt: updatedAt,
+      data: [{ fleetId: "a", count: 0 }],
     });
     client.clear();
   });

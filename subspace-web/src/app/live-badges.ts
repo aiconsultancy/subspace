@@ -1,6 +1,7 @@
 import { hashKey } from "@tanstack/react-query";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
+import { badgeRecoveryMs } from "@/integrations/live/hooks.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
@@ -77,6 +78,7 @@ function channel(client: QueryClient, data: unknown) {
   if (
     items?.some((item) => item.fleetId === fleetId) &&
     directory &&
+    Date.now() - directory.dataUpdatedAt < badgeRecoveryMs &&
     !directory.isInvalidated &&
     directory.fetchStatus === "idle" &&
     // Patching the aggregate would date every fleet as new, including any
@@ -87,12 +89,13 @@ function channel(client: QueryClient, data: unknown) {
           ?.dataUpdatedAt ?? 0) <= directory.dataUpdatedAt,
     )
   ) {
-    replace(
-      client,
+    client.setQueryData(
       queryKey,
       items.map((item) =>
         item.fleetId === fleetId ? { fleetId, count: next } : item,
       ),
+      // A partial push never postpones recovery of the rest of the directory.
+      { updatedAt: directory.dataUpdatedAt },
     );
   } else {
     refresh(client, { queryKey });

@@ -4,12 +4,14 @@ import { useServices } from "@/app/services-context.ts";
 
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
+export const badgeRecoveryMs = 120_000;
+
 /** Reconcile occasionally on a healthy badge stream. Resume the normal interval on failure. */
 export function useBadgeInterval(fallback: number) {
   const { live } = useServices();
   const enabled = useSyncExternalStore(live.subscribeStatus, live.hasBadges);
 
-  return enabled ? 2 * 60_000 : fallback;
+  return enabled ? badgeRecoveryMs : fallback;
 }
 
 /** The live connection's status, for the account menu. */
