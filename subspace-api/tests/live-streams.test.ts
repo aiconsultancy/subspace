@@ -212,6 +212,44 @@ test("a stream opening in a busy SQLite organisation keeps its own project's eve
     }),
   ));
 
+test("a client that reads slowly still gets every change of a burst", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      yield* withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const { author } = yield* liveMembers(fixture);
+          const stream = yield* liveFrames(author, fixture.home);
+          const hub = yield* UpdateHub;
+          const last = yield* Queue.unbounded<Update, Done>();
+          hub.subscribe({
+            organisationId: fixture.org,
+            memberId: "observer",
+            projects: new Set([fixture.home.id]),
+            accessRevision: 0,
+            queue: last,
+          });
+          yield* createComment(author, fixture.issue, { body: "The first of a burst" });
+          const change = parseChange(yield* nextComment(notices, fixture));
+          const burst = Array.from({ length: 128 }, () =>
+            JSON.stringify({ ...change, auditId: id() }),
+          );
+          for (const notice of burst) yield* deliver(notice);
+          // The hub handled the whole burst before the client reads anything.
+          yield* Queue.take(last).pipe(Effect.repeat({ times: burst.length - 1 }));
+          const [ready, ...frames] = yield* stream.pipe(
+            Stream.take(burst.length + 1),
+            Stream.runCollect,
+          );
+          expect(ready).toBe(liveReady);
+          expect(frames).toHaveLength(burst.length);
+          frames.forEach((frame, index) => expectComment(frame, burst[index]!));
+        }).pipe(Effect.scoped),
+      ).pipe(Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)));
+    }),
+  ));
+
 /** Only an administrator sees the other projects now. The viewer is a member of the home project's. */
 function limitViewer(db: (typeof Database)["Service"], fixture: Fixture) {
   return Effect.gen(function* () {
