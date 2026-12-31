@@ -3,7 +3,7 @@ import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { ReadRows } from "../fleet-reads/queries";
-import type { ApprovalReads, AnswerTarget } from "./policy";
+import type { ApprovalAnswer, AnswerTarget } from "./policy";
 import { Effect } from "effect";
 
 import {
@@ -19,11 +19,6 @@ export type ApprovalTargetRef = {
   readonly documentId: string;
   readonly issueId: string;
 };
-
-const targetKey = (ref: ApprovalTargetRef) =>
-  `${ref.documentId.toLowerCase()}:${ref.issueId.toLowerCase()}`;
-const answerKey = ({ projectId, approval: { target, field } }: AnswerTarget) =>
-  `${projectId.toLowerCase()}:${targetKey(target)}:${target.documentRevision}:${field}`;
 
 /**
  * Whether a decision asks for a document or design approval, as `approvalTarget` reads `choices`:
@@ -85,10 +80,8 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
       requests: readonly AnswerTarget[],
       visible: SQL | undefined,
     ) => {
-      const byTarget = new Map(requests.map((request) => [answerKey(request), request]));
-      const refs = [...byTarget.values()];
       const entries = JSON.stringify(
-        refs.map(({ projectId, approval: { target, field } }) => [
+        requests.map(({ projectId, approval: { target, field } }) => [
           projectId.toLowerCase(),
           target.documentId.toLowerCase(),
           target.issueId.toLowerCase(),
@@ -103,7 +96,7 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
       // Start from the requested targets so SQLite does not scan the organisation's documents.
       const join = postgres ? sql`join` : sql`cross join`;
       const uuid = (value: SQL) => (postgres ? sql`cast(${value} as uuid)` : value);
-      const rows = refs.length
+      const rows = requests.length
         ? read<{
             ordinal: number | string;
             reference: string;
@@ -128,21 +121,19 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
         : Effect.succeed([]);
       return rows.pipe(
         Effect.map((rows) => {
-          const readable = new Set<string>();
-          const latest = new Map<
-            string,
-            { reference: string; type: string; documentTypeId: string | null }
-          >();
-          for (const { ordinal, current, readable: allowed, ...document } of rows) {
-            const ref = refs[Number(ordinal)]!;
-            if (allowed) readable.add(targetKey(ref.approval.target));
-            if (current) latest.set(answerKey(ref), document);
+          const answers = new Map<string, ApprovalAnswer>(
+            requests.map(({ decisionId }) => [
+              decisionId,
+              { readable: false, document: undefined },
+            ]),
+          );
+          for (const { ordinal, current, readable, ...document } of rows) {
+            answers.set(requests[Number(ordinal)]!.decisionId, {
+              readable: Boolean(readable),
+              document: current ? document : undefined,
+            });
           }
-          return {
-            canReadTarget: (_policy, ref) => Effect.succeed(readable.has(targetKey(ref))),
-            currentDocument: (projectId, approval) =>
-              Effect.succeed(latest.get(answerKey({ projectId, approval }))),
-          } satisfies Pick<ApprovalReads, "canReadTarget" | "currentDocument">;
+          return answers;
         }),
       );
     },

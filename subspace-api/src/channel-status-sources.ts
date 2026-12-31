@@ -306,15 +306,23 @@ function requests(
       : rowDataSqlite(tx.db, actor, decisionIds, undefined, policy);
     const targets = data.flatMap(({ decision, project }) => {
       const approval = approvalTarget(decision.choices);
-      return approval ? [{ projectId: project.id, approval }] : [];
+      return approval ? [{ decisionId: decision.id, projectId: project.id, approval }] : [];
     });
-    const answerReads = { ...approvals, ...(yield* approvals.answerTargets(policy, targets)) };
+    const answers = yield* approvals.answerTargets(policy, targets);
     const byId = new Map(data.map((row) => [row.decision.id, row] as const));
     for (const candidate of candidates) {
       const row = byId.get(candidate.id);
       if (
         !row ||
-        !(yield* canAnswerDecisionWith(answerReads, actor, policy, row.decision, row.project))
+        !(yield* canAnswerDecisionWith(
+          approvals,
+          actor,
+          policy,
+          row.decision,
+          row.project,
+          undefined,
+          answers.get(candidate.id),
+        ))
       )
         continue;
       const d = row.decision;

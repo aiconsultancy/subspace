@@ -13,7 +13,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
-import type { AnswerTarget, ApprovalDocument, ApprovalReads } from "./policy";
+import type { AnswerTarget, ApprovalAnswer, ApprovalDocument, ApprovalReads } from "./policy";
 
 const target = approvalTargetQueries({ documents, issueDocuments, issues });
 
@@ -29,10 +29,7 @@ export type CachedApprovalReads = ApprovalReads & {
   readonly answerTargets: (
     policy: InitiativePolicy,
     requests: readonly AnswerTarget[],
-  ) => Effect.Effect<
-    Pick<ApprovalReads, "canReadTarget" | "currentDocument">,
-    EffectDrizzleQueryError
-  >;
+  ) => Effect.Effect<ReadonlyMap<string, ApprovalAnswer>, EffectDrizzleQueryError>;
   readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
   readonly preloadDocumentTypes: (
     refs: readonly ApprovalTargetRef[],
