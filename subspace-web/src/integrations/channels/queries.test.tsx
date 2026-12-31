@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
 import { exampleFleet } from "@/mocks/fixtures/fleets.ts";
@@ -61,7 +61,7 @@ describe("fleet status reads", () => {
 
     await signInAs(services);
     services.live.watch(["PLAT"]);
-    services.live.start();
+    onTestFinished(services.live.start());
     await vi.waitFor(() => expect(services.live.hasBadges()).toBe(true));
 
     const { result, rerender } = renderHook(
@@ -90,6 +90,5 @@ describe("fleet status reads", () => {
       vi.advanceTimersByTime(2000);
     });
     await vi.waitFor(() => expect(read()).toBe(2));
-    services.live.stop();
   });
 });

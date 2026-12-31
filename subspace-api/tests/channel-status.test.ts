@@ -1517,7 +1517,7 @@ function verifyCondensed(
 }
 
 // Every officer renews once a minute, so a quiet renewal must neither wake
-// readers nor write its maintenance text again.
+// readers nor write its stored texts again.
 function verifyQuietRenewal(
   owner: Member,
   admiral: Member,
@@ -1548,10 +1548,10 @@ function verifyQuietRenewal(
         const before = notices;
         yield* renew(officer);
         expect(notices).toBe(before + 1);
-        yield* forbidMaintenanceWrites;
+        yield* forbidWrites;
         expect((yield* renew(officer)).changed).toBe(false);
         expect(notices).toBe(before + 1);
-        yield* allowMaintenanceWrites;
+        yield* allowWrites;
       });
 
     const started = Date.now();
@@ -1613,11 +1613,11 @@ function verifyQuietRenewal(
     try {
       setSystemTime(started);
       yield* push(reviewed, 0);
-      yield* publish({ actions: [request] });
+      yield* publish({});
       for (const officer of [captain, admiral]) yield* renew(officer);
 
       notices = 0;
-      yield* forbidMaintenanceWrites;
+      yield* forbidWrites;
       setSystemTime(started + minute);
       for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
       expect(notices).toBe(0);
@@ -1627,17 +1627,37 @@ function verifyQuietRenewal(
         started + minute,
       ]);
 
-      // Publishing or editing a request already told readers.
-      const question = { ...request, id: crypto.randomUUID(), kind: "question" as const };
-      yield* publish({
-        headline: "",
-        nextStep: "",
-        confirmed: false,
-        actions: [{ ...question, reference: "WEB-1", reviewerLogin: undefined }],
-      });
-      yield* renew(captain);
+      // A captain's own write has already told readers what the next renewals find.
+      yield* allowWrites;
+      const requestOnly = { headline: "", nextStep: "", confirmed: false };
+      const question = {
+        id: crypto.randomUUID(),
+        assigneeId: owner.id,
+        kind: "question" as const,
+        reference: "WEB-1",
+        title: "Which date?",
+      };
+      for (const write of [
+        { ...requestOnly, actions: [question] },
+        { ...requestOnly, actions: [request] },
+        { headline: "Checking the release." },
+      ]) {
+        yield* publish(write);
+        yield* forbidWrites;
+        for (const officer of [captain, admiral]) yield* renew(officer);
+        yield* allowWrites;
+      }
       expect(notices).toBe(0);
-      yield* allowMaintenanceWrites;
+
+      // News that arrives during a turn leaves the captain's place in it.
+      yield* publish({ ...requestOnly, actions: [{ ...question, title: "Which week?" }] });
+      const place = channelStatus(signed(captain), fleet, { shipId: captain.agentShipId! }).pipe(
+        Effect.map((view) => view.baseRevision),
+      );
+      const before = yield* place;
+      yield* alter(sql`update issues set version=version+1 where id=${f.issue.id} returning id`);
+      yield* expectAnnouncedOnce(captain);
+      expect(yield* place).toBe(before);
 
       // Readers may have seen a late officer's lease expire.
       setSystemTime(started + 5 * minute);
@@ -1651,7 +1671,7 @@ function verifyQuietRenewal(
       // The next summary leaves out a later update, which readers already have.
       yield* alter(sql`update channel_statuses set next_due_at=${Date.now() - minute}
         where channel_key='starbase' returning revision`);
-      yield* publish({ headline: "Checking the release." });
+      yield* publish({ headline: "Testing the release." });
       yield* expectAnnouncedOnce(admiral);
 
       // A ship that misses the deadline keeps the fleet's next summary waiting.
@@ -1689,7 +1709,7 @@ function verifyQuietRenewal(
       }
     } finally {
       setSystemTime();
-      yield* allowMaintenanceWrites;
+      yield* allowWrites;
       yield* alter(sql`update issues set assignee_id=${captain.id}, archived_at=null
         where id=${f.issue.id} returning id`);
       yield* alter(sql`delete from channel_requests returning channel_key`);
@@ -1699,21 +1719,33 @@ function verifyQuietRenewal(
   });
 }
 
-const forbidMaintenanceWrites = onBackend({
+const forbidWrites = onBackend({
   postgres: (db) =>
     Effect.andThen(
-      db.execute(sql`create function refuse_maintenance() returns trigger language plpgsql
-        as $$ begin raise exception 'maintenance written'; end $$`),
-      db.execute(sql`create trigger quiet_renewal before update of maintenance on channel_statuses
-        for each row execute function refuse_maintenance()`),
+      db.execute(sql`create function refuse_write() returns trigger language plpgsql
+        as $$ begin raise exception 'unchanged text written'; end $$`),
+      Effect.andThen(
+        db.execute(sql`create trigger quiet_status before update of maintenance on channel_statuses
+          for each row execute function refuse_write()`),
+        db.execute(sql`create trigger quiet_ledger before insert on channel_requests
+          for each row execute function refuse_write()`),
+      ),
     ),
   sqlite: ({ db }) =>
-    db.run(sql`create trigger quiet_renewal before update of maintenance on channel_statuses
-      begin select raise(abort, 'maintenance written'); end`),
+    Effect.andThen(
+      db.run(sql`create trigger quiet_status before update of maintenance on channel_statuses
+        begin select raise(abort, 'unchanged text written'); end`),
+      db.run(sql`create trigger quiet_ledger before insert on channel_requests
+        begin select raise(abort, 'unchanged text written'); end`),
+    ),
 });
-const allowMaintenanceWrites = onBackend({
-  postgres: (db) => db.execute(sql`drop function if exists refuse_maintenance cascade`),
-  sqlite: ({ db }) => db.run(sql`drop trigger if exists quiet_renewal`),
+const allowWrites = onBackend({
+  postgres: (db) => db.execute(sql`drop function if exists refuse_write cascade`),
+  sqlite: ({ db }) =>
+    Effect.andThen(
+      db.run(sql`drop trigger if exists quiet_status`),
+      db.run(sql`drop trigger if exists quiet_ledger`),
+    ),
 });
 
 function verifyIdleShip(

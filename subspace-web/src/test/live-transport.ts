@@ -2,7 +2,6 @@
  * A live stream for page tests: it records each opened connection, and
  * `change` sends an issue change on the newest one.
  */
-import { renderApp } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
 import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
@@ -117,6 +116,8 @@ export async function renderLive(
   options: RenderAppOptions & { badges?: boolean } = {},
 ) {
   const live = liveTestTransport(options.badges);
+  // The app's whole route tree. Tests of a hook need only the stream.
+  const { renderApp } = await import("@/test/render.tsx");
 
   const result = await renderApp(path, {
     ...options,

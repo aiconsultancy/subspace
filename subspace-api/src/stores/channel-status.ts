@@ -886,10 +886,15 @@ export function reconcile<E = never>(
         dependencies: source.authoredDependencies(maintenance.issueReferences),
       };
     }
-    // A scheduled batch can cover an older cut-off than the work visible to
-    // readers and to the next officer edit. Both follow the live view.
-    const live = cutoff === undefined ? source : liveSnapshot(liveHeads, officers);
-    const seen = digest([observed(live), actions.map((a) => requestStatus(a, sources))]);
+    // Readers follow the live view, whatever a scheduled batch covers. Captains
+    // announce their own briefings, so this leaves the ships' revisions out.
+    const seen = digest([
+      observed(sources.forShip(ship)),
+      actions.map((a) =>
+        // The bindings predate this write, which has just checked what it adds.
+        ledger?.actions.includes(a) ? requestStatus(a, sources) : disposition(a, sources.linked),
+      ),
+    ]);
     if (privateWrite) {
       const receipt = {
         changed: false as const,
@@ -948,6 +953,9 @@ export function reconcile<E = never>(
     const nextDue =
       interval === undefined ? null : (retry?.tick ?? deadline(now, oldDue, interval));
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
+    // A scheduled batch can cover an older cut-off than the work visible
+    // to the next officer edit. Issue the same write tokens as a live GET.
+    const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
     const receipt = {
       changed,
       revision,
