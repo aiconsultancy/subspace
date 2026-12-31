@@ -67,6 +67,9 @@ export const cursorAfter = (filter: object, key: string) =>
 
 export type InboxCursorAnchor = { createdAt: Date; id: string };
 
+// Cursors from ascending ID ties would skip or repeat rows when paging in descending ID order.
+export const activityCursorOrder = "id-desc";
+
 /** A sort key that puts earlier times first, with the ID as the tie-breaker. */
 export const ascendingTimeKey = (createdAt: Date, id: string) => `${createdAt.toISOString()}:${id}`;
 

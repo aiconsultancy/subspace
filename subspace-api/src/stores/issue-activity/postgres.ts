@@ -25,7 +25,7 @@ export const touchIssuePostgres = (
 
 /**
  * The PostgreSQL append. Its insert alone stays the source of the audit, inbox and `LISTEN`
- * notification rows, through the database triggers; its SQL is unchanged.
+ * notification rows, through the database triggers.
  */
 export const appendPostgresIssueActivity = (db: PgWriter, activity: IssueActivity) =>
   db.insert(issueActivity).values(activityValues(activity));
@@ -36,6 +36,7 @@ export const appendPostgresIssueActivities = (db: PgWriter, activities: readonly
     : Effect.void;
 
 const activityValues = (activity: IssueActivity) => ({
+  id: Bun.randomUUIDv7(),
   organisationId: activity.organisationId,
   issueId: activity.issueId,
   actorId: activity.actorId,

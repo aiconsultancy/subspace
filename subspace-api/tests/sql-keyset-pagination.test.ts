@@ -6,7 +6,12 @@ import { openSqlite } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
-import { cursorAfter, encodeInboxCursor, readInboxCursor } from "../src/paging";
+import {
+  activityCursorOrder,
+  cursorAfter,
+  encodeInboxCursor,
+  readInboxCursor,
+} from "../src/paging";
 import { approvalCandidateReadsSqlite } from "../src/stores/approval-approvers/sqlite";
 import { sqliteAuditStore } from "../src/stores/audit/sqlite";
 import { readRevisionCursor } from "../src/stores/decision-reads/contract";
@@ -188,14 +193,14 @@ describe("SQL keyset pagination", () => {
             };
 
             const page1 = yield* listAuditWith(spy, member, { limit: 2 });
-            expect(page1.items.map((r) => r.id)).toEqual([ids[0]!, ids[1]!]);
+            expect(page1.items.map((r) => r.id)).toEqual([ids[0]!, ids[3]!]);
             expect(page1.nextCursor).not.toBeNull();
 
             const page2 = yield* listAuditWith(spy, member, {
               limit: 2,
               cursor: page1.nextCursor!,
             });
-            expect(page2.items.map((r) => r.id)).toEqual([ids[2]!, ids[3]!]);
+            expect(page2.items.map((r) => r.id)).toEqual([ids[2]!, ids[1]!]);
             expect(page2.nextCursor).toBeNull();
             expect(requestedLimits).toEqual([3, 3]);
             expect(fetchedCounts).toEqual([3, 2]);
@@ -265,20 +270,20 @@ describe("SQL keyset pagination", () => {
                   },
                 };
                 const first = yield* issueTimelineWith(spy, member, "KEY-1", { limit: 2 });
-                expect(first.items.map((i) => i.id)).toEqual([ids[0]!, ids[1]!]);
-                expect(first.items[0]?.comment?.id).toBe(commentId);
+                expect(first.items.map((i) => i.id)).toEqual([ids[4]!, ids[3]!]);
                 expect(first.nextCursor).not.toBeNull();
                 const second = yield* issueTimelineWith(spy, member, "KEY-1", {
                   limit: 2,
                   cursor: first.nextCursor!,
                 });
-                expect(second.items.map((i) => i.id)).toEqual([ids[2]!, ids[3]!]);
+                expect(second.items.map((i) => i.id)).toEqual([ids[2]!, ids[1]!]);
                 expect(second.nextCursor).not.toBeNull();
                 const third = yield* issueTimelineWith(spy, member, "KEY-1", {
                   limit: 2,
                   cursor: second.nextCursor!,
                 });
-                expect(third.items.map((i) => i.id)).toEqual([ids[4]!]);
+                expect(third.items.map((i) => i.id)).toEqual([ids[0]!]);
+                expect(third.items[0]?.comment?.id).toBe(commentId);
                 expect(third.nextCursor).toBeNull();
                 expect(limits).toEqual([3, 3, 3]);
                 expect(fetchedCounts).toEqual([3, 3, 1]);
@@ -623,6 +628,7 @@ describe("SQL keyset pagination", () => {
             ).padStart(16, "0");
 
             const auditScope = {
+              order: activityCursorOrder,
               org: ORG,
               member: member.id,
               projectId: undefined,
@@ -642,7 +648,7 @@ describe("SQL keyset pagination", () => {
               yield* Effect.flip(listAuditWith(sqliteAuditStore(db), member, { cursor: auditBad })),
             ).toMatchObject({ status: 400 });
 
-            const timelineScope = { org: ORG, timeline: ISSUE };
+            const timelineScope = { order: activityCursorOrder, org: ORG, timeline: ISSUE };
             const timelineGood = cursorAfter(timelineScope, `${validTimeKey}:${ISSUE}`);
             const timelineBad = cursorAfter(timelineScope, `9999999999999999:${ISSUE}`);
             expect(

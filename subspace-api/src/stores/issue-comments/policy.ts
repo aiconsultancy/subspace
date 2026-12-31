@@ -13,6 +13,7 @@ import type {
 import { importSource, type CommentProvenance } from "../../issue-provenance";
 import { validatedMentionsWith } from "../../mentions";
 import {
+  activityCursorOrder,
   ascendingTimeKey,
   byKey,
   cursorAfter,
@@ -245,7 +246,12 @@ export function issueTimelineWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const scope = { org: member.organisationId, timeline: issue.id, kind: query.kind };
+    const scope = {
+      order: activityCursorOrder,
+      org: member.organisationId,
+      timeline: issue.id,
+      kind: query.kind,
+    };
     const after = yield* readInboxCursor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const rows = yield* store.timeline(issue.id, { after, limit: limit + 1, kind: query.kind });

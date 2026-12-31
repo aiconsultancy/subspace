@@ -10,7 +10,7 @@ import {
   waitingForInitiative,
 } from "./stores/initiative-access/policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { encodeInboxCursor, readInboxCursor } from "./paging";
+import { activityCursorOrder, encodeInboxCursor, readInboxCursor } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import {
   type AuditActor,
@@ -98,6 +98,7 @@ export function listAuditWith(
     const projectId = project ? yield* readAuditProject(store, member, policy, project) : undefined;
     if (!projectId && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const scope = {
+      order: activityCursorOrder,
       org: member.organisationId,
       member: member.id,
       projectId,
