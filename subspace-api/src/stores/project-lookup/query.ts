@@ -1,4 +1,4 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import { projectReference } from "./lookup";
@@ -31,7 +31,7 @@ export function projectsScope(
     or(
       ids.length ? inArray(projects.id, ids) : undefined,
       keys.length ? inArray(projects.key, keys) : undefined,
-    ),
+    ) ?? sql`false`,
   );
 }
 

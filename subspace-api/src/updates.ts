@@ -275,7 +275,6 @@ export type Access = {
   readonly isAdmin: boolean;
   readonly fingerprint: string;
   readonly operated?: Set<string>;
-  readonly actor?: Member;
   readonly projects: ReadonlySet<string>;
   readonly readableProjects: ReadonlySet<string>;
   readonly data: IssueChange | DecisionChange | EvidenceChange | DocumentChange | null;
@@ -283,7 +282,7 @@ export type Access = {
 };
 
 /** What a member may read, whatever a stream asks for. In organisation mode that is every project. */
-type MemberAccess = Omit<Access, "projects">;
+type MemberAccess = Omit<Access, "projects"> & { readonly actor: Member };
 
 /** The access of one stream: the projects it asked for that the member can still read. */
 const requestedAccess = <A extends MemberAccess>(access: A, requested: ReadonlySet<string>) => ({
@@ -498,7 +497,6 @@ type EventAccess<E, R> = Access & { readonly badge?: Effect.Effect<string | null
 function eventAccess(member: Member, store: NotificationReads, update: StreamEvent) {
   return Effect.gen(function* () {
     const access = yield* memberAccess(member, update);
-    if (!access.actor) return access;
     if (
       (update.event === "notificationsChanged" && update.inboxUserId === member.id) ||
       (update.event === "channelStatusChanged" && access.operated?.has(update.fleetId))

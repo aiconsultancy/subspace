@@ -117,6 +117,9 @@ const checkAdmission = Effect.gen(function* () {
       admission = "accepted";
     }
     const first = projects[0]!;
+    const second = projects[1]!;
+    expect((yield* open([first.id, second.key])).status).toBe(200);
+    expect(admitted!.projects).toEqual(new Set([first.id, second.id]));
     expect((yield* open([first.key, first.key.toLowerCase(), first.id.toUpperCase()])).status).toBe(
       200,
     );

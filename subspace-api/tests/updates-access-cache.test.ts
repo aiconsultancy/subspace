@@ -172,30 +172,6 @@ describe("SSE subscriber access caching", () => {
   test.each(["issueChanged", "channelStatusChanged"] as const)(
     "invalidates cached policy immediately on accessChanged and drops a queued %s",
     async (event) => {
-      const actor: NonNullable<Access["actor"]> = {
-        id: USER,
-        organisationId: ORG,
-        subject: "lead@example.com",
-        email: "lead@example.com",
-        displayName: "Example Lead",
-        role: "member",
-        tokenRole: null,
-        active: true,
-        agentRank: null,
-        agentFleet: null,
-        agentFleetId: null,
-        agentShipId: null,
-        agentShip: null,
-        agentModel: null,
-        agentIrcNick: null,
-        username: null,
-        registeredById: null,
-        deactivatedById: null,
-        deactivatedAt: null,
-        version: 1,
-        createdAt: new Date(0),
-        updatedAt: new Date(0),
-      };
       const events = await Effect.runPromise(
         Effect.gen(function* () {
           const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
@@ -209,7 +185,6 @@ describe("SSE subscriber access caching", () => {
           };
           const granted: Access = {
             mode: "scoped",
-            actor,
             isAdmin: false,
             fingerprint: "scoped:granted",
             operated: new Set([ORG]),
@@ -219,7 +194,6 @@ describe("SSE subscriber access caching", () => {
           };
           const revoked: Access = {
             mode: "scoped",
-            actor,
             isAdmin: false,
             fingerprint: "scoped:revoked",
             operated: new Set(),
