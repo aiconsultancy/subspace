@@ -222,16 +222,7 @@ export function listCommentsWith(
     const limit = query.limit ?? 50;
     const result =
       before === null
-        ? yield* page(
-            items,
-            {
-              ...replyScope(member, issue.id, root),
-              ...(query.archived ? { archived: true } : {}),
-            },
-            commentKey,
-            limit,
-            query.cursor,
-          )
+        ? yield* page(items, replyScope(member, issue.id, root), commentKey, limit, query.cursor)
         : yield* olderReplies(items, before, limit);
     return {
       ...result,

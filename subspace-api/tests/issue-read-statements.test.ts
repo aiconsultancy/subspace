@@ -248,13 +248,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const archived = await stack.call<Page<Comment>>(
         200,
-        `${path}?archived=true&replies=3`,
+        `${path}?archived=true&replies=2`,
         stack.viewer,
       );
-      expect(archived.items.map(({ replies }) => replies!.items)).toEqual([
-        (await thread(short)).items,
-      ]);
-      expect(archived.items[0]!.replies!.items[0]).toMatchObject({
+      expect(archived.items.map(({ id }) => id)).toEqual([short]);
+      const { items: start, nextCursor } = archived.items[0]!.replies!;
+      const last = await thread(short, `?cursor=${encodeURIComponent(nextCursor!)}`);
+      expect(last.items).toHaveLength(1);
+      expect([...start, ...last.items]).toEqual((await thread(short)).items);
+      expect(start[0]).toMatchObject({
         id: deleted!.id,
         body: "",
         mentions: [],
