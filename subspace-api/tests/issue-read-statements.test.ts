@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Tracer } from "effect";
 import {
   documentsStack,
   type Caller,
@@ -24,11 +25,26 @@ const shown = ({ id, mentions, media }: Comment) => ({
   mediaId: media[0]!.mediaId,
 });
 type Page<T> = { items: T[]; nextCursor: string | null };
+type Shown = ReturnType<typeof shown>;
+
+const uuid = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
+const minutes = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
 for (const engine of ["sqlite", "postgres"] as const) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`issue reads on ${engine}`, () => {
     let stack: DocumentsStack;
     let project: string;
+    /** The spans of a request that a test measures; null keeps none. */
+    let traced: Tracer.Span[] | null = null;
+    const tracer = Tracer.make({
+      span(options) {
+        const span = new Tracer.NativeSpan(options);
+        traced?.push(span);
+        return span;
+      },
+    });
+    let made = 0;
 
     const create = (title: string, input = {}) =>
       stack.post<Issue>(
@@ -38,84 +54,151 @@ for (const engine of ["sqlite", "postgres"] as const) {
         201,
       );
 
-    async function image(issueId: string) {
-      const id = crypto.randomUUID();
-      const now = engine === "sqlite" ? Date.now() : "now()";
-      await stack.run(`insert into uploads (id, organisation_id, issue_id, uploaded_by_id, kind,
-          state, file_name, content_type, size_bytes, sha256, created_at)
-        values ('${id}', '${stack.organisationId}', '${issueId}', '${stack.admin.id}', 'image',
-          'ready', 'shot.png', 'image/png', 5, '${"a".repeat(64)}', ${now})`);
-      return id;
-    }
+    /** A time in one January. PostgreSQL also stores the microseconds, which must not count. */
+    const time = (minute: number, micros = 0) => {
+      const at = Date.UTC(2026, 0, 1, 0, minute);
+      if (engine === "sqlite") return at;
+      return `${new Date(at).toISOString().slice(0, -1)}${String(micros).padStart(3, "0")}Z`;
+    };
+    const insert = (table: string, rows: readonly Record<string, string | number | null>[]) => {
+      const values = rows.map((row) =>
+        Object.values(row).map((value) =>
+          typeof value === "string" ? `'${value}'` : (value ?? "null"),
+        ),
+      );
+      return stack.run(`insert into ${table} (${Object.keys(rows[0]!).join(", ")})
+        values ${values.map((row) => `(${row.join(", ")})`).join(", ")}`);
+    };
 
-    /** Posts comments that each name a person and show a picture of their own. */
-    async function discuss({ id }: Issue, count: number, parentCommentId?: string) {
+    /**
+     * Stores a comment for each minute, with its activity, that names a person and shows a picture
+     * of its own. IDs count up, so comments of the same minute keep the order given here. They are
+     * stored newest first, with falling microseconds, so that no other order gives the same.
+     */
+    async function discuss({ id: issueId }: Issue, at: readonly number[], root?: string) {
       const people = [stack.lead, stack.owner, stack.contributor, stack.viewer];
-      const made: { id: string; userId: string; mediaId: string }[] = [];
-      for (let index = 0; index < count; index++) {
-        const userId = people[index % people.length]!.id;
-        const mediaId = await image(id);
-        const body = `For @[Someone](member:${userId}) ![Shot](subspace-media:${mediaId})`;
-        const input = { body, parentCommentId };
-        const comment = await stack.post<Versioned>(
-          `/issues/${id}/comments`,
-          input,
-          stack.admin,
-          201,
-        );
-        made.push({ id: comment.id, userId, mediaId });
-      }
-      return made;
+      const scope = { organisation_id: stack.organisationId, issue_id: issueId };
+      const by = stack.admin.id;
+      const seeds = at.map((minute, index) => {
+        const order = ++made;
+        const comment: Shown = {
+          id: uuid(order),
+          userId: people[order % people.length]!.id,
+          mediaId: uuid(order + 1e6),
+        };
+        return { order, comment, at: time(minute, at.length - index) };
+      });
+      const stored = seeds.toReversed();
+      await insert(
+        "uploads",
+        stored.map(({ comment, at: created_at }) => ({
+          ...scope,
+          id: comment.mediaId,
+          uploaded_by_id: by,
+          kind: "image",
+          state: "ready",
+          file_name: "shot.png",
+          content_type: "image/png",
+          size_bytes: 5,
+          sha256: "a".repeat(64),
+          created_at,
+        })),
+      );
+      await insert(
+        "issue_comments",
+        stored.map(({ comment: { id, userId, mediaId }, at: created_at }) => ({
+          ...scope,
+          id,
+          parent_comment_id: root ?? null,
+          author_id: by,
+          body: `For @[Someone](member:${userId}) ![Shot](subspace-media:${mediaId})`,
+          created_at,
+          resolved_at: root ? null : created_at,
+          resolved_by_id: root ? null : by,
+        })),
+      );
+      await insert(
+        "issue_activity",
+        stored.map(({ order, comment }) => ({
+          ...scope,
+          id: uuid(order + 2e6),
+          actor_id: by,
+          kind: "comment.created",
+          data: JSON.stringify({ commentId: comment.id }),
+          created_at: time(order),
+        })),
+      );
+      return seeds.map(({ comment }) => comment);
     }
 
     async function read<T>(path: string, by: Caller) {
-      stack.statements();
-      const body = await stack.call<T>(200, path, by);
-      return { body, statements: stack.statements() };
+      const spans: Tracer.Span[] = (traced = []);
+      const body = await stack.call<T>(200, path, by).finally(() => (traced = null));
+      const statements = spans.flatMap((span) => {
+        const text = span.attributes.get("db.query.text");
+        return typeof text === "string" ? [text] : [];
+      });
+      // Without this, a count of nothing would pass.
+      expect(statements.some((text) => text.includes('from "issues"'))).toBe(true);
+      return { body, statements };
     }
 
     beforeAll(async () => {
-      stack = await documentsStack(engine);
+      stack = await documentsStack(engine, tracer);
       const initiative = await stack.initiative("Reads");
       project = (await stack.project("READ", initiative.id)).id;
     }, 30_000);
     afterAll(() => stack?.close());
 
     test("a page of comments takes as many statements for twelve as for two", async () => {
-      const counts: Record<string, number[]> = {};
-      const count = (name: string, statements: readonly string[]) =>
-        (counts[name] ??= []).push(statements.length);
-      for (const size of [2, 12]) {
-        const issue = await create(`Discussed ${size}`);
-        const path = `/issues/${issue.id}/comments`;
-        const roots = await discuss(issue, size);
-        const first = roots[0]!.id;
-        const replies = await discuss(issue, size, first);
-        for (const { id } of roots) await stack.put(`${path}/${id}/resolution`, { resolved: true });
-        for (const [who, by] of Object.entries({ admin: stack.admin, viewer: stack.viewer })) {
-          const page = await read<Page<Comment>>(path, by);
-          expect(page.body.items.map(shown)).toEqual(roots);
-          expect(page.body.items.map(({ resolvedBy }) => resolvedBy?.userId)).toEqual(
-            roots.map(() => stack.admin.id),
+      const issue = await create("Discussed");
+      const roots = await discuss(issue, minutes(1, 12));
+      const first = roots[0]!.id;
+      // The second and the third are of the same minute, so a page of two ends inside the tie.
+      const replies = await discuss(issue, [20, 21, ...minutes(21, 30)], first);
+      const newest = [...roots, ...replies].toReversed();
+      const path = `/issues/${issue.id}`;
+      for (const [who, by] of Object.entries({ admin: stack.admin, viewer: stack.viewer })) {
+        const counts: Record<string, number[]> = {};
+        const page = async <T>(name: string, query: string) => {
+          const { body, statements } = await read<Page<T>>(`${path}/${query}`, by);
+          (counts[name] ??= []).push(statements.length);
+          return body.items;
+        };
+        for (const limit of [2, 12]) {
+          const plain = await page<Comment>("roots", `comments?limit=${limit}`);
+          expect(plain.map(shown)).toEqual(roots.slice(0, limit));
+          expect(plain.map(({ resolvedBy }) => resolvedBy?.userId)).toEqual(
+            plain.map(() => stack.admin.id),
           );
-          count(`roots for the ${who}`, page.statements);
-          const thread = await read<Page<Comment>>(`${path}/${first}/replies`, by);
-          expect(thread.body.items.map(shown)).toEqual(replies);
-          count(`replies for the ${who}`, thread.statements);
-          const activity = await read(`/issues/${issue.id}/activity`, by);
-          count(`activity for the ${who}`, activity.statements);
+          const threads = await page<Comment>("threads", `comments?limit=${limit}&replies=10`);
+          expect(threads.flatMap((root) => root.replies!.items.map(shown))).toEqual(
+            replies.slice(0, 10),
+          );
+          const thread = `comments/${first}/replies?limit=${limit}`;
+          expect((await page<Comment>("replies", thread)).map(shown)).toEqual(
+            replies.slice(0, limit),
+          );
+          const activity = `activity?kind=comment.created&limit=${limit}`;
+          expect(
+            (await page<{ comment: Comment }>("activity", activity)).map(({ comment }) =>
+              shown(comment),
+            ),
+          ).toEqual(newest.slice(0, limit));
         }
+        for (const [name, [few, many]] of Object.entries(counts))
+          expect(many, `${name} for the ${who}`).toBe(few!);
       }
-      for (const [name, [few, many]] of Object.entries(counts)) expect(many, name).toBe(few!);
     }, 60_000);
 
     test("a page of roots holds each thread's first replies when asked", async () => {
       const issue = await create("Threads");
       const path = `/issues/${issue.id}/comments`;
-      const roots = await discuss(issue, 3);
+      const roots = await discuss(issue, [1, 2, 3]);
       const [long, none, short] = roots.map(({ id }) => id) as [string, string, string];
-      const longReplies = await discuss(issue, 5, long);
-      const shortReplies = await discuss(issue, 2, short);
+      // The third and the fourth are of the same minute, so the first replies end inside the tie.
+      const longReplies = await discuss(issue, [4, 5, 6, 6, 7], long);
+      const shortReplies = await discuss(issue, [4, 5, 6], short);
       const plain = await read<Page<Comment>>(path, stack.viewer);
       expect(plain.body.items.map((root) => "replies" in root)).toEqual([false, false, false]);
 
@@ -134,6 +217,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const thread = (id: string, query = "") =>
         stack.call<Page<Comment>>(200, `${path}/${id}/replies${query}`, stack.viewer);
       const rest = await thread(long, `?cursor=${encodeURIComponent(first!.nextCursor!)}`);
+      expect(rest.items.map(shown)).toEqual(longReplies.slice(3));
       expect([...first!.items, ...rest.items]).toEqual((await thread(long)).items);
       expect(rest.nextCursor).toBeNull();
       expect((await thread(none)).items).toEqual([]);
@@ -164,7 +248,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       await create("Child", { parentId: main.id });
       await create("Blocker", { relations: { blocks: [main.id] } });
-      await discuss(main, 2);
+      await discuss(main, [1, 2]);
       const items = [{ text: "One" }, { text: "Two" }];
       await stack.post(`/issues/${main.id}/todos`, { items }, stack.admin, 201);
       await stack.put(`/issues/${main.id}/subscription`, { subscribed: true }, stack.viewer);
