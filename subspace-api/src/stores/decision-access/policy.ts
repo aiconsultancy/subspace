@@ -37,16 +37,6 @@ type Project = Pick<
 >;
 type Actor = Pick<Member, "id" | "role" | "agentRank" | "source">;
 type Target = NonNullable<ReturnType<typeof approvalTarget>>;
-export type AnswerTarget = {
-  readonly decisionId: string;
-  readonly projectId: string;
-  readonly approval: Target;
-};
-
-export type ApprovalAnswer = {
-  readonly readable: boolean;
-  readonly document: ApprovalDocument | undefined;
-};
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 
 export type ApprovalDocument = {
@@ -131,25 +121,23 @@ export function currentApprovalDocument(
   reads: Pick<ApprovalReads, "currentDocument">,
   projectId: string,
   approval: Target,
-  answer?: ApprovalAnswer,
 ) {
-  const document = answer
-    ? Effect.succeed(answer.document)
-    : reads.currentDocument(projectId, approval);
-  return document.pipe(
-    Effect.flatMap((current) =>
-      current
-        ? Effect.succeed(current)
-        : Effect.fail(
-            problem(
-              409,
-              approval.field === "designApproval"
-                ? "Choose the current design revision on an active issue in this project."
-                : "Choose the current document revision on an active issue in this project.",
+  return reads
+    .currentDocument(projectId, approval)
+    .pipe(
+      Effect.flatMap((current) =>
+        current
+          ? Effect.succeed(current)
+          : Effect.fail(
+              problem(
+                409,
+                approval.field === "designApproval"
+                  ? "Choose the current design revision on an active issue in this project."
+                  : "Choose the current document revision on an active issue in this project.",
+              ),
             ),
-          ),
-    ),
-  );
+      ),
+    );
 }
 
 type ApprovalReply = { readonly approving: boolean; readonly ruleVersion?: string };
@@ -177,12 +165,11 @@ export function requireCurrentApproval(
   reads: Pick<ApprovalReads, "currentDocument" | "hasDesignEvidence" | "isCandidate">,
   project: Project,
   approval: Target | undefined,
-  options: ApprovalReply &
-    ApprovalRuleCheck & { readonly reviewer?: ApprovalReviewer; readonly answer?: ApprovalAnswer },
+  options: ApprovalReply & ApprovalRuleCheck & { readonly reviewer?: ApprovalReviewer },
 ) {
   return Effect.gen(function* () {
     const document = approval
-      ? yield* currentApprovalDocument(reads, project.id, approval, options.answer)
+      ? yield* currentApprovalDocument(reads, project.id, approval)
       : undefined;
     yield* requireApprovalRule(project, document, options);
     const progress =
@@ -382,7 +369,6 @@ export function requireDecisionAnswerWith(
   project: Project,
   reply?: ApprovalReply,
   contribution = requireDecisionContributor(member, policy, project),
-  answer?: ApprovalAnswer,
 ) {
   return Effect.gen(function* () {
     const admin = isAdministrator(member);
@@ -404,17 +390,13 @@ export function requireDecisionAnswerWith(
     if (member.agentRank && (decision.choices || (policy && decision.madeByType === "human")))
       return yield* Effect.fail(problem(403, "A person must resolve this decision."));
     const approval = approvalTarget(decision.choices);
-    if (
-      !admin &&
-      !(answer?.readable ?? (yield* canReadDecisionApproval(reads, policy, decision.choices)))
-    )
+    if (!admin && !(yield* canReadDecisionApproval(reads, policy, decision.choices)))
       return yield* Effect.fail(problem(404, "Document not found."));
     return yield* requireCurrentApproval(reads, project, approval, {
       approving: reply?.approving ?? false,
       ruleVersion: reply?.ruleVersion,
       decisionVersion: decision.version,
       reviewer: { member, decision },
-      answer,
     });
   });
 }
@@ -426,7 +408,6 @@ export function canAnswerDecisionWith(
   decision: OwnedProposal,
   project: Project,
   contribution = requireDecisionContributor(member, policy, project),
-  answer?: ApprovalAnswer,
 ) {
   if (member.agentRank && decision.recordedById !== member.id) return Effect.succeed(false);
   return requireDecisionAnswerWith(
@@ -437,7 +418,6 @@ export function canAnswerDecisionWith(
     project,
     undefined,
     contribution,
-    answer,
   ).pipe(
     Effect.as(true),
     Effect.catchIf(

@@ -1,9 +1,10 @@
 import { and, eq, inArray, isNull, ne, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import type { approvalTarget } from "../../decision-choices";
 import { column } from "../../db/column";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { ReadRows } from "../fleet-reads/queries";
-import type { ApprovalAnswer, AnswerTarget } from "./policy";
+import type { ApprovalDocument } from "./policy";
 import { Effect } from "effect";
 
 import {
@@ -14,6 +15,17 @@ import {
 } from "../documents/issue-home";
 
 type ApprovalTargetTables = IssueDocumentTables & Pick<typeof postgres | typeof sqlite, "issues">;
+
+export type AnswerTarget = {
+  readonly decisionId: string;
+  readonly projectId: string;
+  readonly approval: NonNullable<ReturnType<typeof approvalTarget>>;
+};
+
+export type ApprovalAnswer = {
+  readonly readable: boolean;
+  readonly document: ApprovalDocument | undefined;
+};
 
 export type ApprovalTargetRef = {
   readonly documentId: string;

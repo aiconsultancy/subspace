@@ -11,9 +11,14 @@ import { documents, issueDocuments, issues, users } from "../../db/sqlite-schema
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
-import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
+import {
+  type AnswerTarget,
+  type ApprovalAnswer,
+  type ApprovalTargetRef,
+  approvalTargetQueries,
+} from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
-import type { AnswerTarget, ApprovalAnswer, ApprovalDocument, ApprovalReads } from "./policy";
+import type { ApprovalDocument, ApprovalReads } from "./policy";
 
 const target = approvalTargetQueries({ documents, issueDocuments, issues });
 

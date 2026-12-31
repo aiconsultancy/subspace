@@ -100,17 +100,6 @@ type Pull = {
 };
 const isPull = (a: Ask) => a.kind === "merge" || a.kind === "review";
 
-export function requestIssues(asks: readonly SavedAsk[]) {
-  const issues = new Set<string>();
-  const pulls = new Set<string>();
-  for (const ask of asks) {
-    if (!ask.issueId) continue;
-    issues.add(ask.issueId);
-    if (isPull(ask)) pulls.add(ask.issueId);
-  }
-  return { issues: [...issues], pulls: [...pulls] };
-}
-
 const isClosed = (p: Pull, a: Ask) =>
   p.state !== "open" ||
   (a.kind === "review" &&

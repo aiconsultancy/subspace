@@ -7,7 +7,6 @@ import {
   disposition,
   requestStatus,
   requestId,
-  requestIssues,
   savedRequests,
   storeRequests,
   type Bindings,
@@ -494,7 +493,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
       tx,
       member,
       fleet,
-      requestIssues(addressedAsks.map(({ ask }) => ask)),
+      addressedAsks.map(({ ask }) => ask),
       observedChannels.includes(null)
         ? undefined
         : observedChannels.filter((ship): ship is string => ship !== null),
@@ -785,7 +784,7 @@ export function reconcile<E = never>(
       tx,
       member,
       fleet,
-      requestIssues(ledger?.actions ?? []),
+      ledger?.actions,
       ship === null ? undefined : [ship],
     );
     const due = refresh || oldDue === null || now >= oldDue;

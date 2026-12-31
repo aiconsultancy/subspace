@@ -487,8 +487,43 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
     expect(items[0]?.actions.map((action) => action.reference).sort()).toEqual(
       Array.from({ length: 47 }, (_, i) => `D-${i + 103}-WEB`),
     );
+
+    const archivedIssue = issues[3]!;
+    const archived = approvals[3]!.decision;
+    const custom = approvals[5]!;
+    const typeId = crypto.randomUUID();
+    const catalogued = { id: typeId, organisationId: org, name: "Runbook" };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.projectDocumentTypes).values(catalogued),
+      sqlite: ({ db }) =>
+        db.insert(sqlite.projectDocumentTypes).values({
+          ...catalogued,
+          ...workflowStateNameValues(catalogued),
+        }),
+    });
+    yield* alter(sql`update projects
+      set human_approval_approvers=${JSON.stringify({ spec: reader.id, [typeId]: f.owner.id })}
+      where id=${custom.decision.projectId} returning id`);
+    yield* alter(sql`update project_documents set type_id=${typeId}
+      where id=${custom.document.id} returning id`);
+    yield* alter(
+      sql`update issues set archived_at=created_at where id=${archivedIssue.id} returning id`,
+    );
+    expect((yield* decisionDetail(reader, archived.id)).canAnswer).toBe(false);
+    expect((yield* decisionDetail(reader, custom.decision.id)).canAnswer).toBe(false);
+    const remaining = approvals
+      .slice(3)
+      .map(({ decision }) => decision)
+      .filter((d) => d.primaryIssueId !== archivedIssue.id && d.id !== custom.decision.id);
+    const page = yield* channelStatuses(reader, fleet);
+    const badge = yield* channelRequestCounts(reader, fleet);
+    expect(page.items[0]?.actions.map(({ id }) => id).sort()).toEqual(
+      remaining.map(({ id }) => id).sort(),
+    );
+    expect(badge.items).toEqual([{ fleetId: fleet, count: remaining.length }]);
     yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
     yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
+    yield* alter(sql`delete from project_document_types where id=${typeId} returning id`);
     yield* alter(
       sql`update projects set human_approval_approvers='{}' where id=${f.project.id} returning id`,
     );
@@ -590,7 +625,6 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     expect((yield* channelStatus(owner, fleet, {})).actions.map(({ id }) => id).sort()).toEqual(
       [f.decision.id, requestId(null, asks[0]!.id)].sort(),
     );
-    yield* alter(sql`delete from github_pull_requests where organisation_id=${org} returning id`);
     for (const issue of extraIssues)
       yield* alter(sql`delete from issues where id=${issue.id} returning id`);
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
@@ -600,6 +634,7 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
 
     const reader = yield* channelReader(f, "Admiral");
     const observer = yield* channelReader(f, "Observer");
+    const projectReader = yield* channelReader(f, "Project reader");
     const moved = crypto.randomUUID();
     const hidden = crypto.randomUUID();
     yield* alter(sql`insert into initiatives (id, organisation_id, owner_id, fleet_id, name) values
@@ -612,11 +647,14 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       (${org}, ${f.initiative.id}, ${reader.id}, 'contributor'),
       (${org}, ${moved}, ${reader.id}, 'contributor'),
       (${org}, ${f.initiative.id}, ${observer.id}, 'viewer') returning user_id`);
+    yield* alter(sql`insert into project_memberships (organisation_id, project_id, user_id, role)
+      values (${org}, ${localIssue.projectId}, ${projectReader.id}, 'viewer') returning user_id`);
     yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role) values
       (${org}, ${fleet}, ${reader.id}, 'admiral'),
       (${org}, ${second}, ${reader.id}, 'admiral'),
       (${org}, ${third}, ${reader.id}, 'admiral'),
-      (${org}, ${fleet}, ${observer.id}, 'observer') returning user_id`);
+      (${org}, ${fleet}, ${observer.id}, 'observer'),
+      (${org}, ${fleet}, ${projectReader.id}, 'admiral') returning user_id`);
     const addressed = {
       ...question(reader.id),
       origin: requestOwner(fleet, admiral.id, "rearAdmiral", null),
@@ -625,26 +663,60 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     const stale = question(reader.id, movedIssue);
     const local = question(reader.id, localIssue);
     const unrouted = question(reader.id);
-    yield* saveAsks(org, fleet, [addressed, other, stale, local]);
+    const direct = question(projectReader.id, localIssue);
+    const neighbour = question(projectReader.id, f.issue);
+    yield* saveAsks(org, fleet, [addressed, other, stale, local, direct, neighbour]);
     yield* saveAsks(org, third, [unrouted]);
+    const directPage = yield* channelStatus(projectReader, fleet, {});
+    expect(directPage.actions.map(({ id }) => id)).toEqual([requestId(null, direct.id)]);
+    expect((yield* channelRequestCounts(projectReader, fleet)).items).toEqual([
+      { fleetId: fleet, count: 1 },
+    ]);
     const beforeMove = yield* measured(channelStatus(reader, fleet, {}));
     const beforeCount = yield* measured(channelRequestCounts(reader, fleet));
     expect(beforeMove.result.actions.map(({ id }) => id)).toContain(requestId(null, local.id));
     expect(beforeCount.result.items).toEqual([{ fleetId: fleet, count: 3 }]);
-    expect(
-      [beforeMove, beforeCount].map(({ statements }) =>
-        statements.some((statement) => statement.includes("join issue_pull_request_links")),
-      ),
-    ).toEqual([false, false]);
+    const readsPulls = ({ statements }: { statements: string[] }) =>
+      statements.some((statement) => statement.includes("join issue_pull_request_links"));
+    expect([beforeMove, beforeCount].map(readsPulls)).toEqual([false, false]);
+
+    const linkAsk = (ask: SavedAsk, issue: typeof localIssue) =>
+      Effect.gen(function* () {
+        const pull = pulls[0]!;
+        yield* alter(sql`insert into project_repositories (organisation_id, project_id, repository)
+          values (${org}, ${issue.projectId}, ${pull.repository}) returning project_id`);
+        yield* alter(sql`insert into issue_pull_request_links
+          (organisation_id, issue_id, pull_request_id, kind, sources)
+          values (${org}, ${issue.id}, ${pull.id}, 'mentions', '[]') returning issue_id`);
+        return {
+          ...ask,
+          kind: "merge" as const,
+          reference: `${pull.repository}#${pull.number}`,
+          pullId: pull.id,
+        };
+      });
+    const localPull = yield* linkAsk(local, localIssue);
+    yield* saveAsks(org, fleet, [addressed, other, stale, localPull]);
+    const linkedCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect(linkedCount.result.items).toEqual([{ fleetId: fleet, count: 3 }]);
+    expect(readsPulls(linkedCount)).toBe(true);
     yield* moveToProject(owner, localIssue, movedIssue.projectId);
-    const afterMove = yield* channelStatus(reader, fleet, {});
-    const afterCount = yield* channelRequestCounts(reader, fleet);
-    expect({ page: afterMove.actions.map(({ id }) => id).sort(), badge: afterCount.items }).toEqual(
-      {
-        page: [requestId(null, addressed.id), requestId(null, stale.id)].sort(),
-        badge: [{ fleetId: fleet, count: 2 }],
-      },
-    );
+    const afterMove = yield* measured(channelStatus(reader, fleet, {}));
+    const afterCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect({
+      page: afterMove.result.actions.map(({ id }) => id).sort(),
+      badge: afterCount.result.items,
+      pullReads: [afterMove, afterCount].map(readsPulls),
+    }).toEqual({
+      page: [requestId(null, addressed.id), requestId(null, stale.id)].sort(),
+      badge: [{ fleetId: fleet, count: 2 }],
+      pullReads: [false, false],
+    });
+    const routedPull = yield* linkAsk(stale, movedIssue);
+    yield* saveAsks(org, fleet, [addressed, other, routedPull]);
+    expect((yield* channelRequestCounts(reader, fleet)).items).toEqual([
+      { fleetId: fleet, count: 2 },
+    ]);
     yield* alter(sql`update initiatives set fleet_id=${second} where id=${moved} returning id`);
 
     const decision = {
@@ -664,11 +736,13 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     expect(first.actions.map(({ id }) => id)).toEqual([requestId(null, addressed.id)]);
     const next = yield* channelStatus(reader, second, {});
     expect(next.actions.map(({ id }) => id)).toEqual([decision.id]);
-    expect((yield* channelRequestCounts(reader)).items).toEqual([
+    const rerouted = yield* measured(channelRequestCounts(reader));
+    expect(rerouted.result.items).toEqual([
       { fleetId: fleet, count: 1 },
       { fleetId: second, count: 1 },
       { fleetId: third, count: 0 },
     ]);
+    expect(readsPulls(rerouted)).toBe(false);
     for (const { decision: approval } of approvals) {
       const single = yield* decisionDetail(reader, approval.id);
       expect(single.canAnswer).toBe(false);
@@ -725,7 +799,10 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
     yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
-    yield* alter(sql`delete from users where id in (${reader.id}, ${observer.id}) returning id`);
+    yield* alter(sql`delete from github_pull_requests where organisation_id=${org} returning id`);
+    yield* alter(
+      sql`delete from users where id in (${reader.id}, ${observer.id}, ${projectReader.id}) returning id`,
+    );
     yield* removeProject(unplaced);
     yield* removeProject(localIssue);
     yield* removeProject(movedIssue);
@@ -1815,6 +1892,12 @@ function secondShip(f: ReturnType<typeof fixture>) {
   };
 }
 
+function expectShipWork(statements: string[]) {
+  const work = statements.filter((statement) => statement.includes('as "lastClosure"'));
+  expect(work).toHaveLength(1);
+  expect(work[0]).toMatch(/u\.agent_ship_id in \((?:\$\d+|\?)\)/u);
+}
+
 function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: Member) {
   return Effect.gen(function* () {
     const shipId = captain.agentShipId!;
@@ -1834,12 +1917,9 @@ function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: 
     });
     const read = () => channelStatus(officer, fleet, { shipId });
     const renew = () => reconcileChannelStatus(officer, fleet, {});
-    const { statements } = yield* measured(read());
-    const work = statements.filter((statement) => statement.includes('as "lastClosure"'));
-    expect(work).toHaveLength(1);
-    expect(work[0]).toMatch(/u\.agent_ship_id in \((?:\$\d+|\?)\)/u);
+    expectShipWork((yield* measured(read())).statements);
 
-    yield* renew();
+    expectShipWork((yield* measured(renew())).statements);
     const before = fence(yield* read());
     const observations = () =>
       alter<{ maintenance: string }>(sql`
@@ -1889,6 +1969,14 @@ function verifyCondensed(
     // A missed lease keeps this boundary due. Only the ship being repaired
     // may supply a replacement after that boundary.
     yield* publish(captain, "Before repair.");
+    const firstPublication = yield* measured(channelStatuses(owner, fleet));
+    expect(
+      firstPublication.result.items.find(({ shipId }) => shipId === captain.agentShipId)?.current,
+    ).toMatchObject({ headline: "Before repair." });
+    expect(
+      firstPublication.result.items.find(({ shipId }) => shipId === other.agentShipId)?.current,
+    ).toBeNull();
+    expectShipWork(firstPublication.statements);
     yield* publish(other, "Original update.");
     const initial = yield* refresh();
     const tick = Date.now();

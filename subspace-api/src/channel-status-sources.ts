@@ -8,7 +8,7 @@ import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
 import { problem } from "./problems";
 import { atCutoff, changesAfter, observeWork, type Cutoff } from "./stores/briefing-cutoff";
-import type { requestIssues } from "./stores/channel-maintenance";
+import type { SavedAsk } from "./stores/channel-maintenance";
 import { effectiveFleetRole, readAuthority } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
@@ -16,7 +16,7 @@ import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite
 import { visibleProject, type InitiativePolicy } from "./stores/initiative-access/policy";
 import { decisionApprovalReadsPostgres } from "./stores/decision-access/postgres";
 import { decisionApprovalReadsSqlite } from "./stores/decision-access/sqlite";
-import { canAnswerDecisionWith } from "./stores/decision-access/policy";
+import { canAnswerDecisionWith, type ApprovalReads } from "./stores/decision-access/policy";
 import { rowData } from "./stores/decision-reads/postgres";
 import { rowDataSqlite } from "./stores/decision-reads/sqlite";
 
@@ -303,18 +303,16 @@ function requests(
     const byId = new Map(data.map((row) => [row.decision.id, row] as const));
     for (const candidate of candidates) {
       const row = byId.get(candidate.id);
-      if (
-        !row ||
-        !(yield* canAnswerDecisionWith(
-          approvals,
-          actor,
-          actionPolicy,
-          row.decision,
-          row.project,
-          undefined,
-          answers.get(candidate.id),
-        ))
-      )
+      if (!row) continue;
+      const answer = answers.get(candidate.id);
+      const reads: ApprovalReads = answer
+        ? {
+            ...approvals,
+            canReadTarget: () => Effect.succeed(answer.readable),
+            currentDocument: () => Effect.succeed(answer.document),
+          }
+        : approvals;
+      if (!(yield* canAnswerDecisionWith(reads, actor, actionPolicy, row.decision, row.project)))
         continue;
       const d = row.decision;
       result.push({
@@ -412,14 +410,21 @@ function requestLinks(
   tx: SourceTx,
   org: string,
   projects: Project[],
-  saved: ReturnType<typeof requestIssues>,
+  saved: readonly { ask: SavedAsk; projects?: ReadonlySet<string> }[],
   assigned?: SQL,
 ) {
   return Effect.gen(function* () {
-    const bindings = yield* requestBindings(tx, org, projects, saved.issues);
-    const bound = new Set(bindings.map(({ id }) => id));
-    const pullIds = saved.pulls.filter((id) => bound.has(id));
-    const scope = or(assigned, pullIds.length ? sql`i.id in (${ids(pullIds)})` : undefined);
+    const issueIds = new Set(saved.flatMap(({ ask }) => (ask.issueId ? [ask.issueId] : [])));
+    const bindings = yield* requestBindings(tx, org, projects, [...issueIds]);
+    const bound = new Map(bindings.map((binding) => [binding.id, binding]));
+    const pullIds = new Set<string>();
+    for (const { ask, projects: scope } of saved) {
+      if (!ask.issueId || (ask.kind !== "merge" && ask.kind !== "review")) continue;
+      const binding = bound.get(ask.issueId);
+      if (binding && binding.reference === ask.issue && (!scope || scope.has(binding.projectId)))
+        pullIds.add(binding.id);
+    }
+    const scope = or(assigned, pullIds.size ? sql`i.id in (${ids([...pullIds])})` : undefined);
     const linked = projects.length && scope ? yield* pullSources(tx, org, projects, scope) : [];
     return { bindings, linked };
   });
@@ -430,7 +435,7 @@ export function channelRequestSources(
   tx: SourceTx,
   member: Member,
   fleets: string[],
-  saved: ReturnType<typeof requestIssues>,
+  saved: readonly { fleet: string; ask: SavedAsk }[],
 ) {
   return Effect.gen(function* () {
     const auth =
@@ -454,7 +459,11 @@ export function channelRequestSources(
         fleetProjects.set(fleet, new Set(inFleet.map((project) => project.id)));
     }
     const decisions = yield* requests(tx, actor, policy, visible, null);
-    const { bindings, linked } = yield* requestLinks(tx, actor.organisationId, visible, saved);
+    const scoped = saved.flatMap(({ fleet, ask }) => {
+      const projects = fleetProjects.get(fleet);
+      return projects ? [{ ask, projects }] : [];
+    });
+    const { bindings, linked } = yield* requestLinks(tx, actor.organisationId, visible, scoped);
     return { fleetProjects, decisions, bindings, linked };
   });
 }
@@ -466,7 +475,7 @@ export function channelStatusSources(
   tx: SourceTx,
   member: Member,
   fleet: string,
-  saved: ReturnType<typeof requestIssues> = { issues: [], pulls: [] },
+  saved: readonly SavedAsk[] = [],
   workShips?: string[],
 ) {
   return Effect.gen(function* () {
@@ -541,7 +550,7 @@ export function channelStatusSources(
       tx,
       actor.organisationId,
       visible,
-      saved,
+      saved.map((ask) => ({ ask })),
       assigned,
     );
     const decisionShip = sql`coalesce(u.agent_ship_id,w.agent_ship_id)`;
