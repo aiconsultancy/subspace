@@ -443,11 +443,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
       const restored = await rest<Item>(200, "/projects/PLAT/unarchive", "POST", {
         version: archived.version,
       });
-      const unlinked = await call<Item>("subspace_remove_project_repository", {
+      const unlinked = await call<Item>("subspace_set_project_repositories", {
         project: "PLAT",
-        repository: "example/platform",
+        repositories: [],
         version: restored.version,
       });
+      expect<unknown>(unlinked).toEqual({ project: "PLAT", version: restored.version + 1 });
       const latest = await call<Item>("subspace_list_initiative_repositories", {
         initiativeId: child.id,
       });
@@ -601,6 +602,36 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ({ id }) => id,
         ),
       ).not.toContain(target.id);
+    });
+
+    test("answers a move with the versions that the next edits need", async () => {
+      await createProject("HERE");
+      const { id: destinationProjectId } = await createProject("THERE");
+      const file = (title: string, parentId?: string) =>
+        call<Item & { identifier: string }>("subspace_create_issue", {
+          project: "HERE",
+          title,
+          summary: "A moved issue",
+          parentId,
+        });
+      const parent = await file("Parent");
+      const child = await file("Child", parent.id);
+      const { version } = await rest<Item>(200, `/issues/${parent.id}`);
+      const move = { issue: parent.id, destinationProjectId, version };
+      const { token } = await call<{ token: string }>("subspace_preview_issue_move", move);
+      const receipt = await call<{ issue: Item; moved: Item[] }>("subspace_move_issue", {
+        ...move,
+        token,
+      });
+      expect(receipt.issue).not.toHaveProperty("description");
+      expect(receipt.moved).toMatchObject([
+        { id: parent.id, version: receipt.issue.version, oldIdentifier: parent.identifier },
+        { id: child.id, oldIdentifier: child.identifier, newIdentifier: "THERE-3" },
+      ]);
+      await call("subspace_update_issue", {
+        issue: child.id,
+        changes: { version: receipt.moved[1]!.version, title: "Edited after the move" },
+      });
     });
   });
 }

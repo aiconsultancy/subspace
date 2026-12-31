@@ -94,10 +94,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
         createdBy: { userId: stack.admin.id },
       });
 
-      const change = { document: id, version: 1, title: "Route plan", content: "# Shorter\n" };
-      expect(
-        await tool<Saved>("subspace_update_project_document", change, stack.contributor),
-      ).toMatchObject({ outcome: "updated", document: { version: 2, revisionNumber: 2 } });
+      const change = {
+        document: id,
+        version: 1,
+        title: "Route plan",
+        content: "# Shorter\n\n".padEnd(2048, "x"),
+      };
+      const updated = await tool<Saved>(
+        "subspace_update_project_document",
+        change,
+        stack.contributor,
+      );
+      expect(updated).toMatchObject({
+        outcome: "updated",
+        document: { version: 2, revisionNumber: 2 },
+      });
+      expect(updated.document).not.toHaveProperty("content");
+      expect(await tool("subspace_get_document", { document: id })).toMatchObject({
+        content: change.content,
+      });
       expect(await tool("subspace_list_document_revisions", { document: id })).toMatchObject({
         items: [{ number: 2, savedBy: { userId: stack.contributor.id } }, { number: 1 }],
       });
