@@ -210,9 +210,10 @@ describe.skipIf(!testDatabase)(
     });
 
     /**
-     * A captain's briefing locks its registration and then its key credential, and its insert needs
-     * the organisation's row; provisioning locks that row first and then the captain's. The held
-     * credential stops the briefing between the two, so provisioning reaches the captain's row.
+     * The interleaving that used to deadlock: the held credential stops the briefing after it has
+     * locked its captain's row, while provisioning locks the organisation's row and then needs the
+     * captain's, and the briefing's insert needed the organisation's. Now the briefing takes the
+     * organisation's row KEY SHARE first, so provisioning waits for it there.
      */
     test("a briefing and a run that changes its captain both commit", async () => {
       const input = spec("locks-briefing", "briefing");
@@ -244,30 +245,49 @@ describe.skipIf(!testDatabase)(
       expect((await member(vireo.id)).agentModel).toBe("example-model-2");
     });
 
-    test("briefings do not wait for one another's organisation lock", async () => {
-      const first = await provision(spec("locks-briefings", "briefings"));
-      const vireo = first.officers.find((officer) => officer.name === "briefings-vireo")!;
-      const { captain, officer } = await signedCaptain(first.organisationId, vireo.id);
-      // Another briefing of the organisation, holding the lock a briefing takes on its row.
-      const holder = new pg.Client({ connectionString: database.url });
-      await holder.connect();
-      try {
-        await holder.query("BEGIN");
-        await holder.query("SELECT id FROM organisations WHERE id = $1 FOR KEY SHARE", [
+    test("a briefing finishes while another of the organisation waits", async () => {
+      const first = await provision(spec("locks-briefings", "briefings", ["Vireo", "Ouzel"]));
+      const signed = (name: string) =>
+        signedCaptain(
           first.organisationId,
-        ]);
-        const result = await run(
+          first.officers.find((officer) => officer.name === name)!.id,
+        );
+      const vireo = await signed("briefings-vireo");
+      const ouzel = await signed("briefings-ouzel");
+      const brief = ({ captain, officer }: Awaited<ReturnType<typeof signed>>) =>
+        run(
           reconcileChannelStatus(officer, first.fleetId, {
             expectedOfficerId: captain.id,
             expectedFleetId: first.fleetId,
             expectedShipId: captain.agentShipId!,
           }),
         );
-        expect(result).toMatchObject({ revision: 1 });
+      const holder = new pg.Client({ connectionString: database.url });
+      const observer = new pg.Client({ connectionString: database.url });
+      await holder.connect();
+      await observer.connect();
+      let waiting: Promise<unknown> | undefined;
+      try {
+        // Vireo's briefing holds the organisation's row and waits on its credential.
+        await holder.query("BEGIN");
+        await holder.query("SELECT id FROM agent_credentials WHERE id = $1 FOR UPDATE", [
+          vireo.credentialId,
+        ]);
+        waiting = brief(vireo);
+        waiting.catch(() => {});
+        await lockWaiters(observer, 1);
+        // Ouzel's briefing must not queue behind it.
+        const finished = await Promise.race([
+          brief(ouzel).then(() => true),
+          Bun.sleep(3000).then(() => false),
+        ]);
+        expect(finished).toBe(true);
       } finally {
         await holder.query("COMMIT").catch(() => {});
         await holder.end();
+        await observer.end();
       }
+      expect(await waiting).toMatchObject({ revision: 1 });
     });
   },
 );
