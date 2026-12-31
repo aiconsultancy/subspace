@@ -15,7 +15,7 @@ import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../../initiative-policy";
 import { cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
-import { readHumanApprovalStatusWith, withIssueLabels } from "../human-approvals/policy";
+import { isFrontendWork, readHumanApprovalStatusWith } from "../human-approvals/policy";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import type { SqliteIssueTransaction } from "../issue-activity/sqlite";
 import { readableIssuesSqlite } from "../issue-list/references";
@@ -136,9 +136,10 @@ export function getIssueSqlite(db: SqliteDatabase, member: Member, reference: st
         const approval =
           row.issue.type === "issue"
             ? yield* readHumanApprovalStatusWith(
-                withIssueLabels(humanApprovalReadsSqlite(tx, member), detail.labels),
+                humanApprovalReadsSqlite(tx, member),
                 row.issue,
                 row.project,
+                isFrontendWork(detail.labels),
               )
             : undefined;
         return { ...detail, humanApproval: visibleApprovalStatus(approval) };

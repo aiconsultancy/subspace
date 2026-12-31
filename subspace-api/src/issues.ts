@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
-import { readHumanApprovalStatusWith, withIssueLabels } from "./stores/human-approvals/policy";
+import { isFrontendWork, readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
 import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
 import { issueByReference } from "./stores/issue-lookup/query";
 import type { Member } from "./identity";
@@ -250,9 +250,10 @@ export const getIssue = (member: Member, reference: string) =>
             const approval =
               row.issue.type === "issue"
                 ? yield* readHumanApprovalStatusWith(
-                    withIssueLabels(humanApprovalStorePostgres(tx, member), detail.labels),
+                    humanApprovalStorePostgres(tx, member),
                     row.issue,
                     row.project,
+                    isFrontendWork(detail.labels),
                   )
                 : undefined;
             return { ...detail, humanApproval: visibleApprovalStatus(approval) };
