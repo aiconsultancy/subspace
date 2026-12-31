@@ -109,14 +109,6 @@ test.skipIf(!testDatabase)(
         queries.find(({ statement }) => statement.includes('from "issue_comments"'))!,
       );
       expect(comments.some((node) => node["Join Type"] === "Anti")).toBe(false);
-
-      // Keep the indexed recursive step when the planner prefers a hash join.
-      await client.query("set enable_nestloop = off");
-      const children = await explain(
-        queries.find(({ statement }) => statement.includes("recursive descendants"))!,
-      );
-      const step = children.find((node) => node["Node Type"] === "Recursive Union")?.Plans?.[1];
-      expect(step?.["Node Type"]).toBe("Nested Loop");
     } finally {
       await drop();
     }

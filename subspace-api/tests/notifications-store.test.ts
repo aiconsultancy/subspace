@@ -684,7 +684,21 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     expect(await counts(filters)).toEqual({ total: 0, groups: [] });
     expect(await unreadIds(backend, ada)).toEqual([ids.n5, ids.n4, ids.n2]);
     expect(await unreadIds(backend, grace)).toEqual([ids.g1]);
-    expect(await mark()).toEqual({ count: 3 });
+    const importantAgents = { from: "agents", important: true, unreadOnly: true } as const;
+    const listed = await backend.run(({ store }) =>
+      listNotificationsWith(store, ada, importantAgents),
+    );
+    expect(listed.items.map(({ id }) => id)).toEqual([ids.n4, ids.n2]);
+    expect(await counts(importantAgents)).toEqual({
+      total: 2,
+      groups: [
+        { type: "issueAssigned", from: "agents", count: 1 },
+        { type: "mentioned", from: "agents", count: 1 },
+      ],
+    });
+    expect(await mark(importantAgents)).toEqual({ count: 2 });
+    expect(await unreadIds(backend, ada)).toEqual([ids.n5]);
+    expect(await mark()).toEqual({ count: 1 });
     expect(await counts()).toEqual({ total: 0, groups: [] });
   });
 

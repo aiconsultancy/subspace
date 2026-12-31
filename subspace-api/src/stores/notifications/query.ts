@@ -72,15 +72,25 @@ export function inboxQueries(
         : undefined,
     );
   // Use the current actor record, including former members. A missing record has no kind.
+  const userKind = sql<NotificationRow["actorKind"]>`case
+    when ${users.id} is null then null
+    when ${users.agentRank} is null then 'human' else 'agent' end`;
   const actorKind = sql<NotificationRow["actorKind"]>`(
-    select case when ${users.agentRank} is null then 'human' else 'agent' end
+    select ${userKind}
     from ${users}
     where ${users.organisationId} = ${inbox.organisationId} and ${users.id} = ${inbox.actorUserId}
   )`;
   const [people, agents] = notificationFromValues;
-  const from =
-    sql<NotificationFrom>`case when ${actorKind} = 'human' then ${people} else ${agents} end`.inlineParams();
-  const matches = (
+  const senderGroup = (kind: SQL) =>
+    sql<NotificationFrom>`case when ${kind} = 'human' then ${people} else ${agents} end`.inlineParams();
+  const matchesSender = (filters: NotificationFilters, type: SQLWrapper, sender: SQL) =>
+    and(
+      filters.from ? eq(sender, filters.from) : undefined,
+      filters.important
+        ? or(inArray(type, importantNotificationTypes), eq(sender, people))
+        : undefined,
+    );
+  const matchesInbox = (
     actor: AuditActor,
     policy: InitiativePolicy | null,
     filters: NotificationFilters,
@@ -90,10 +100,6 @@ export function inboxQueries(
       visible(actor, policy),
       unreadOnly ? isNull(inbox.readAt) : undefined,
       filters.types ? inArray(inbox.type, filters.types) : undefined,
-      filters.from ? eq(from, filters.from) : undefined,
-      filters.important
-        ? or(inArray(inbox.type, importantNotificationTypes), eq(actorKind, "human"))
-        : undefined,
     );
 
   const after = (anchor: InboxCursorAnchor) => {
@@ -109,24 +115,12 @@ export function inboxQueries(
     // Reduce unread rows to sender and type before resolving the current sender.
     // A missing sender belongs to the agents group, including for filters.
     const type = sql<NotificationType>`unread.type`;
-    const sender =
-      sql<NotificationFrom>`case when ${users.id} is not null and ${users.agentRank} is null
-        then ${people} else ${agents} end`.inlineParams();
-    const unread = and(
-      visible(actor, policy),
-      isNull(inbox.readAt),
-      filters.types ? inArray(inbox.type, filters.types) : undefined,
-    );
-    const matchingSenders = and(
-      filters.from ? eq(sender, filters.from) : undefined,
-      filters.important
-        ? or(inArray(type, importantNotificationTypes), eq(sender, people))
-        : undefined,
-    );
+    const sender = senderGroup(userKind);
+    const matchingSenders = matchesSender(filters, type, sender);
     return sql`
       with unread as (
         select ${inbox.type}, ${inbox.actorUserId} as sender_id, count(*) as count
-        from ${inbox} where ${unread}
+        from ${inbox} where ${matchesInbox(actor, policy, filters, true)}
         group by ${inbox.type}, ${inbox.actorUserId}
       )
       select ${type} as type, ${sender} as "from", sum(unread.count) as count
@@ -152,7 +146,16 @@ export function inboxQueries(
          and d.id=${inbox.decisionId} and d.project_id=${inbox.projectId})
       else (select i.identifier from issues i where i.organisation_id=${inbox.organisationId}
          and i.id=${inbox.issueId}) end`,
-    matches,
+    matches: (
+      actor: AuditActor,
+      policy: InitiativePolicy | null,
+      filters: NotificationFilters,
+      unreadOnly: boolean,
+    ) =>
+      and(
+        matchesInbox(actor, policy, filters, unreadOnly),
+        matchesSender(filters, inbox.type, senderGroup(actorKind)),
+      ),
     actorKind,
     after,
     order: [desc(milliseconds), asc(inbox.id)],
