@@ -1,7 +1,9 @@
 import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
+import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { asc, eq } from "drizzle-orm";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
+import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -15,13 +17,13 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
-import { previewMoveSqlite } from "../src/stores/move-planning/sqlite";
+import { movePlanningSqlite, previewMoveSqlite } from "../src/stores/move-planning/sqlite";
 import { movePlanningPostgres } from "../src/stores/move-planning/postgres";
 import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase } from "./local-sqlite";
-import { id, ids, seedPostgres, seedSqlite } from "./issue-write-fixture";
+import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
+import { id, ids, seedPostgres, seedSqlite, seedSqlitePlanIssues } from "./issue-write-fixture";
 
 // One move fixture, seeded into a migrated SQLite file and a migrated PostgreSQL database. Each
 // scenario gets a fresh database, so the same writes can be compared across the two engines.
@@ -634,6 +636,53 @@ describe("the SQLite move write", () => {
 describe.skipIf(!testDatabase)("the PostgreSQL move write", () => {
   scenarios(openPostgresBackend);
 });
+
+test("SQLite moves look up subtree issues by ID and cap each parent probe", () =>
+  withSqlite((connection) =>
+    Effect.gen(function* () {
+      yield* seedSqlite(connection);
+      yield* seedSqlitePlanIssues(connection, ids.root);
+      const statements: { sql: string; params: unknown[] }[] = [];
+      const db = yield* SqliteDrizzle.make().pipe(
+        Effect.provide(
+          SqliteDrizzle.EffectLogger.layerFromDrizzle({
+            logQuery: (sql, params) => statements.push({ sql, params }),
+          }),
+        ),
+        Effect.provide(SqliteDrizzle.DefaultServices),
+        Effect.provideService(SqliteClient, connection.$client),
+      );
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          const planning = movePlanningSqlite(tx);
+          const leaf = yield* planning.subtree(ids.org, ids.standalone, false);
+          expect(leaf.map(({ id }) => id)).toEqual([ids.standalone]);
+          const { sql, params } = statements.at(-1)!;
+          const plan = yield* connection.$client.unsafe<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${sql}`,
+            params,
+          );
+          const accesses = plan
+            .map(({ detail }) => detail)
+            .filter((detail) => /^(SEARCH|SCAN) issues\b/.test(detail));
+          expect(
+            accesses.filter((detail) =>
+              /SEARCH issues USING .*\(organisation_id=\? AND id=\?\)/.test(detail),
+            ),
+          ).toHaveLength(2);
+          const oversized = yield* planning.subtree(ids.org, ids.root, false);
+          expect(oversized).toHaveLength(501);
+          const busy = statements.at(-1)!;
+          const instructions = yield* connection.$client.unsafe<{ opcode: string }>(
+            `EXPLAIN ${busy.sql}`,
+            busy.params,
+          );
+          // One counter stops the subtree output and another stops each indexed child lookup.
+          expect(instructions.filter(({ opcode }) => opcode === "DecrJumpZero")).toHaveLength(2);
+        }),
+      );
+    }),
+  ));
 
 test.skipIf(!testDatabase)(
   "a subtree move does not wait on an unrelated issue",

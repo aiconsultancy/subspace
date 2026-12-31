@@ -7,16 +7,20 @@ import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
-import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
 import { issueColumns, issueRow, subtreeIds } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
-// Keep the recursive row on the outside so SQLite probes by parent, even in a flat issue list.
+// One parent can already exceed the move limit. Cap each probe in index order.
 const joinChildren = (organisationId: string) => sql`
-  cross join issues child indexed by issues_parent_order_idx
-    on child.organisation_id = ${organisationId} and child.parent_id = subtree.id
+  cross join issues child on child.rowid in (
+    select rowid from issues indexed by issues_parent_order_idx
+    where organisation_id = ${organisationId} and parent_id = subtree.id
+    order by sub_issue_rank, id
+    limit ${maximumMoveIssues + 1}
+  )
 `;
 
 const projectRow = (row: typeof sqlite.projects.$inferSelect): MoveProjectRow => ({
@@ -49,25 +53,20 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
       Effect.map(lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    subtree: (organisationId, rootId) =>
-      tx
-        .select(issueColumns(sqlite.issues))
-        .from(sqlite.issues)
-        .where(
-          and(
-            eq(sqlite.issues.organisationId, canonicalId(organisationId)),
-            inArray(
-              sqlite.issues.id,
-              subtreeIds(
-                canonicalId(organisationId),
-                rootId,
-                joinChildren(canonicalId(organisationId)),
-              ),
-            ),
-          ),
-        )
-        .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
-        .pipe(Effect.map((rows) => rows.map(issueRow))),
+    subtree: (organisationId, rootId) => {
+      const org = canonicalId(organisationId);
+      const ids = subtreeIds(org, rootId, joinChildren(org));
+      return (
+        tx
+          .select(issueColumns(sqlite.issues))
+          // Drive the join from the bounded subtree so each issue is looked up by ID.
+          .from(sql`${ids} as picked`)
+          .crossJoin(sqlite.issues)
+          .where(and(eq(sqlite.issues.organisationId, org), sql`${sqlite.issues.id} = picked.id`))
+          .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
+          .pipe(Effect.map((rows) => rows.map(issueRow)))
+      );
+    },
     states: (organisationId, projectIds) =>
       tx
         .select({
