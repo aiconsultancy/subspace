@@ -4,6 +4,7 @@
  */
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
+import type { Tracer } from "effect";
 import type { mcpTools } from "../src/mcp-tools";
 import { agentKey, agentToken } from "./certificates";
 import { entraTenant, isolatedDatabase, signedInPerson, startApi } from "./entra-stack";
@@ -38,33 +39,57 @@ export type Problem = {
 const adminRole = "Example.Admin";
 const audience = "https://api.example.com";
 
+const commitScript = `
+  import pg from "pg";
+  const client = new pg.Client(process.env.COMMIT_URL);
+  await client.connect();
+  await client.query(process.env.COMMIT_SQL);
+  await client.end();
+`;
+
 async function database(engine: Engine) {
   const none: Record<string, string> = {};
   if (engine === "postgres") {
     const { client, drop, url } = await isolatedDatabase("documents");
     const run = async (sql: string) => (await client.query(sql)).rows as Record<string, unknown>[];
-    return { drop, url, env: none, run };
+    // This process serves the API too, so only another process can commit before it goes on.
+    const runNow = (sql: string) => {
+      const { success, stderr } = Bun.spawnSync([process.execPath, "-e", commitScript], {
+        cwd: import.meta.dir,
+        env: { ...process.env, COMMIT_URL: url, COMMIT_SQL: sql },
+      });
+      if (!success) throw new Error(`The other process failed: ${stderr.toString()}`);
+    };
+    return { drop, url, env: none, run, runNow };
   }
   const { drop, path } = await isolatedSqliteDatabase();
   const run = async (sql: string) => {
     using db = new Database(path);
     return db.query(sql).all() as Record<string, unknown>[];
   };
+  const runNow = (sql: string) => {
+    using db = new Database(path);
+    db.run(sql);
+  };
   return {
     drop,
     url: undefined,
     env: { DATABASE_BACKEND: "sqlite", SQLITE_DATABASE_PATH: path },
     run,
+    runNow,
   };
 }
 
-export async function documentsStack(engine: Engine) {
+export async function documentsStack(engine: Engine, tracer?: Tracer.Tracer) {
   const tenant = await entraTenant();
-  const { drop, url, env, run } = await database(engine);
+  const { drop, url, env, run, runNow } = await database(engine);
   const api = await startApi(
     url,
     { ...tenant.env, ...env, ENTRA_ADMIN_ROLE: adminRole, AGENT_TOKEN_AUDIENCE: audience },
     tenant.fetchRemote,
+    undefined,
+    undefined,
+    tracer,
   );
   const person = async (name: string, roles: string[] = []): Promise<Caller> => {
     const { id, token } = await signedInPerson(tenant, api, name, roles);
@@ -204,8 +229,9 @@ export async function documentsStack(engine: Engine) {
     project,
     put,
     run,
+    /** Commits the statements on another connection before this call returns. */
+    runNow,
     send,
-    statements: api.statements,
     tool,
     updates: async (project: string, by = admin) =>
       api.call(`/api/v1/updates?project=${project}`, await by.token()),

@@ -2,20 +2,29 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type Doc, documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
 import { testDatabase } from "./entra-stack";
+import { statementTracer } from "./statement-tracer";
 
 type Issue = { id: string; identifier: string };
 
+/** What each part of one load of a caller's access reads: the mode, then their grants. */
+const accessMode = '"initiative_access_mode"';
+const initiativeGrants = 'from "initiatives" left join "initiative_memberships"';
+const projectGrants = 'from "project_memberships"';
+
 for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`access loads on ${engine}`, () => {
+    const statements: string[] = [];
+    const tracer = statementTracer((sql) => statements.push(sql));
     let api: DocumentsStack;
+    let work: { id: string; name: string };
     let tracker: Issue;
     let child: Issue;
     let page: Doc;
     let plan: { id: string; reference: string };
 
     beforeAll(async () => {
-      api = await documentsStack(engine);
-      const work = await api.initiative("Work");
+      api = await documentsStack(engine, tracer);
+      work = await api.initiative("Work");
       const project = await api.project("NAV", work.id);
       const issue = (title: string, more: object = {}) =>
         api.post<Issue>(
@@ -41,12 +50,20 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
     }, 60_000);
     afterAll(() => api?.close());
 
-    /** Answers the read, having loaded access once. Every load starts from the access mode. */
+    /** Answers the read, having loaded access once. An administrator has no grants to read. */
     async function loadsAccessOnce<T>(path: string, by = api.viewer, status = 200) {
-      api.statements();
+      statements.length = 0;
       const answer = await api.call<T>(status, path, by);
-      const loads = api.statements().filter((sql) => sql.includes('"initiative_access_mode"'));
-      expect(loads, path).toHaveLength(1);
+      const grants = by === api.admin ? 0 : 1;
+      for (const [part, loads] of [
+        [accessMode, 1],
+        [initiativeGrants, grants],
+        [projectGrants, grants],
+      ] as const)
+        expect(
+          statements.filter((sql) => sql.includes(part)),
+          `${path}: ${part}`,
+        ).toHaveLength(loads);
       return answer;
     }
 
