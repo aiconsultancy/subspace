@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
+import { entraTenant, isolatedDatabase, lockWaiters, startApi, testDatabase } from "./entra-stack";
 
 const secret = "github-routes-fixture";
 const repository = "example/routes";
@@ -43,7 +43,7 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
     await database?.drop();
   });
 
-  const webhook = (event: string, body: unknown, signed = true) => {
+  const webhook = (event: string, body: unknown, signed = true, signal?: AbortSignal) => {
     const raw = JSON.stringify(body);
     const signature = createHmac("sha256", secret).update(raw).digest("hex");
     return fetch(`${github.origin}/api/v1/integrations/github/webhook`, {
@@ -54,6 +54,7 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
         ...(signed ? { "x-hub-signature-256": `sha256=${signature}` } : {}),
       },
       body: raw,
+      signal,
     });
   };
 
@@ -140,5 +141,32 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
     });
     const status = await github.call("/api/v1/integrations/github/status", admin);
     expect(await status.json()).toMatchObject({ repositoryCount: 1, pullRequestCount: 1 });
+
+    const abort = new AbortController();
+    const delivery = {
+      ...deployment,
+      deployment_status: { ...deployment.deployment_status, id: 702 },
+    };
+    await database.client.query("begin");
+    try {
+      await database.client.query("select id from organisations for update");
+      const request = webhook("deployment_status", delivery, true, abort.signal).catch(
+        (error: unknown) => error,
+      );
+      await lockWaiters(database.client, 1);
+      abort.abort();
+      expect(await request).toMatchObject({ name: "AbortError" });
+    } finally {
+      await database.client.query("rollback");
+    }
+
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const { rowCount } = await database.client.query(
+        "select 1 from github_deployment_statuses where status_id = 702",
+      );
+      if (rowCount === 1) return;
+      await Bun.sleep(25);
+    }
+    throw new Error("The disconnected deployment status was not saved");
   });
 });

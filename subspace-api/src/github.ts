@@ -302,7 +302,6 @@ export function recordDeployment(
   event: typeof DeploymentWebhook.Type,
   organisationId: string,
 ) {
-  // GitHub does not redeliver failed webhooks automatically.
   return withExtendedStatementTimeout(db, (tx) =>
     recordDeploymentWith(
       postgresDeploymentStore(tx),
@@ -505,6 +504,58 @@ export const githubHandlers = (
       ),
     );
 
+function saveWebhook({
+  type,
+  body,
+  organisationId,
+  installationId,
+}: {
+  type: string | undefined;
+  body: string;
+  organisationId: string;
+  installationId: string | undefined;
+}) {
+  // GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
+  return Effect.gen(function* () {
+    if (type === "pull_request") {
+      const event = decode(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid pull request event."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
+        );
+      yield* recordPullRequestEvent(event.value, organisationId);
+    }
+    if (type === "pull_request_review") {
+      const event = decodeReview(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid pull request review."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
+        );
+      const { repository, pull_request, review } = event.value;
+      yield* recordReview(
+        organisationId,
+        repository.full_name.toLowerCase(),
+        pull_request.number,
+        review,
+      );
+    }
+    if (type === "deployment_status") {
+      const event = decodeDeploymentBody(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid deployment status event."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
+        );
+      yield* recordDeploymentEvent(event.value, organisationId);
+    }
+  }).pipe(Effect.uninterruptible);
+}
+
 export const githubEventHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof githubEventGroup>,
 ) =>
@@ -530,44 +581,12 @@ export const githubEventHandlers = (
         const hmac = createHmac("sha256", secret).update(bytes).digest();
         if (!timingSafeEqual(Buffer.from(signature.slice(7), "hex"), hmac))
           return yield* Effect.fail(problem(401, "Webhook signature is invalid."));
-        const type = request.headers["x-github-event"];
-        const body = bytes.toString("utf8");
-        if (type === "pull_request") {
-          const event = decode(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid pull request event."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          yield* recordPullRequestEvent(event.value, organisationId);
-        }
-        if (type === "pull_request_review") {
-          const event = decodeReview(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid pull request review."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          const { repository, pull_request, review } = event.value;
-          yield* recordReview(
-            organisationId,
-            repository.full_name.toLowerCase(),
-            pull_request.number,
-            review,
-          );
-        }
-        if (type === "deployment_status") {
-          const event = decodeDeploymentBody(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid deployment status event."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          yield* recordDeploymentEvent(event.value, organisationId);
-        }
-      }),
+        return {
+          type: request.headers["x-github-event"],
+          body: bytes.toString("utf8"),
+          organisationId,
+          installationId,
+        };
+      }).pipe(Effect.flatMap(saveWebhook)),
     ),
   );
