@@ -1,7 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { Context, type Effect } from "effect";
 import { memberKind, type Member } from "../../identity";
-import type { InboxCursorAnchor } from "../../paging";
+import type { ActivityCursorAnchor } from "../../paging";
 import type {
   InitiativeCaller,
   InitiativeFailure,
@@ -57,7 +57,7 @@ export type AuditFilter = {
   readonly actorId?: string;
   readonly from?: Date;
   readonly to?: Date;
-  readonly after?: InboxCursorAnchor;
+  readonly after?: ActivityCursorAnchor;
   readonly limit?: number;
 };
 

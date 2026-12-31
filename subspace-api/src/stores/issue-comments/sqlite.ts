@@ -86,12 +86,13 @@ export function sqliteIssueCommentReadStore(
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, [...ids]),
     media: (issueId, body, strict) => localMediaSqlite(tx, member, issueId, body, strict),
     timeline: (issueId, page) => {
+      const { where, orderBy } = query.timeline(issueId, page?.after, page?.kind);
       const base = tx
         .select({ event: sqlite.issueActivity, actor: sqlite.users })
         .from(sqlite.issueActivity)
         .leftJoin(sqlite.users, query.actorJoin)
-        .where(query.timeline(issueId, page?.after, page?.kind))
-        .orderBy(...query.timelineOrder);
+        .where(where)
+        .orderBy(...orderBy);
       return page?.limit === undefined ? base : base.limit(page.limit);
     },
     timelineContext: (projectId, entries) =>

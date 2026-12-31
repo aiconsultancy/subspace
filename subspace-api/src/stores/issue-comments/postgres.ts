@@ -81,12 +81,13 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
     media: (issueId, body, strict) => localMedia(db, member, issueId, body, strict),
     timeline: (issueId, page) => {
+      const { where, orderBy } = query.timeline(issueId, page?.after, page?.kind);
       const base = db
         .select({ event: issueActivity, actor: users })
         .from(issueActivity)
         .leftJoin(users, query.actorJoin)
-        .where(query.timeline(issueId, page?.after, page?.kind))
-        .orderBy(...query.timelineOrder);
+        .where(where)
+        .orderBy(...orderBy);
       return page?.limit === undefined ? base : base.limit(page.limit);
     },
     timelineContext: (projectId, entries) =>

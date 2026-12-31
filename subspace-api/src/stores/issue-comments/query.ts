@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { RootFilters } from "./contract";
-import type { InboxCursorAnchor } from "../../paging";
+import { activityPageQuery, type ActivityCursorAnchor, type InboxCursorAnchor } from "../../paging";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 
@@ -74,10 +74,14 @@ export function commentQueries(
     thread: (issueId: string, rootId: string) => or(row(issueId, rootId), replies(issueId, rootId)),
     authorJoin: and(eq(users.organisationId, org), eq(users.id, comments.authorId)),
     actorJoin: and(eq(users.organisationId, org), eq(users.id, issueActivity.actorId)),
-    timelineOrder: [desc(timelineMilliseconds), desc(issueActivity.id)] as const,
-    timeline: (issueId: string, after?: InboxCursorAnchor, kind?: string) => {
-      const afterTime = after ? sql.param(after.createdAt, issueActivity.createdAt) : undefined;
-      return and(
+    timeline: (issueId: string, after?: ActivityCursorAnchor, kind?: string) => {
+      const page = activityPageQuery(
+        timelineMilliseconds,
+        issueActivity.createdAt,
+        issueActivity.id,
+        after,
+      );
+      const where = and(
         eq(issueActivity.organisationId, org),
         eq(issueActivity.issueId, issueId),
         kind ? eq(issueActivity.kind, kind) : undefined,
@@ -87,16 +91,9 @@ export function commentQueries(
             where ${issue(issueId)} and ${commentRootIsArchived(comments)}
           )
         )`,
-        after && afterTime
-          ? or(
-              lt(timelineMilliseconds, afterTime),
-              and(
-                eq(timelineMilliseconds, afterTime),
-                (after.legacy ? gt : lt)(issueActivity.id, after.id),
-              ),
-            )
-          : undefined,
+        page.where,
       );
+      return { where, orderBy: page.orderBy };
     },
   };
 }

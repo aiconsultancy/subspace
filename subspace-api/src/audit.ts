@@ -10,7 +10,7 @@ import {
   waitingForInitiative,
 } from "./stores/initiative-access/policy";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
-import { activityCursorOrder, encodeInboxCursor, readActivityCursor } from "./paging";
+import { readActivityCursor, type InboxCursorAnchor } from "./paging";
 import { endpointErrors, problem } from "./problems";
 import {
   type AuditActor,
@@ -98,7 +98,6 @@ export function listAuditWith(
     const projectId = project ? yield* readAuditProject(store, member, policy, project) : undefined;
     if (!projectId && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
     const scope = {
-      order: activityCursorOrder,
       org: member.organisationId,
       member: member.id,
       projectId,
@@ -109,7 +108,7 @@ export function listAuditWith(
       from: input.from?.epochMilliseconds,
       to: input.to?.epochMilliseconds,
     };
-    const after = yield* readActivityCursor(scope, input.cursor);
+    const { after, encode } = yield* readActivityCursor(scope, input.cursor);
     const limit = input.limit ?? 50;
     const rows = yield* store.select({
       organisationId: member.organisationId,
@@ -126,7 +125,7 @@ export function listAuditWith(
       after,
       limit: limit + 1,
     } satisfies AuditFilter);
-    return yield* auditPage(store, member, policy, rows, scope, limit);
+    return yield* auditPage(store, member, policy, rows, encode, limit);
   });
 }
 
@@ -150,7 +149,7 @@ function auditPage(
   member: AuditActor,
   policy: InitiativePolicy | null,
   rows: readonly AuditRow[],
-  scope: object,
+  encode: (anchor: InboxCursorAnchor) => string,
   limit: number,
 ) {
   return Effect.gen(function* () {
@@ -158,7 +157,7 @@ function auditPage(
     const last = items.at(-1);
     const nextCursor =
       last !== undefined && rows.length > limit
-        ? encodeInboxCursor(scope, { createdAt: last.occurredAt, id: last.id })
+        ? encode({ createdAt: last.occurredAt, id: last.id })
         : null;
     const changes = yield* scopeWorkReferencesWith(
       store.workReferences,

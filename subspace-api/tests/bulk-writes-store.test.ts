@@ -12,7 +12,7 @@ import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import { createIssue, editIssue, getIssue, issueTimeline } from "../src/issues";
-import { activityCursorOrder, encodeInboxCursor } from "../src/paging";
+import { encodeInboxCursor } from "../src/paging";
 import * as postgres from "../src/schema";
 import { AuditReader, type AuditStore } from "../src/stores/audit/contract";
 import { postgresAuditStore } from "../src/stores/audit/postgres";
@@ -237,10 +237,15 @@ async function checkLegacyCursors(
   );
   try {
     // The last two IDs now have an older timestamp. The old first page splits the newer tie.
-    const older = rows.slice(-2).map(({ id }) => ({ id, occurredAt: olderTime.toISOString() }));
+    const older = rows
+      .slice(-2)
+      .toReversed()
+      .map(({ id }) => ({ id, occurredAt: olderTime.toISOString() }));
     const tied = rows.slice(0, -2);
-    const oldPage = tied.slice(-2).reverse();
-    const remaining = [...tied.slice(0, -2), ...older];
+    const [anchor, ...tiedRemaining] = tied.toReversed();
+    const remaining = [...tiedRemaining, ...older];
+    const traversals = [];
+    const expected = [];
     const kind = "item.created";
     const action = "issueTodoAdded";
     for (const [path, scope] of [
@@ -262,16 +267,28 @@ async function checkLegacyCursors(
       };
       const cursorAfter = (filter: object, { id, occurredAt }: ActivityRow) =>
         encodeInboxCursor(filter, { id, createdAt: new Date(occurredAt) });
-      const migrated = await getPage(cursorAfter(filter, oldPage[1]!), remaining.length - 1);
-      expect(migrated.nextCursor).toBe(
-        cursorAfter({ ...filter, order: activityCursorOrder }, older[0]!),
-      );
-      const last = await getPage(migrated.nextCursor!, 2);
-      expect(last.nextCursor).toBeNull();
-      expect([...migrated.items, ...last.items].map(({ id }) => id)).toEqual(
-        remaining.map(({ id }) => id),
-      );
+      const first = await getPage(cursorAfter(filter, anchor!), 1);
+      const second = await getPage(first.nextCursor!, 1);
+      const rest = await getPage(second.nextCursor!, 100);
+      traversals.push({
+        path,
+        firstCursor: first.nextCursor,
+        secondCursor: second.nextCursor,
+        lastCursor: rest.nextCursor,
+        ids: [...first.items, ...second.items, ...rest.items].map(({ id }) => id),
+      });
+      expected.push({
+        path,
+        firstCursor: cursorAfter(filter, remaining[0]!),
+        secondCursor: cursorAfter(filter, remaining[1]!),
+        lastCursor: null,
+        ids: remaining.map(({ id }) => id),
+      });
     }
+    expect(traversals.map(({ ids }) => ids.filter((id) => id === anchor!.id).length)).toEqual([
+      0, 0,
+    ]);
+    expect(traversals).toEqual(expected);
   } finally {
     await api.close();
   }

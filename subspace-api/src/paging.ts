@@ -1,4 +1,4 @@
-import { sql, type SQLWrapper } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, or, sql, type Column, type SQLWrapper } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { Effect } from "effect";
 import { problem, validationProblem } from "./problems";
@@ -65,9 +65,11 @@ function encodeScopedCursor(scope: string, key: string) {
 export const cursorAfter = (filter: object, key: string) =>
   encodeScopedCursor(cursorScope(filter), key);
 
-export type InboxCursorAnchor = { createdAt: Date; id: string; legacy?: boolean };
-
+export type InboxCursorAnchor = { createdAt: Date; id: string };
 export const activityCursorOrder = "id-desc";
+
+type ActivityTieDirection = "asc" | "desc";
+export type ActivityCursorAnchor = InboxCursorAnchor & { tieDirection: ActivityTieDirection };
 
 /** A sort key that puts earlier times first, with the ID as the tie-breaker. */
 export const ascendingTimeKey = (createdAt: Date, id: string) => `${createdAt.toISOString()}:${id}`;
@@ -130,20 +132,36 @@ export function readInboxCursor(filter: object, cursor?: string) {
   });
 }
 
-export function readActivityCursor(
-  scope: { order: string; [key: string]: unknown },
-  cursor?: string,
+export function readActivityCursor(scope: object, cursor?: string) {
+  const page = (tieDirection: ActivityTieDirection) => {
+    const filter = tieDirection === "asc" ? scope : { ...scope, order: activityCursorOrder };
+    return Effect.map(readInboxCursor(filter, cursor), (anchor) => ({
+      after: anchor && { ...anchor, tieDirection },
+      encode: (last: InboxCursorAnchor) => encodeInboxCursor(filter, last),
+    }));
+  };
+  // Continue an existing traversal in its original tie order, including subsequent cursors.
+  return page("desc").pipe(Effect.catch(() => page("asc")));
+}
+
+export function activityPageQuery(
+  milliseconds: SQLWrapper,
+  timeColumn: Column,
+  id: Column,
+  after?: ActivityCursorAnchor,
 ) {
-  return readInboxCursor(scope, cursor).pipe(
-    Effect.catch(() => {
-      const { order: _order, ...legacyScope } = scope;
-      // A tie larger than a page can repeat rows after the order changes, but skips none.
-      return Effect.map(
-        readInboxCursor(legacyScope, cursor),
-        (after) => after && { ...after, legacy: true },
-      );
-    }),
-  );
+  const ascending = after?.tieDirection === "asc";
+  const time = after && sql.param(after.createdAt, timeColumn);
+  return {
+    where:
+      after && time
+        ? or(
+            lt(milliseconds, time),
+            and(eq(milliseconds, time), (ascending ? gt : lt)(id, after.id)),
+          )
+        : undefined,
+    orderBy: [desc(milliseconds), (ascending ? asc : desc)(id)] as const,
+  };
 }
 
 export function cursorTime(column: SQLWrapper) {
