@@ -69,8 +69,6 @@ export function useChannels() {
         filter.scope.retry(),
       ]),
     fleets,
-    /** When the person's roles were last read, which an access change repeats. */
-    readAt: operated.dataUpdatedAt,
     /** The fleets the initiative filter leaves in the list. */
     listed,
     /** What needs the person in the listed fleets, fleet by fleet. */
