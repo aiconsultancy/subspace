@@ -135,6 +135,7 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
     const project = await request(main, "/projects", owner, {
       name: "Research journal",
       key: "RSR",
+      description: "A long description. ".repeat(60),
       initiativeId,
     });
     expect(project.status).toBe(201);
@@ -177,6 +178,7 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       await readUntil("accessChanged");
       const visible = await request(main, "/projects", viewer);
       expect(visible.status).toBe(200);
+      expect(visible.headers.get("content-encoding")).toBe("gzip");
       expect(await visible.json()).toMatchObject({ items: [{ id: projectId }] });
     } finally {
       await reader.cancel().catch(() => {});
