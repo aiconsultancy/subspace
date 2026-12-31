@@ -269,7 +269,7 @@ describe("SSE subscriber access caching", () => {
           // The stale payloads were dropped and the access hint remains available for a fresh read.
           expect(yield* Queue.take(queue).pipe(Effect.timeout("2 seconds"))).toBe("accessChanged");
           expect(Queue.sizeUnsafe(queue)).toBe(0);
-          expect(subscriber.projects?.size).toBe(0);
+          expect(subscriber.projects.size).toBe(0);
           return delivered;
         }),
       );
@@ -349,7 +349,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         expect(accessReads).toBe(1);
-        expect(subscriber.projects?.size).toBe(0);
+        expect(subscriber.projects.size).toBe(0);
         return received;
       }),
     );
@@ -601,7 +601,7 @@ describe("SSE subscriber access caching", () => {
 
         const delivered = yield* Stream.runCollect(stream);
         expect(accessReads).toBe(1);
-        expect(subscriber.projects?.size).toBe(0);
+        expect(subscriber.projects.size).toBe(0);
         return delivered;
       }),
     );
@@ -677,7 +677,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         expect(accessReads).toBe(1);
-        expect(subscriber.projects?.size).toBe(0);
+        expect(subscriber.projects.size).toBe(0);
         return received;
       }),
     );

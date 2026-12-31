@@ -32,7 +32,7 @@ import { Version } from "./initiative-contract";
 import { DocumentChangeEvent, DocumentChangeNotice } from "./updates/document-change";
 import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
 import { shareWaitingReads } from "./updates/waiting-reads";
-import { resolveProjectReferences } from "./updates/project-references";
+import { streamProjects } from "./updates/project-references";
 
 import { type NotificationReads, Notifications } from "./stores/notifications/contract";
 import {
@@ -70,7 +70,6 @@ const Notification = Schema.fromJsonString(
   ]),
 );
 const decodeNotification = Schema.decodeUnknownOption(Notification);
-const queueCapacity = 64;
 type Db = (typeof Database)["Service"];
 type Mode = "organisation" | "scoped";
 
@@ -140,7 +139,7 @@ const concerns = (projects: ReadonlySet<string>, update: StreamEvent) =>
 export type Subscriber = {
   organisationId: string;
   memberId: string;
-  projects?: ReadonlySet<string>;
+  projects: ReadonlySet<string>;
   accessRevision: number;
   badges?: boolean;
   operated?: Set<string>;
@@ -183,8 +182,7 @@ function accepts(subscriber: Subscriber, update: Update) {
     return subscriber.badges && subscriber.memberId === update.inboxUserId;
   if (update.event === "channelStatusChanged")
     return subscriber.badges && (!subscriber.operated || subscriber.operated.has(update.fleetId));
-  // Admission has not resolved project references yet. Delivery checks the resolved set.
-  return !subscriber.projects || concerns(subscriber.projects, update);
+  return concerns(subscriber.projects, update);
 }
 
 export function updateHubLayer(limits: Config["updates"]) {
@@ -367,7 +365,7 @@ function scopedAccess<E, R>(
 function postgresStreamAccess(
   db: Db,
   member: Member,
-  selection: ProjectSelection,
+  requested: ReadonlySet<string>,
   update?: Update,
 ) {
   return db.transaction(
@@ -375,11 +373,9 @@ function postgresStreamAccess(
       Effect.gen(function* () {
         const mode = yield* initiativeMode(tx, member);
         const actor = yield* currentInitiativeActor(tx, member);
-        const policy =
-          mode === "scoped" ? yield* loadInitiativePolicy(tx, actor, undefined, mode) : null;
-        const requested = yield* selectedProjects(postgresRows(tx), actor, policy, selection);
         const fleets = yield* readMyFleets(postgresRows(tx), actor);
-        if (!policy) return organisationAccess(actor, fleets, requested, update);
+        if (mode === "organisation") return organisationAccess(actor, fleets, requested, update);
+        const policy = yield* loadInitiativePolicy(tx, actor, undefined, mode);
         const rows = yield* tx
           .select({ id: projects.id })
           .from(projects)
@@ -434,7 +430,7 @@ function sqliteStreamAccess(
   db: SqliteDatabase,
   accessRevision: (organisationId: string) => number,
   member: Member,
-  selection: ProjectSelection,
+  requested: ReadonlySet<string>,
   update?: Update,
 ) {
   return sqliteReadSnapshot(
@@ -443,10 +439,8 @@ function sqliteStreamAccess(
         const reads = sqliteInitiativeAuthorisation(tx);
         const mode = yield* reads.mode(member);
         const actor = yield* reads.currentActor(member);
-        const policy = mode === "scoped" ? yield* reads.load(actor, undefined, mode) : null;
-        const requested = yield* selectedProjects(sqliteRows(tx), actor, policy, selection);
         const fleets = yield* readMyFleets(sqliteRows(tx), actor);
-        if (!policy) {
+        if (mode === "organisation") {
           const externalVersion = yield* sqliteSnapshotVersion(
             tx,
             member.organisationId,
@@ -454,6 +448,7 @@ function sqliteStreamAccess(
           );
           return { ...organisationAccess(actor, fleets, requested, update), externalVersion };
         }
+        const policy = yield* reads.load(actor, undefined, mode);
         const rows = yield* tx
           .select({ id: sqlite.projects.id })
           .from(sqlite.projects)
@@ -493,26 +488,8 @@ function sqliteStreamAccess(
   );
 }
 
-type ProjectSelection = ReadonlySet<string> | { readonly references: readonly string[] };
-
-function selectedProjects(
-  read: Parameters<typeof resolveProjectReferences>[0],
-  actor: Member,
-  policy: InitiativePolicy | null,
-  selection: ProjectSelection,
-) {
-  return "references" in selection
-    ? resolveProjectReferences(
-        read,
-        actor.organisationId,
-        isAdministrator(actor) ? null : policy,
-        selection.references,
-      )
-    : Effect.succeed(selection);
-}
-
 /** The live access of a stream's requested projects, read from the selected database's snapshot. */
-export function streamAccess(member: Member, requested: ProjectSelection, update?: Update) {
+export function streamAccess(member: Member, requested: ReadonlySet<string>, update?: Update) {
   return onBackend({
     postgres: (db) => postgresStreamAccess(db, member, requested, update),
     sqlite: ({ db, accessRevision }) =>
@@ -522,11 +499,11 @@ export function streamAccess(member: Member, requested: ProjectSelection, update
 
 type EventAccess<E> = Access & { readonly badge?: Result<string | null, E> };
 
+/** What one member may see of an event. Each of their streams adds the projects it asked for. */
 function eventAccess(member: Member, store: NotificationReads, update: StreamEvent) {
   return Effect.gen(function* () {
-    // All subscribers can use this snapshot. Each applies its own project selection afterwards.
-    const projects = new Set("projectId" in update ? [update.projectId] : []);
-    const access = yield* streamAccess(member, projects, update);
+    const concerned = new Set("projectId" in update ? [update.projectId] : []);
+    const { projects: _, ...access } = yield* streamAccess(member, concerned, update);
     if (!access.actor) return access;
     if (
       (update.event === "notificationsChanged" && update.inboxUserId === member.id) ||
@@ -813,42 +790,44 @@ export function subscribe(references: readonly string[], badges: boolean) {
     const store = yield* Notifications;
     const selected = yield* SelectedDatabase;
     const member = yield* CurrentMember;
-    const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(queueCapacity);
+    // The hub needs the projects first, or an opening stream would queue the whole organisation's changes.
+    const requested: ReadonlySet<string> = references.length
+      ? yield* streamProjects(member, references)
+      : new Set();
+    const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(128);
     const subscriber: Subscriber = {
       organisationId: member.organisationId,
       memberId: member.id,
+      projects: requested,
       badges,
       accessRevision: 0,
       queue,
     };
-    const admission = yield* Effect.acquireRelease(
-      Effect.sync(() => hub.subscribe(subscriber)),
-      (result) =>
-        Effect.sync(() => {
-          if (result === "accepted") hub.remove(subscriber);
-        }),
+    yield* Effect.acquireRelease(
+      Effect.gen(function* () {
+        const admission = hub.subscribe(subscriber);
+        if (admission === "offline")
+          return yield* Effect.fail(problem(503, "The issue update listener is reconnecting."));
+        if (admission === "full")
+          return yield* Effect.fail(problem(429, "Too many live update streams."));
+      }),
+      () => Effect.sync(() => hub.remove(subscriber)),
     );
     const readVersion =
       selected.backend === "sqlite"
         ? () => readAccessVersionOnBackend(member.organisationId)
         : undefined;
-    // Reserve the stream before taking its snapshot so access invalidations cannot slip past it.
-    // A bad project reference still takes precedence over admission errors.
     const initial = yield* confirmStreamAccess(
       subscriber,
-      () => streamAccess(member, { references }),
+      () => streamAccess(member, requested),
       undefined,
       readVersion,
     );
-    if (admission === "offline")
-      return yield* Effect.fail(problem(503, "The issue update listener is reconnecting."));
-    if (admission === "full")
-      return yield* Effect.fail(problem(429, "Too many live update streams."));
-    const requested = initial.access.projects;
-    subscriber.projects = requested;
     subscriber.operated = initial.access.operated;
     if (!badges && !requested.size && initial.access.mode !== "scoped")
       return yield* Effect.fail(problem(400, "Supply at least one project."));
+    if (initial.access.projects.size !== requested.size)
+      return yield* Effect.fail(problem(404, "Project unavailable."));
     // Two tokens for one member can confer different authority.
     const authority = JSON.stringify([
       member.organisationId,

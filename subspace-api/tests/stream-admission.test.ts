@@ -89,7 +89,7 @@ const checkAdmission = Effect.gen(function* () {
         statements = 0;
         const refs = projects.slice(0, size).map(({ key }) => key.toLowerCase());
         expect((yield* open(refs)).status).toBe(200);
-        expect(admitted!.projects?.size).toBe(size);
+        expect(admitted!.projects.size).toBe(size);
         counts.push(statements);
       }
       expect(counts[0]).toBeLessThanOrEqual(counts[1]!);
@@ -99,7 +99,7 @@ const checkAdmission = Effect.gen(function* () {
     expect((yield* open([first.key, first.key.toLowerCase(), first.id.toUpperCase()])).status).toBe(
       200,
     );
-    expect([...admitted!.projects!]).toEqual([first.id]);
+    expect([...admitted!.projects]).toEqual([first.id]);
     const rejects = (refs: string[], badges = true) => Effect.flip(open(refs, badges));
     expect(yield* rejects(["MISSING"])).toMatchObject({
       status: 404,
@@ -119,7 +119,9 @@ const checkAdmission = Effect.gen(function* () {
       expect(yield* rejects([], false)).toMatchObject({ status: 400 });
     }
     admission = "offline";
+    statements = 0;
     expect(yield* rejects([], false)).toMatchObject({ status: 503 });
+    expect(statements).toBe(0);
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "full";
     expect(yield* rejects([first.key])).toMatchObject({ status: 429 });

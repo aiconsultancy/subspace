@@ -53,3 +53,20 @@ test("a later caller retries a failed snapshot", () =>
       expect(yield* read(event, "member", Effect.succeed("retried"))).toBe("retried");
     }).pipe(Effect.timeout("2 seconds")),
   ));
+
+test("a caller who leaves before the snapshot starts holds nobody up", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const read = shareWaitingReads<object, string, never, never>();
+      const event = {};
+      let snapshots = 0;
+      const snapshot = Effect.sync(() => `snapshot ${++snapshots}`);
+      const left = yield* Effect.forkChild(read(event, "member", snapshot), {
+        startImmediately: true,
+      });
+      yield* Fiber.interrupt(left);
+      expect(snapshots).toBe(0);
+      expect(yield* read(event, "member", snapshot)).toBe("snapshot 1");
+      expect(yield* read({}, "member", snapshot)).toBe("snapshot 2");
+    }).pipe(Effect.timeout("2 seconds")),
+  ));
