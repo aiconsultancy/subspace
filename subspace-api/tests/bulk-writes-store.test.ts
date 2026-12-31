@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
@@ -370,7 +370,23 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
         activities.map(({ id, issueId }) => ({ auditId: id, issueId, action: "issueUpdated" })),
       );
 
+      const beforeTodos = published.length;
       const todoIds = yield* addBulkTodos(member, selected, statements);
+      const savedTodoAudits = yield* db
+        .select({ id: sqlite.auditLogs.id, changes: sqlite.auditLogs.changes })
+        .from(sqlite.auditLogs)
+        .where(
+          and(
+            eq(sqlite.auditLogs.action, "issueTodoAdded"),
+            eq(sqlite.auditLogs.entityId, batchIssue),
+          ),
+        )
+        .orderBy(asc(sqlite.auditLogs.id));
+      expect(savedTodoAudits.map(({ changes }) => changes.todoId)).toEqual(todoIds);
+      const liveAuditIds = published.slice(beforeTodos).map((json) => JSON.parse(json).auditId);
+      expect(liveAuditIds).toHaveLength(72);
+      expect(liveAuditIds).toEqual(savedTodoAudits.map(({ id }) => id));
+
       yield* activity.withIssueActivity((_tx, append) =>
         Effect.forEach(singleTodos, (todoId) => append(singleActivity(member, todoId)), {
           discard: true,
