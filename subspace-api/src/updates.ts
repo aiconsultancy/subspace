@@ -1,7 +1,6 @@
 import { DecisionChangeEvent } from "./decision-activity";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
-import type { Result } from "effect/Result";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { type Config } from "./config";
@@ -497,7 +496,7 @@ export function streamAccess(member: Member, requested: ReadonlySet<string>, upd
   });
 }
 
-type EventAccess<E> = Access & { readonly badge?: Result<string | null, E> };
+type EventAccess<E, R> = Access & { readonly badge?: Effect.Effect<string | null, E, R> };
 
 /** What one member may see of an event. Each of their streams adds the projects it asked for. */
 function eventAccess(member: Member, store: NotificationReads, update: StreamEvent) {
@@ -509,8 +508,8 @@ function eventAccess(member: Member, store: NotificationReads, update: StreamEve
       (update.event === "notificationsChanged" && update.inboxUserId === member.id) ||
       (update.event === "channelStatusChanged" && access.operated?.has(update.fleetId))
     ) {
-      // A subscriber with a changed fingerprint sends an access notice even if the badge read fails.
-      const badge = yield* Effect.result(badgeEvent(access.actor, store, update));
+      // Read once, by the first stream that needs it: a stream that lost access sends its notice without it.
+      const badge = yield* Effect.cached(badgeEvent(access.actor, store, update));
       return { ...access, badge };
     }
     return access;
@@ -689,7 +688,7 @@ export function subscriberChangesStream<E, R>(
     readonly revision: number;
     readonly externalVersion?: string | number;
   },
-  resolveAccess: (update?: Update) => Effect.Effect<EventAccess<E>, E, R>,
+  resolveAccess: (update?: Update) => Effect.Effect<EventAccess<E, R>, E, R>,
   resolveIssue: (
     update: IssueUpdate,
     visible: string[],
@@ -723,8 +722,7 @@ export function subscriberChangesStream<E, R>(
               if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
               return "event: accessChanged\ndata: null\n\n";
             }
-            if (confirmed.access.badge && subscriber.badges)
-              return yield* Effect.fromResult(confirmed.access.badge);
+            if (confirmed.access.badge && subscriber.badges) return yield* confirmed.access.badge;
             if (refreshUpdate === "accessChanged" || !concerns(access.projects, refreshUpdate))
               return null;
             const { data } = confirmed.access;

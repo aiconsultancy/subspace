@@ -8,10 +8,12 @@ import { onBackend, SelectedDatabase, type SelectedDatabaseValue } from "../src/
 import * as sqlite from "../src/db/sqlite-schema";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { CurrentMember, signedInAs } from "../src/identity";
+import { createDecision } from "../src/decisions";
 import { createComment } from "../src/issues";
 import * as postgres from "../src/schema";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
+import { Notifications } from "../src/stores/notifications/contract";
 import { notificationsLayer } from "../src/stores/notifications/layer";
 import {
   IssueChangeSource,
@@ -322,16 +324,64 @@ test.skipIf(!testDatabase)(
     ),
 );
 
+test.skipIf(!testDatabase)("a slow inbox count does not hold back a revocation", () =>
+  withPostgresLive((fixture) =>
+    withLiveHub((deliver) =>
+      Effect.gen(function* () {
+        const db = yield* SelectedDatabase;
+        if (db.backend !== "postgres") return yield* Effect.die("Expected PostgreSQL.");
+        const { viewer } = yield* liveMembers(fixture);
+        const initiativeId = yield* limitViewer(db.db, fixture);
+        const notifications = yield* Notifications;
+        const stream = yield* liveFrames(viewer, fixture.home).pipe(
+          Effect.provideService(Notifications, {
+            ...notifications,
+            unreadCounts: () => Effect.never,
+          }),
+        );
+        yield* db.db
+          .delete(postgres.initiativeMemberships)
+          .where(eq(postgres.initiativeMemberships.initiativeId, initiativeId));
+        yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
+        const [, frame] = yield* stream.pipe(Stream.take(2), Stream.runCollect);
+        expect(frame).toBe("event: accessChanged\ndata: null\n\n");
+      }).pipe(Effect.scoped),
+    ),
+  ),
+);
+
+/** The administrator operates the fleet, and one decision of its project waits for them. */
+function seedFleetRequest(fixture: Fixture, author: (typeof CurrentMember)["Service"]) {
+  return Effect.gen(function* () {
+    const selected = yield* SelectedDatabase;
+    const read =
+      selected.backend === "postgres" ? postgresRows(selected.db) : sqliteRows(selected.db);
+    const fleetId = id();
+    const initiativeId = id();
+    yield* read(sql`insert into fleets (id, organisation_id, slug, name)
+      values (${fleetId}, ${fixture.org}, 'example', 'Example fleet')`);
+    yield* read(sql`insert into initiatives (id, organisation_id, name, owner_id, fleet_id)
+      values (${initiativeId}, ${fixture.org}, 'Example initiative', ${author.id}, ${fleetId})`);
+    yield* read(sql`update projects set initiative_id = ${initiativeId}
+      where id = ${fixture.home.id}`);
+    yield* createDecision(author, {
+      projectId: fixture.home.id,
+      title: "Choose an example",
+      decidedOn: "2026-01-02",
+      decision: "Use the first example.",
+      assigneeId: author.id,
+    });
+    return fleetId;
+  });
+}
+
 const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
   withLiveHub((deliver) =>
     Effect.gen(function* () {
       const selected = yield* SelectedDatabase;
-      const { author } = yield* liveMembers(fixture);
-      const read =
-        selected.backend === "postgres" ? postgresRows(selected.db) : sqliteRows(selected.db);
-      const fleetId = id();
-      yield* read(sql`insert into fleets (id, organisation_id, slug, name)
-        values (${fleetId}, ${fixture.org}, 'example', 'Example fleet')`);
+      const { author, viewer } = yield* liveMembers(fixture);
+      const fleetId = yield* seedFleetRequest(fixture, author);
+      let unread = 0;
       let statements = 0;
       const count: Statement.Transformer = (statement) =>
         Effect.sync(() => {
@@ -357,7 +407,10 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
             }),
           );
           const comment = (body: string) =>
-            createComment(author, fixture.issue, { body }).pipe(
+            createComment(viewer, fixture.issue, {
+              body: `@[Ada](member:${author.id}) ${body}`,
+            }).pipe(
+              Effect.tap(() => Effect.sync(() => unread++)),
               Effect.provideService(Statement.CurrentTransformer, count),
               Effect.andThen(nextComment(notices, fixture)),
             );
@@ -369,15 +422,18 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
 
           statements = 0;
           yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: author.id }));
-          for (const frames of tabs)
-            expect(yield* Queue.take(frames)).toStartWith("event: notificationsChanged\n");
+          for (const frames of tabs) {
+            const frame = yield* Queue.take(frames);
+            expect(frame).toStartWith("event: notificationsChanged\n");
+            expect(frame).toContain(`"total":${unread},`);
+          }
           const inboxStatements = statements;
 
           statements = 0;
           yield* deliver(JSON.stringify({ organisationId: fixture.org, fleetId }));
           for (const frames of tabs)
             expect(yield* Queue.take(frames)).toBe(
-              `event: channelStatusChanged\ndata: {"fleetId":"${fleetId}","count":0}\n\n`,
+              `event: channelStatusChanged\ndata: {"fleetId":"${fleetId}","count":1}\n\n`,
             );
           totals.push([commentStatements, inboxStatements, statements]);
 

@@ -124,7 +124,12 @@ const checkAdmission = Effect.gen(function* () {
     expect(statements).toBe(0);
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "full";
+    member.role = "admin";
+    statements = 0;
     expect(yield* rejects([first.key])).toMatchObject({ status: 429 });
+    // An administrator's projects need no policy. PostgreSQL also sets up the transaction.
+    expect(statements).toBe(selected.backend === "postgres" ? 2 : 1);
+    member.role = "member";
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "accepted";
   }
