@@ -2,8 +2,6 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import {
   conflict,
-  decodeMaintenance,
-  encodeMaintenance,
   fits,
   prepare,
   disposition,
@@ -34,7 +32,6 @@ type Stored = {
   revision: number;
   writeRevision: number | null;
   maintenance: string | null;
-  decodedMaintenance?: Maintenance | null;
   author: string;
   authorId: string;
   publishedAt: string | number;
@@ -52,11 +49,7 @@ const columns = sql`s.revision, s.write_revision as "writeRevision", s.maintenan
   s.checked_at as "checkedAt", s.next_due_at as "nextDueAt", s.audience_version as "audienceVersion",
   s.fingerprint, s.headline, s.body, s.next_step as "nextStep", s.phase`;
 
-function meta(row: Stored) {
-  if (row.decodedMaintenance === undefined)
-    row.decodedMaintenance = row.maintenance ? decodeMaintenance(row.maintenance) : null;
-  return row.decodedMaintenance;
-}
+const meta = (s: Stored): Maintenance | null => (s.maintenance ? JSON.parse(s.maintenance) : null);
 const version = (s: Stored) => s.writeRevision ?? s.revision;
 // Keep each part of a full-length admiral message and the scheduled batch
 // represented. Leave room for separators and mark shortened text explicitly.
@@ -94,13 +87,13 @@ function editionFor(row: Stored, member: Member): Stored {
     ...row,
     ...generated,
     body: include ? body : generated.body,
-    decodedMaintenance: {
+    maintenance: JSON.stringify({
       ...state,
       authored: false,
       issueReferences: include ? state.issueReferences : [],
       dependencies: include ? dependencies : batch.bindings.dependencies,
       citations: include ? citations : batch.bindings.citations,
-    },
+    }),
   };
 }
 
@@ -436,10 +429,10 @@ function recover(current: Stored, facts: Tracker, ships: ReturnType<typeof aggre
     // A surviving headline does not promote its ship’s plan to a fleet instruction.
     nextStep: "",
     phase: "condensed",
-    decodedMaintenance: {
+    maintenance: JSON.stringify({
       ...state,
       batch: { ...state.batch, tracker: false, deferred: false },
-    },
+    }),
   };
 }
 
@@ -822,6 +815,7 @@ export function reconcile<E = never>(
         : undefined;
     const batch = rollup
       ? {
+          through: cutoff ?? now,
           outcomes: rollup.outcomes,
           summary: briefingExcerpt(rollup, ships.length > 0),
           bindings: rollup.bindings,
@@ -1028,7 +1022,7 @@ export function reconcile<E = never>(
          checked_at, next_due_at, audience_version, fingerprint, phase, headline, body, next_step, write_revision, maintenance)
         values (${org},${fleet},${ship},${key},${revision},${member.id},${member.displayName},${now},
          ${now},${nextDue},${source.audienceVersion},${source.fingerprint},${rollup?.phase ?? source.phase},
-         ${text.headline},${text.body},${text.nextStep},${writeRevision},${encodeMaintenance(state)}) returning revision`);
+         ${text.headline},${text.body},${text.nextStep},${writeRevision},${state ? JSON.stringify(state) : null}) returning revision`);
     } else {
       const maintenance =
         next ??
@@ -1041,7 +1035,7 @@ export function reconcile<E = never>(
       // quiet renewal: PostgreSQL stores a copy of every value it is given.
       yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue}
         ${next ? sql`, write_revision=${writeRevision}` : sql``}
-        ${maintenance ? sql`, maintenance=${encodeMaintenance(maintenance)}` : sql``}
+        ${maintenance ? sql`, maintenance=${JSON.stringify(maintenance)}` : sql``}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
       // Nothing that readers see has changed. A late officer still announces,
