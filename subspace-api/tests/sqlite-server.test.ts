@@ -19,8 +19,16 @@ import {
 import { bootstrapOwner, deviceChoice } from "../src/pairing-owner";
 import { storage } from "../src/storage";
 import { agentKey, agentToken, deviceToken } from "./certificates";
-import { entraTenant, freePort, workosEnvironment } from "./entra-stack";
+import { entraTenant, workosEnvironment } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
+
+function port() {
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const bound = probe.port;
+  probe.stop(true);
+  if (bound === undefined) throw new Error("The loopback listener has no port.");
+  return bound;
+}
 
 function options(path: string, main: number, agent: number) {
   return config({
@@ -52,8 +60,8 @@ function request(bound: number, path: string, token?: string, body?: unknown) {
 test("both listeners serve health from the selected SQLite file without PostgreSQL settings", async () => {
   const fixture = await isolatedSqliteDatabase();
   const scope = await Effect.runPromise(Scope.make());
-  const main = freePort();
-  const agent = freePort();
+  const main = port();
+  const agent = port();
   try {
     await Effect.runPromise(
       Layer.buildWithScope(
@@ -77,7 +85,7 @@ test("both listeners serve health from the selected SQLite file without PostgreS
 test("a committed SQLite membership grant reaches an access-only HTTP stream", async () => {
   const fixture = await isolatedSqliteDatabase();
   const scope = await Effect.runPromise(Scope.make());
-  const main = freePort();
+  const main = port();
   const organisationId = crypto.randomUUID();
   const ownerId = crypto.randomUUID();
   const viewerId = crypto.randomUUID();
@@ -116,7 +124,7 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
     );
     await Effect.runPromise(
       Layer.buildWithScope(
-        server(options(fixture.path, main, freePort()), signingKey, {
+        server(options(fixture.path, main, port()), signingKey, {
           store: fixtureStorage(fixture.path),
         }),
         scope,
@@ -181,8 +189,8 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
 
 test("SQLite startup refuses a missing file before binding either listener", async () => {
   const fixture = await isolatedSqliteDatabase();
-  const main = freePort();
-  const agent = freePort();
+  const main = port();
+  const agent = port();
   const missing = join(dirname(fixture.path), "missing.db");
   try {
     const error = await Effect.runPromise(
@@ -206,8 +214,8 @@ test("SQLite startup refuses a missing file before binding either listener", asy
 
 test("SQLite startup refuses a readable file with pending migrations", async () => {
   const fixture = await isolatedSqliteDatabase();
-  const main = freePort();
-  const agent = freePort();
+  const main = port();
+  const agent = port();
   const empty = join(dirname(fixture.path), "empty.db");
   try {
     await writeFile(empty, "", { flag: "wx", mode: 0o600 });
@@ -227,8 +235,8 @@ test("SQLite startup refuses a readable file with pending migrations", async () 
 
 test("SQLite startup refuses a file migrated by a newer build", async () => {
   const fixture = await isolatedSqliteDatabase();
-  const main = freePort();
-  const agent = freePort();
+  const main = port();
+  const agent = port();
   try {
     await Effect.runPromise(
       Effect.scoped(
@@ -258,7 +266,7 @@ test("SQLite startup refuses a file migrated by a newer build", async () => {
 test("Entra registration, WorkOS membership and the IRC hook use the SQLite database", async () => {
   const fixture = await isolatedSqliteDatabase();
   const scope = await Effect.runPromise(Scope.make());
-  const originPort = freePort();
+  const originPort = port();
   const workosOrganisation = "org_example";
   const workosSubject = "user_example";
   const hookToken = "an-example-hook-token-of-at-least-32-bytes";
@@ -457,7 +465,7 @@ test("Entra registration, WorkOS membership and the IRC hook use the SQLite data
 test("a paired owner enrols an agent whose key can then sign in on SQLite", async () => {
   const fixture = await isolatedSqliteDatabase();
   const scope = await Effect.runPromise(Scope.make());
-  const main = freePort();
+  const main = port();
   const audience = `http://127.0.0.1:${main}`;
   const device = agentKey("p256");
   const agent = agentKey();

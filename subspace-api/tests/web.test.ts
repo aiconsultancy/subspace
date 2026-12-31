@@ -13,12 +13,18 @@ import { fleets, organisations } from "../src/db/sqlite-schema";
 import { storage } from "../src/storage";
 import { FleetReads } from "../src/stores/fleet-reads/queries";
 import { appHeaders, clientConfig, fleetWebsocketOrigins, websocketOrigins } from "../src/web";
-import { freePort } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
 import { stubResources } from "./stub-resources";
 
 // Serves a small built app from WEB_DIR through the real `server()` and checks it stays behind
 // the API: deep links get index.html, API paths keep the API's answers, assets are cached.
+
+function freePort() {
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
+  const { port } = probe;
+  probe.stop(true);
+  return port!;
+}
 
 const failing = new Proxy(
   {},
@@ -211,6 +217,8 @@ describe("the web app", () => {
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(asset.headers.get("vary")).toBe("Accept-Encoding");
+    expect(asset.headers.get("accept-ranges")).toBe("bytes");
     expect(await asset.text()).toBe(largeScript);
     for (const path of [
       "/theme-init.js",
@@ -228,15 +236,25 @@ describe("the web app", () => {
         "no-cache",
       ]);
     }
-    const manifest = await call(withApp, "/manifest.webmanifest");
+    const manifest = await call(withApp, "/manifest.webmanifest", {
+      decompress: false,
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    // Too small to be worth compressing.
+    expect(manifest.headers.get("content-encoding")).toBeNull();
     expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
     // An exact tag, so that a plain download can be resumed.
     const etag = asset.headers.get("etag");
     expect(etag).toStartWith('"');
-    const unchanged = await call(withApp, mainScript, {
-      headers: { "If-None-Match": etag! },
-    });
+    const plain = (headers: Record<string, string>) =>
+      call(withApp, mainScript, { headers: { "Accept-Encoding": "identity", ...headers } });
+    const unchanged = await plain({ "If-None-Match": etag! });
     expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("etag")).toBe(etag);
+    const resumed = await plain({ Range: "bytes=7-", "If-Range": etag! });
+    expect(resumed.status).toBe(206);
+    expect(resumed.headers.get("etag")).toBe(etag);
+    expect(await resumed.text()).toBe(largeScript.slice(7));
   });
 
   test("a missing asset is a plain 404, never index.html", async () => {

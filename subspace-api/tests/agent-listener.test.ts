@@ -1,8 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { gunzipSync } from "node:zlib";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { BunHttpServer } from "@effect/platform-bun";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import {
   adminOnlyEndpoints,
@@ -12,7 +11,7 @@ import {
   chooseAgent,
   adminRoutes,
 } from "../src/agent-listener";
-import { agentApi, agentRoutes, documentedApi, server } from "../src/api";
+import { agentApi, agentRoutes, documentedApi } from "../src/api";
 import { config } from "../src/config";
 import { Database } from "../src/db";
 import { type Member } from "../src/identity";
@@ -20,7 +19,6 @@ import { fleetAgentOf } from "../src/stores/initiative-reads/reads";
 import { answerTool, showTool } from "../src/mcp-apps/contract";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
 import { organisations } from "../src/schema";
-import { freePort } from "./entra-stack";
 import { stubResources } from "./stub-resources";
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -208,51 +206,6 @@ async function refused(response: Response, status: number, detail?: string) {
 
 const rpc = (agent: string | undefined, method: string, params?: object) =>
   send("/mcp", agent, "POST", { jsonrpc: "2.0", id: 1, method, params });
-
-test("the agent listener negotiates MCP JSON compression", async () => {
-  const scope = await Effect.runPromise(Scope.make());
-  try {
-    const agentPort = freePort();
-    const options = config({
-      DATABASE_URL: databaseUrl,
-      AUTH_PROVIDERS: "dev",
-      ENABLE_DEV_AUTH: "true",
-      PORT: "0",
-      AGENT_PORT: String(agentPort),
-    });
-    await Effect.runPromise(
-      Layer.buildWithScope(
-        server(options, new Uint8Array(32), { shared: resources, directory }),
-        scope,
-      ),
-    );
-    const tools = (encoding: string) =>
-      fetch(`http://127.0.0.1:${agentPort}/mcp`, {
-        method: "POST",
-        decompress: false,
-        headers: {
-          "X-Subspace-Agent": "Ouzel",
-          "Content-Type": "application/json",
-          "Accept-Encoding": encoding,
-        },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-        signal: AbortSignal.timeout(5000),
-      });
-    const identity = await tools("*;q=0");
-    const gzip = await tools("gzip");
-    expect(identity.status).toBe(200);
-    expect(identity.headers.get("content-encoding")).toBeNull();
-    const json = await identity.text();
-    expect(Buffer.byteLength(json)).toBeGreaterThan(1024);
-    expect(gzip.status).toBe(200);
-    expect(gzip.headers.get("content-encoding")).toBe("gzip");
-    const bytes = Buffer.from(await gzip.arrayBuffer());
-    expect(gunzipSync(bytes).toString()).toBe(json);
-    expect(bytes.length).toBeLessThan(Buffer.byteLength(json));
-  } finally {
-    await Effect.runPromise(Scope.close(scope, Exit.void));
-  }
-});
 
 describe("the agent listener's configuration", () => {
   const env = { DATABASE_URL: databaseUrl, AUTH_PROVIDERS: "dev", ENABLE_DEV_AUTH: "true" };

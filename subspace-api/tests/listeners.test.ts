@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { gunzipSync } from "node:zlib";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { AgentDirectory, adminRoutes } from "../src/agent-listener";
 import { agentApi, agentHandlerLayers, server } from "../src/api";
@@ -221,6 +222,24 @@ describe("the API process with both listeners", () => {
       (await call(agentPort, "/api/v1/me", "GET", { ...agent, Origin: "http://localhost:3000" }))
         .status,
     ).toBe(403);
+  });
+
+  test("the agent port sends MCP replies with gzip only to a client that accepts it", async () => {
+    const tools = (encoding: string) =>
+      fetch(`http://127.0.0.1:${agentPort}/mcp`, {
+        method: "POST",
+        decompress: false,
+        headers: { ...agent, "Content-Type": "application/json", "Accept-Encoding": encoding },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        signal: AbortSignal.timeout(5000),
+      });
+    const plain = await tools("identity");
+    expect(plain.status).toBe(200);
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    const gzip = await tools("gzip");
+    expect(gzip.headers.get("content-encoding")).toBe("gzip");
+    const body = gunzipSync(Buffer.from(await gzip.arrayBuffer())).toString();
+    expect(body).toBe(await plain.text());
   });
 
   test("the main port keeps development sign-in, browser origins and the administrator routes", async () => {

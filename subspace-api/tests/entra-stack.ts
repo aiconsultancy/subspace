@@ -164,7 +164,7 @@ export async function acrossOrganisationLock<T>(
   return pending;
 }
 
-export function freePort() {
+function freePort() {
   const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
   const { port } = probe;
   probe.stop(true);
