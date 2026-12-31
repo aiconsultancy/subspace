@@ -1,3 +1,4 @@
+import { cardCallLimit, readDecisionCard } from "@/integrations/refs/cards.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -98,12 +99,17 @@ export async function fetchDecision(
   );
 }
 
+/** Decisions to read at once where each one is a request of its own. */
+const detailsAtOnce = 4;
+
 /** An issue can have proposed design decisions even without a required approval policy.
- * Only the detail has the target. Limit concurrent reads and recheck status on each one. */
+ * The list has no targets, so read each candidate's card, or its detail on an API
+ * without `cards`, and recheck its status there. */
 export async function fetchDesignProposals(
   api: ApiClient,
   issue: string,
   signal: AbortSignal,
+  cards: boolean,
 ) {
   const { items, more } = await collectPages(
     async (page) =>
@@ -117,7 +123,16 @@ export async function fetchDesignProposals(
 
   const approvals: { identifier: string; target: ApprovalTarget }[] = [];
   let incomplete = more;
-  const batchSize = 4;
+  const batchSize = cards ? cardCallLimit : detailsAtOnce;
+
+  async function readProposal(id: string) {
+    if (cards) return readDecisionCard(api, id);
+    const { choices, ...detail } = await fetchDecision(api, id, signal);
+
+    return detail.id === id
+      ? { ...detail, designApproval: choices?.designApproval ?? null }
+      : null;
+  }
 
   async function readBatch(start: number): Promise<void> {
     signal.throwIfAborted();
@@ -125,21 +140,17 @@ export async function fetchDesignProposals(
 
     if (batch.length === 0) return;
 
-    const details = await Promise.allSettled(
-      batch.map(async (item) => fetchDecision(api, item.id, signal)),
+    const proposals = await Promise.allSettled(
+      batch.map(async ({ id }) => readProposal(id)),
     );
 
-    for (const [index, result] of details.entries()) {
-      if (
-        result.status === "rejected" ||
-        result.value.id !== batch[index]?.id
-      ) {
+    for (const result of proposals) {
+      if (result.status === "rejected" || result.value === null) {
         incomplete = true;
         continue;
       }
 
-      const { identifier, status, choices } = result.value;
-      const target = choices?.designApproval;
+      const { identifier, status, designApproval: target } = result.value;
 
       if (status === "proposed" && target?.issueId === issue)
         approvals.push({ identifier, target });

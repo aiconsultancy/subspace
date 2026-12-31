@@ -1,0 +1,68 @@
+import { screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
+import { describe, expect, it } from "vitest";
+
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { withoutReferenceCards } from "@/test/reference-cards.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { call } from "@/test/mock-requests.ts";
+import { server } from "@/test/msw-server.ts";
+
+import type { IssueDetail } from "@/integrations/issues/types.ts";
+
+const paths = [
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((number) => `issues/PLAT-${number}`),
+  ...[31, 32, 33, 34, 35, 36, 37, 38].map(
+    (number) => `decisions/D-000${number}-PLAT`,
+  ),
+  "documents/PLAT-DOC-2",
+  "documents/PLAT-DOC-4",
+];
+
+const keys = paths.map((path) => path.replace(/^.*\//u, ""));
+
+/** Opens an issue whose description mentions 20 records, and counts how they are read. */
+async function openIssue() {
+  const { body } = await call<IssueDetail>("/issues/PLAT-12");
+
+  server.use(
+    http.get("*/api/v1/issues/PLAT-12", () =>
+      HttpResponse.json({ ...body, description: keys.join(", ") }),
+    ),
+  );
+  const cards = countRequests(server.events, "/api/v1/resolve");
+
+  const inFull = paths.map((path) =>
+    countRequests(server.events, `/api/v1/${path}`),
+  );
+
+  const { services } = await renderLive("/issues/PLAT-12");
+
+  await waitFor(() => {
+    for (const name of keys)
+      expect(screen.getAllByRole("link", { name })).not.toHaveLength(0);
+  });
+
+  return { services, cards: cards(), inFull: inFull.map((count) => count()) };
+}
+
+describe("reference cards", { timeout: 30_000 }, () => {
+  it("reads the 20 records an issue mentions in one call and none in full", async () => {
+    const { cards, inFull, services } = await openIssue();
+
+    expect(inFull).toStrictEqual(keys.map(() => 0));
+    // One call for the description, and up to two for what loads after it.
+    expect(cards).toBeLessThanOrEqual(3);
+    // A card has less than its record, so the record's own page must still read it.
+    expect(
+      services.queryClient.getQueryData(issueKeys.detail("PLAT-3")),
+    ).toBeUndefined();
+  });
+
+  it("shows the same tiles from an API without cards", async () => {
+    await withoutReferenceCards();
+    const { inFull } = await openIssue();
+
+    expect(inFull).not.toContain(0);
+  });
+});

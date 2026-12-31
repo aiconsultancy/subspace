@@ -7,8 +7,8 @@ import { describe, expect, it } from "vitest";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+import { answerDecisionCard, readDecision } from "@/test/reference-cards.ts";
 
-import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { IssueDesign } from "@/integrations/issues/types.ts";
 
 const documents = "*/api/v1/issues/:issue/documents";
@@ -61,8 +61,8 @@ async function setupDesigns() {
 }
 
 async function pagedProposals(issueId: string) {
-  const { body: approval } = await call<DecisionDetail>(decision);
-  const { body: other } = await call<DecisionDetail>(ordinary);
+  const approval = await readDecision(decision);
+  const other = await readDecision(ordinary);
   server.use(
     http.get("*/api/v1/decisions", ({ request }) => {
       const params = new URL(request.url).searchParams;
@@ -79,10 +79,7 @@ async function pagedProposals(issueId: string) {
           : { items: [other], nextCursor: "next" },
       );
     }),
-    http.get(
-      `*/api/v1/decisions/${other.id}`,
-      () => new HttpResponse(null, { status: 403 }),
-    ),
+    answerDecisionCard(other.id, null),
   );
 
   return approval;
@@ -158,11 +155,7 @@ describe("Design context", { timeout: 30_000 }, () => {
     );
     await gallery().findByRole("button", { name: /^sessions\.png,/u });
     expect(link).toBeVisible();
-    server.use(
-      http.get(`*/api/v1/decisions/${approval.id}`, () =>
-        HttpResponse.json({ ...approval, status: "accepted" }),
-      ),
-    );
+    server.use(answerDecisionCard(approval.id, "accepted"));
     live.decisionChanged();
     await waitFor(() =>
       expect(gallery().queryByRole("link", { name: newer })).toBeNull(),
@@ -171,29 +164,19 @@ describe("Design context", { timeout: 30_000 }, () => {
 
   it("ignores an earlier response when a decision is settled during the initial approval read", async () => {
     await setupDesigns();
-    const { body: approval } = await call<DecisionDetail>(decision);
+    const approval = await readDecision(decision);
     const pending = Promise.withResolvers<void>();
     const started = Promise.withResolvers<void>();
     server.use(
-      http.get(
-        `*/api/v1/decisions/${approval.id}`,
-        async () => {
-          started.resolve();
-          await pending.promise;
-
-          return HttpResponse.json(approval);
-        },
-        { once: true },
-      ),
+      answerDecisionCard(approval.id, "proposed", async () => {
+        started.resolve();
+        await pending.promise;
+      }),
     );
     const { live, services } = await renderLive(issue);
     await started.promise;
     await waitFor(() => expect(live.watched()).toContain("PLAT"));
-    server.use(
-      http.get(`*/api/v1/decisions/${approval.id}`, () =>
-        HttpResponse.json({ ...approval, status: "withdrawn" }),
-      ),
-    );
+    server.use(answerDecisionCard(approval.id, "withdrawn"));
     live.decisionChanged();
     pending.resolve();
     await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
@@ -224,7 +207,7 @@ describe("Design context", { timeout: 30_000 }, () => {
 
   it("shows a primary issue's rounds and drops the selection if the primary link goes away", async () => {
     const user = userEvent.setup();
-    const { body: record } = await call<DecisionDetail>(ordinary);
+    const record = await readDecision(ordinary);
     const { body: original } = await call<IssueDesign>("/documents/PLAT-DOC-4");
     server.use(
       http.get(`*/api/v1${ordinary}`, () =>
@@ -247,7 +230,7 @@ describe("Design context", { timeout: 30_000 }, () => {
         }),
       ),
     );
-    const { body: other } = await call<DecisionDetail>(decision);
+    const other = await readDecision(decision);
     live.decisionChanged(other.id);
     await waitFor(() => expect(services.queryClient.isFetching()).toBe(0));
     expect(

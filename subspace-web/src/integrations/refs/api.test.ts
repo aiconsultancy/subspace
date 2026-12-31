@@ -2,9 +2,15 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { issueQuery } from "@/integrations/issues/queries.ts";
 import { problem } from "@/mocks/http.ts";
 import { server } from "@/test/msw-server.ts";
-import { createTestServices, signInAs } from "@/test/services.ts";
+import {
+  createPageServices,
+  createTestServices,
+  signInAs,
+} from "@/test/services.ts";
 
 import { apiRefResolver } from "./api.ts";
 
@@ -24,6 +30,7 @@ const issue = {
   lastActivityAt: "2026-12-01T10:00:00Z",
 };
 
+/** Without a loaded identity, as on an API without cards: it reads the records themselves. */
 async function resolver() {
   const services = createTestServices();
 
@@ -185,6 +192,17 @@ describe("apiRefResolver", () => {
     ]);
 
     expect(calls).toStrictEqual([50, 10, 1]);
+  });
+
+  it("leaves a record that is already loaded as it is", async () => {
+    const { api, queryClient } = await createPageServices();
+    const detail = await queryClient.query(issueQuery(api, "PLAT-3"));
+    const resolve = apiRefResolver(api, queryClient);
+
+    await expect(
+      resolve({ kind: "issue", key: "PLAT-3" }),
+    ).resolves.toMatchObject({ key: "PLAT-3", title: detail.title });
+    expect(queryClient.getQueryData(issueKeys.detail("PLAT-3"))).toBe(detail);
   });
 
   it("reads a pull request, and null for one Subspace does not know", async () => {

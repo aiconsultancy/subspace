@@ -134,7 +134,7 @@ for (const persona of ["owner", "viewer"] as const)
     await expectNoViolations(page);
   });
 
-test("reads the pull requests of a status in one call and shows their card", async ({
+test("reads the references of a status in one call and shows a pull request's card", async ({
   page,
 }) => {
   const calls: unknown[] = [];
@@ -155,7 +155,11 @@ test("reads the pull requests of a status in one call and shows their card", asy
   await expect(page.getByRole("tooltip")).toContainText(
     "stream-reconnect-backoff into main",
   );
-  expect(calls).toStrictEqual([{ references: ["marsh/tracker#43"] }]);
+  expect(calls).toStrictEqual([
+    {
+      references: expect.arrayContaining(["marsh/tracker#43", "WEB-4"]),
+    },
+  ]);
 });
 
 test("loads the older revisions of a long history", async ({ page }) => {

@@ -9,7 +9,7 @@ import { useCallback, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
-import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { servesReferenceCards } from "@/integrations/refs/cards.ts";
 
 import {
   countIssues,
@@ -32,7 +32,6 @@ import {
 import { issueKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { EvidenceIssue, IssueQuery } from "./types.ts";
 
 /**
@@ -136,12 +135,18 @@ export function useRelations(key: string, cursor: string | null) {
 }
 
 export function useDesignProposals(issueId: string, enabled: boolean) {
-  const { api } = useServices();
+  const { api, queryClient } = useServices();
 
   return useQuery({
     enabled,
     queryKey: issueKeys.designProposals(issueId),
-    queryFn: async ({ signal }) => fetchDesignProposals(api, issueId, signal),
+    queryFn: async ({ signal }) =>
+      fetchDesignProposals(
+        api,
+        issueId,
+        signal,
+        servesReferenceCards(queryClient),
+      ),
     staleTime: 0,
   });
 }
@@ -290,28 +295,6 @@ export function useLabels(enabled = true) {
     enabled,
     staleTime: 5 * 60_000,
   });
-}
-
-/** Keys of the decisions an issue's activity logged, by id, read through the decisions' cache. */
-export function useDecisionKeys(ids: readonly string[]) {
-  const { api } = useServices();
-
-  const results = useQueries({
-    queries: ids.map((id) => ({
-      ...decisionQuery(api, id),
-      select: (decision: DecisionDetail) => decision.identifier,
-      staleTime: Number.POSITIVE_INFINITY,
-      retry: false,
-    })),
-  });
-
-  return new Map(
-    ids.flatMap((id, index) => {
-      const key = results[index]?.data;
-
-      return key === undefined ? [] : [[id, key] as const];
-    }),
-  );
 }
 
 /**
