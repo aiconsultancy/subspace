@@ -76,7 +76,9 @@ export function mentionPeople(db: Db, member: Member, ids: string[]) {
               eq(users.organisationId, member.organisationId),
               postgresReferenceIds(users.id, ids),
             ),
-          ),
+          )
+          // The activity lists the people in this order. SQLite's index gives the same.
+          .orderBy(users.id),
         (rows) => rows.map(withAgentPlacement),
       )
     : Effect.succeed([] as Member[]);
