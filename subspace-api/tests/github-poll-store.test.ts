@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { generateKeyPairSync } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Layer, Redacted } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -352,6 +352,28 @@ function selectedSqlite(db: SqliteDatabase) {
     ...sqliteIssueActivity(db, () => Effect.void),
   });
 }
+
+test("a failed pull save keeps the checkpoint and does not mark GitHub offline", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      const { org } = yield* seedSqlite(db);
+      const store = sqliteGithubPollStore(db);
+      const repository = "example/one";
+      const updated = Date.now() - hour;
+      const checkpoint = new Date(updated - hour);
+      yield* store.advanceCheckpoint(org, repository, checkpoint);
+      yield* db.run(sql`create trigger reject_pull_save before insert on ${sqlite.pullRequests}
+        begin select raise(abort, 'fixture rejected the pull save'); end`);
+      const { client } = fakeGitHub({ [repository]: [[pullRow(20, updated)]] });
+      const state = pollState(org);
+      yield* pollGitHubPass(state, org, client).pipe(
+        Effect.provideService(SelectedDatabase, selectedSqlite(db)),
+      );
+      expect(state.lastErrors.get(org)).toBe(1);
+      expect(yield* store.checkpoint(org, repository)).toEqual(checkpoint);
+      expect(yield* db.select().from(sqlite.githubPollFailures)).toEqual([]);
+    }),
+  ));
 
 function sqliteHarness(path: string): Harness {
   const withDb = <A>(use: (db: SqliteDatabase) => Effect.Effect<A, unknown>) =>
