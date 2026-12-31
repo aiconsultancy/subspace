@@ -192,6 +192,7 @@ describe("the web app", () => {
     expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(response.headers.get("content-encoding")).toBe("gzip");
     expect(response.headers.get("accept-ranges")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     expect(response.headers.get("vary")).toBe("Accept-Encoding");
     const bytes = Buffer.from(await response.arrayBuffer());
     expect(gunzipSync(bytes).toString()).toBe(largeScript);
