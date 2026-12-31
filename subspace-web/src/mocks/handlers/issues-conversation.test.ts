@@ -9,6 +9,29 @@ const root = `${comments}/${commentId(1)}`;
 const reply = `${comments}/${commentId(2)}`;
 const archive = { method: "PATCH", body: { archived: true, version: 1 } };
 
+describe("the comments mock", () => {
+  it("sends the first replies with each root only when asked", async () => {
+    const plain = await call<{ items: object[] }>(comments);
+    const thread = await call<{ items: object[] }>(`${root}/replies`);
+
+    expect(plain.body.items[0]).not.toHaveProperty("replies");
+    await expect(call(`${comments}?replies=1`)).resolves.toMatchObject({
+      body: {
+        items: [
+          {
+            id: commentId(1),
+            replies: { items: thread.body.items.slice(0, 1) },
+          },
+          ...plain.body.items.slice(1),
+        ],
+      },
+    });
+    await expect(call(`${comments}?replies=11`)).resolves.toMatchObject({
+      status: 400,
+    });
+  });
+});
+
 describe("the thread archive mock", () => {
   it("only lets writers archive roots on visible issues", async () => {
     await expect(call(reply, archive)).resolves.toMatchObject({ status: 400 });

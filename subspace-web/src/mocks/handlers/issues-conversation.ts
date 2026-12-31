@@ -46,13 +46,31 @@ async function readObject(request: Request) {
   return isRecord(body) ? body : null;
 }
 
-function commentsJson(comments: readonly CommentRecord[], url: URL) {
-  return pageResponse(
-    comments
-      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((comment) => commentOf(comment)),
-    url,
+function commentsOf(comments: readonly CommentRecord[]) {
+  return comments
+    .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+    .map((comment) => commentOf(comment));
+}
+
+function repliesTo(root: string) {
+  return commentsOf(
+    issueStore().comments.filter((comment) => comment.parentCommentId === root),
   );
+}
+
+/** Each root with its first `count` replies, as `?replies=` asks for them. */
+function withReplies(roots: ReturnType<typeof commentsOf>, count: number) {
+  return roots.map((root) => {
+    const replies = repliesTo(root.id);
+
+    return {
+      ...root,
+      replies: {
+        items: replies.slice(0, count),
+        nextCursor: replies.length > count ? String(count) : null,
+      },
+    };
+  });
 }
 
 function commentById(
@@ -373,18 +391,28 @@ export const handlers = [
       const url = new URL(request.url);
       const archived = url.searchParams.get("archived");
 
-      if (archived !== null && archived !== "true" && archived !== "false")
+      const replies = url.searchParams.get("replies");
+
+      if (
+        (archived !== null && archived !== "true" && archived !== "false") ||
+        (replies !== null && !/^(?:[1-9]|10)$/u.test(replies))
+      )
         return problem(400, "The request contains invalid fields.");
 
-      const roots = issueStore().comments.filter(
-        (comment) =>
-          comment.issueId === issue.id &&
-          comment.parentCommentId === null &&
-          (comment.archivedAt !== null) === (archived === "true") &&
-          (comment.deletedAt === null || hasReplies(comment)),
+      const roots = commentsOf(
+        issueStore().comments.filter(
+          (comment) =>
+            comment.issueId === issue.id &&
+            comment.parentCommentId === null &&
+            (comment.archivedAt !== null) === (archived === "true") &&
+            (comment.deletedAt === null || hasReplies(comment)),
+        ),
       );
 
-      return commentsJson(roots, url);
+      return pageResponse(
+        replies === null ? roots : withReplies(roots, Number(replies)),
+        url,
+      );
     }),
   ),
 
@@ -399,12 +427,7 @@ export const handlers = [
 
       if (!root) return problem(404, "That comment isn't on this issue.");
 
-      return commentsJson(
-        issueStore().comments.filter(
-          (comment) => comment.parentCommentId === root.id,
-        ),
-        new URL(request.url),
-      );
+      return pageResponse(repliesTo(root.id), new URL(request.url));
     }),
   ),
 
