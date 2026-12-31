@@ -6,14 +6,12 @@ import { readableIssueIds } from "../../initiative-policy";
 import { issueRowsById } from "../../issues";
 import { readProject, readProjectForWrite } from "../../projects";
 import { lockInitiativeWrites } from "../../organisation-lock";
-import { cycleResults, cycles, issues, projects, states } from "../../schema";
+import { cycleResults, cycles, issueAliases, issues, projects, states } from "../../schema";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
-import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
-import { lookupIssuePostgres } from "../issue-lookup/postgres";
+import { appendPostgresIssueActivities } from "../issue-activity/postgres";
 import type { CycleStore } from "./contract";
-import { cycleQueries } from "./query";
+import { cycleAssignmentActivity, cycleQueries, resolveCycleIssues } from "./query";
 
 type Db = (typeof Database)["Service"];
 
@@ -68,17 +66,32 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
             ),
           );
       }),
-    issue: (reference) =>
-      Effect.gen(function* () {
-        const row = yield* lookupIssuePostgres(db, org, reference);
-        const policy = yield* scoped();
-        if (!row || !policy) return row;
-        const [visible] = yield* db
-          .select({ id: issues.id })
-          .from(issues)
-          .where(and(eq(issues.id, row.id), inArray(issues.id, readableIssueIds(member, policy))));
-        return visible ? row : undefined;
-      }),
+    issues: (references) =>
+      Effect.flatMap(scoped(), (policy) =>
+        resolveCycleIssues(
+          references,
+          (identifiers) =>
+            db
+              .select({ identifier: issueAliases.identifier, issueId: issueAliases.issueId })
+              .from(issueAliases)
+              .where(
+                and(
+                  eq(issueAliases.organisationId, org),
+                  inArray(issueAliases.identifier, identifiers),
+                ),
+              ),
+          (ids, identifiers) =>
+            db
+              .select()
+              .from(issues)
+              .where(
+                and(
+                  query.issues(ids, identifiers),
+                  policy ? inArray(issues.id, readableIssueIds(member, policy)) : undefined,
+                ),
+              ),
+        ),
+      ),
     candidates: (ids, trackerIds) =>
       db
         .select({ issue: issues, state: states, previous: cycles })
@@ -123,22 +136,26 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .values({ organisationId: org, ...row })
         .onConflictDoNothing()
         .pipe(Effect.asVoid),
-    assignIssue: (issue, cycleId, cycleJoinedAt) =>
-      db
-        .update(issues)
-        .set({
-          cycleId,
-          cycleJoinedAt,
-          version: issue.version + 1,
-          updatedAt: sql`now()`,
-          lastActivityAt: sql`now()`,
-        })
-        .where(query.issue(issue.id))
-        .pipe(Effect.asVoid),
-    recordActivity: (issueId, kind, data) =>
-      appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(
-        Effect.asVoid,
-      ),
+    assignIssues: (rows, cycleId, cycleJoinedAt) =>
+      Effect.gen(function* () {
+        yield* db
+          .update(issues)
+          .set({
+            cycleId,
+            cycleJoinedAt,
+            version: sql`${issues.version} + 1`,
+            updatedAt: sql`now()`,
+            lastActivityAt: sql`now()`,
+          })
+          .where(
+            query.issues(
+              rows.map((issue) => issue.id),
+              [],
+            ),
+          );
+        const activities = rows.map((issue) => cycleAssignmentActivity(member, issue, cycleId));
+        yield* appendPostgresIssueActivities(db, activities);
+      }),
     audit: (fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }

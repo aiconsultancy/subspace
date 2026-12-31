@@ -56,8 +56,10 @@ export type CycleReads = {
   readonly frozenIssues: (cycleId: string) => Query<readonly FrozenIssue[], CycleProblem>;
   /** The results a closed cycle recorded, for the issues the member may read. */
   readonly results: (cycleId: string) => Query<readonly CycleResultRow[], CycleProblem>;
-  /** The issue a reference names, if the member may read it. */
-  readonly issue: (reference: string) => Query<IssueRow | undefined, CycleProblem>;
+  /** One entry per requested reference, in order, with unreadable issues omitted. */
+  readonly issues: (
+    references: readonly string[],
+  ) => Query<readonly (IssueRow | undefined)[], CycleProblem>;
   /** The referenced issues and the children of the referenced trackers, with their cycle. */
   readonly candidates: (
     ids: readonly string[],
@@ -88,16 +90,11 @@ export type CycleWrites = {
   readonly deleteCycle: (projectId: string, cycleId: string) => Query<void>;
   readonly setLastCycleNumber: (projectId: string, number: number) => Query<void>;
   readonly insertResult: (row: CycleResultInput) => Query<void>;
-  /** Assigns the issue to a cycle, or clears it, and bumps the issue's version. */
-  readonly assignIssue: (
-    issue: IssueRow,
+  /** Assigns the issues to a cycle, or clears it, and bumps their versions and records activity. */
+  readonly assignIssues: (
+    issues: readonly IssueRow[],
     cycleId: string | null,
     cycleJoinedAt: Date | null,
-  ) => Query<void>;
-  readonly recordActivity: (
-    issueId: string,
-    kind: string,
-    data: Record<string, unknown>,
   ) => Query<void>;
   readonly audit: (fields: AuditFields) => Query<void>;
 };

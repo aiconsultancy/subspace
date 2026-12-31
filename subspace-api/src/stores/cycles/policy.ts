@@ -53,14 +53,6 @@ function readCycle(store: Pick<CycleReads, "cycle">, id: string) {
   });
 }
 
-function readIssue(store: Pick<CycleReads, "issue">, reference: string) {
-  return Effect.gen(function* () {
-    const issue = yield* store.issue(reference);
-    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    return issue;
-  });
-}
-
 /** A cycle's issues as its progress counts them: the frozen results once it has closed. */
 function cycleViews(store: Pick<CycleReads, "results" | "cycleIssues">, cycle: CycleRow) {
   return Effect.gen(function* () {
@@ -145,19 +137,12 @@ function cycleAudit(
 }
 
 function assignCycle(
-  store: Pick<CycleStore, "assignIssue" | "recordActivity">,
+  store: Pick<CycleStore, "assignIssues">,
   issue: IssueRow,
   next: CycleRow | null,
   joinedAt?: Date,
 ) {
-  return Effect.gen(function* () {
-    yield* store.assignIssue(issue, next?.id ?? null, next ? (joinedAt ?? new Date()) : null);
-    yield* store.recordActivity(issue.id, "issue.changed", {
-      fields: ["cycleId"],
-      previousCycleId: issue.cycleId,
-      cycleId: next?.id ?? null,
-    });
-  });
+  return store.assignIssues([issue], next?.id ?? null, next ? (joinedAt ?? new Date()) : null);
 }
 
 function closeCycle(
@@ -360,7 +345,9 @@ export function addCycleIssuesWith(store: CycleStore, id: string, references: re
       return yield* Effect.fail(
         problem(409, "Choose a current or upcoming cycle in an active project."),
       );
-    const selected = yield* Effect.forEach(references, (ref) => readIssue(store, ref));
+    const selected = yield* store.issues(references);
+    if (!selected.every((issue) => issue !== undefined))
+      return yield* Effect.fail(problem(404, "Issue not found."));
     const ids = selected.map((issue) => issue.id);
     if (new Set(ids).size !== ids.length)
       return yield* Effect.fail(problem(400, "Choose each issue once."));
@@ -397,12 +384,13 @@ export function addCycleIssuesWith(store: CycleStore, id: string, references: re
     }
     if (eligible.length > 500)
       return yield* Effect.fail(problem(400, "Add at most 500 issues at a time."));
-    for (const issue of eligible) yield* assignCycle(store, issue, cycle);
-    if (eligible.length)
+    if (eligible.length) {
+      yield* store.assignIssues(eligible, cycle.id, new Date());
       yield* cycleAudit(store, cycle, "cycleIssuesAdded", {
         added: eligible.length,
         skipped: skipped.length,
       });
+    }
     return {
       cycle: yield* cycleDetailOf(store, cycle, project),
       added: eligible.length,

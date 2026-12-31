@@ -1,15 +1,19 @@
 import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { asc, eq } from "drizzle-orm";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
+import { addCycleIssues } from "../src/cycles";
 import { Database, databaseLayer } from "../src/db";
-import type { SelectedDatabase } from "../src/db/selected";
+import { SelectedDatabase } from "../src/db/selected";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
+import { createIssue, editIssue } from "../src/issues";
 import { moveIssue, previewMove } from "../src/moves";
 import * as postgres from "../src/schema";
+import { add as addTodos, reorder } from "../src/todos";
 import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
@@ -383,6 +387,19 @@ async function openSqliteBackend(): Promise<Backend> {
   };
 }
 
+function seedPostgres(db: (typeof Database)["Service"]) {
+  const rows = seedRows();
+  return db.transaction((tx) =>
+    Effect.gen(function* () {
+      yield* tx.insert(postgres.organisations).values(rows.organisations);
+      yield* tx.insert(postgres.users).values(rows.users);
+      yield* tx.insert(postgres.projects).values(rows.projects);
+      yield* tx.insert(postgres.states).values(rows.states);
+      yield* tx.insert(postgres.issues).values(rows.issues);
+    }),
+  );
+}
+
 async function openPostgresBackend(): Promise<Backend> {
   const database = await isolatedDatabase("move_writes");
   const layer = databaseLayer(database.url, 2);
@@ -424,20 +441,7 @@ async function openPostgresBackend(): Promise<Backend> {
         .where(eq(postgres.issueActivity.kind, "issue.moved")),
     }),
   );
-  await run(
-    Effect.flatMap(Database, (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          const rows = seedRows();
-          yield* tx.insert(postgres.organisations).values(rows.organisations);
-          yield* tx.insert(postgres.users).values(rows.users);
-          yield* tx.insert(postgres.projects).values(rows.projects);
-          yield* tx.insert(postgres.states).values(rows.states);
-          yield* tx.insert(postgres.issues).values(rows.issues);
-        }),
-      ),
-    ),
-  );
+  await run(Effect.flatMap(Database, seedPostgres));
   return {
     events: [],
     preview: (reference, input) =>
@@ -722,6 +726,105 @@ test.skipIf(!testDatabase)(
             ),
           );
           expect(moved.moved.map(({ id }) => id)).toEqual([ids.root, ids.child]);
+        }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+      );
+    } finally {
+      await database.drop();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!testDatabase)(
+  "bulk issue writes batch statements and title edits skip tracker lookups",
+  async () => {
+    const database = await isolatedDatabase("issue_write_statements");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const statements: string[] = [];
+          const db = yield* PgDrizzle.make().pipe(
+            Effect.provide(
+              PgDrizzle.EffectLogger.layerFromDrizzle({
+                logQuery: (sql) => statements.push(sql),
+              }),
+            ),
+            Effect.provide(PgDrizzle.DefaultServices),
+          );
+          yield* seedPostgres(db);
+          const [row] = yield* db
+            .select()
+            .from(postgres.users)
+            .where(eq(postgres.users.id, ids.member));
+          const member: Member = { ...row!, source: "rest" };
+          const cycleId = crypto.randomUUID();
+          yield* db.insert(postgres.cycles).values({
+            id: cycleId,
+            organisationId: ids.org,
+            projectId: ids.src,
+            number: 1,
+            state: "upcoming",
+            startDate: "2026-01-05",
+            endDate: "2026-01-11",
+          });
+          const run = Effect.fnUntraced(function* <A, E>(
+            effect: Effect.Effect<A, E, SelectedDatabase>,
+          ) {
+            statements.length = 0;
+            const result = yield* Effect.provideService(effect, SelectedDatabase, {
+              backend: "postgres",
+              db,
+            });
+            return { result, queries: [...statements] };
+          });
+          const input = {
+            projectId: ids.src,
+            title: "Work item",
+            summary: "A fixture issue.",
+            type: "issue" as const,
+          };
+          const created = yield* run(createIssue(member, input));
+          const child = yield* run(createIssue(member, { ...input, parentId: ids.root }));
+          const edited = yield* run(
+            editIssue(member, child.result.id, {
+              version: child.result.version,
+              title: "Updated work item",
+            }),
+          );
+          const cycle = yield* run(
+            addCycleIssues(member, cycleId, [
+              "src-2",
+              ids.standalone,
+              created.result.identifier,
+              child.result.id,
+            ]),
+          );
+          const todos = yield* run(
+            addTodos(member, child.result.id, {
+              items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
+            }),
+          );
+          const reordered = yield* run(
+            reorder(member, child.result.id, todos.result.items.map(({ id }) => id).reverse()),
+          );
+
+          const count = (queries: readonly string[], pattern: RegExp) =>
+            queries.filter((sql) => pattern.test(sql)).length;
+          // The edit loads the issue once. An ancestor walk would look it up again.
+          expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(1);
+          expect(cycle.result.added).toBe(4);
+          expect(count(cycle.queries, /^update "issues"/i)).toBe(1);
+          expect(count(cycle.queries, /^insert into "issue_activity"/i)).toBe(1);
+          expect(count(cycle.queries, /from "issue_identifier_aliases"/i)).toBe(1);
+          expect(count(todos.queries, /update "issues"/i)).toBe(1);
+          expect(count(todos.queries, /^insert into "issue_activity"/i)).toBe(1);
+          expect(reordered.result.items.map(({ text }) => text)).toEqual([
+            "Four",
+            "Three",
+            "Two",
+            "One",
+          ]);
+          expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
         }).pipe(Effect.provide(databaseLayer(database.url, 1))),
       );
     } finally {
