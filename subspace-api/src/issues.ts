@@ -113,7 +113,7 @@ import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres
 import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
-import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
+import { issueDto, issueSummariesInOrder, type SummaryRow } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
 import { postgresTrackerRefreshStore } from "./stores/tracker-refresh/postgres";
 import { todoDtos, todoRows } from "./todo-model";
@@ -170,7 +170,8 @@ export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: s
       (tx) =>
         Effect.gen(function* () {
           const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-          return yield* detailFrom(tx, actor, result.id);
+          const { detail } = yield* loadDetail(tx, actor, result.id, result.id, row);
+          return detail;
         }),
       { isolationLevel: "repeatable read", accessMode: "read only" },
     ),
@@ -186,12 +187,18 @@ const lockedIssueReply = <E>(db: Db, member: Member, write: (tx: Db) => Effect.E
     ),
   ).pipe(Effect.map(({ issue }) => issue));
 
-function loadDetail(db: Db, member: Member, reference: string, cursorParent?: string) {
+function loadDetail(
+  db: Db,
+  member: Member,
+  reference: string,
+  cursorParent?: string,
+  committed?: SummaryRow,
+) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const row = yield* issueLookup(
+    const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
       (where) => joinedIssues(db, org).where(where),
@@ -200,7 +207,8 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
       reference,
       readable,
     );
-    if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+    if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
+    const row = committed ?? visibleRow;
     const issue = row.issue;
     const id = issue.id;
     const [duplicateLink] = yield* db.execute<{ id: string }>(
@@ -227,10 +235,15 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
     // Parent and duplicate references only need the joined row. The embedded
     // relations share all other facts with the detail and its children.
     const relationRows = linked.filter(({ issue }) => relations.ids.includes(issue.id));
+    // Activity references belong to the project in this read snapshot.
     const snapshot = yield* issueSnapshotPostgres(
       db,
       member,
-      [row, ...result.items, ...relationRows],
+      [
+        { issue: { ...issue, projectId: visibleRow.issue.projectId } },
+        ...result.items,
+        ...relationRows,
+      ],
       row,
       policy,
     );
@@ -254,7 +267,7 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
       subscription,
     });
-    return { detail, row };
+    return { detail, row: visibleRow };
   });
 }
 

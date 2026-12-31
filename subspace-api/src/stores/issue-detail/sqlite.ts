@@ -27,7 +27,7 @@ import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
 import { relationFilters } from "../issue-relations/selection";
 import { duplicateTargetQuery } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
-import { issueSummariesInOrder } from "../issue-summary/summary";
+import { issueSummariesInOrder, type SummaryRow } from "../issue-summary/summary";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { issueLookup } from "../issue-lookup/query";
 import { todoDtosWith } from "../todos/policy";
@@ -67,7 +67,8 @@ export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: str
       activity.db.transaction((tx) =>
         Effect.gen(function* () {
           const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
-          return yield* issueDetailSqlite(tx, actor, result.id);
+          const { detail } = yield* loadDetail(tx, actor, result.id, result.id, row);
+          return detail;
         }),
       ),
     ),
@@ -84,12 +85,13 @@ function loadDetail(
   member: Member,
   reference: string,
   cursorParent?: string,
+  committed?: SummaryRow,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const row = yield* issueLookup(
+    const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
       (where) => joinedIssuesSqlite(tx, org).where(where),
@@ -98,7 +100,8 @@ function loadDetail(
       reference,
       readable,
     );
-    if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+    if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
+    const row = committed ?? visibleRow;
     const issue = row.issue;
     const issueId = issue.id;
     const [duplicateLink] = yield* tx.all<{ id: string }>(
@@ -125,10 +128,15 @@ function loadDetail(
     // Parent and duplicate references only need the joined row. The embedded
     // relations share all other facts with the detail and its children.
     const relationRows = linked.filter(({ issue }) => relations.ids.includes(issue.id));
+    // Activity references belong to the project in this read snapshot.
     const snapshot = yield* issueSnapshotSqlite(
       tx,
       member,
-      [row, ...children.items, ...relationRows],
+      [
+        { issue: { ...issue, projectId: visibleRow.issue.projectId } },
+        ...children.items,
+        ...relationRows,
+      ],
       row,
       policy,
     );
@@ -153,7 +161,7 @@ function loadDetail(
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
       subscription,
     });
-    return { detail, row };
+    return { detail, row: visibleRow };
   });
 }
 

@@ -1,8 +1,9 @@
-import { Cause, Effect } from "effect";
+import { Effect } from "effect";
 import type { HumanApprovalStatus } from "../../human-approvals";
 import type { IssueDetail, IssueSubscriptionState, Relation } from "../../issue-contract";
 import { mentionStatuses } from "../../mentions";
 import { cursorAfter } from "../../paging";
+import { isProblem } from "../../problems";
 import { person } from "../../projects";
 import { dateTimeOrNull } from "../../validation";
 import type { LinkedRelationRow } from "../issue-relations/selection";
@@ -18,14 +19,14 @@ export const visibleApprovalStatus = (approval?: typeof HumanApprovalStatus.Type
 
 export const issueDetailRelationsLimit = 20;
 
-/** A committed write can acknowledge its own row even if it can no longer read the issue. */
+/** Acknowledge the row authorised by the write when its related detail is no longer visible. */
 export function completeIssueReply<E>(
   committed: SummaryRow,
   detail: Effect.Effect<typeof IssueDetail.Type, E>,
 ) {
   return detail.pipe(
-    Effect.catchCauseIf(
-      (cause) => !Cause.hasInterruptsOnly(cause),
+    Effect.catchIf(
+      (error) => isProblem(error) && (error.status === 403 || error.status === 404),
       () =>
         Effect.as(
           Effect.logDebug("Returning the committed issue without related detail."),
