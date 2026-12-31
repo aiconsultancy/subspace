@@ -180,7 +180,13 @@ function audience(tx: SourceTx, actor: Member, policy: InitiativePolicy, fleet: 
   });
 }
 
-function work(tx: SourceTx, org: string, fleet: string, projects: readonly Project[]) {
+function work(
+  tx: SourceTx,
+  org: string,
+  fleet: string,
+  projects: readonly Project[],
+  ships?: string[],
+) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
   const scope = ids(projects.map((p) => p.id));
   const sortAt = sql`coalesce(i.completed_at, i.canceled_at, i.created_at)`;
@@ -211,6 +217,7 @@ function work(tx: SourceTx, org: string, fleet: string, projects: readonly Proje
        order by event.created_at desc, event.id desc limit 1)
     where i.organisation_id=${org} and i.archived_at is null and i.type='issue'
       and i.project_id in (${scope}) and u.agent_fleet_id=${fleet}
+      ${ships ? sql`and u.agent_ship_id in (${ids(ships)})` : sql``}
     order by "sortAt", i.id`);
 }
 
@@ -222,8 +229,14 @@ function pullSources(
   fleet: string | null,
   projects: Project[],
   savedIds: string[],
+  ships?: string[],
 ) {
   const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+  const assigned = ships
+    ? ships.length
+      ? sql`u.agent_fleet_id=${fleet} and u.agent_ship_id in (${ids(ships)})`
+      : sql`false`
+    : sql`u.agent_fleet_id=${fleet}`;
   return read<{
     shipId: string | null;
     issue: string;
@@ -247,7 +260,7 @@ function pullSources(
   join project_repositories m on m.organisation_id=i.organisation_id and m.project_id=i.project_id and m.repository=p.repository
   left join github_poll_failures f on f.organisation_id=p.organisation_id and f.repository=p.repository
   left join github_pull_reviews r on r.organisation_id=p.organisation_id and r.repository=p.repository and r.number=p.number and r.head_sha=p.head_sha
-  where i.organisation_id=${org} and i.archived_at is null and i.type='issue' and (u.agent_fleet_id=${fleet} ${savedIds.length ? sql`or i.id in (${ids(savedIds)})` : sql``})
+  where i.organisation_id=${org} and i.archived_at is null and i.type='issue' and ((${assigned}) ${savedIds.length ? sql`or i.id in (${ids(savedIds)})` : sql``})
     and i.project_id in (${ids(projects.map((p) => p.id))})
     and (f.failure is null or f.failure<>'denied')
   order by i.identifier,p.id,r.login`);
@@ -438,6 +451,7 @@ export function channelStatusSources(
   member: Member,
   fleet: string,
   savedIds: string[] = [],
+  workShips?: string[],
 ) {
   return Effect.gen(function* () {
     const auth =
@@ -486,7 +500,11 @@ export function channelStatusSources(
       shared.map((p) => p.id),
       transfers.map((a) => a.identifier),
     ]);
-    const outcomes = shared.length ? yield* work(tx, actor.organisationId, fleet, shared) : [];
+    const observe = workShips?.length !== 0;
+    const outcomes =
+      observe && shared.length
+        ? yield* work(tx, actor.organisationId, fleet, shared, workShips)
+        : [];
     const timed = outcomes.map(({ sortAt, ...item }) => ({
       ...item,
       lastClosure: item.lastClosure ?? null,
@@ -495,31 +513,35 @@ export function channelStatusSources(
       key: digest([item.id, item.shipId, item.reference]),
     }));
     const visibleWork =
-      visible.length === shared.length
+      !observe || visible.length === shared.length
         ? outcomes
-        : yield* work(tx, actor.organisationId, fleet, visible);
+        : yield* work(tx, actor.organisationId, fleet, visible, workShips);
     // Keep scheduling metadata out of live officer write tokens.
     const authorised = visibleWork.map(({ sortAt: _sortAt, ...row }) => row);
     const bindings = yield* requestBindings(tx, actor.organisationId, visible, savedIds);
-    const linked = visible.length
-      ? yield* pullSources(tx, actor.organisationId, fleet, visible, savedIds)
-      : [];
-    const decisions = visible.length
-      ? yield* read<{
-          id: string;
-          shipId: string | null;
-          projectId: string;
-          identifier: string;
-          version: number;
-          status: string;
-          superseded: string | null;
-        }>(sql`
-     select d.id,d.project_id as "projectId",d.identifier,d.version,d.status,d.superseded_by_id as superseded,coalesce(u.agent_ship_id,w.agent_ship_id) as "shipId"
+    const linked =
+      visible.length && (observe || savedIds.length)
+        ? yield* pullSources(tx, actor.organisationId, fleet, visible, savedIds, workShips)
+        : [];
+    const decisionShip = sql`coalesce(u.agent_ship_id,w.agent_ship_id)`;
+    const decisions =
+      observe && visible.length
+        ? yield* read<{
+            id: string;
+            shipId: string | null;
+            projectId: string;
+            identifier: string;
+            version: number;
+            status: string;
+            superseded: string | null;
+          }>(sql`
+     select d.id,d.project_id as "projectId",d.identifier,d.version,d.status,d.superseded_by_id as superseded,${decisionShip} as "shipId"
      from project_decisions d left join issues i on i.organisation_id=d.organisation_id and i.id=d.primary_issue_id and i.archived_at is null
      left join users u on u.organisation_id=d.organisation_id and u.id=i.assignee_id and u.agent_fleet_id=${fleet}
      left join users w on w.organisation_id=d.organisation_id and w.id=d.recorded_by_id and w.agent_fleet_id=${fleet}
-     where d.organisation_id=${actor.organisationId} and d.project_id in (${ids(visible.map((p) => p.id))}) order by d.id`)
-      : [];
+     where d.organisation_id=${actor.organisationId} and d.project_id in (${ids(visible.map((p) => p.id))})
+       ${workShips ? sql`and ${decisionShip} in (${ids(workShips)})` : sql``} order by d.id`)
+        : [];
     const personal = yield* requests(tx, actor, policy, visible, fleet);
     return {
       complete,
@@ -609,7 +631,7 @@ export function channelStatusSources(
           dependencies,
           trackerDependencies,
           outcomeItems,
-          observations: observeWork(sharedItems),
+          observations: () => observeWork(sharedItems),
           authoredDependencies: (issueReferences: readonly string[]) => [
             ...sharedDependencies,
             ...pullDependencies

@@ -809,7 +809,13 @@ function verifyOfficer(
         const badge = yield* channelRequestCounts(owner, fleet);
         expect(badge.items).toEqual([{ fleetId: fleet, count: page.actions.length }]);
       });
-    const empty = yield* read();
+    const emptyPage = yield* measured(read());
+    const empty = emptyPage.result;
+    const readsWork = (statement: string) => statement.includes('as "lastClosure"');
+    expect(emptyPage.statements.some(readsWork)).toBe(false);
+    const firstOfficerRead = yield* measured(officer());
+    const officerWork = firstOfficerRead.statements.find(readsWork);
+    expect(officerWork).toContain("u.agent_ship_id in");
     // No officer ledger yet. The batched decision path must count this ask.
     expect(
       (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),

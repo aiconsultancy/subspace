@@ -463,8 +463,24 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     if (!assignments.length) return yield* missing();
     const officers = officerMap(assignments);
     const saved = yield* savedRequests(tx, org, fleet);
-    const source = yield* channelStatusSources(tx, member, fleet, requestIssues(saved.values()));
     const heads = yield* currentHeads(tx, org, fleet);
+    // Without a publication or an officer's write token there is no work
+    // summary for this channel. Requests still need their own live bindings.
+    const observedChannels = [...officers].flatMap(([ship, officer]) =>
+      heads.has(keyOf(ship)) ||
+      (officer === member.id && member.keyCredential?.scopes.includes("api"))
+        ? [ship]
+        : [],
+    );
+    const source = yield* channelStatusSources(
+      tx,
+      member,
+      fleet,
+      requestIssues(saved.values()),
+      observedChannels.includes(null)
+        ? undefined
+        : observedChannels.filter((ship): ship is string => ship !== null),
+    );
     const uncertain = new Set<string | null>();
 
     const actions = Array.from(officers, ([shipId, officer]) => {
@@ -756,6 +772,7 @@ export function reconcile<E = never>(
       member,
       fleet,
       requestIssues(ledger ? [ledger] : []),
+      ship === null ? undefined : [ship],
     );
     const due = refresh || oldDue === null || now >= oldDue;
     // A delayed tick cannot consume a ship publication after its cut-off.
@@ -960,7 +977,7 @@ export function reconcile<E = never>(
         : {}),
     };
     if (next) {
-      next.observations = source.observations;
+      next.observations = source.observations();
       next.receipt = receipt;
       next.retry = retry;
       next.batch =
@@ -982,7 +999,7 @@ export function reconcile<E = never>(
       const state: Maintenance = next ?? {
         retry,
         authored: !!preserve,
-        observations: source.observations,
+        observations: source.observations(),
         trackerReplacement: replace || metadata?.trackerReplacement || !!retain,
         request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
