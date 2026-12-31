@@ -19,7 +19,7 @@ import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
 import {
   liveCacheOptions,
-  refreshWorkScope,
+  refreshReferences,
   watchStreamScope,
 } from "./live-cache.ts";
 
@@ -123,8 +123,13 @@ export function createServices(options: ServicesOptions = {}): Services {
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
 
-    if (event.type === "ready" && event.reconnected)
-      refreshWorkScope(queryClient);
+    if (event.type === "issueChanged")
+      refreshReferences(queryClient, event.change.identifier);
+
+    if (event.type === "ready" && event.reconnected) {
+      refreshReferences(queryClient);
+      cache.refreshWorkScope();
+    }
   });
 
   // Records and their key tiles are forgotten with the access they were read under.

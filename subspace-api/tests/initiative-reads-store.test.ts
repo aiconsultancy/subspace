@@ -412,7 +412,7 @@ type Backend = {
   readonly fixture: Fixture;
   member(id: string): Promise<Member>;
   memberInitiatives(member: Member): Promise<Outcome<Membership>>;
-  list(member: Member, query: ListQuery): Promise<Outcome<Listing>>;
+  list(member: Member, query: ListQuery, includeMembership?: boolean): Promise<Outcome<Listing>>;
   detail(member: Member, id: string): Promise<Outcome<Detail>>;
   projects(member: Member, id: string, query?: ProjectQuery): Promise<Outcome<Projects>>;
   close(): Promise<void>;
@@ -455,7 +455,8 @@ async function openSqliteBackend() {
           .pipe(Effect.map(([row]) => row!)),
       ),
     memberInitiatives: (member) => run((db) => settle(memberInitiativesSqlite(db, member))),
-    list: (member, query) => run((db) => settle(listInitiativesSqlite(db, member, query))),
+    list: (member, query, includeMembership) =>
+      run((db) => settle(listInitiativesSqlite(db, member, query, includeMembership))),
     detail: (member, id) => run((db) => settle(readInitiativeSqlite(db, member, id))),
     projects: (member, id, query = {}) =>
       run((db) => settle(listInitiativeProjectsSqlite(db, member, id, query))),
@@ -487,7 +488,8 @@ async function openPostgresBackend() {
           .pipe(Effect.map(([row]) => row!)),
       ),
     memberInitiatives: (member) => run((db) => settle(memberInitiativesPostgres(db, member))),
-    list: (member, query) => run((db) => settle(listInitiativesPostgres(db, member, query))),
+    list: (member, query, includeMembership) =>
+      run((db) => settle(listInitiativesPostgres(db, member, query, includeMembership))),
     detail: (member, id) => run((db) => settle(readInitiativePostgres(db, member, id))),
     projects: (member, id, query = {}) =>
       run((db) => settle(listInitiativeProjectsPostgres(db, member, id, query))),
@@ -614,6 +616,10 @@ function defineScenarios(getBackend: () => Backend) {
       f.archivedChild,
     ]);
     expect(all.totalCount).toBe(8);
+    const shell = valueOf(await backend.list(admin, { includeArchived: true, limit: 200 }, true));
+    expect(shell.items).toEqual(all.items);
+    const memberships = valueOf(await backend.memberInitiatives(admin));
+    expect(shell.memberIds).toEqual(memberships.items.map(({ id }) => id));
     expect(all.items.at(-1)).toEqual(
       expect.objectContaining({
         id: f.archivedChild,

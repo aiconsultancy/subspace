@@ -1,3 +1,4 @@
+import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { documentQuery } from "@/integrations/documents/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
@@ -131,8 +132,18 @@ export function apiRefResolver(
       }
 
       case "decision": {
+        // An activity entry already resolved this identifier via its UUID.
+        // Query that entry so expiry, access resets and invalidations still apply.
+        const cached = queryClient
+          .getQueriesData<DecisionDetail>({ queryKey: decisionKeys.details })
+          .find(([, detail]) => detail?.identifier === key)?.[1];
+
+        const reference = queryClient.getQueryState(decisionKeys.detail(key))
+          ? key
+          : (cached?.id ?? key);
+
         const decision = await settle(
-          queryClient.query(decisionQuery(api, key)),
+          queryClient.query(decisionQuery(api, reference)),
         );
 
         return decision === null ? null : decisionRef(decision);

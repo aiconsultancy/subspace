@@ -13,13 +13,15 @@ import {
   reloadProjectDirectory,
 } from "@/integrations/projects/directory.ts";
 
+import { issueKeys } from "@/integrations/issues/keys.ts";
+import { refKeys } from "@/integrations/refs/keys.ts";
 import { hashKey } from "@tanstack/react-query";
 
 import { identityKeys } from "@/integrations/identity/keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
 
-import type { QueryClient } from "@tanstack/react-query";
+import type { Query, QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { LiveUpdatesOptions } from "@/lib/live/live-updates.ts";
 
@@ -30,21 +32,31 @@ export type LiveCacheOptions = Pick<
   | "readableKeys"
   | "reloadReadableKeys"
   | "onAccessRequired"
->;
-
-/** Re-read scope even while page components are waiting for fresh access. */
-export function refreshWorkScope(client: QueryClient) {
-  void client.invalidateQueries({ queryKey: initiativeKeys.all });
-  void client.invalidateQueries({ queryKey: projectReads.directory });
-}
+> & { readonly refreshWorkScope: () => void };
 
 export function liveCacheOptions(
   queryClient: QueryClient,
   api: ApiClient,
 ): LiveCacheOptions {
+  let refreshed: ReturnType<QueryClient["getQueryState"]>;
+
   return {
     reloadIdentity: async () => {
-      await reloadIdentity(queryClient, api);
+      refreshed = undefined;
+      await reloadIdentity(queryClient, api, (state) => {
+        refreshed = state;
+      });
+    },
+    refreshWorkScope: () => {
+      // Only skip the directory refreshed by this reconnect. All other
+      // initiative reads still need to catch up on missed events.
+      const current = refreshed;
+      refreshed = undefined;
+      void queryClient.invalidateQueries({
+        queryKey: initiativeKeys.all,
+        predicate: (query) => query.state !== current,
+      });
+      void queryClient.invalidateQueries({ queryKey: projectReads.directory });
     },
     accessOnlyAllowed: () =>
       cachedIdentity(queryClient)?.me.initiativeAccessMode === "scoped",
@@ -102,5 +114,36 @@ export function watchStreamScope(
 
     scope = next;
     onChange();
+  });
+}
+
+/** A tile resolves through the detail cache. Restart pre-event reads once,
+ * without touching nested activity, evidence, comments or attachment queries. */
+export function refreshReferences(client: QueryClient, identifier?: string) {
+  // Navigation can keep the stream open while list hooks are unmounted.
+  // Leave their reads stale for the next visit, with no background fetch.
+  void client.invalidateQueries({
+    queryKey: issueKeys.all,
+    type: "inactive",
+    refetchType: "none",
+  });
+
+  const issues = {
+    queryKey: identifier
+      ? [...issueKeys.details, identifier]
+      : issueKeys.details,
+    exact: identifier !== undefined,
+    predicate: (query: Query) =>
+      query.queryKey.length === issueKeys.details.length + 1,
+  };
+
+  void client.invalidateQueries({ ...issues, refetchType: "none" });
+  void client.refetchQueries({
+    ...issues,
+    predicate: (query) =>
+      issues.predicate(query) && query.state.fetchStatus === "fetching",
+  });
+  void client.invalidateQueries({
+    queryKey: identifier ? refKeys.ref("issue", identifier) : refKeys.all,
   });
 }

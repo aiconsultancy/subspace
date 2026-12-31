@@ -12,16 +12,33 @@ export async function fetchMe(api: ApiClient): Promise<Me> {
 }
 
 /**
- * Loads `/me`, then `/me/initiatives`. The person waits for access when
+ * Uses the shell directory when available, otherwise loads membership separately. The person waits for access when
  * `/me` says so or the list answers "initiative access required".
  * Administrators never wait. In organisation mode the API never refuses:
  * someone in no initiative gets an empty list and reaches every project.
  */
-export async function fetchIdentity(api: ApiClient): Promise<Identity> {
-  const me = await fetchMe(api);
+export async function fetchIdentity(
+  api: ApiClient,
+  prime?: (directory: NonNullable<Me["directory"]>["items"]) => void,
+): Promise<Identity> {
+  const { directory, ...me } = await api.unwrap(
+    api.client.GET("/api/v1/me", {
+      params: { query: { includeDirectory: "true" } },
+    }),
+  );
 
   if (me.accessStatus === "waitingForInitiative" && !me.isAdmin)
     return identityFrom(me, null);
+
+  if (directory) {
+    const members = new Set(directory.memberIds);
+    prime?.(directory.items);
+
+    return identityFrom(
+      me,
+      directory.items.filter((item) => members.has(item.id)),
+    );
+  }
 
   try {
     const { items } = await api.unwrap(

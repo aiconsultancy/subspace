@@ -102,13 +102,8 @@ it. The repository's pull request template
   this pull request, with its URL, head commit, checks and the same cards,
   updated in place when the head moves or cards change. Work with nothing
   to show records its checks and their results there instead.
-- [ ] Run an independent
-  [thermo-nuclear code quality review](../../AGENTS.md#pull-request-reviews) on
-  the PR's final diff, resolve every finding, and record an explicit review
-  attestation naming the reviewed head commit, independent reviewer or
-  ephemeral session (including agent/model), findings, and resolution. For a
-  documentation-only diff, leave the review box unticked and mark the outcome
-  N/A.
+- [ ] Run and record [all three independent reviews](../../AGENTS.md#pull-request-reviews)
+  on the final diff of every PR and resolve the findings.
 - [ ] The screenshots are compared with the shell anatomy image and the
   checklist in the [design guide](../../subspace-framework/docs/design-guide.md#reviewing-a-ui-change):
   the same zones in the same places, one text edge, aligned strips, views in

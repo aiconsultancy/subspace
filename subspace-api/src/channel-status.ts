@@ -4,7 +4,11 @@ import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import type { Member } from "./identity";
 import { endpointErrors } from "./problems";
-import { OfficerBriefing, ThreadRootId } from "./stores/channel-maintenance";
+import { decisionRequestCounts, type SourceTx } from "./channel-status-sources";
+import { readMyFleets } from "./stores/fleet-access";
+import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
+import { sql } from "drizzle-orm";
+import { decodeLedger, OfficerBriefing, ThreadRootId } from "./stores/channel-maintenance";
 import { Timestamp, Uuid } from "./validation";
 import { readChannel, readFleet, reconcile } from "./stores/channel-status";
 
@@ -67,6 +71,12 @@ const payload = Schema.Struct({
 
 export type Reconciliation = typeof payload.Type;
 export const channelStatusEndpoints = [
+  HttpApiEndpoint.get("channelRequestCounts", "/me/channel-request-counts", {
+    success: Schema.Struct({
+      items: Schema.Array(Schema.Struct({ fleetId: Uuid, count: Schema.Int })),
+    }),
+    error: endpointErrors,
+  }),
   HttpApiEndpoint.get("channelStatuses", `${path}es`, {
     params,
     success: Schema.Struct({ items: Schema.Array(Schema.Struct(fields)) }),
@@ -96,6 +106,61 @@ export const channelStatusEndpoints = [
     error: endpointErrors,
   }),
 ] as const;
+
+function countedFleets(tx: SourceTx, member: Member) {
+  return Effect.gen(function* () {
+    const read = tx.backend === "postgres" ? postgresRows(tx.db) : sqliteRows(tx.db);
+    const { items } = yield* readMyFleets(read, member);
+    const fleets = items.filter((item) => item.role !== "observer").map((item) => item.id);
+    if (!fleets.length) return { items: [] };
+    const ledgers = yield* read<{ fleet: string; requests: string }>(sql`
+      select fleet_id as fleet,requests from channel_requests where organisation_id=${member.organisationId}
+      and fleet_id in (${sql.join(
+        fleets.map((id) => sql`${id}`),
+        sql`,`,
+      )})`);
+    const addressed = new Set(
+      ledgers
+        .filter((row) => decodeLedger(row.requests).actions.some((a) => a.assigneeId === member.id))
+        .map((row) => row.fleet),
+    );
+    const counts = yield* decisionRequestCounts(
+      tx,
+      member,
+      fleets.filter((id) => !addressed.has(id)),
+    );
+    // Officer asks depend on live issue and pull request bindings. Use the
+    // authoritative disposition rules only for fleets with asks for this reader.
+    for (const fleet of addressed) {
+      const statuses = yield* readFleet(tx, member, fleet).pipe(
+        Effect.catch((error) =>
+          "status" in error && error.status === 404
+            ? Effect.succeed({ items: [] })
+            : Effect.fail(error),
+        ),
+      );
+      counts.set(
+        fleet,
+        new Set(statuses.items.flatMap((item) => item.actions.map((action) => action.id))).size,
+      );
+    }
+    return { items: fleets.map((fleetId) => ({ fleetId, count: counts.get(fleetId) ?? 0 })) };
+  });
+}
+
+export function channelRequestCounts(member: Member) {
+  return onBackend({
+    postgres: (db) =>
+      db.transaction((tx) => countedFleets({ backend: "postgres", db: tx }, member), {
+        isolationLevel: "repeatable read",
+        accessMode: "read only",
+      }),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) => countedFleets({ backend: "sqlite", db: tx }, member)),
+      ),
+  });
+}
 
 export function channelStatuses(member: Member, fleet: string) {
   const id = fleet.toLowerCase();

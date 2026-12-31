@@ -1,4 +1,3 @@
-import { Effect } from "effect";
 import type { HumanApprovalStatus } from "../../human-approvals";
 import type { IssueSubscriptionState, Relation } from "../../issue-contract";
 import { mentionStatuses } from "../../mentions";
@@ -55,15 +54,24 @@ export function issueDetailDto<Todo>(
  * Summarises one page of linked issues. `linked` holds one row past `limit`, which proves that a
  * next page exists. Each summary keeps the directed kind of the link it was selected by.
  */
-export function linkedRelationPage<T extends object, E, R>(
+export function linkedRelationPage(
   scope: object,
   linked: readonly LinkedRelationRow[],
   limit: number,
-  summaries: (ids: readonly string[]) => Effect.Effect<readonly T[], E, R>,
 ) {
   const selected = linked.slice(0, limit);
-  return Effect.map(summaries(selected.map(({ id }) => id)), (items) => ({
-    items: items.map((item, index) => ({ ...item, kind: selected[index]!.kind })),
-    nextCursor: linked.length > limit ? cursorAfter(scope, selected[limit - 1]!.key) : null,
-  }));
+  const ids = selected.map(({ id }) => id);
+  return {
+    ids,
+    page: <T extends { readonly id: string }>(summaries: readonly T[]) => {
+      const byId = new Map(summaries.map((item) => [item.id, item]));
+      return {
+        items: selected.flatMap(({ id, kind }) => {
+          const item = byId.get(id);
+          return item ? [{ ...item, kind }] : [];
+        }),
+        nextCursor: linked.length > limit ? cursorAfter(scope, selected[limit - 1]!.key) : null,
+      };
+    },
+  };
 }

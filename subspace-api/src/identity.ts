@@ -26,6 +26,7 @@ export const memberKind = (member: { agentRank: string | null }) =>
   member.agentRank ? ("agent" as const) : ("human" as const);
 export type Member = typeof users.$inferSelect &
   Partial<RequestRoleSource> & {
+    activityAt?: Date;
     source?: "rest" | "mcp";
     relayedCrew?: { name: string; model: string } | null;
     keyCredential?: KeyCredentialUse;

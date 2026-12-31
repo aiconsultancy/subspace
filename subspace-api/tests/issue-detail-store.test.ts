@@ -486,6 +486,8 @@ function defineScenarios(getBackend: () => Backend) {
 
   test("embedded relation pages continue on the relations route", async () => {
     const { detail, relations } = getBackend();
+    const mixed = value(await detail(local, DETAIL));
+    expect(mixed.relations).toEqual(value(await relations(local, DETAIL, { limit: 20 })));
     const first = value(await detail(local, PAGED_RELATIONS)).relations;
     expect(first.items.map(({ identifier }) => identifier)).toEqual(CHILD_IDENTIFIERS.slice(0, 20));
     expect(first.nextCursor).toEqual(expect.any(String));

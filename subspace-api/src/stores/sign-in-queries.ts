@@ -11,6 +11,7 @@ type Schema = Pick<
   | "organisations"
   | "fleets"
   | "ships"
+  | "memberActivity"
   | "memberIdentities"
   | "serviceAgents"
   | "serviceIdentitySwitch"
@@ -121,6 +122,14 @@ export function credentialQuery<S extends Schema>(schema: S) {
     revoked: (fingerprint: string) =>
       and(eq(credential.fingerprint, fingerprint), isNotNull(credential.revokedAt)),
   };
+}
+
+export function activityJoin({ memberActivity, users }: Schema) {
+  return and(
+    isNull(users.agentRank),
+    eq(memberActivity.organisationId, users.organisationId),
+    eq(memberActivity.userId, users.id),
+  );
 }
 
 export function memberQueries<S extends Schema>(schema: S) {

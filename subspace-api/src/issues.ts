@@ -2,7 +2,9 @@ import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
-import { readHumanApprovalStatus } from "./human-approvals";
+import { readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
+import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
+import { issueLookup } from "./stores/issue-lookup/query";
 import type { Member } from "./identity";
 import {
   readableProjectIds,
@@ -29,6 +31,7 @@ import { problem } from "./problems";
 import {
   comments,
   cycles,
+  issueAliases,
   issueRelations,
   issueSubscriptions,
   issues,
@@ -36,7 +39,13 @@ import {
   states,
   stateTypes,
 } from "./schema";
-import { groupFilters, boundedIssueCount, issueJoins } from "./stores/issue-list/query";
+import {
+  projectProgressQuery,
+  type ProgressRow,
+  groupFilters,
+  boundedIssueCount,
+  issueJoins,
+} from "./stores/issue-list/query";
 import { issueActivityInput } from "./stores/issue-activity/activity";
 import { appendPostgresIssueActivity } from "./stores/issue-activity/postgres";
 import {
@@ -91,7 +100,11 @@ import {
 } from "./stores/issue-create/policy";
 import { createIssueSqlite } from "./stores/issue-create/sqlite";
 import { issueCreatePostgres } from "./stores/issue-create/postgres";
-import { groupIssuesSqlite, listIssuesSqlite } from "./stores/issue-list/sqlite";
+import {
+  projectProgressSqlite,
+  groupIssuesSqlite,
+  listIssuesSqlite,
+} from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
 import { relationFilters } from "./stores/issue-relations/selection";
 import { duplicateTargetQuery } from "./stores/issue-relations/query";
@@ -129,34 +142,57 @@ function joinedIssues(db: Db, org: string) {
 }
 
 export function detailFrom(db: Db, member: Member, id: string) {
+  return Effect.map(loadDetail(db, member, id, id), ({ detail }) => detail);
+}
+
+function loadDetail(db: Db, member: Member, reference: string, cursorParent?: string) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const [row] = yield* joinedIssues(db, org).where(
-      and(inOrg(member), readable, eq(issues.id, id)),
+    const row = yield* issueLookup(
+      issues,
+      issueAliases,
+      (where) => joinedIssues(db, org).where(where),
+      (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
+      org,
+      reference,
+      readable,
     );
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
+    const id = issue.id;
     const [duplicateLink] = yield* db.execute<{ id: string }>(
       duplicateTargetQuery({ issueRelations }, org, id),
       "objects",
     );
-    const linkedIds = [issue.parentId, duplicateLink?.id].filter((target): target is string =>
-      Boolean(target),
+    const relations = yield* relationPagePostgres(db, member, policy, issue.id, {
+      limit: issueDetailRelationsLimit,
+    });
+    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+      (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
       ? yield* joinedIssues(db, org).where(
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const filters = { parent: id, order: "manual" } as const;
+    const filters = { parent: cursorParent ?? id, order: "manual" } as const;
     const result = yield* issuePage(
       db,
       and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
     );
-    const snapshot = yield* issueSnapshotPostgres(db, member, [row, ...result.items], row);
+    // Parent and duplicate references only need the joined row. The embedded
+    // relations share all other facts with the detail and its children.
+    const relationRows = linked.filter(({ issue }) => relations.ids.includes(issue.id));
+    const snapshot = yield* issueSnapshotPostgres(
+      db,
+      member,
+      [row, ...result.items, ...relationRows],
+      row,
+      policy,
+    );
     const [subscription] = yield* db
       .select({
         subscribed: issueSubscriptions.subscribed,
@@ -171,14 +207,13 @@ export function detailFrom(db: Db, member: Member, id: string) {
         ),
       )
       .limit(1);
-    return issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
       snapshot,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
-      relations: yield* relationPagePostgres(db, member, policy, issue.id, {
-        limit: issueDetailRelationsLimit,
-      }),
+      relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
       subscription,
     });
+    return { detail, row };
   });
 }
 
@@ -212,10 +247,15 @@ export const getIssue = (member: Member, reference: string) =>
       db.transaction(
         (tx) =>
           Effect.gen(function* () {
-            const row = yield* readIssue(tx, member, reference);
-            const detail = yield* detailFrom(tx, member, row.id);
+            const { detail, row } = yield* loadDetail(tx, member, reference);
             const approval =
-              row.type === "issue" ? yield* readHumanApprovalStatus(tx, member, row) : undefined;
+              row.issue.type === "issue"
+                ? yield* readHumanApprovalStatusWith(
+                    humanApprovalStorePostgres(tx, member),
+                    row.issue,
+                    row.project,
+                  )
+                : undefined;
             return { ...detail, humanApproval: visibleApprovalStatus(approval) };
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -579,9 +619,7 @@ function relationPagePostgres(
       limit: limit + 1,
       visible: policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
     });
-    return yield* linkedRelationPage(scope, linked, limit, (ids) =>
-      issueRowsById(db, member, ids, policy),
-    );
+    return linkedRelationPage(scope, linked, limit);
   });
 }
 
@@ -598,7 +636,8 @@ export const listRelations = (
             const policy = yield* scopedInitiativePolicy(tx, member);
             const issue = yield* lookupReadableIssuePostgres(tx, member, policy, reference);
             if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-            return yield* relationPagePostgres(tx, member, policy, issue.id, query);
+            const selected = yield* relationPagePostgres(tx, member, policy, issue.id, query);
+            return selected.page(yield* issueRowsById(tx, member, selected.ids, policy));
           }),
         { isolationLevel: "repeatable read", accessMode: "read only" },
       ),
@@ -635,4 +674,22 @@ export const setIssueArchived = (
         }),
       ),
     sqlite: (activity) => setIssueArchivedSqlite(activity, member, reference, archive, version),
+  });
+
+export const projectProgress = (member: Member, keys: readonly string[]) =>
+  onBackend({
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.gen(function* () {
+            const policy = yield* scopedInitiativePolicy(tx, member);
+            const items = yield* tx.execute<ProgressRow>(
+              projectProgressQuery({ issues, projects, states, cycles }, member, policy, keys),
+              "objects",
+            );
+            return { items };
+          }),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) => projectProgressSqlite(db, member, keys),
   });

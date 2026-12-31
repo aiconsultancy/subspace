@@ -15,6 +15,7 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
+import { findSignedInMemberSqlite } from "../src/stores/member-lookup/sqlite";
 import { withSqlite } from "./local-sqlite";
 
 // The roster and scoped reads through their public operations on a migrated SQLite file. Each
@@ -692,12 +693,21 @@ describe("SQLite initiative people view", () => {
         yield* recordActiveMemberSqlite(db, ada, 200);
         expect(yield* lastActive(ids.ada)).toBeUndefined();
 
+        const signedIn = yield* findSignedInMemberSqlite(db, {
+          provider: "dev",
+          externalOrganisation: `roster-${ids.org}`,
+          subject: ben.subject,
+        });
+        expect(signedIn?.member.activityAt?.getTime()).toBe(first);
         const stale = Date.now() - 6 * 60 * 1000;
         yield* db
           .update(sqlite.memberActivity)
           .set({ lastActiveAt: new Date(stale) })
           .where(eq(sqlite.memberActivity.userId, ids.ben));
-        yield* recordActiveMemberSqlite(db, ben, 200);
+        // A recent stamp from the sign-in read skips even the preliminary WAL read.
+        yield* recordActiveMemberSqlite(db, signedIn!.member, 200);
+        expect(yield* lastActive(ids.ben)).toBe(stale);
+        yield* recordActiveMemberSqlite(db, { ...ben, activityAt: new Date(stale) }, 200);
         expect(yield* lastActive(ids.ben)).toBeGreaterThan(stale + 5 * 60 * 1000);
       }),
     ));

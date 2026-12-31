@@ -3,7 +3,7 @@ import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { fleets, memberIdentities, organisations, ships, users } from "../../schema";
 import * as schema from "../../schema";
-import { memberQueries } from "../sign-in-queries";
+import { activityJoin, memberQueries } from "../sign-in-queries";
 import {
   type LinkableAccount,
   type MatchedMember,
@@ -28,8 +28,9 @@ export const findMemberBySubjectPostgres = (
 
 const registeredPostgres = (db: EffectPgDatabase, account: SignInAccount) =>
   db
-    .select(query.fields)
+    .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
     .from(users)
+    .leftJoin(schema.memberActivity, activityJoin(schema))
     .leftJoin(fleets, query.fleetJoin)
     .leftJoin(ships, query.shipJoin)
     .innerJoin(organisations, query.organisationJoin)
@@ -43,9 +44,10 @@ const registeredPostgres = (db: EffectPgDatabase, account: SignInAccount) =>
 
 const linkedPostgres = (db: EffectPgDatabase, account: LinkableAccount) =>
   db
-    .select(query.fields)
+    .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
     .from(memberIdentities)
     .innerJoin(users, query.identityJoin)
+    .leftJoin(schema.memberActivity, activityJoin(schema))
     .leftJoin(fleets, query.fleetJoin)
     .leftJoin(ships, query.shipJoin)
     .where(query.linked(account))

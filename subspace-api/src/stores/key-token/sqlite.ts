@@ -4,7 +4,7 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import * as schema from "../../db/sqlite-schema";
 import { claimTokenSqlite } from "../token-replay/sqlite";
 import type { KeyTokenStore } from "./store";
-import { credentialQuery } from "../sign-in-queries";
+import { activityJoin, credentialQuery } from "../sign-in-queries";
 
 /**
  * The same key token operations as the PostgreSQL store, with the same strict boundaries: a
@@ -16,9 +16,10 @@ export function keyTokenStoreSqlite(db: SqliteDatabase): KeyTokenStore {
   return {
     findCredentials: (fingerprint) =>
       db
-        .select(query.fields)
+        .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
         .from(schema.agentCredentials)
         .innerJoin(schema.users, query.memberJoin)
+        .leftJoin(schema.memberActivity, activityJoin(schema))
         .innerJoin(schema.organisations, query.organisationJoin)
         .leftJoin(schema.fleets, query.fleetJoin)
         .leftJoin(schema.ships, query.shipJoin)

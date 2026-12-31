@@ -9,10 +9,10 @@ type Reader<Row> = (
   where: SQL | undefined,
 ) => Effect.Effect<readonly Row[], EffectDrizzleQueryError>;
 
-export function issueLookup(
+export function issueLookup<Row>(
   issues: typeof postgres.issues | typeof sqlite.issues,
   aliases: typeof postgres.issueAliases | typeof sqlite.issueAliases,
-  readIssue: Reader<typeof postgres.issues.$inferSelect>,
+  readIssue: Reader<Row>,
   readAlias: Reader<{ readonly id: string }>,
   organisationId: string,
   reference: string,

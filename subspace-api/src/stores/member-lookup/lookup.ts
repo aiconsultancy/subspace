@@ -3,7 +3,7 @@ import type { PrincipalIdentity } from "../../auth";
 import { memberIdentities, type users } from "../../schema";
 
 /** A member row in the PostgreSQL shape that the rest of the API reads. */
-export type MemberRow = typeof users.$inferSelect;
+export type MemberRow = typeof users.$inferSelect & { readonly activityAt?: Date };
 
 /** The provider account a sign-in presents, which every backend matches by provider, organisation and subject. */
 export type SignInAccount = Pick<
@@ -29,6 +29,7 @@ export type LinkableAccount = SignInAccount & { readonly provider: LinkProvider 
 
 /** A member a backend matched, with the fleet and ship that their references name, if any. */
 export interface MatchedMember {
+  readonly activityAt?: Date | null;
   readonly member: MemberRow;
   readonly fleet: string | null;
   readonly ship: string | null;
@@ -44,7 +45,13 @@ export interface SignedInMember {
  * The member with their agent placement: the fleet and ship their references name, otherwise the
  * legacy names the row still holds.
  */
-export const withAgentPlacement = ({ member, fleet, ship }: MatchedMember): MemberRow => ({
+export const withAgentPlacement = ({
+  member,
+  fleet,
+  ship,
+  activityAt,
+}: MatchedMember): MemberRow => ({
+  ...(activityAt && { activityAt }),
   ...member,
   agentFleet: fleet ?? member.agentFleet,
   agentShip: ship ?? member.agentShip,

@@ -1,3 +1,4 @@
+import { useLocation } from "@tanstack/react-router";
 import { channelKeys } from "@/integrations/channels/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useActivityRefresh } from "@/integrations/live/activity.ts";
@@ -22,7 +23,14 @@ export function ChannelsRailItem({
   readonly to: string;
   readonly title: string;
 }) {
-  const count = useAllComms();
+  // Home and Channels already read the actions. Share those reads and
+  // their faster refresh cadence while either page is mounted.
+  const detailed = useLocation({
+    select: ({ pathname }) =>
+      pathname === "/" || pathname.startsWith("/channels"),
+  });
+
+  const count = useAllComms(detailed);
   const { me } = useIdentity();
   const { hasEntry } = useObservedFleets(me.userId);
 

@@ -1,3 +1,5 @@
+import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
+import { projectProgressQuery, type ProgressRow } from "./query";
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
@@ -169,4 +171,18 @@ export function groupIssuesSqlite(
       ),
     );
   });
+}
+
+export function projectProgressSqlite(db: SqliteDatabase, member: Member, keys: readonly string[]) {
+  return sqliteReadSnapshot(
+    db.transaction((tx) =>
+      Effect.gen(function* () {
+        const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
+        const items = yield* tx.all<ProgressRow>(
+          projectProgressQuery(sqlite, member, policy, keys),
+        );
+        return { items };
+      }),
+    ),
+  );
 }

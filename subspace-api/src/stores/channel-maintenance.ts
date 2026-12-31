@@ -169,7 +169,7 @@ export type RequestLedger = {
   };
 };
 
-function decodeLedger(value: string): RequestLedger {
+export function decodeLedger(value: string): RequestLedger {
   const saved = JSON.parse(value) as SavedAsk[] | RequestLedger;
   return Array.isArray(saved) ? { actions: saved } : saved;
 }

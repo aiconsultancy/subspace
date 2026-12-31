@@ -250,20 +250,31 @@ function detail(
   };
 }
 
-export function memberInitiativesWith(store: InitiativeReads, member: Member) {
+function memberships(
+  store: InitiativeReads,
+  member: Member,
+  rows: InitiativeRows,
+  policy: InitiativePolicy,
+) {
   return Effect.gen(function* () {
     const ids = new Set(yield* store.memberInitiativeIds(member.organisationId, member.id));
+    return [...rows.values()].filter(
+      ({ initiative }) =>
+        (policy.mode === "scoped"
+          ? policy.grants.has(initiative.id)
+          : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
+        !inArchivedBranch(initiative, rows),
+    );
+  });
+}
+
+export function memberInitiativesWith(store: InitiativeReads, member: Member) {
+  return Effect.gen(function* () {
     const rows = yield* store.rows(member.organisationId);
     const policy = yield* policyOf(store, member, rows);
-    const items = [...rows.values()]
-      .filter(
-        ({ initiative }) =>
-          (policy.mode === "scoped"
-            ? policy.grants.has(initiative.id)
-            : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
-          !inArchivedBranch(initiative, rows),
-      )
-      .map((row) => membership(row, member, policy, rows));
+    const items = (yield* memberships(store, member, rows, policy)).map((row) =>
+      membership(row, member, policy, rows),
+    );
     return { items };
   });
 }
@@ -272,10 +283,21 @@ export function listInitiativesWith(
   store: InitiativeReads,
   member: Member,
   query: typeof InitiativeQuery.Type,
+  includeMembership = false,
 ) {
   return Effect.gen(function* () {
     const rows = yield* store.rows(member.organisationId);
     const policy = yield* policyOf(store, member, rows);
+    // The shell only primes a complete directory. Retain the paged path for larger organisations.
+    if (includeMembership && (policy.waiting || rows.size > 200))
+      return {
+        items: [],
+        nextCursor: null,
+        totalCount: 0,
+        maxLevel: 0,
+        today: today(),
+        memberIds: undefined,
+      };
     const { search, ownerId, status, includeArchived, rootId, assignable, limit, cursor } = query;
     if (rootId && !policy.grants.has(rootId))
       return yield* Effect.fail(problem(404, "Root initiative not found."));
@@ -316,6 +338,11 @@ export function listInitiativesWith(
     );
     const projects = yield* store.projects(member.organisationId);
     return {
+      ...(includeMembership && {
+        memberIds: (yield* memberships(store, member, rows, policy)).map(
+          ({ initiative }) => initiative.id,
+        ),
+      }),
       items: results.items.map((row) =>
         detail(row, rows, projects, member, policy, includeArchived),
       ),

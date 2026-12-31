@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useChannelStatuses } from "@/integrations/channels/queries.ts";
+import {
+  useChannelRequestCounts,
+  useChannelStatuses,
+} from "@/integrations/channels/queries.ts";
 import { useAllChats } from "@/integrations/chat/use-chats.ts";
 import {
   fleetDirectoryQuery,
@@ -22,7 +25,7 @@ const refreshMs = 60_000;
  * when they operate none. Only an open Channels page has the chats open, so
  * anywhere else there are no messages to count.
  */
-export function useAllComms() {
+export function useAllComms(detailed: boolean) {
   const { api } = useServices();
   const chats = useAllChats();
 
@@ -40,18 +43,37 @@ export function useAllComms() {
     enabled: listed.some(({ id }) => chats.get(id) !== null),
   });
 
+  const counts = useChannelRequestCounts(
+    !detailed && listed.length > 0,
+    refreshMs,
+  );
+
   const statuses = useChannelStatuses(
     listed.map(({ id }) => id),
     refreshMs,
+    detailed,
   );
 
   const messages = useCommsMessages(
     operatedChannels(directory, listed, statuses),
   );
 
-  const requests = [...statuses.values()].flatMap(({ items }) =>
-    openRequests(items ?? []),
-  );
+  // Switching pages can enable an older cache entry. Prefer the latest
+  // successful read in scope. Never fall back after an access refusal.
+  let requests = 0;
 
-  return operated.length === 0 ? null : countComms(requests.length, messages);
+  for (const { id } of listed) {
+    const status = statuses.get(id);
+    const count = counts.items?.find((item) => item.fleetId === id)?.count;
+
+    const both = status?.items !== undefined && count !== undefined;
+    const fallback = detailed ? !status?.isPending : counts.pending;
+    const useStatus = both ? status.dataUpdatedAt > counts.updatedAt : fallback;
+
+    requests += useStatus
+      ? openRequests(status?.items ?? []).length
+      : (count ?? 0);
+  }
+
+  return operated.length === 0 ? null : countComms(requests, messages);
 }

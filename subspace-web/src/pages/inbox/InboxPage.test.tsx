@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { notificationSeeds } from "@/mocks/fixtures/notifications.ts";
 import { failNext } from "@/mocks/state.ts";
-import { renderLive } from "@/test/live-transport.ts";
+import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -22,6 +22,27 @@ function main() {
 }
 
 describe("Inbox", () => {
+  it("shows record identifiers without fetching each issue or decision", async () => {
+    const issue = countRequests(
+      server.events,
+      `/api/v1/issues/${notificationSeeds[0]?.issueId}`,
+    );
+
+    const decision = countRequests(
+      server.events,
+      `/api/v1/decisions/${notificationSeeds[1]?.decisionId}`,
+    );
+
+    const { services } = await renderApp("/inbox", { persona: "contributor" });
+    await screen.findByRole("link", { name: mention });
+    await main().findByText("PLAT-31");
+    await main().findByText("D-00042-PLAT");
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect([issue(), decision()]).toStrictEqual([0, 0]);
+  });
+
   it("keeps grouped link filters on the unread rows, count and bulk action", async () => {
     const user = userEvent.setup();
     await renderApp(
