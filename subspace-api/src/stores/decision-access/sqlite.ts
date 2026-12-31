@@ -27,7 +27,7 @@ const targetKey = (ref: ApprovalTargetRef) =>
 
 export type CachedApprovalReads = ApprovalReads & {
   readonly answerTargets: (
-    policy: InitiativePolicy,
+    policy: InitiativePolicy | null,
     requests: readonly AnswerTarget[],
   ) => Effect.Effect<ReadonlyMap<string, ApprovalAnswer>, EffectDrizzleQueryError>;
   readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
@@ -57,7 +57,7 @@ export function decisionApprovalReadsSqlite(
         "sqlite",
         org,
         requests,
-        isAdministrator(member)
+        !policy || isAdministrator(member)
           ? undefined
           : target.visible(
               readableProjectIdsSqlite(member, policy),

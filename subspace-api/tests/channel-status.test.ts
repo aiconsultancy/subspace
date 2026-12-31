@@ -31,6 +31,7 @@ import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue
 import * as sqlite from "../src/db/sqlite-schema";
 import { shipNameValues } from "../src/db/sqlite-ship-name";
 import type { Member } from "../src/identity";
+import { moveIssue as moveBetweenProjects, previewMove } from "../src/moves";
 import * as postgres from "../src/schema";
 import {
   deadline,
@@ -255,7 +256,11 @@ function measured<A, E>(read: Effect.Effect<A, E, SelectedDatabase>) {
   });
 }
 
-function addProject(f: ReturnType<typeof fixture>, key: string, initiativeId = f.initiative.id) {
+function addProject(
+  f: ReturnType<typeof fixture>,
+  key: string,
+  initiativeId: string | null = f.initiative.id,
+) {
   return Effect.gen(function* () {
     const project = {
       ...f.project,
@@ -264,6 +269,7 @@ function addProject(f: ReturnType<typeof fixture>, key: string, initiativeId = f
       key,
       name: key,
       defaultStateId: crypto.randomUUID(),
+      nextIssueNumber: 2,
     };
     const state = { ...f.states[0]!, id: project.defaultStateId, projectId: project.id };
     const issue = {
@@ -395,6 +401,23 @@ function channelReader(f: ReturnType<typeof fixture>, subject: string) {
     postgres: (db) => db.insert(postgres.users).values(person).returning(),
     sqlite: ({ db }) => db.insert(sqlite.users).values(person).returning(),
   }).pipe(Effect.map(([reader]) => reader!));
+}
+
+const decisionDetail = (reader: Member, id: string) =>
+  onBackend({
+    postgres: (db) => getDecisionPostgres(db, reader, id),
+    sqlite: ({ db }) => getDecisionSqlite(db, reader, id),
+  });
+
+function moveToProject(
+  owner: Member,
+  issue: ReturnType<typeof fixture>["issue"],
+  projectId: string,
+) {
+  const input = { destinationProjectId: projectId, version: 1 };
+  return previewMove(owner, issue.id, input).pipe(
+    Effect.flatMap(({ token }) => moveBetweenProjects(owner, issue.id, { ...input, token })),
+  );
 }
 
 function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
@@ -592,10 +615,7 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       { fleetId: third, count: 0 },
     ]);
     for (const { decision: approval } of approvals) {
-      const single = yield* onBackend({
-        postgres: (db) => getDecisionPostgres(db, reader, approval.id),
-        sqlite: ({ db }) => getDecisionSqlite(db, reader, approval.id),
-      });
+      const single = yield* decisionDetail(reader, approval.id);
       expect(single.canAnswer).toBe(false);
       expect(first.actions.some(({ id }) => id === approval.id)).toBe(single.canAnswer);
     }
@@ -619,10 +639,30 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     expect(
       (yield* channelRequestCounts(reader)).items.find(({ fleetId }) => fleetId === second)?.count,
     ).toBe(0);
+
+    yield* alter(sql`update organisations set initiative_access_mode='organisation'
+      where id=${org} returning id`);
+    const unplaced = yield* addProject(f, "UNPLACED", null);
+    const [transferred] = yield* insertApprovals(f, reader, [
+      { issue: unplaced, projectId: movedIssue.projectId, number: 202 },
+    ]);
+    yield* moveToProject(owner, unplaced, movedIssue.projectId);
+    const approvalId = transferred!.decision.id;
+    expect((yield* decisionDetail(reader, approvalId)).canAnswer).toBe(true);
+    const transferredPage = yield* channelStatus(reader, second, {});
+    expect(transferredPage.actions.map(({ id }) => id).sort()).toEqual(
+      [decision.id, approvalId].sort(),
+    );
+    expect((yield* channelRequestCounts(reader, second)).items).toEqual([
+      { fleetId: second, count: transferredPage.actions.length },
+    ]);
+    yield* alter(sql`update organisations set initiative_access_mode='scoped'
+      where id=${org} returning id`);
     yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
     yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
     yield* alter(sql`delete from users where id in (${reader.id}, ${observer.id}) returning id`);
+    yield* removeProject(unplaced);
     yield* removeProject(movedIssue);
     yield* removeProject(hiddenIssue);
     yield* alter(sql`delete from initiatives where id in (${moved}, ${hidden}) returning id`);

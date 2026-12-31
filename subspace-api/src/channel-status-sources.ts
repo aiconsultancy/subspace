@@ -308,7 +308,9 @@ function requests(
       const approval = approvalTarget(decision.choices);
       return approval ? [{ decisionId: decision.id, projectId: project.id, approval }] : [];
     });
-    const answers = yield* approvals.answerTargets(policy, targets);
+    // Decision detail uses unrestricted action policy in organisation mode.
+    const actionPolicy = policy.mode === "scoped" ? policy : null;
+    const answers = yield* approvals.answerTargets(actionPolicy, targets);
     const byId = new Map(data.map((row) => [row.decision.id, row] as const));
     for (const candidate of candidates) {
       const row = byId.get(candidate.id);
@@ -317,7 +319,7 @@ function requests(
         !(yield* canAnswerDecisionWith(
           approvals,
           actor,
-          policy,
+          actionPolicy,
           row.decision,
           row.project,
           undefined,

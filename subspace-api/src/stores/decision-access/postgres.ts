@@ -43,7 +43,7 @@ export function decisionApprovalReadsPostgres(
         "postgres",
         org,
         requests,
-        isAdministrator(member)
+        !policy || isAdministrator(member)
           ? undefined
           : target.visible(
               readableProjectIds(member, policy),
