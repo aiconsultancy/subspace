@@ -29,7 +29,7 @@ import {
 import { tool } from "./mcp-tool";
 import { assignProject, createProject, ProjectAssignment, ProjectInput } from "./projects";
 import { Ref, Uuid } from "./validation";
-import { deleteState, DeleteState, type replaceWorkflow } from "./workflow";
+import { deleteState, DeleteState, replaceWorkflow, ReplaceWorkflow } from "./workflow";
 
 const initiativeField = { initiativeId: Uuid };
 const projectField = { project: Ref };
@@ -71,13 +71,13 @@ const channelReceipt = {
     version,
   }),
 };
-export const projectRepositoriesReceipt = {
+const projectRepositoriesReceipt = {
   receipt: ({ project, version }: Effect.Success<ReturnType<typeof setRepos>>) => ({
     project,
     version,
   }),
 };
-export const workflowReceipt = {
+const workflowReceipt = {
   receipt: (project: Effect.Success<ReturnType<typeof replaceWorkflow>>) =>
     Struct.pick(project, ["id", "key", "version", "defaultStateId"]),
 };
@@ -219,11 +219,25 @@ export const managementTools = {
     "remove",
     "Unlink one repository from a project at its current version while keeping its other mappings.",
   ),
+  subspace_set_project_repositories: tool(
+    "Set a project's mapped repositories.",
+    false,
+    Schema.Struct({ ...projectField, ...SetRepos.fields }),
+    (member, { project, ...input }) => setRepos(member, project, input),
+    projectRepositoriesReceipt,
+  ),
   subspace_set_project_fleet_checkout: tool(
     "Set the list of repositories enabled for fleet checkout from a project at its current version. Where the project belongs to an initiative, this changes checkout policy for the linked repositories in its catalogue. Requires a human organisation administrator.",
     false,
     Schema.Struct({ ...projectField, ...SetRepos.fields }),
     (member, { project, ...input }) => setProjectFleetCheckout(member, project, input),
+  ),
+  subspace_replace_issue_statuses: tool(
+    "Replace project workflow state settings.",
+    false,
+    Schema.Struct({ ...projectField, ...ReplaceWorkflow.fields }),
+    (member, { project, ...input }) => replaceWorkflow(member, project, input),
+    workflowReceipt,
   ),
   subspace_delete_issue_status: tool(
     "Delete a workflow state at the project's current version. Keep the default and at least one state of each type. If issues use the state, pass a replacement state ID from the same project. Requires the human project lead or an administrator with write access.",

@@ -375,6 +375,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: two.version,
       });
       expect<unknown>(kept).toEqual({ project: "PLAT", version: two.version + 1 });
+      const left = await call<Page<Item>>("subspace_list_project_repositories", {
+        project: "PLAT",
+      });
+      expect(left.items).toHaveLength(1);
+      expect(left.items[0]).toMatchObject({ repository: "example/platform" });
       const result = await call(
         "subspace_list_repository_projects",
         { repository: "EXAMPLE/PLATFORM" },
@@ -497,6 +502,22 @@ for (const backend of ["sqlite", "postgres"] as const) {
         summary: "Confirm the reports have been checked.",
         stateId: target.id,
       });
+      const blocker = await call<Item>("subspace_create_issue", {
+        project: "FLOW",
+        title: "Collect reports",
+        summary: "Collect the reports to check.",
+      });
+      const waiting = await call<Item>("subspace_update_issue", {
+        issue: issue.identifier,
+        changes: { version: 1, relations: { add: { blockedBy: [blocker.id] } } },
+      });
+      expect(waiting).toMatchObject({ blocked: true });
+      expect(
+        await call("subspace_update_issue", {
+          issue: issue.identifier,
+          changes: { version: waiting.version, relations: { remove: { blockedBy: [blocker.id] } } },
+        }),
+      ).toMatchObject({ blocked: false });
       const { version } = await call<Item>("subspace_set_project_member", {
         projectId: project.id,
         userId: member.id,
@@ -561,6 +582,17 @@ for (const backend of ["sqlite", "postgres"] as const) {
           estimateScale: "fibonacci",
         },
         changes: { issuesMapped: 0 },
+      });
+      const kinds = { spec: [{ model: "fixture-model", reasoning: "high" }] };
+      expect<unknown>(
+        await call("subspace_set_review_requirements", {
+          project: "FLOW",
+          version: deleted.version + 1,
+          kinds,
+        }),
+      ).toEqual({ project: "FLOW", version: deleted.version + 2 });
+      expect(await call("subspace_get_review_requirements", { project: "FLOW" })).toMatchObject({
+        kinds,
       });
       const moved = await rest(200, `/issues/${issue.identifier}`);
       expect(moved).toMatchObject({ state: { id: replacement.id } });

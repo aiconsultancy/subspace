@@ -4,11 +4,7 @@ import { documentCommentTools } from "./mcp-document-comment-tools";
 import { documentTransferTools } from "./mcp-document-transfer-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
-import {
-  managementTools,
-  projectRepositoriesReceipt,
-  workflowReceipt,
-} from "./mcp-management-tools";
+import { managementTools } from "./mcp-management-tools";
 import { planningTools } from "./mcp-planning-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import type { largeUploadTools } from "./mcp-limits";
@@ -140,16 +136,10 @@ import {
 } from "./projects";
 import { Add, DeleteTodo, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
-import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
+import { listPullRequests, repoList } from "./github";
 import { fleetRepositories } from "./fleet-repositories";
 import { changeView, EditView, getView, listViews, NewView } from "./views";
-import {
-  changeEstimateScale,
-  EstimateInput,
-  previewEstimates,
-  replaceWorkflow,
-  ReplaceWorkflow,
-} from "./workflow";
+import { changeEstimateScale, EstimateInput, previewEstimates } from "./workflow";
 import { EstimateScale } from "./estimates";
 import { changeLabel } from "./planning";
 
@@ -174,6 +164,7 @@ const issueReceipt = {
       "priority",
       "readyForAgents",
       "archivedAt",
+      "blocked",
     ]),
     state: Struct.pick(issue.state, ["id", "type", "name"]),
     assignee: issue.assignee && Struct.pick(issue.assignee, ["userId", "displayName"]),
@@ -268,13 +259,6 @@ export const mcpTools = {
     viewReceipt,
   ),
   ...planningTools,
-  subspace_replace_issue_statuses: tool(
-    "Replace project workflow state settings.",
-    false,
-    Schema.Struct({ ...project, ...ReplaceWorkflow.fields }),
-    (member, { project, ...input }) => replaceWorkflow(member, project, input),
-    workflowReceipt,
-  ),
   subspace_preview_estimate_scale: tool(
     "Preview changes from selecting an estimate scale.",
     true,
@@ -298,13 +282,6 @@ export const mcpTools = {
     true,
     Schema.Struct(project),
     (member, { project }) => repoList(member, project),
-  ),
-  subspace_set_project_repositories: tool(
-    "Set a project's mapped repositories.",
-    false,
-    Schema.Struct({ ...project, ...SetRepos.fields }),
-    (member, { project, ...input }) => setRepos(member, project, input),
-    projectRepositoriesReceipt,
   ),
   subspace_create_label: tool("Create an issue label.", false, LabelInput, createLabel),
   subspace_update_label: tool(
@@ -489,6 +466,7 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...project, ...RequirementsInput.fields }),
     (member, { project, ...input }) => setRequirements(member, project, input),
+    { receipt: (requirements) => Struct.pick(requirements, ["project", "version"]) },
   ),
   subspace_record_review: tool(
     "Record review evidence for an issue or document revision.",
