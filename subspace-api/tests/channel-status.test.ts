@@ -28,6 +28,7 @@ import {
   fitBriefing,
   freshness,
   purgeChannelHistory,
+  reconcile,
 } from "../src/stores/channel-status";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -1515,6 +1516,87 @@ function verifyCondensed(
   });
 }
 
+// Every officer renews once a minute, so a quiet renewal must neither wake
+// readers nor write its maintenance text again.
+function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
+  return Effect.gen(function* () {
+    const fleet = admiral.agentFleetId!;
+    let notices = 0;
+    const announce = Effect.sync(() => notices++);
+    const renew = (officer: Member) =>
+      onBackend({
+        postgres: (db) =>
+          db.transaction((tx) =>
+            reconcile(
+              { backend: "postgres", db: tx },
+              signed(officer),
+              fleet,
+              schedule(officer),
+              announce,
+            ),
+          ),
+        sqlite: ({ db }) =>
+          db.transaction((tx) =>
+            reconcile(
+              { backend: "sqlite", db: tx },
+              signed(officer),
+              fleet,
+              schedule(officer),
+              announce,
+            ),
+          ),
+      });
+    const schedule = (officer: Member) =>
+      officer.agentRank === "captain" ? {} : { intervalMinutes: 240 };
+    const checkedAt = channelStatuses(owner, fleet).pipe(
+      Effect.map(({ items }) => items.map((item) => Date.parse(item.checkedAt!))),
+    );
+    const started = Date.now();
+    try {
+      setSystemTime(started);
+      for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(true);
+      expect(notices).toBe(2);
+
+      yield* forbidMaintenanceWrites;
+      setSystemTime(started + minute);
+      for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
+      expect(notices).toBe(2);
+      expect(yield* checkedAt).toEqual([started + minute, started + minute]);
+
+      // Readers may have seen these leases expire.
+      setSystemTime(started + 4 * minute);
+      for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
+      expect(notices).toBe(4);
+
+      // A passed deadline moves even when there is no news.
+      yield* alter(sql`update channel_statuses set next_due_at=${started}
+        where channel_key='starbase' returning revision`);
+      expect((yield* renew(admiral)).changed).toBe(false);
+      expect(notices).toBe(5);
+    } finally {
+      setSystemTime();
+      yield* allowMaintenanceWrites;
+    }
+  });
+}
+
+const forbidMaintenanceWrites = onBackend({
+  postgres: (db) =>
+    Effect.andThen(
+      db.execute(sql`create function refuse_maintenance() returns trigger language plpgsql
+        as $$ begin raise exception 'maintenance written'; end $$`),
+      db.execute(sql`create trigger quiet_renewal before update of maintenance on channel_statuses
+        for each row execute function refuse_maintenance()`),
+    ),
+  sqlite: ({ db }) =>
+    db.run(sql`create trigger quiet_renewal before update of maintenance on channel_statuses
+      begin select raise(abort, 'maintenance written'); end`),
+});
+const allowMaintenanceWrites = onBackend({
+  postgres: (db) => db.execute(sql`drop function if exists refuse_maintenance cascade`),
+  sqlite: ({ db }) => db.run(sql`drop trigger if exists quiet_renewal`),
+});
+
 function verifyIdleShip(
   owner: Member,
   admiral: Member,
@@ -1801,6 +1883,13 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         }),
       );
       yield* verifyOfficer(owner!, ra!, captain!, f).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
+      yield* db.delete(sqlite.channelStatuses);
+      yield* verifyQuietRenewal(owner!, ra!, captain!).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2150,6 +2239,8 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
+          yield* db.delete(postgres.channelStatuses);
+          yield* verifyQuietRenewal(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);

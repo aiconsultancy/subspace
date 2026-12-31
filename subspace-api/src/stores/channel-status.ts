@@ -999,13 +999,22 @@ export function reconcile<E = never>(
     } else {
       const maintenance =
         next ??
-        (metadata && (metadata.pendingOutcome !== pendingOutcome || retry || metadata.retry)
+        (metadata &&
+        (metadata.pendingOutcome !== pendingOutcome ||
+          digest(metadata.retry ?? null) !== digest(retry ?? null))
           ? { ...metadata, pendingOutcome, retry }
           : null);
-      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${next ? writeRevision : prior.writeRevision},
-        maintenance=${maintenance ? JSON.stringify(maintenance) : prior.maintenance}
+      // Officers renew every minute. Leave the long maintenance text out of a
+      // quiet renewal: PostgreSQL stores a copy of every value it is given.
+      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue}
+        ${next ? sql`, write_revision=${writeRevision}` : sql``}
+        ${maintenance ? sql`, maintenance=${JSON.stringify(maintenance)}` : sql``}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
+      // Nothing that readers see has changed. A late officer still announces,
+      // as readers may have seen the lease expire before this check commits.
+      if (!maintenance && nextDue === oldDue && now - Number(prior.checkedAt) < 2 * minute)
+        return receipt;
     }
     yield* announce;
     return receipt;
