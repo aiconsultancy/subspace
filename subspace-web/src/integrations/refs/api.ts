@@ -127,33 +127,48 @@ export function apiRefResolver(
   api: ApiClient,
   queryClient: QueryClient,
 ): RefResolver {
+  /** The record's card, or the record itself where no card answers. */
+  async function read<Card>(
+    key: string,
+    readCard: (api: ApiClient, key: string) => Promise<Card | null | undefined>,
+    inFull: () => Promise<Card>,
+  ) {
+    const card = servesReferenceCards(queryClient)
+      ? await readCard(api, key)
+      : undefined;
+
+    return card === undefined ? settle(inFull()) : card;
+  }
+
   async function resolve({
     kind,
     key,
   }: RefTarget): Promise<ResolvedRef | null> {
-    const cards = servesReferenceCards(queryClient);
-
     switch (kind) {
       case "issue": {
-        const issue: IssueCard | null = await (cards
-          ? readIssueCard(api, key)
-          : settle(queryClient.query(issueQuery(api, key))));
+        const issue = await read<IssueCard>(key, readIssueCard, async () =>
+          queryClient.query(issueQuery(api, key)),
+        );
 
         return issue === null ? null : issueRef(issue);
       }
 
       case "decision": {
-        const decision: DecisionCard | null = await (cards
-          ? readDecisionCard(api, key)
-          : settle(queryClient.query(decisionQuery(api, key))));
+        const decision = await read<DecisionCard>(
+          key,
+          readDecisionCard,
+          async () => queryClient.query(decisionQuery(api, key)),
+        );
 
         return decision === null ? null : decisionRef(decision);
       }
 
       case "document": {
-        const document: DocumentCard | null = await (cards
-          ? readDocumentCard(api, key)
-          : settle(queryClient.query(documentQuery(api, key))));
+        const document = await read<DocumentCard>(
+          key,
+          readDocumentCard,
+          async () => queryClient.query(documentQuery(api, key)),
+        );
 
         return document === null ? null : documentRef(document);
       }

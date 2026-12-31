@@ -3,7 +3,11 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { answerCalls, withoutReferenceCards } from "@/test/reference-cards.ts";
+import {
+  answerCalls,
+  answerWithoutCards,
+  withoutReferenceCards,
+} from "@/test/reference-cards.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -88,6 +92,13 @@ describe("reference cards", { timeout: 30_000 }, () => {
 
   it("shows the same tiles from an API without cards", async () => {
     await withoutReferenceCards();
+    const { inFull } = await openIssue();
+
+    expect(inFull).not.toContain(0);
+  });
+
+  it("shows the same tiles from a replica without the cards that `/me` offered", async () => {
+    answerWithoutCards();
     const { inFull } = await openIssue();
 
     expect(inFull).not.toContain(0);

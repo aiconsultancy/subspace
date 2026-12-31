@@ -123,12 +123,12 @@ export async function fetchDesignProposals(
 
   const approvals: { identifier: string; target: ApprovalTarget }[] = [];
   let incomplete = more;
-  const batchSize = cards ? cardCallLimit : detailsAtOnce;
+  let byCard = cards;
 
-  /** Null when this one cannot be checked. A failed call for cards fails the whole read,
-   * so that the approvals of the last one stay. */
+  /** Null when this one cannot be checked, undefined when the answer has no cards. A failed
+   * call for cards fails the whole read, so that the approvals of the last one stay. */
   async function readProposal(id: string) {
-    if (cards) return readDecisionCard(api, id);
+    if (byCard) return readDecisionCard(api, id);
 
     try {
       const { choices, ...detail } = await fetchDecision(api, id, signal);
@@ -143,7 +143,8 @@ export async function fetchDesignProposals(
 
   async function readBatch(start: number): Promise<void> {
     signal.throwIfAborted();
-    const batch = candidates.slice(start, start + batchSize);
+    const atOnce = byCard ? cardCallLimit : detailsAtOnce;
+    const batch = candidates.slice(start, start + atOnce);
 
     if (batch.length === 0) return;
 
@@ -151,8 +152,15 @@ export async function fetchDesignProposals(
       batch.map(async ({ id }) => readProposal(id)),
     );
 
+    // Read these again in full, a few at a time.
+    if (proposals.includes(undefined)) {
+      byCard = false;
+
+      return readBatch(start);
+    }
+
     for (const proposal of proposals) {
-      if (proposal === null) {
+      if (!proposal) {
         incomplete = true;
         continue;
       }
@@ -163,7 +171,7 @@ export async function fetchDesignProposals(
         approvals.push({ identifier, target });
     }
 
-    await readBatch(start + batchSize);
+    return readBatch(start + atOnce);
   }
 
   await readBatch(0);

@@ -62,25 +62,32 @@ async function readCard(api: ApiClient, reference: string) {
   return cards.get(reference);
 }
 
-/** An issue by its key, or null when it does not exist for the reader. */
+/*
+ * Each reader gives null for a record that does not exist for the person, and
+ * undefined when the answer has no card of that kind. That is how an earlier API
+ * answers, and in an upgrade it can still do so after a newer replica's `/me`
+ * promised cards. The caller then reads the record in full.
+ */
+
+/** An issue by its key. */
 export async function readIssueCard(api: ApiClient, key: string) {
   const card = await readCard(api, key);
 
-  return card?.kind === "issue" ? card.issue : null;
+  return card?.kind === "issue" ? card.issue : undefined;
 }
 
-/** A decision by its identifier or UUID, or null when it does not exist for the reader. */
+/** A decision by its identifier or UUID. */
 export async function readDecisionCard(api: ApiClient, reference: string) {
   const card = await readCard(api, reference);
 
-  return card?.kind === "decision" ? card.decision : null;
+  return card?.kind === "decision" ? card.decision : undefined;
 }
 
-/** A document by its reference, or null when it does not exist for the reader. */
+/** A document by its reference. */
 export async function readDocumentCard(api: ApiClient, reference: string) {
   const card = await readCard(api, reference);
 
-  return card?.kind === "document" ? card.document : null;
+  return card?.kind === "document" ? card.document : undefined;
 }
 
 /** A pull request by its `owner/name#number`, or null when Subspace does not know it. */

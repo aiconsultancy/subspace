@@ -9,17 +9,9 @@ import type { PathParams } from "msw";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { Me } from "@/integrations/identity/types.ts";
 
-/** The mock API as it was before `POST /resolve` answered issues, decisions and documents. */
-export async function withoutReferenceCards() {
-  const { body } = await call<Me>("/me");
-
+/** `POST /resolve` as it was before it answered issues, decisions and documents. */
+export function answerWithoutCards() {
   server.use(
-    http.get("*/api/v1/me", () =>
-      HttpResponse.json({
-        ...body,
-        features: body.features.filter((name) => name !== "referenceCards"),
-      }),
-    ),
     http.post<PathParams, { references: string[] }>(
       "*/api/v1/resolve",
       async ({ request }) => {
@@ -34,6 +26,21 @@ export async function withoutReferenceCards() {
           })),
         });
       },
+    ),
+  );
+}
+
+/** The mock API as it was then: `/me` does not offer cards either. */
+export async function withoutReferenceCards() {
+  const { body } = await call<Me>("/me");
+
+  answerWithoutCards();
+  server.use(
+    http.get("*/api/v1/me", () =>
+      HttpResponse.json({
+        ...body,
+        features: body.features.filter((name) => name !== "referenceCards"),
+      }),
     ),
   );
 }
