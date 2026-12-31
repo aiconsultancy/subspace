@@ -15,6 +15,7 @@ type Comment = Versioned & {
   media: { mediaId: string }[];
   resolvedBy: { userId: string } | null;
   archivedAt: string | null;
+  deletedAt: string | null;
   replyCount: number;
   replies?: Page<Comment>;
 };
@@ -234,6 +235,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(rest.nextCursor).toBeNull();
       expect((await thread(none)).items).toEqual([]);
 
+      const [deleted] = third!.items;
+      await stack.post(`${path}/${deleted!.id}/delete`, { version: deleted!.version });
       await stack.call(200, `${path}/${short}`, stack.admin, "PATCH", {
         archived: true,
         version: plain.body.items[2]!.version,
@@ -246,7 +249,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(archived.items.map(({ replies }) => replies!.items)).toEqual([
         (await thread(short)).items,
       ]);
-      expect(archived.items[0]!.replies!.items[0]!.archivedAt).not.toBeNull();
+      expect(archived.items[0]!.replies!.items[0]).toMatchObject({
+        id: deleted!.id,
+        body: "",
+        mentions: [],
+        media: [],
+        archivedAt: expect.any(String),
+        deletedAt: expect.any(String),
+      });
       for (const refused of ["0", "11"])
         await stack.call(400, `${path}?replies=${refused}`, stack.viewer);
     }, 60_000);
