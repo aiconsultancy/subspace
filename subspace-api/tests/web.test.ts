@@ -35,6 +35,15 @@ const index = "<!doctype html><html><head><title>Subspace</title></head><body></
 const script = "console.log('app');";
 const largeScript = script.repeat(200);
 const mainScript = "/assets/index-C0ffee12.js";
+/** Every kind of web file that is sent with gzip, each over the size limit. */
+const compressed = {
+  [mainScript]: "text/javascript; charset=utf-8",
+  "/assets/index-C0ffee12.css": "text/css; charset=utf-8",
+  "/assets/drawing.svg": "image/svg+xml; charset=utf-8",
+  "/assets/page.html": "text/html; charset=utf-8",
+  "/assets/module.wasm": "application/wasm",
+};
+const font = "/assets/font.woff2";
 const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
 const directory = join(root, "dist");
 mkdirSync(join(directory, "assets"), { recursive: true });
@@ -44,7 +53,8 @@ writeFileSync(join(directory, "assets", "mermaid", "index.html"), index);
 writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
 writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
-writeFileSync(join(directory, mainScript), largeScript);
+for (const path of [...Object.keys(compressed), font])
+  writeFileSync(join(directory, path), largeScript);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
 writeFileSync(join(directory, "manifest.webmanifest"), "{}");
@@ -150,6 +160,21 @@ describe("WEB_DIR", () => {
 });
 
 describe("the web app", () => {
+  test("gzips every kind of text file and WebAssembly, and no font", async () => {
+    const request = (path: string) =>
+      call(withApp, path, { decompress: false, headers: { "Accept-Encoding": "gzip" } });
+    for (const [path, type] of Object.entries(compressed)) {
+      const response = await request(path);
+      expect([
+        path,
+        response.headers.get("content-encoding"),
+        response.headers.get("content-type"),
+      ]).toEqual([path, "gzip", type]);
+      expect(gunzipSync(Buffer.from(await response.arrayBuffer())).toString()).toBe(largeScript);
+    }
+    expect((await request(font)).headers.get("content-encoding")).toBeNull();
+  });
+
   test("gzips a static file, revalidates it and answers HEAD and ranges unencoded", async () => {
     const request = (headers: Record<string, string> = {}) =>
       call(withApp, mainScript, {
@@ -223,7 +248,6 @@ describe("the web app", () => {
     for (const path of [
       "/theme-init.js",
       "/favicon.svg",
-      "/manifest.webmanifest",
       "/index.html",
       "/assets/mermaid/index.html",
       "/assets/mermaid/render.js",
@@ -240,6 +264,7 @@ describe("the web app", () => {
       decompress: false,
       headers: { "Accept-Encoding": "gzip" },
     });
+    expect([manifest.status, manifest.headers.get("cache-control")]).toEqual([200, "no-cache"]);
     // Too small to be worth compressing.
     expect(manifest.headers.get("content-encoding")).toBeNull();
     expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
