@@ -8,6 +8,7 @@ import {
   useOnAccessChange,
   useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
+import { refreshReads } from "@/integrations/live/refresh.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
 /**
@@ -28,12 +29,11 @@ export function useProjectRefresh(projectKey: string, live: boolean) {
   ];
 
   useLiveRefresh(live ? [projectKey] : [], () => {
-    for (const queryKey of queryKeys)
-      void queryClient.invalidateQueries({ queryKey });
+    for (const queryKey of queryKeys) refreshReads(queryClient, { queryKey });
   });
 
   useOnDecisionChange(() => {
-    void queryClient.invalidateQueries({ queryKey: decisions });
+    refreshReads(queryClient, { queryKey: decisions });
   });
 
   useOnAccessChange(() => {

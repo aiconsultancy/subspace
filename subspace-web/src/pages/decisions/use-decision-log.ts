@@ -1,5 +1,4 @@
 import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
-import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
   liveProjectKeys,
   projectByKey,
@@ -10,17 +9,12 @@ import {
 } from "@/integrations/decisions/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
-  useLiveRefresh,
-  useOnAccessChange,
-  useOnDecisionChange,
-} from "@/integrations/live/hooks.ts";
-import { useServices } from "@/app/services-context.ts";
-import {
   loggableProjects,
   projectChoices,
   viewOnlyInitiatives,
 } from "./access.ts";
 import { useDecisionFilters } from "./use-decision-filters.ts";
+import { useLogRefresh } from "./use-log-refresh.ts";
 import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
@@ -31,7 +25,6 @@ export function useDecisionLog() {
   const filterState = useDecisionFilters();
 
   const identity = useIdentity();
-  const { queryClient } = useServices();
   const { project: asked } = filterState.filters;
   const directory = useWorkDirectory(filterState.inProject, asked ?? undefined);
   const projects = directory.data ?? [];
@@ -64,22 +57,7 @@ export function useDecisionLog() {
       ? [...liveProjectKeys(projects)]
       : [filters.project];
 
-  const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: decisionKeys.lists });
-    void queryClient.invalidateQueries({ queryKey: decisionKeys.allCounts });
-  };
-
-  useOnDecisionChange(refresh);
-
-  // After a reconnection, read again what is shown, keeping it on screen.
-  useLiveRefresh(watched, (change) => {
-    if (change === null) refresh();
-  });
-
-  // Access changed: what was shown may be out of reach now.
-  useOnAccessChange(() => {
-    void queryClient.resetQueries({ queryKey: decisionKeys.all });
-  });
+  useLogRefresh(watched);
 
   return {
     ...filterState,

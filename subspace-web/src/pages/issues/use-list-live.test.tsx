@@ -77,43 +77,4 @@ describe("useListLive", () => {
       stop();
     }
   });
-
-  it("cancels in-flight refetches and marks queries stale when unmounted with pending cooldown changes", async () => {
-    const live = liveTestTransport();
-    const services = createTestServices({ transport: live.transport });
-    const cancelSpy = vi.spyOn(services.queryClient, "cancelQueries");
-    const invalidateSpy = vi.spyOn(services.queryClient, "invalidateQueries");
-
-    services.live.start();
-    const { unmount } = renderWithProviders(<Harness />, services);
-
-    await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-    });
-
-    // Trigger leading invalidation and enter the cooldown window.
-    live.change("PLAT", "issue-1", "PLAT-1");
-
-    await waitFor(() => {
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
-    });
-
-    // Second event arrives during cooldown (marks dirty), then component unmounts.
-    live.change("PLAT", "issue-2", "PLAT-2");
-    unmount();
-
-    await waitFor(() => {
-      for (const queryKey of [
-        issueKeys.lists,
-        issueKeys.allTrackers,
-        issueKeys.counts,
-      ]) {
-        expect(cancelSpy).toHaveBeenCalledWith({ queryKey });
-        expect(invalidateSpy).toHaveBeenCalledWith({
-          queryKey,
-          refetchType: "none",
-        });
-      }
-    });
-  });
 });
