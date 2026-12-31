@@ -5,7 +5,7 @@ import type { ApiClient } from "@/lib/api/client.ts";
 import type { ReferenceCard } from "./types.ts";
 
 /** The most references one call of `POST /resolve` takes. */
-export const cardCallLimit = 50;
+const cardCallLimit = 50;
 
 interface Call {
   readonly references: Set<string>;

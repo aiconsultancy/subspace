@@ -1,3 +1,4 @@
+import { fetchDecision } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { documentQuery } from "@/integrations/documents/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
@@ -157,7 +158,12 @@ export function apiRefResolver(
         const decision = await read<DecisionCard>(
           key,
           readDecisionCard,
-          async () => queryClient.query(decisionQuery(api, key)),
+          // A live event refreshes only the cards, so the copy that the decision's
+          // own page keeps may be older than the event that asked for this read.
+          async () =>
+            servesReferenceCards(queryClient)
+              ? fetchDecision(api, key)
+              : queryClient.query(decisionQuery(api, key)),
         );
 
         return decision === null ? null : decisionRef(decision);

@@ -1,10 +1,11 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
-import { issueKeys } from "@/integrations/issues/keys.ts";
+import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
 import { problem } from "@/mocks/http.ts";
 import { server } from "@/test/msw-server.ts";
+import { answerWithoutCards } from "@/test/reference-cards.ts";
 import {
   createPageServices,
   createTestServices,
@@ -166,13 +167,31 @@ describe("apiRefResolver", () => {
 
   it("leaves a record that is already loaded as it is", async () => {
     const { api, queryClient } = await createPageServices();
-    const detail = await queryClient.query(issueQuery(api, "PLAT-3"));
+    const issues = issueQuery(api, "PLAT-3");
+    const detail = await queryClient.query(issues);
     const resolve = apiRefResolver(api, queryClient);
 
     await expect(
       resolve({ kind: "issue", key: "PLAT-3" }),
     ).resolves.toMatchObject({ key: "PLAT-3", title: detail.title });
-    expect(queryClient.getQueryData(issueKeys.detail("PLAT-3"))).toBe(detail);
+    expect(queryClient.getQueryData(issues.queryKey)).toBe(detail);
+  });
+
+  it("reads a loaded decision again where a replica lacks the card that `/me` offered", async () => {
+    const { api, queryClient } = await createPageServices();
+    const key = "D-00042-PLAT";
+    const detail = await queryClient.query(decisionQuery(api, key));
+
+    answerWithoutCards();
+    server.use(
+      http.get(`*/api/v1/decisions/${key}`, () =>
+        HttpResponse.json({ ...detail, title: "Changed" }),
+      ),
+    );
+
+    await expect(
+      apiRefResolver(api, queryClient)({ kind: "decision", key }),
+    ).resolves.toMatchObject({ key, title: "Changed" });
   });
 
   it("reads a pull request, and null for one Subspace does not know", async () => {

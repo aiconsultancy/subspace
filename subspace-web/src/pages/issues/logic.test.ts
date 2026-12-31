@@ -219,17 +219,38 @@ describe("activity lines", () => {
     ).toBe("moved this to Done and changed the priority");
   });
 
-  it("names a logged decision by its key when known", () => {
-    const entry = { kind: "decision.logged", data: { decisionId: "d1" } };
+  it.each([
+    { kind: "decision.logged", action: "logged" },
+    { kind: "decision.status-changed", action: "changed the status of" },
+    { kind: "decision.updated", action: "updated" },
+  ])(
+    "ends a $kind line with the decision once its key is known",
+    ({ kind, action }) => {
+      const entries = [
+        {
+          id: "1",
+          kind,
+          occurredAt: "2026-12-01",
+          displayAt: "",
+          data: { decisionId: "d1" },
+          actor: { type: "integration", person: null, userId: null, label: "" },
+          comment: null,
+        },
+      ] as unknown as ActivityEntry[];
 
-    expect(describeEntry(entry, context)).toBe("logged a decision");
-    expect(
-      describeEntry(entry, {
-        ...context,
-        decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
-      }),
-    ).toBe("logged D-00042-PLAT");
-  });
+      const decisionKeys = new Map([["d1", "D-00042-PLAT"]]);
+
+      expect(loggedDecisionIds(entries)).toStrictEqual(["d1"]);
+      expect(describeActivity(entries, context)).toMatchObject([
+        { text: `${action} a decision`, decision: null },
+      ]);
+      expect(
+        describeActivity(entries, { ...context, decisionKeys }),
+      ).toMatchObject([
+        { text: action, decision: { id: "d1", key: "D-00042-PLAT" } },
+      ]);
+    },
+  );
 
   it("says what happened to a document, by the API's document kinds", () => {
     const line = (kind: string) =>
@@ -248,31 +269,6 @@ describe("activity lines", () => {
     expect(describeEntry({ kind: "document.created", data: {} }, context)).toBe(
       "added a document",
     );
-  });
-
-  it("names a linked decision whose status or text changed", () => {
-    const keys = {
-      ...context,
-      decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
-    };
-
-    const status = {
-      kind: "decision.status-changed",
-      data: { decisionId: "d1" },
-    };
-
-    const updated = { kind: "decision.updated", data: { decisionId: "d1" } };
-
-    expect(describeEntry(status, keys)).toBe(
-      "changed the status of D-00042-PLAT",
-    );
-    expect(describeEntry(status, context)).toBe(
-      "changed the status of a decision",
-    );
-    expect(describeEntry(updated, keys)).toBe("updated D-00042-PLAT");
-    expect(
-      loggedDecisionIds([status, updated] as unknown as ActivityEntry[]),
-    ).toStrictEqual(["d1"]);
   });
 
   it("words an unknown kind without its dots", () => {

@@ -6,6 +6,7 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   answerCalls,
   answerWithoutCards,
+  readDecision,
   withoutReferenceCards,
 } from "@/test/reference-cards.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
@@ -81,13 +82,20 @@ describe("reference cards", { timeout: 30_000 }, () => {
   });
 
   it("shows a decision that the activity logged from its card by ID", async () => {
+    // Nothing else on the page names this one.
+    const { id, identifier } = await readDecision("/decisions/D-00025-WEB");
     const { calls } = answerCalls({ title: "Shown" });
 
-    await renderLive("/issues/WEB-3");
-    // Nothing else on the page names this one.
-    await screen.findByRole("link", { name: "D-00025-WEB" });
+    const inFull = [id, identifier].map((reference) =>
+      countRequests(server.events, `/api/v1/decisions/${reference}`),
+    );
 
-    expect(calls.flat()).not.toContain("D-00025-WEB");
+    await renderLive("/issues/WEB-3");
+    await screen.findByRole("link", { name: identifier });
+
+    expect(calls.flat()).toContain(id);
+    expect(calls.flat()).not.toContain(identifier);
+    expect(inFull.map((count) => count())).toStrictEqual([0, 0]);
   });
 
   it("shows the same tiles from an API without cards", async () => {

@@ -4,7 +4,7 @@
  * changed; a state is named from the project's workflow, and a document
  * or a decision by its key. Comment events are left out (the page shows
  * them as threads), except resolving and reopening a thread. Lines are
- * plain text and may mention keys or end with a pull request link.
+ * plain text and may mention keys or end with a decision or a pull request.
  */
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
@@ -20,8 +20,7 @@ export interface ActivityLine {
   readonly actorName: string;
   readonly agent: boolean;
   readonly text: string;
-  /** The decision that the text names. */
-  readonly decisionId: string | null;
+  readonly decision: { readonly id: string; readonly key: string } | null;
   readonly pullRequest: { readonly url: string; readonly label: string } | null;
   readonly at: string;
 }
@@ -121,6 +120,12 @@ const pullRequestActions = new Map([
   ["pull-request.unlinked", "GitHub: unlinked a"],
 ]);
 
+const decisionActions = new Map([
+  ["decision.logged", "logged"],
+  ["decision.status-changed", "changed the status of"],
+  ["decision.updated", "updated"],
+]);
+
 const fixedWords: Readonly<Record<string, string>> = {
   "issue.archived": "archived this",
   "issue.unarchived": "restored this from the archive",
@@ -171,14 +176,6 @@ function describeDocument(
   return `${verb} ${reference ?? "a document"}`;
 }
 
-/** A decision the entry names, by its key when known. */
-function decisionName(
-  data: Readonly<Record<string, unknown>>,
-  context: ActivityContext,
-) {
-  return context.decisionKeys?.get(stringOf(data["decisionId"]) ?? "");
-}
-
 /**
  * The sentence for an entry, or null for comment events. A thread's
  * resolution shows when `resolved` says which way it went.
@@ -205,6 +202,10 @@ export function describeEntry(
   const action = pullRequestActions.get(kind);
 
   if (action !== undefined) return `${action} pull request`;
+
+  const decisionAction = decisionActions.get(kind);
+
+  if (decisionAction !== undefined) return `${decisionAction} a decision`;
 
   const fixed = fixedWords[kind];
 
@@ -245,26 +246,6 @@ export function describeEntry(
         : `moved this here from ${old}`;
     }
 
-    case "decision.logged": {
-      const key = decisionName(data, context);
-
-      return key === undefined ? "logged a decision" : `logged ${key}`;
-    }
-
-    case "decision.status-changed": {
-      const key = decisionName(data, context);
-
-      return key === undefined
-        ? "changed the status of a decision"
-        : `changed the status of ${key}`;
-    }
-
-    case "decision.updated": {
-      const key = decisionName(data, context);
-
-      return key === undefined ? "updated a decision" : `updated ${key}`;
-    }
-
     default: {
       if (kind.startsWith("item.") || kind.startsWith("list."))
         return "updated the to-dos";
@@ -279,9 +260,17 @@ export function describeEntry(
 }
 
 function decisionIdOf({ kind, data }: ActivityEntry) {
-  return kind.startsWith("decision.") && isRecord(data)
+  return decisionActions.has(kind) && isRecord(data)
     ? stringOf(data["decisionId"])
     : null;
+}
+
+/** The decision that the entry names, once its key is known. */
+function decisionOf(entry: ActivityEntry, { decisionKeys }: ActivityContext) {
+  const id = decisionIdOf(entry);
+  const key = decisionKeys?.get(id ?? "");
+
+  return id === null || key === undefined ? null : { id, key };
 }
 
 /** The decision ids that entries mention, to look their keys up. */
@@ -353,20 +342,25 @@ export function describeActivity(
 
       if (text === null) return [];
 
-      const { actor } = entry;
+      const { actor, kind } = entry;
 
-      const action = pullRequestActions.get(entry.kind);
+      const pullRequest = pullRequestActions.has(kind)
+        ? pullRequestLink(entry.data)
+        : null;
 
-      const pullRequest =
-        action === undefined ? null : pullRequestLink(entry.data);
+      const decision = decisionOf(entry, context);
+
+      const action =
+        (pullRequest && pullRequestActions.get(kind)) ??
+        (decision && decisionActions.get(kind));
 
       return [
         {
           id: entry.id,
           actorName: actorNameOf(actor),
           agent: actor.type === "agent",
-          text: pullRequest && action !== undefined ? action : text,
-          decisionId: decisionIdOf(entry),
+          text: action ?? text,
+          decision,
           pullRequest,
           at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
         },

@@ -9,8 +9,11 @@ import type { PathParams } from "msw";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { Me } from "@/integrations/identity/types.ts";
 
-/** `POST /resolve` as it was before it answered issues, decisions and documents. */
-export function answerWithoutCards() {
+/**
+ * `POST /resolve` as it was before it answered issues, decisions and documents,
+ * for all the references or only for some of them.
+ */
+export function answerWithoutCards(some?: readonly string[]) {
   server.use(
     http.post<PathParams, { references: string[] }>(
       "*/api/v1/resolve",
@@ -18,12 +21,16 @@ export function answerWithoutCards() {
         const { references } = await request.json();
 
         return HttpResponse.json({
-          items: references.map((reference) => ({
-            reference,
-            kind: "chatUpload",
-            status: "missing",
-            upload: null,
-          })),
+          items: references.map((reference) =>
+            some?.includes(reference) === false
+              ? resolve(reference)
+              : {
+                  reference,
+                  kind: "chatUpload",
+                  status: "missing",
+                  upload: null,
+                },
+          ),
         });
       },
     ),

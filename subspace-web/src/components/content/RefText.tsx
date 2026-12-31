@@ -9,8 +9,6 @@ import { RefMark } from "./RefMark.tsx";
 export interface RefTextProps {
   /** Plain text that may contain keys. */
   readonly text: string;
-  /** The ID of the decision that the text names, to show the card already read by it. */
-  readonly decisionId?: string | null;
 }
 
 /**
@@ -20,7 +18,7 @@ export interface RefTextProps {
  * the rest stays text. A key and the punctuation touching it never wrap
  * apart, except for a pull request, which can be wider than a phone.
  */
-export function RefText({ text, decisionId }: RefTextProps) {
+export function RefText({ text }: RefTextProps) {
   const pattern = useRefPattern();
   const tokens = useMemo(() => tokeniseRefs(text, pattern), [text, pattern]);
 
@@ -43,9 +41,7 @@ export function RefText({ text, decisionId }: RefTextProps) {
             {token.before}
             <RefMark
               kind={ref.kind}
-              refKey={
-                ref.kind === "decision" ? (decisionId ?? ref.key) : ref.key
-              }
+              refKey={ref.key}
               label={ref.label}
               revision={ref.revision}
             />
