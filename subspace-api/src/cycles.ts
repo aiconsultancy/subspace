@@ -132,13 +132,19 @@ export function addCycleIssues(
   );
 }
 
+const readOnly = { isolationLevel: "repeatable read", accessMode: "read only" } as const;
+
 export function listCycleResults(
   member: Member,
   id: string,
   query: { limit?: number; cursor?: string },
 ) {
   return onBackend({
-    postgres: (db) => listCycleResultsWith(cyclesPostgres(db, member), member, id, query),
+    postgres: (db) =>
+      db.transaction(
+        (tx) => listCycleResultsWith(cyclesPostgres(tx, member), member, id, query),
+        readOnly,
+      ),
     sqlite: ({ db }) => listCycleResultsSqlite(db, member, id, query),
   });
 }
@@ -149,7 +155,11 @@ export function listCycleTrackers(
   query: { limit?: number; cursor?: string },
 ) {
   return onBackend({
-    postgres: (db) => listCycleTrackersWith(cyclesPostgres(db, member), member, id, query),
+    postgres: (db) =>
+      db.transaction(
+        (tx) => listCycleTrackersWith(cyclesPostgres(tx, member), member, id, query),
+        readOnly,
+      ),
     sqlite: ({ db }) => listCycleTrackersSqlite(db, member, id, query),
   });
 }

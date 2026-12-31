@@ -14,7 +14,16 @@ const projectGrants = 'from "project_memberships"';
 for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`access loads on ${engine}`, () => {
     const statements: string[] = [];
-    const tracer = statementTracer((sql) => statements.push(sql));
+    /** Runs once, between a request's read of the caller's grants and its next statement. */
+    let afterGrants: (() => void) | undefined;
+    const tracer = statementTracer((sql) => {
+      if (afterGrants && statements.at(-1)?.includes(projectGrants)) {
+        const run = afterGrants;
+        afterGrants = undefined;
+        run();
+      }
+      statements.push(sql);
+    });
     let api: DocumentsStack;
     let work: { id: string; name: string };
     let tracker: Issue;
@@ -111,5 +120,50 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         await loadsAccessOnce(`/documents/${id}`, api.waiting, 404);
       await loadsAccessOnce(`/issues/${child.id}/documents`);
     });
+
+    // Last, because it changes the names that the tests above expect.
+    test("access removed during a read changes the next answer and no part of this one", async () => {
+      const { version } = await api.call<{ version: number }>(200, "/projects/NAV");
+      await api.put("/projects/NAV/cycle-settings", {
+        version,
+        enabled: true,
+        lengthWeeks: 1,
+        startDay: "monday",
+        cyclesAhead: 1,
+        carryOver: true,
+      });
+      const cycles = await api.call<{ items: { id: string; projectId: string }[] }>(
+        200,
+        "/issue-cycles?project=NAV",
+      );
+      const cycle = cycles.items[0]!;
+      await api.post(`/issue-cycles/${cycle.id}/issues`, { issues: [child.id] });
+      await api.run(`insert into issue_cycle_results (organisation_id, project_id, cycle_id,
+          issue_id, state_type, state_name, outcome)
+        values ('${api.organisationId}', '${cycle.projectId}', '${cycle.id}',
+          '${child.id}', 'completed', 'Done', 'completed')`);
+
+      const refused = {
+        "/issues?project=NAV": 404,
+        "/me?includeDirectory=true": 200,
+        [`/documents/${page.id}`]: 404,
+        [`/issue-cycles/${cycle.id}/trackers`]: 404,
+        [`/issue-cycles/${cycle.id}/results`]: 404,
+      };
+      for (const [path, status] of Object.entries(refused)) {
+        const before = await api.call(200, path, api.viewer);
+        // New names would show in an answer that kept the old access but read its data later.
+        afterGrants = () =>
+          api.runNow(`delete from initiative_memberships where user_id = '${api.viewer.id}';
+            update initiatives set name = name || '.';
+            update issues set title = title || '.';
+            update project_document_revisions set title = title || '.'`);
+        const during = await api.call(200, path, api.viewer);
+        expect(afterGrants, path).toBeUndefined();
+        expect(during, path).toEqual(before);
+        expect(await api.call(status, path, api.viewer), path).not.toEqual(before);
+        await api.grant("initiatives", work.id, api.viewer, "viewer");
+      }
+    }, 30_000);
   });
 }
