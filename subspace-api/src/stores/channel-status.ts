@@ -934,6 +934,9 @@ export function reconcile<E = never>(
     const nextDue =
       interval === undefined ? null : (retry?.tick ?? deadline(now, oldDue, interval));
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
+    // What readers see of this channel beyond its text: the work, its pull
+    // requests with their reviews, and whether each saved request is still open.
+    const seen = digest([observed(source), actions.map((a) => disposition(a, sources.linked))]);
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
     const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
@@ -953,6 +956,7 @@ export function reconcile<E = never>(
       next.observations = source.observations;
       next.receipt = receipt;
       next.retry = retry;
+      next.seen = seen;
       next.batch =
         material || !metadata?.batch || metadata.batch.generated ? batch : metadata.batch;
     }
@@ -971,6 +975,7 @@ export function reconcile<E = never>(
           : undefined;
       const state: Maintenance = next ?? {
         retry,
+        seen,
         authored: !!preserve,
         observations: source.observations,
         trackerReplacement: replace || metadata?.trackerReplacement || !!retain,
@@ -1000,9 +1005,10 @@ export function reconcile<E = never>(
       const maintenance =
         next ??
         (metadata &&
-        (metadata.pendingOutcome !== pendingOutcome ||
+        (metadata.seen !== seen ||
+          metadata.pendingOutcome !== pendingOutcome ||
           digest(metadata.retry ?? null) !== digest(retry ?? null))
-          ? { ...metadata, pendingOutcome, retry }
+          ? { ...metadata, seen, pendingOutcome, retry }
           : null);
       // Officers renew every minute. Leave the long maintenance text out of a
       // quiet renewal: PostgreSQL stores a copy of every value it is given.
@@ -1013,7 +1019,12 @@ export function reconcile<E = never>(
         and revision=${revision} returning revision`);
       // Nothing that readers see has changed. A late officer still announces,
       // as readers may have seen the lease expire before this check commits.
-      if (!maintenance && nextDue === oldDue && now - Number(prior.checkedAt) < 2 * minute)
+      if (
+        metadata &&
+        !maintenance &&
+        nextDue === oldDue &&
+        now - Number(prior.checkedAt) < 2 * minute
+      )
         return receipt;
     }
     yield* announce;

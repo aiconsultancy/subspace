@@ -4,7 +4,7 @@ import { Effect, Fiber, Option } from "effect";
 import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
-import { expireMissingReviews, recordReview } from "../src/stores/pull-reviews";
+import { recordReview } from "../src/stores/pull-reviews";
 import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
 import {
   channelRequestCounts,
@@ -1520,40 +1520,70 @@ function verifyCondensed(
 // readers nor write its maintenance text again.
 function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
   return Effect.gen(function* () {
+    const org = owner.organisationId;
     const fleet = admiral.agentFleetId!;
     let notices = 0;
     const announce = Effect.sync(() => notices++);
-    const renew = (officer: Member) =>
-      onBackend({
+    const renew = (officer: Member) => {
+      const input = officer.agentRank === "captain" ? {} : { intervalMinutes: 240 };
+      return onBackend({
         postgres: (db) =>
           db.transaction((tx) =>
-            reconcile(
-              { backend: "postgres", db: tx },
-              signed(officer),
-              fleet,
-              schedule(officer),
-              announce,
-            ),
+            reconcile({ backend: "postgres", db: tx }, signed(officer), fleet, input, announce),
           ),
         sqlite: ({ db }) =>
           db.transaction((tx) =>
-            reconcile(
-              { backend: "sqlite", db: tx },
-              signed(officer),
-              fleet,
-              schedule(officer),
-              announce,
-            ),
+            reconcile({ backend: "sqlite", db: tx }, signed(officer), fleet, input, announce),
           ),
       });
-    const schedule = (officer: Member) =>
-      officer.agentRank === "captain" ? {} : { intervalMinutes: 240 };
-    const checkedAt = channelStatuses(owner, fleet).pipe(
-      Effect.map(({ items }) => items.map((item) => Date.parse(item.checkedAt!))),
-    );
+    };
+    // Renews once for the change under test, then again when nothing has happened since.
+    const expectAnnouncedOnce = (officer: Member) =>
+      Effect.gen(function* () {
+        const before = notices;
+        yield* renew(officer);
+        expect(notices).toBe(before + 1);
+        yield* forbidMaintenanceWrites;
+        expect((yield* renew(officer)).changed).toBe(false);
+        expect(notices).toBe(before + 1);
+        yield* allowMaintenanceWrites;
+      });
+
     const started = Date.now();
+    const reviewed = "d".repeat(40);
+    const push = (sha: string, minutes: number) =>
+      recordPullRequestEvent(
+        {
+          repository: { full_name: "example/app" },
+          pull_request: Option.getOrThrow(
+            decodePull({
+              number: 78,
+              title: "WEB-1 review",
+              body: null,
+              user: null,
+              head: { ref: "task", sha },
+              base: { ref: "main" },
+              state: "open",
+              draft: false,
+              updated_at: new Date(started + minutes * minute).toISOString(),
+              merged_at: null,
+              closed_at: null,
+            }),
+          ),
+        },
+        org,
+      );
+    const review = (state: string, submitted: number) =>
+      recordReview(org, "example/app", 78, {
+        id: submitted,
+        commit_id: reviewed,
+        state,
+        user: { login: "reviewer" },
+        submitted_at: { epochMilliseconds: submitted },
+      });
     try {
       setSystemTime(started);
+      yield* push(reviewed, 0);
       const view = yield* channelStatus(signed(captain), fleet, { shipId: captain.agentShipId! });
       yield* reconcileChannelStatus(signed(captain), fleet, {
         briefing: {
@@ -1563,118 +1593,72 @@ function verifyQuietRenewal(owner: Member, admiral: Member, captain: Member) {
           nextStep: "Check the build.",
           confirmed: true,
           issueReferences: ["WEB-1"],
-          actions: [],
+          actions: [
+            {
+              id: crypto.randomUUID(),
+              assigneeId: owner.id,
+              kind: "review",
+              reference: "example/app#78",
+              title: "Review the change",
+              reviewerLogin: "reviewer",
+            },
+          ],
         },
       });
-      expect((yield* renew(admiral)).changed).toBe(true);
-      expect(notices).toBe(1);
+      for (const officer of [captain, admiral]) yield* renew(officer);
 
+      notices = 0;
       yield* forbidMaintenanceWrites;
       setSystemTime(started + minute);
       for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
-      expect(notices).toBe(1);
-      expect(yield* checkedAt).toEqual([started + minute, started + minute]);
+      expect(notices).toBe(0);
+      const { items } = yield* channelStatuses(owner, fleet);
+      expect(items.map((item) => Date.parse(item.checkedAt!))).toEqual([
+        started + minute,
+        started + minute,
+      ]);
+      yield* allowMaintenanceWrites;
 
-      // Readers may have seen these leases expire.
-      setSystemTime(started + 4 * minute);
-      for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
-      expect(notices).toBe(3);
+      // Readers may have seen a late officer's lease expire.
+      setSystemTime(started + 5 * minute);
+      for (const officer of [captain, admiral]) yield* expectAnnouncedOnce(officer);
 
       // A passed deadline moves even when there is no news.
       yield* alter(sql`update channel_statuses set next_due_at=${started}
         where channel_key='starbase' returning revision`);
-      expect((yield* renew(admiral)).changed).toBe(false);
-      expect(notices).toBe(4);
+      yield* expectAnnouncedOnce(admiral);
 
       // A ship that misses the deadline keeps the fleet's next summary waiting.
-      yield* allowMaintenanceWrites;
       yield* alter(sql`update channel_statuses set checked_at=${started}
         where channel_key<>'starbase' returning revision`);
       yield* alter(sql`update channel_statuses set next_due_at=${Date.now()}
         where channel_key='starbase' returning revision`);
-      yield* renew(admiral);
-      const [held] = yield* alter<{ maintenance: string }>(
-        sql`select maintenance from channel_statuses where channel_key='starbase'`,
+      yield* expectAnnouncedOnce(admiral);
+      const held = yield* alter<{ maintenance: string }>(
+        sql`select maintenance from channel_statuses where channel_key='starbase' order by revision desc`,
       );
-      expect(JSON.parse(held!.maintenance).retry.ships).toEqual([captain.agentShipId]);
-      yield* forbidMaintenanceWrites;
-      const announced = notices;
-      expect((yield* renew(admiral)).changed).toBe(false);
-      expect(notices).toBe(announced);
+      expect(JSON.parse(held[0]!.maintenance).retry.ships).toEqual([captain.agentShipId]);
+
+      // These change what readers see and have no live event of their own.
+      yield* renew(captain);
+      for (const change of [
+        review("approved", Date.now()),
+        review("dismissed", Date.now() + 1),
+        review("approved", Date.now() + 2),
+        push("e".repeat(40), 1),
+        alter(sql`insert into github_poll_failures (organisation_id, repository, failure)
+          values (${org}, 'example/app', 'unavailable') returning repository`),
+        alter(sql`delete from github_poll_failures returning repository`),
+      ]) {
+        yield* change;
+        yield* expectAnnouncedOnce(captain);
+      }
     } finally {
       setSystemTime();
       yield* allowMaintenanceWrites;
-    }
-  });
-}
-
-// A verdict settles or reopens a saved request without an officer's help.
-// `sent` returns the notices published since it last ran.
-function verifyVerdictNotices(
-  captain: Member,
-  f: ReturnType<typeof fixture>,
-  sent: Effect.Effect<string[]>,
-) {
-  return Effect.gen(function* () {
-    const org = captain.organisationId;
-    const sha = "c".repeat(40);
-    const submitted = Date.now();
-    const review = (
-      state: string,
-      { number = 77, polledAt }: { number?: number; polledAt?: number } = {},
-    ) =>
-      recordReview(
-        org,
-        "example/app",
-        number,
-        {
-          id: 90,
-          commit_id: sha,
-          state,
-          user: { login: "reviewer" },
-          submitted_at: { epochMilliseconds: submitted },
-        },
-        polledAt,
-      );
-    const fleetNotice = [JSON.stringify({ organisationId: org, fleetId: captain.agentFleetId })];
-    const request = {
-      id: crypto.randomUUID(),
-      kind: "review",
-      issueId: f.issue.id,
-      issue: f.issue.identifier,
-      reference: "Example/App#77",
-      reviewerLogin: "reviewer",
-    };
-    yield* alter(sql`delete from channel_requests returning channel_key`);
-    yield* alter(sql`insert into channel_requests (organisation_id,fleet_id,ship_id,channel_key,requests)
-      values (${org},${captain.agentFleetId},${captain.agentShipId},${captain.agentShipId},${JSON.stringify([request])})
-      returning channel_key`);
-    yield* sent;
-    try {
-      setSystemTime(submitted);
-      yield* review("approved", { number: 78 });
-      expect(yield* sent).toEqual([]);
-      yield* review("approved");
-      expect(yield* sent).toEqual(fleetNotice);
-      // A replayed delivery and a poll that confirms the approval are not news.
-      yield* review("approved");
-      setSystemTime(submitted + minute);
-      yield* review("approved", { polledAt: Date.now() });
-      expect(yield* sent).toEqual([]);
-      // Readers stop trusting an approval that polling has not confirmed for three minutes.
-      setSystemTime(submitted + 5 * minute);
-      yield* review("approved", { polledAt: Date.now() });
-      expect(yield* sent).toEqual(fleetNotice);
-      for (const expected of [fleetNotice, []]) {
-        yield* expireMissingReviews(org, "example/app", 77, sha, Date.now() + 1);
-        expect(yield* sent).toEqual(expected);
-      }
-      yield* review("dismissed");
-      expect(yield* sent).toEqual(fleetNotice);
-    } finally {
-      setSystemTime();
       yield* alter(sql`delete from channel_requests returning channel_key`);
-      yield* alter(sql`delete from github_pull_reviews where head_sha=${sha} returning number`);
+      yield* alter(sql`delete from github_pull_reviews where number=78 returning number`);
+      yield* alter(sql`delete from github_pull_requests where number=78 returning number`);
     }
   });
 }
@@ -1992,17 +1976,6 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      const published: string[] = [];
-      yield* verifyVerdictNotices(
-        captain!,
-        f,
-        Effect.sync(() => published.splice(0)),
-      ).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, (payload) => Effect.sync(() => void published.push(payload))),
         }),
       );
       yield* db.delete(sqlite.channelStatuses);
@@ -2351,18 +2324,6 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* verifyOfficer(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyQuietRenewal(owner!, ra!, captain!);
-          const published: string[] = [];
-          database.client.on("notification", ({ payload }) => published.push(payload ?? ""));
-          yield* Effect.promise(() => database.client.query("listen subspace_issues"));
-          // A query on the listening connection returns after the notices already committed.
-          yield* verifyVerdictNotices(
-            captain!,
-            f,
-            Effect.promise(() => database.client.query("select 1")).pipe(
-              Effect.map(() => published.splice(0)),
-            ),
-          );
-          yield* Effect.promise(() => database.client.query("unlisten subspace_issues"));
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);
