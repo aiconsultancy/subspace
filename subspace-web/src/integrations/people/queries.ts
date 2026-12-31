@@ -4,6 +4,7 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
@@ -13,7 +14,6 @@ import { peopleKeys } from "./keys.ts";
 
 import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
-import type { Me } from "@/integrations/identity/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserBatch } from "./api.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
@@ -148,7 +148,7 @@ const maxProjectKeys = 100;
  */
 export function projectScopes(
   keys: readonly string[],
-  { features }: Pick<Me, "features">,
+  { features }: Pick<Identity["me"], "features">,
 ): readonly UserQuery[] {
   if (keys.length < 2 || !features.includes("peopleByProjects"))
     return oneByOne(keys);
@@ -172,15 +172,25 @@ export function projectScopes(
  * while `enabled`. With scoped access the organisation-wide list leaves
  * out people whose only access is to a project, so it names the projects;
  * with organisation-wide access the API lists everyone whatever the
- * project, so it names none.
+ * project, so it names none. Other projects are another list: until it
+ * answers, the people of the last one stay, unless access changes.
  */
 function useProjectDirectory(
   projectKeys: readonly string[],
   enabled: boolean,
   kind?: UserChoice["kind"],
 ) {
-  const { api } = useServices();
+  const { accessResets, api } = useServices();
   const { me } = useIdentity();
+  const [kept, setKept] = useState<readonly UserChoice[]>([]);
+
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        setKept([]);
+      }),
+    [accessResets],
+  );
 
   const scopes: readonly UserQuery[] =
     me.initiativeAccessMode === "scoped"
@@ -202,11 +212,18 @@ function useProjectDirectory(
     first[index]?.data?.nextCursor ? oneByOne(scope.projectKeys ?? []) : [],
   );
 
-  return useQueries({
+  const { reading, ...directory } = useQueries({
     queries: lists(cutOff),
     combine: (rest) => {
       const results = [...first, ...rest];
-      const people = new Map<string, UserChoice>();
+
+      const waiting =
+        enabled &&
+        results.some(({ isPending, isFetched }) => isPending && !isFetched);
+
+      const people = new Map<string, UserChoice>(
+        waiting ? kept.map((person) => [person.id, person]) : [],
+      );
 
       for (const person of results.flatMap(({ data }) => data?.items ?? []))
         if (kind === undefined || person.kind === kind)
@@ -220,6 +237,7 @@ function useProjectDirectory(
 
       return {
         users: [...people.values()],
+        reading: results.some(({ isFetching }) => isFetching),
         hasError: failed.length > 0,
         retrying: failed.some((result) => result.isFetching),
         retryFailed: () => {
@@ -229,6 +247,11 @@ function useProjectDirectory(
       };
     },
   });
+
+  // An access change reads every list again, so people read before it are not kept.
+  if (!reading && kept !== directory.users) setKept(directory.users);
+
+  return directory;
 }
 
 /** People and agents available to the issue filters. */

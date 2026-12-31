@@ -572,6 +572,42 @@ describe("assignee filter", () => {
     expect(screen.getByRole("combobox", { name: "Assignee" })).toHaveFocus();
   });
 
+  it("names the chosen assignee while the list of another project loads", async () => {
+    const user = userEvent.setup();
+
+    const app = await renderApp(
+      "/decisions?assigneeId=00000000-0000-4000-8000-000000000002",
+      { persona: "contributor" },
+    );
+
+    await screen.findByRole("option", { name: "Rui Barros" });
+    const assignee = screen.getByRole("combobox", { name: "Assignee" });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const asked = vi.fn<(project: string | null) => void>();
+
+    onTestFinished(() => {
+      resolve();
+    });
+    server.use(
+      http.get("*/api/v1/users", async ({ request }) => {
+        asked(new URL(request.url).searchParams.get("project"));
+        await promise;
+      }),
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "PLAT",
+    );
+    await waitFor(() => {
+      expect(asked).toHaveBeenCalledWith("PLAT");
+    });
+    expect(assignee).toHaveDisplayValue("Rui Barros");
+
+    resolve();
+    await everythingRead(app);
+    expect(assignee).toHaveDisplayValue("Rui Barros");
+  });
+
   it("retains the selected assignee and results until a failed lookup recovers", async () => {
     const user = userEvent.setup();
     failNext({ status: 422, path: "/api/v1/users", method: "GET" });
