@@ -66,12 +66,12 @@ export type IssueCommentReadStore = {
   /** Every reply to a root, including removed ones. */
   readonly replyCount: (issueId: string, rootId: string) => Query<number>;
   readonly mentionPeople: (ids: readonly string[]) => Query<readonly Member[]>;
-  /** The managed files a body links to. Strict mode refuses any link that is not ready on the issue. */
+  /** The managed files each body links to. Strict mode refuses any link that is not ready on the issue. */
   readonly media: (
     issueId: string,
-    body: string | null | undefined,
+    bodies: readonly string[],
     strict: boolean,
-  ) => Effect.Effect<readonly CommentMedia[], EffectDrizzleQueryError | MediaProblem>;
+  ) => Effect.Effect<readonly (readonly CommentMedia[])[], EffectDrizzleQueryError | MediaProblem>;
   readonly timeline: (
     issueId: string,
     page?: { readonly after?: InboxCursorAnchor; readonly limit?: number; readonly kind?: string },

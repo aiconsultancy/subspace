@@ -11,7 +11,7 @@ import {
   lookupReadableIssueSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
-import { localMediaSqlite } from "../issue-media/sqlite";
+import { localMediaByBodySqlite } from "../issue-media/sqlite";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import {
   type SqliteIssueTransaction,
@@ -84,7 +84,7 @@ export function sqliteIssueCommentReadStore(
         .where(query.replies(issueId, rootId))
         .pipe(Effect.map(([row]) => row?.count ?? 0)),
     mentionPeople: (ids) => mentionPeopleSqlite(tx, org, [...ids]),
-    media: (issueId, body, strict) => localMediaSqlite(tx, member, issueId, body, strict),
+    media: (issueId, bodies, strict) => localMediaByBodySqlite(tx, member, issueId, bodies, strict),
     timeline: (issueId, page) => {
       const base = tx
         .select({ event: sqlite.issueActivity, actor: sqlite.users })

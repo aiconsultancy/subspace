@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
-import { localMedia } from "../../issue-media";
+import { localMediaByBody } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
 import { lockOrganisation } from "../../organisation-lock";
 import * as tables from "../../schema";
@@ -79,7 +79,7 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .where(query.replies(issueId, rootId))
         .pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
-    media: (issueId, body, strict) => localMedia(db, member, issueId, body, strict),
+    media: (issueId, bodies, strict) => localMediaByBody(db, member, issueId, bodies, strict),
     timeline: (issueId, page) => {
       const base = db
         .select({ event: issueActivity, actor: users })
