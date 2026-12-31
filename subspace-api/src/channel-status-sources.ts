@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "./db";
+import { approvalTarget } from "./decision-choices";
 import type { SqliteDatabase } from "./db/sqlite";
 import { isAdministrator, type Member } from "./identity";
 import { directFleetIds, initiativeLineage } from "./initiative-access";
@@ -280,12 +281,17 @@ function requests(
     const data = yield* tx.backend === "postgres"
       ? rowData(tx.db, actor, decisionIds, undefined, policy)
       : rowDataSqlite(tx.db, actor, decisionIds, undefined, policy);
+    const targets = data.flatMap(({ decision, project }) => {
+      const approval = approvalTarget(decision.choices);
+      return approval ? [{ projectId: project.id, approval }] : [];
+    });
+    const answerReads = { ...approvals, ...(yield* approvals.answerTargets(policy, targets)) };
     const byId = new Map(data.map((row) => [row.decision.id, row] as const));
     for (const candidate of candidates) {
       const row = byId.get(candidate.id);
       if (
         !row ||
-        !(yield* canAnswerDecisionWith(approvals, actor, policy, row.decision, row.project))
+        !(yield* canAnswerDecisionWith(answerReads, actor, policy, row.decision, row.project))
       )
         continue;
       const d = row.decision;

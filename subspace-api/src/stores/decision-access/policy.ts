@@ -37,6 +37,7 @@ type Project = Pick<
 >;
 type Actor = Pick<Member, "id" | "role" | "agentRank" | "source">;
 type Target = NonNullable<ReturnType<typeof approvalTarget>>;
+export type AnswerTarget = { readonly projectId: string; readonly approval: Target };
 type Query<A, E = never> = Effect.Effect<A, EffectDrizzleQueryError | E>;
 
 export type ApprovalDocument = {

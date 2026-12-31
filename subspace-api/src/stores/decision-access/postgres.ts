@@ -1,3 +1,5 @@
+import { postgresRows } from "../fleet-reads/queries";
+import { isAdministrator } from "../../identity";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
@@ -35,6 +37,19 @@ export function decisionApprovalReadsPostgres(
   const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
+    answerTargets: (policy, requests) =>
+      target.answerTargets(
+        postgresRows(db),
+        "postgres",
+        org,
+        requests,
+        isAdministrator(member)
+          ? undefined
+          : target.visible(
+              readableProjectIds(member, policy),
+              readableIssueExists(member, policy, documents.homeIssueId),
+            ),
+      ),
     preloadPlacements: (initiativeIds) => candidateReads.preloadPlacements(initiativeIds),
     preloadMembers: (ids) => {
       const missing = [...new Set(ids.map((id) => id.toLowerCase()))].filter(

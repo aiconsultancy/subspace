@@ -1,6 +1,9 @@
+import { sqliteRows } from "../fleet-reads/queries";
+import { isAdministrator } from "../../identity";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { approvalCandidateReadsSqlite } from "../approval-approvers/sqlite";
 import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -10,7 +13,7 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
-import type { ApprovalDocument, ApprovalReads } from "./policy";
+import type { AnswerTarget, ApprovalDocument, ApprovalReads } from "./policy";
 
 const target = approvalTargetQueries({ documents, issueDocuments, issues });
 
@@ -23,6 +26,13 @@ const targetKey = (ref: ApprovalTargetRef) =>
   `${ref.documentId.toLowerCase()}:${ref.issueId.toLowerCase()}`;
 
 export type CachedApprovalReads = ApprovalReads & {
+  readonly answerTargets: (
+    policy: InitiativePolicy,
+    requests: readonly AnswerTarget[],
+  ) => Effect.Effect<
+    Pick<ApprovalReads, "canReadTarget" | "currentDocument">,
+    EffectDrizzleQueryError
+  >;
   readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
   readonly preloadDocumentTypes: (
     refs: readonly ApprovalTargetRef[],
@@ -44,6 +54,19 @@ export function decisionApprovalReadsSqlite(
   const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
+    answerTargets: (policy, requests) =>
+      target.answerTargets(
+        sqliteRows(db),
+        "sqlite",
+        org,
+        requests,
+        isAdministrator(member)
+          ? undefined
+          : target.visible(
+              readableProjectIdsSqlite(member, policy),
+              readableIssueExistsSqlite(member, policy, documents.homeIssueId),
+            ),
+      ),
     preloadPlacements: (initiativeIds) => candidateReads.preloadPlacements(initiativeIds),
     preloadMembers: (ids) => {
       const missing = [...new Set(ids.map((id) => id.toLowerCase()))].filter(
