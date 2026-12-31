@@ -28,10 +28,15 @@ test("shares only waiting reads for the same event and authority", () =>
         read(event, "other member", Effect.succeed("other member")),
         { startImmediately: true },
       );
+      const otherEvent = yield* Effect.forkChild(
+        read({}, "member", Effect.succeed("other event")),
+        { startImmediately: true },
+      );
       yield* Deferred.await(started);
       yield* Fiber.interrupt(first);
       expect(yield* read(event, "member", Effect.succeed("late"))).toBe("late");
       expect(yield* Fiber.join(other)).toBe("other member");
+      expect(yield* Fiber.join(otherEvent)).toBe("other event");
       yield* Deferred.succeed(finish, void 0);
       expect(yield* Fiber.join(second)).toBe("shared");
     }).pipe(Effect.timeout("2 seconds")),

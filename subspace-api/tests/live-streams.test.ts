@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Fiber, Queue, type Scope, Stream } from "effect";
 import type { Done } from "effect/Cause";
@@ -37,6 +37,9 @@ import { withSqlite } from "./local-sqlite";
 
 // Each case seeds its own organisation, so they can share one migrated PostgreSQL database.
 let database: Awaited<ReturnType<typeof isolatedDatabase>>;
+
+// The statement counts open 26 streams each. The limit in withLiveHub comes first.
+setDefaultTimeout(30_000);
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
@@ -90,7 +93,6 @@ function withLiveHub<A, E, R>(
       Effect.provideService(IssueChangeSource, source),
       Effect.provide(notificationsLayer),
     );
-    // Room for the longest test. The others stop at their own limit.
   }).pipe(Effect.timeout("25 seconds"));
 }
 
@@ -312,6 +314,13 @@ function seedFleetRequest(fixture: Fixture, author: LiveMember, contributor: Liv
   });
 }
 
+/** Leaves out the comment that keeps a quiet stream open. */
+const queueEvents = <E, R>(stream: Stream.Stream<string, E, R>, frames: Queue.Queue<string>) =>
+  stream.pipe(
+    Stream.filter((frame) => !frame.startsWith(":")),
+    Stream.runForEach((frame) => Queue.offer(frames, frame)),
+  );
+
 const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
   withLiveHub((deliver) =>
     Effect.gen(function* () {
@@ -331,9 +340,7 @@ const countLiveStatements = (fixture: Fixture, notices: Queue.Queue<string>) =>
             Effect.gen(function* () {
               const frames = yield* Queue.unbounded<string>();
               yield* liveFrames(viewer, fixture.home).pipe(
-                Effect.flatMap((stream) =>
-                  Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)),
-                ),
+                Effect.flatMap((stream) => queueEvents(stream, frames)),
                 Effect.provideService(Statement.CurrentTransformer, count),
                 Effect.scoped,
                 Effect.forkScoped,
@@ -416,7 +423,7 @@ test("shares SQLite badge reads across a member's streams", async () => {
 describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
   beforeAll(async () => {
     database = await isolatedDatabase("live_streams");
-  }, 30_000);
+  });
   afterAll(() => database.drop());
 
   test("a stream opening in a busy PostgreSQL organisation keeps its own project's event", () =>
@@ -506,9 +513,7 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
             Effect.gen(function* () {
               const frames = yield* Queue.unbounded<string>();
               const stream = yield* liveFrames(viewer, project);
-              yield* Stream.runForEach(stream, (frame) => Queue.offer(frames, frame)).pipe(
-                Effect.forkScoped,
-              );
+              yield* queueEvents(stream, frames).pipe(Effect.forkScoped);
               expect(yield* Queue.take(frames)).toBe(liveReady);
               return frames;
             });
@@ -564,9 +569,6 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
       ),
     ));
 
-  test(
-    "shares PostgreSQL comment and badge reads across a member's streams",
-    async () => expectSharedStatements(await withPostgresLive(countLiveStatements), 0),
-    30_000,
-  );
+  test("shares PostgreSQL comment and badge reads across a member's streams", async () =>
+    expectSharedStatements(await withPostgresLive(countLiveStatements), 0));
 });
