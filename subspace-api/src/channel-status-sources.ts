@@ -454,6 +454,9 @@ export function channelRequestSources(
   });
 }
 
+export const requestOwner = (fleet: string, id: string, rank?: string, ship?: string | null) =>
+  digest([fleet, id, rank, ship]);
+
 export function channelStatusSources(
   tx: SourceTx,
   member: Member,
@@ -568,7 +571,7 @@ export function channelStatusSources(
       // reactivation only for the original officer in the same assignment.
       requestOwner(id: string) {
         const owner = assignments.find((a) => a.id === id);
-        return digest([fleet, id, owner?.rank, owner?.shipId]);
+        return requestOwner(fleet, id, owner?.rank, owner?.shipId);
       },
       bindings,
       linked,

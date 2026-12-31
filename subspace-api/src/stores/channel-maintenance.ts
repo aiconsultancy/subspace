@@ -156,17 +156,10 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
 
 export function requestStatus(
   a: SavedAsk,
-  {
-    bindings,
-    linked,
-  }: {
-    bindings: readonly { id: string; reference: string }[];
-    linked: readonly Pull[];
-  },
+  binding: { reference: string } | undefined,
+  linked: readonly Pull[],
 ) {
-  return a.issue && !bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
-    ? "unverified"
-    : disposition(a, linked);
+  return a.issue && binding?.reference !== a.issue ? "unverified" : disposition(a, linked);
 }
 
 export const requestId = (shipId: string | null, id: string) =>

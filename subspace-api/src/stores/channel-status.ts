@@ -11,10 +11,16 @@ import {
   storeRequests,
   type Bindings,
   type RequestLedger,
+  type SavedAsk,
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
-import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import {
+  digest,
+  channelStatusSources,
+  requestOwner,
+  type SourceTx,
+} from "../channel-status-sources";
 import type { Cutoff, Observations } from "./briefing-cutoff";
 import { briefingExcerpt, orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
@@ -255,8 +261,8 @@ function covers(facts: Facts, bindings?: Bindings | null) {
 function valid(row: Stored, facts: Facts) {
   return row.audienceVersion === facts.audienceVersion && covers(facts, meta(row));
 }
-const requestIssues = (ledgers: Iterable<RequestLedger>) => [
-  ...new Set(Array.from(ledgers).flatMap((r) => r.actions.flatMap((a) => a.issueId ?? []))),
+const requestIssues = (asks: readonly SavedAsk[]) => [
+  ...new Set(asks.flatMap((a) => a.issueId ?? [])),
 ];
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
@@ -472,34 +478,45 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
         ? [ship]
         : [],
     );
+    const addressedAsks = Array.from(officers, ([shipId, officer]) => {
+      const ledger = saved.get(keyOf(shipId));
+      if (!ledger) return [];
+      const own = member.id === officer && member.keyCredential?.scopes.includes("api");
+      const origin = own
+        ? requestOwner(fleet, member.id, shipId === null ? "rearAdmiral" : "captain", shipId)
+        : undefined;
+      return ledger.actions
+        .filter((ask) =>
+          member.agentRank
+            ? origin !== undefined && ask.origin === origin
+            : ask.assigneeId === member.id,
+        )
+        .map((ask) => ({ ask, shipId }));
+    }).flat();
     const source = yield* channelStatusSources(
       tx,
       member,
       fleet,
-      requestIssues(saved.values()),
+      requestIssues(addressedAsks.map(({ ask }) => ask)),
       observedChannels.includes(null)
         ? undefined
         : observedChannels.filter((ship): ship is string => ship !== null),
     );
     const uncertain = new Set<string | null>();
 
-    const actions = Array.from(officers, ([shipId, officer]) => {
-      return (saved.get(keyOf(shipId))?.actions ?? []).flatMap((a) => {
-        const addressed = member.agentRank
-          ? member.id === officer &&
-            a.origin === source.requestOwner(member.id) &&
-            member.keyCredential?.scopes.includes("api")
-          : member.id === a.assigneeId;
-        if (!addressed) return [];
-        const status = requestStatus(a, source);
+    const actions = addressedAsks
+      .flatMap(({ ask, shipId }) => {
+        const status = requestStatus(
+          ask,
+          source.bindings.find((binding) => binding.id === ask.issueId),
+          source.linked,
+        );
         if (status === "unverified" || status === "uncertain") {
           uncertain.add(shipId);
           uncertain.add(null);
         }
-        return status === "open" || status === "uncertain" ? [{ ...a, shipId }] : [];
-      });
-    })
-      .flat()
+        return status === "open" || status === "uncertain" ? [{ ...ask, shipId }] : [];
+      })
       .map(
         ({
           id,
@@ -771,7 +788,7 @@ export function reconcile<E = never>(
       tx,
       member,
       fleet,
-      requestIssues(ledger ? [ledger] : []),
+      requestIssues(ledger?.actions ?? []),
       ship === null ? undefined : [ship],
     );
     const due = refresh || oldDue === null || now >= oldDue;
@@ -897,7 +914,13 @@ export function reconcile<E = never>(
     const seen = digest([
       observed(current),
       actions.map((a) =>
-        written.has(a.id) ? disposition(a, sources.linked) : requestStatus(a, sources),
+        written.has(a.id)
+          ? disposition(a, sources.linked)
+          : requestStatus(
+              a,
+              sources.bindings.find((binding) => binding.id === a.issueId),
+              sources.linked,
+            ),
       ),
     ]);
     if (privateWrite) {

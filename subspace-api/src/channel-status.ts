@@ -127,11 +127,7 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
       and r.fleet_id in (${sql.join(
         fleets.map((id) => sql`${id}`),
         sql`,`,
-      )})
-      and (r.channel_key='starbase' or exists (
-        select 1 from ships s where s.organisation_id=r.organisation_id
-          and s.fleet_id=r.fleet_id and cast(s.id as text)=r.channel_key
-      ))`);
+      )})`);
     const asks = ledgers.flatMap(({ fleet, channel, requests }) =>
       decodeLedger(requests)
         .actions.filter((ask) => ask.assigneeId === member.id)
@@ -145,19 +141,24 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
       savedIds,
     );
     const asksByFleet = Map.groupBy(asks, ({ fleet }) => fleet);
+    const decisionsByProject = Map.groupBy(decisions, (decision) => decision.projectId);
+    const bindingsByIssue = new Map(bindings.map((binding) => [binding.id, binding]));
+    const linkedByIssue = Map.groupBy(linked, (pull) => pull.issueId);
     return {
       items: fleets.map((fleetId) => {
         const scope = fleetProjects.get(fleetId);
         if (!scope) return { fleetId, count: 0 };
-        const actions = new Set(decisions.filter((d) => scope.has(d.projectId)).map((d) => d.id));
-        const bound = bindings.filter((b) => scope.has(b.projectId));
-        const issueIds = new Set(bound.map((b) => b.id));
-        const sources = {
-          bindings: bound,
-          linked: linked.filter((pull) => issueIds.has(pull.issueId)),
-        };
+        const actions = new Set<string>();
+        for (const project of scope)
+          for (const decision of decisionsByProject.get(project) ?? []) actions.add(decision.id);
         for (const { channel, ask } of asksByFleet.get(fleetId) ?? []) {
-          const status = requestStatus(ask, sources);
+          const binding = ask.issueId ? bindingsByIssue.get(ask.issueId) : undefined;
+          const local = binding && scope.has(binding.projectId) ? binding : undefined;
+          const status = requestStatus(
+            ask,
+            local,
+            local ? (linkedByIssue.get(local.id) ?? []) : [],
+          );
           if (status === "open" || status === "uncertain") actions.add(requestId(channel, ask.id));
         }
         return { fleetId, count: actions.size };

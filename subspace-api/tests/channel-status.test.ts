@@ -5,14 +5,23 @@ import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
-import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
+import {
+  requestId,
+  storeRequests,
+  type Maintenance,
+  type Publication,
+  type RequestLedger,
+  type SavedAsk,
+} from "../src/stores/channel-maintenance";
+import { getDecisionPostgres } from "../src/stores/decision-reads/postgres";
+import { getDecisionSqlite } from "../src/stores/decision-reads/sqlite";
 import {
   channelRequestCounts,
   channelStatus,
   channelStatuses,
   reconcileChannelStatus,
 } from "../src/channel-status";
-import { digest } from "../src/channel-status-sources";
+import { digest, requestOwner } from "../src/channel-status-sources";
 import { Database, databaseLayer } from "../src/db";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { SelectedDatabase, onBackend } from "../src/db/selected";
@@ -246,43 +255,103 @@ function measured<A, E>(read: Effect.Effect<A, E, SelectedDatabase>) {
   });
 }
 
-function verifyApprovalBatch(f: ReturnType<typeof fixture>, owner: Member) {
+function addProject(f: ReturnType<typeof fixture>, key: string, initiativeId = f.initiative.id) {
   return Effect.gen(function* () {
-    const org = owner.organisationId;
-    const project = f.project.id;
-    const issue = f.issue.id;
-    const fleet = f.fleet.id;
-    const person = {
+    const project = {
+      ...f.project,
       id: crypto.randomUUID(),
-      organisationId: org,
-      subject: "reviewer",
-      displayName: "Reviewer",
-      role: "member" as const,
+      initiativeId,
+      key,
+      name: key,
+      defaultStateId: crypto.randomUUID(),
     };
-    const [reader] = yield* onBackend({
-      postgres: (db) => db.insert(postgres.users).values(person).returning(),
-      sqlite: ({ db }) => db.insert(sqlite.users).values(person).returning(),
+    const state = { ...f.states[0]!, id: project.defaultStateId, projectId: project.id };
+    const issue = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      projectId: project.id,
+      stateId: state.id,
+      identifier: `${key}-1`,
+    };
+    yield* onBackend({
+      postgres: (db) =>
+        db
+          .insert(postgres.projects)
+          .values(project)
+          .pipe(
+            Effect.andThen(db.insert(postgres.states).values(state)),
+            Effect.andThen(db.insert(postgres.issues).values(issue)),
+          ),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.projects)
+          .values(project)
+          .pipe(
+            Effect.andThen(
+              db.insert(sqlite.states).values({ ...state, ...workflowStateNameValues(state) }),
+            ),
+            Effect.andThen(
+              db.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) }),
+            ),
+          ),
     });
-    if (!reader) throw new Error("Missing reader fixture");
-    yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role)
-      values (${org}, ${f.initiative.id}, ${reader.id}, 'contributor') returning user_id`);
-    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
-      values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
-    let previous = 0;
-    let oneApproval = 0;
-    const documents: string[] = [];
-    for (const count of [0, 1, 20, 50]) {
-      for (let i = previous; i < count; i++) {
-        const document = crypto.randomUUID();
-        documents.push(document);
-        yield* alter(sql`insert into project_documents (id, organisation_id, home_issue_id, author_id)
-          values (${document}, ${org}, ${issue}, ${owner.id}) returning id`);
-        yield* alter(sql`insert into issue_documents (id, organisation_id, original_project_id, reference, type)
-          values (${document}, ${org}, ${project}, ${`WEB-1-S${i + 1}`}, 'spec') returning id`);
-        const decision = {
+    return issue;
+  });
+}
+
+function removeProject(issue: ReturnType<typeof fixture>["issue"]) {
+  return Effect.gen(function* () {
+    yield* alter(sql`delete from issues where id=${issue.id} returning id`);
+    yield* alter(sql`delete from workflow_states where project_id=${issue.projectId} returning id`);
+    yield* alter(sql`delete from projects where id=${issue.projectId} returning id`);
+  });
+}
+
+function insertDecisions(rows: (typeof postgres.decisions.$inferInsert)[]) {
+  return onBackend({
+    postgres: (db) => db.insert(postgres.decisions).values(rows),
+    sqlite: ({ db }) =>
+      db
+        .insert(sqlite.decisions)
+        .values(rows.map((row) => ({ ...row, ...decisionTextValues(row) }))),
+  });
+}
+
+function insertApprovals(
+  f: ReturnType<typeof fixture>,
+  reader: Member,
+  approvals: readonly {
+    issue: typeof f.issue;
+    originalProjectId?: string;
+    projectId?: string;
+    number: number;
+  }[],
+) {
+  return Effect.gen(function* () {
+    const org = f.organisation.id;
+    const entries = approvals.map(({ issue, number, projectId, originalProjectId }) => {
+      const document = crypto.randomUUID();
+      const identifier = `D-${number}-WEB`;
+      return {
+        document: {
+          id: document,
+          organisationId: org,
+          homeIssueId: issue.id,
+          authorId: f.owner.id,
+        },
+        metadata: {
+          id: document,
+          organisationId: org,
+          originalProjectId: originalProjectId ?? issue.projectId,
+          reference: `${issue.identifier}-S${number}`,
+          type: "spec" as const,
+        },
+        decision: {
           ...f.decision,
           id: crypto.randomUUID(),
-          identifier: `D-${i + 100}-WEB`,
+          identifier,
+          projectId: projectId ?? issue.projectId,
+          primaryIssueId: projectId ? null : issue.id,
           assigneeId: reader.id,
           choices: {
             options: [
@@ -290,21 +359,82 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>, owner: Member) {
               { id: "request-changes", label: "Request changes" },
             ],
             recommendedOptionId: "approve",
-            documentApproval: { issueId: issue, documentId: document, documentRevision: 1 },
+            documentApproval: { issueId: issue.id, documentId: document, documentRevision: 1 },
           },
-        };
-        yield* onBackend({
-          postgres: (db) => db.insert(postgres.decisions).values(decision),
-          sqlite: ({ db }) =>
-            db.insert(sqlite.decisions).values({ ...decision, ...decisionTextValues(decision) }),
-        });
+        },
+      };
+    });
+    const documents = entries.map((entry) => entry.document);
+    const metadata = entries.map((entry) => entry.metadata);
+    yield* onBackend({
+      postgres: (db) =>
+        db
+          .insert(postgres.documents)
+          .values(documents)
+          .pipe(Effect.andThen(db.insert(postgres.issueDocuments).values(metadata))),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.documents)
+          .values(documents)
+          .pipe(Effect.andThen(db.insert(sqlite.issueDocuments).values(metadata))),
+    });
+    yield* insertDecisions(entries.map((entry) => entry.decision));
+    return entries;
+  });
+}
+
+function channelReader(f: ReturnType<typeof fixture>, subject: string) {
+  const person = {
+    ...f.owner,
+    id: crypto.randomUUID(),
+    subject,
+    displayName: subject,
+    role: "member" as const,
+  };
+  return onBackend({
+    postgres: (db) => db.insert(postgres.users).values(person).returning(),
+    sqlite: ({ db }) => db.insert(sqlite.users).values(person).returning(),
+  }).pipe(Effect.map(([reader]) => reader!));
+}
+
+function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
+  return Effect.gen(function* () {
+    const org = f.organisation.id;
+    const fleet = f.fleet.id;
+    const reader = yield* channelReader(f, "Reviewer");
+    const extra = yield* Effect.forEach(["DOC", "LOG", "OPS"], (key) => addProject(f, key));
+    const issues = [f.issue, ...extra];
+    yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role)
+      values (${org}, ${f.initiative.id}, ${reader.id}, 'contributor') returning user_id`);
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+      values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
+    let previous = 0;
+    let one = 0;
+    const documents: string[] = [];
+    for (const count of [0, 1, 20, 50]) {
+      if (count > previous) {
+        const batch = yield* insertApprovals(
+          f,
+          reader,
+          Array.from({ length: count - previous }, (_, offset) => {
+            const index = previous + offset;
+            return { issue: issues[index % issues.length]!, number: index + 100 };
+          }),
+        );
+        documents.push(...batch.map(({ document }) => document.id));
       }
       const { result, statements } = yield* measured(channelStatuses(reader, fleet));
       expect(result.items[0]?.actions).toHaveLength(count);
-      if (count === 1) oneApproval = statements.length;
-      if (count > 1) expect(statements).toHaveLength(oneApproval);
+      if (count === 1) one = statements.length;
+      if (count > 1) expect(statements).toHaveLength(one);
       previous = count;
     }
+
+    // One named reviewer across four projects exercises the candidate policy as well.
+    yield* alter(sql`update projects set human_approval_approvers=${JSON.stringify({ spec: reader.id })}
+      where organisation_id=${org} returning id`);
+    const named = yield* measured(channelStatuses(reader, fleet));
+    expect(named.result.items[0]?.actions).toHaveLength(50);
     yield* alter(
       sql`update project_documents set revision_number=2 where id=${documents[0]} returning id`,
     );
@@ -319,58 +449,185 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>, owner: Member) {
       Array.from({ length: 47 }, (_, i) => `D-${i + 103}-WEB`),
     );
     yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
-    yield* alter(sql`delete from project_documents where home_issue_id=${issue} returning id`);
+    yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
+    yield* alter(
+      sql`update projects set human_approval_approvers='{}' where id=${f.project.id} returning id`,
+    );
+    yield* Effect.forEach(extra, removeProject);
     yield* alter(sql`delete from users where id=${reader.id} returning id`);
   });
 }
 
-function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member) {
+const question = (assigneeId: string, issue?: { id: string; identifier: string }): SavedAsk => ({
+  id: crypto.randomUUID(),
+  assigneeId,
+  kind: "question",
+  reference: issue?.identifier ?? "channel",
+  title: "Which date?",
+  origin: "fixture",
+  issueId: issue?.id ?? null,
+  issue: issue?.identifier ?? null,
+  createdAt: "2026-01-02T00:00:00.000Z",
+});
+
+const saveAsks = (org: string, fleet: string, actions: RequestLedger["actions"]) =>
+  onBackend({
+    postgres: (db) => storeRequests({ backend: "postgres", db }, org, fleet, null, { actions }),
+    sqlite: ({ db }) =>
+      db.transaction((tx) =>
+        storeRequests({ backend: "sqlite", db: tx }, org, fleet, null, { actions }),
+      ),
+  });
+
+function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral: Member) {
   return Effect.gen(function* () {
     const org = owner.organisationId;
-    const fleets = [f.fleet.id];
-    for (let i = 1; i < 5; i++) {
-      const fleet = crypto.randomUUID();
+    const fleet = f.fleet.id;
+    const fleets = [fleet, ...Array.from({ length: 4 }, () => crypto.randomUUID())];
+    const second = fleets[1]!;
+    const third = fleets[2]!;
+    for (const [i, id] of fleets.slice(1).entries()) {
       yield* alter(sql`insert into fleets (id, organisation_id, slug, name)
-        values (${fleet}, ${org}, ${`fleet-${i}`}, ${`Fleet ${i}`}) returning id`);
+        values (${id}, ${org}, ${`fleet-${i}`}, ${`Fleet ${i}`}) returning id`);
       yield* alter(sql`insert into initiative_fleets (organisation_id, initiative_id, fleet_id)
-        values (${org}, ${f.initiative.id}, ${fleet}) returning fleet_id`);
-      fleets.push(fleet);
+        values (${org}, ${f.initiative.id}, ${id}) returning fleet_id`);
     }
+    const pull = crypto.randomUUID();
+    const pullRow = {
+      id: pull,
+      organisationId: org,
+      repository: "example/app",
+      number: 8,
+      title: "Change",
+      state: "open" as const,
+      isDraft: false,
+      headBranch: "task",
+      baseBranch: "main",
+      githubUpdatedAt: new Date("2026-01-02T00:00:00Z"),
+    };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.pullRequests).values(pullRow),
+      sqlite: ({ db }) => db.insert(sqlite.pullRequests).values(pullRow),
+    });
+    yield* alter(sql`insert into issue_pull_request_links
+      (organisation_id, issue_id, pull_request_id, kind, sources)
+      values (${org}, ${f.issue.id}, ${pull}, 'mentions', '[]') returning issue_id`);
+    const merge = {
+      ...question(owner.id, f.issue),
+      kind: "merge" as const,
+      reference: "example/app#8",
+      pullId: pull,
+    };
     let previous = 0;
-    let withoutAsks = 0;
+    let withLinks = 0;
     for (const count of [0, 1, 2, 5]) {
-      for (const fleet of fleets.slice(previous, count)) {
-        const requests: RequestLedger = {
-          actions: [
-            {
-              id: crypto.randomUUID(),
-              assigneeId: owner.id,
-              kind: "question",
-              reference: "channel",
-              title: "Which date?",
-              origin: "fixture",
-              issueId: null,
-              issue: null,
-              createdAt: "2026-01-02T00:00:00.000Z",
-            },
-          ],
-        };
-        yield* alter(sql`insert into channel_requests (organisation_id, fleet_id, channel_key, requests)
-          values (${org}, ${fleet}, 'starbase', ${JSON.stringify(requests)}) returning fleet_id`);
-      }
+      for (const id of fleets.slice(previous, count)) yield* saveAsks(org, id, [merge]);
       const { result, statements } = yield* measured(channelRequestCounts(owner));
-      for (const fleet of fleets) {
-        const page = yield* channelStatuses(owner, fleet);
-        const actions = new Set(page.items.flatMap((item) => item.actions.map((a) => a.id)));
-        expect(result.items.find((item) => item.fleetId === fleet)?.count).toBe(actions.size);
-      }
-      if (count === 0) withoutAsks = statements.length;
-      else expect(statements).toHaveLength(withoutAsks);
+      expect(result.items).toHaveLength(fleets.length);
+      expect(new Map(result.items.map(({ fleetId, count }) => [fleetId, count]))).toEqual(
+        new Map(fleets.map((id, index) => [id, index < count ? 2 : 1])),
+      );
+      if (count === 1) withLinks = statements.length;
+      if (count > 1) expect(statements).toHaveLength(withLinks);
       previous = count;
     }
+    expect((yield* channelStatus(owner, fleet, {})).actions.map(({ id }) => id).sort()).toEqual(
+      [f.decision.id, requestId(null, merge.id)].sort(),
+    );
+    yield* alter(sql`delete from github_pull_requests where id=${pull} returning id`);
     yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
-    for (const fleet of fleets.slice(1))
-      yield* alter(sql`delete from fleets where id=${fleet} returning id`);
+    yield* alter(
+      sql`delete from initiative_fleets where initiative_id=${f.initiative.id} returning fleet_id`,
+    );
+
+    const reader = yield* channelReader(f, "Admiral");
+    const observer = yield* channelReader(f, "Observer");
+    const moved = crypto.randomUUID();
+    const hidden = crypto.randomUUID();
+    yield* alter(sql`insert into initiatives (id, organisation_id, owner_id, fleet_id, name) values
+      (${moved}, ${org}, ${owner.id}, ${fleet}, 'Moved'),
+      (${hidden}, ${org}, ${owner.id}, ${third}, 'Hidden') returning id`);
+    const movedIssue = yield* addProject(f, "MOVED", moved);
+    const hiddenIssue = yield* addProject(f, "HIDDEN", hidden);
+    yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role) values
+      (${org}, ${f.initiative.id}, ${reader.id}, 'contributor'),
+      (${org}, ${moved}, ${reader.id}, 'contributor'),
+      (${org}, ${f.initiative.id}, ${observer.id}, 'viewer') returning user_id`);
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role) values
+      (${org}, ${fleet}, ${reader.id}, 'admiral'),
+      (${org}, ${second}, ${reader.id}, 'admiral'),
+      (${org}, ${third}, ${reader.id}, 'admiral'),
+      (${org}, ${fleet}, ${observer.id}, 'observer') returning user_id`);
+    const addressed = {
+      ...question(reader.id),
+      origin: requestOwner(fleet, admiral.id, "rearAdmiral", null),
+    };
+    const other = question(observer.id);
+    const stale = question(reader.id, movedIssue);
+    yield* saveAsks(org, fleet, [addressed, other, stale]);
+    yield* saveAsks(org, third, [question(reader.id)]);
+    yield* alter(sql`update initiatives set fleet_id=${second} where id=${moved} returning id`);
+
+    const decision = {
+      ...f.decision,
+      id: crypto.randomUUID(),
+      identifier: "D-00002-MOVED",
+      projectId: movedIssue.projectId,
+      primaryIssueId: movedIssue.id,
+      assigneeId: reader.id,
+    };
+    yield* insertDecisions([decision]);
+    const approvals = yield* insertApprovals(f, reader, [
+      { issue: movedIssue, projectId: f.project.id, number: 200 },
+      { issue: f.issue, originalProjectId: hiddenIssue.projectId, number: 201 },
+    ]);
+    const first = yield* channelStatus(reader, fleet, {});
+    expect(first.actions.map(({ id }) => id)).toEqual([requestId(null, addressed.id)]);
+    const next = yield* channelStatus(reader, second, {});
+    expect(next.actions.map(({ id }) => id)).toEqual([decision.id]);
+    expect(yield* Effect.flip(channelStatus(reader, third, {}))).toMatchObject({ status: 404 });
+    expect((yield* channelRequestCounts(reader)).items).toEqual([
+      { fleetId: fleet, count: 1 },
+      { fleetId: second, count: 1 },
+      { fleetId: third, count: 0 },
+    ]);
+    for (const { decision: approval } of approvals) {
+      const single = yield* onBackend({
+        postgres: (db) => getDecisionPostgres(db, reader, approval.id),
+        sqlite: ({ db }) => getDecisionSqlite(db, reader, approval.id),
+      });
+      expect(single.canAnswer).toBe(false);
+      expect(first.actions.some(({ id }) => id === approval.id)).toBe(single.canAnswer);
+    }
+    const observed = yield* measured(channelStatus(observer, fleet, {}));
+    expect(observed.result.actions.map(({ id }) => id)).toEqual([requestId(null, other.id)]);
+    expect(observed.statements.some((s) => s.includes("identifier as reference from issues"))).toBe(
+      false,
+    );
+    expect(observed.statements.some((s) => s.includes("join issue_pull_request_links"))).toBe(
+      false,
+    );
+    expect(yield* channelRequestCounts(observer)).toEqual({ items: [] });
+    expect((yield* channelStatus(signed(admiral), fleet, {})).actions.map(({ id }) => id)).toEqual([
+      addressed.id,
+    ]);
+    expect(yield* channelRequestCounts(signed(admiral))).toEqual({ items: [] });
+
+    yield* alter(sql`delete from initiative_memberships
+      where initiative_id=${moved} and user_id=${reader.id} returning user_id`);
+    expect(yield* Effect.flip(channelStatus(reader, second, {}))).toMatchObject({ status: 404 });
+    expect(
+      (yield* channelRequestCounts(reader)).items.find(({ fleetId }) => fleetId === second)?.count,
+    ).toBe(0);
+    yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
+    yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
+    yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
+    yield* alter(sql`delete from users where id in (${reader.id}, ${observer.id}) returning id`);
+    yield* removeProject(movedIssue);
+    yield* removeProject(hiddenIssue);
+    yield* alter(sql`delete from initiatives where id in (${moved}, ${hidden}) returning id`);
+    for (const id of fleets.slice(1))
+      yield* alter(sql`delete from fleets where id=${id} returning id`);
   });
 }
 
@@ -813,9 +1070,6 @@ function verifyOfficer(
     const empty = emptyPage.result;
     const readsWork = (statement: string) => statement.includes('as "lastClosure"');
     expect(emptyPage.statements.some(readsWork)).toBe(false);
-    const firstOfficerRead = yield* measured(officer());
-    const officerWork = firstOfficerRead.statements.find(readsWork);
-    expect(officerWork).toContain("u.agent_ship_id in");
     // No officer ledger yet. The batched decision path must count this ask.
     expect(
       (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
@@ -1456,6 +1710,49 @@ function secondShip(f: ReturnType<typeof fixture>) {
   };
 }
 
+function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: Member) {
+  return Effect.gen(function* () {
+    const shipId = captain.agentShipId!;
+    const officer = signed(captain);
+    const fleet = f.fleet.id;
+    const excluded = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: 2,
+      identifier: "WEB-2",
+      assigneeId: other.id,
+    };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(excluded),
+      sqlite: ({ db }) =>
+        db.insert(sqlite.issues).values({ ...excluded, ...issueTextValues(excluded) }),
+    });
+    const read = () => channelStatus(officer, fleet, { shipId });
+    const renew = () => reconcileChannelStatus(officer, fleet, {});
+    const { statements } = yield* measured(read());
+    const work = statements.filter((statement) => statement.includes('as "lastClosure"'));
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatch(/u\.agent_ship_id in \((?:\$\d+|\?)\)/u);
+
+    yield* renew();
+    const before = fence(yield* read());
+    const observations = () =>
+      alter<{ maintenance: string }>(sql`
+      select maintenance from channel_statuses where ship_id=${shipId} order by revision`);
+    const stored = yield* observations();
+    expect(stored).toHaveLength(1);
+    const ownIssue = digest([f.issue.id, shipId, f.issue.identifier]);
+    const maintenance: Maintenance = JSON.parse(stored[0]!.maintenance);
+    expect(Object.keys(maintenance.observations ?? {})).toEqual([ownIssue]);
+    yield* moveIssue(excluded.id, f.completed, new Date("2026-01-03T00:00:00Z"));
+    expect(fence(yield* read())).toEqual(before);
+    expect((yield* renew()).changed).toBe(false);
+    expect(yield* observations()).toEqual(stored);
+    yield* alter(sql`delete from channel_statuses where ship_id=${shipId} returning revision`);
+    yield* alter(sql`delete from issues where id=${excluded.id} returning id`);
+  });
+}
+
 function verifyCondensed(
   owner: Member,
   admiral: Member,
@@ -1464,6 +1761,7 @@ function verifyCondensed(
   f: ReturnType<typeof fixture>,
 ) {
   return Effect.gen(function* () {
+    yield* verifyWorkScope(f, captain, other);
     const fleet = admiral.agentFleetId!;
     const ships = `/api/v1/fleets/${fleet}/channel-statuses`;
     const read = () => channelStatus(owner, fleet, {});
@@ -2214,7 +2512,7 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         projectId: f.project.id,
         repository: "example/app",
       });
-      yield* Effect.andThen(verifyApprovalBatch(f, owner!), verifyFleetCounts(f, owner!)).pipe(
+      yield* Effect.andThen(verifyApprovalBatch(f), verifyFleetCounts(f, owner!, ra!)).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2580,8 +2878,8 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
             projectId: f.project.id,
             repository: "example/app",
           });
-          yield* verifyApprovalBatch(f, owner!);
-          yield* verifyFleetCounts(f, owner!);
+          yield* verifyApprovalBatch(f);
+          yield* verifyFleetCounts(f, owner!, ra!);
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
