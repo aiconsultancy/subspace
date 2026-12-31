@@ -172,7 +172,7 @@ import {
   listInitiativeProjects,
   listInitiatives,
   memberInitiatives,
-  shellInitiatives,
+  shellProfile,
   updateChannels,
   updateInitiative,
 } from "./initiatives";
@@ -627,14 +627,9 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
   handlers
     .handle("me", ({ query }) =>
       handleDb(
-        Effect.gen(function* () {
-          const member = yield* CurrentMember;
-          const profile = yield* initiativeProfile(member);
-          if (!query.includeDirectory || profile.accessStatus === "waitingForInitiative")
-            return profile;
-          const directory = yield* shellInitiatives(member);
-          return { ...profile, directory };
-        }),
+        Effect.flatMap(CurrentMember, (member) =>
+          query.includeDirectory ? shellProfile(member) : initiativeProfile(member),
+        ),
       ),
     )
     .handle("myInitiatives", () => handleDb(Effect.flatMap(CurrentMember, memberInitiatives))),

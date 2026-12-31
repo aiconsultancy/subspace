@@ -14,6 +14,7 @@ import { projectDto } from "../../projects";
 import type { initiatives, initiativeStakeholders, projects, users } from "../../schema";
 import { dateTime, today } from "../../validation";
 import { fleetReadDto } from "../fleet-reads/reads";
+import type { initiativeAuthorisation } from "../initiative-access/policy";
 
 export type InitiativeRow = typeof initiatives.$inferSelect & { fleetIds?: readonly string[] };
 type ContactRow = typeof initiativeStakeholders.$inferSelect;
@@ -354,6 +355,35 @@ export function listInitiativesWith(
       ),
       today: today(),
     };
+  });
+}
+
+/**
+ * `/me` with the initiatives the sidebar opens with, both from one load of the caller's access.
+ * The directory is left out while they wait for access, and where one page cannot hold it.
+ */
+export function shellProfileWith(
+  store: InitiativeReads,
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  member: Member,
+) {
+  return Effect.gen(function* () {
+    const access = yield* authorisation.callerAccess(member);
+    const profile = yield* authorisation.profile(member, access);
+    const { mode, policy } = access;
+    if (policy?.waiting) return profile;
+    const { items, memberIds, nextCursor } = yield* listInitiativesWith(
+      {
+        ...store,
+        policy: (_member, rows) =>
+          policy ? Effect.succeed(policy) : authorisation.load(member, rows, mode),
+      },
+      member,
+      { includeArchived: true, limit: 200 },
+      true,
+    );
+    const complete = memberIds && nextCursor === null;
+    return { ...profile, directory: complete ? { items, memberIds } : undefined };
   });
 }
 

@@ -320,12 +320,22 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     return actor;
   });
 
-  const profile = Effect.fnUntraced(function* (member: Member) {
+  /** The access mode, with the caller's policy where that mode limits what they see. */
+  const callerAccess = Effect.fnUntraced(function* (member: InitiativeCaller) {
     const accessMode = yield* mode(member);
-    const waiting =
-      accessMode === "scoped" &&
-      !isAdministrator(member) &&
-      (yield* load(member, undefined, accessMode)).waiting;
+    const limited = accessMode === "scoped" && !isAdministrator(member);
+    return {
+      mode: accessMode,
+      policy: limited ? yield* load(member, undefined, accessMode) : null,
+    };
+  });
+
+  const profile = Effect.fnUntraced(function* (
+    member: Member,
+    knownAccess?: Effect.Success<ReturnType<typeof callerAccess>>,
+  ) {
+    const { mode: accessMode, policy } = knownAccess ?? (yield* callerAccess(member));
+    const waiting = policy?.waiting ?? false;
     return {
       ...publicProfile(member),
       features: [
@@ -365,6 +375,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     requireAdmin,
     requireProjectWrite,
     requireInitiativeWrite,
+    callerAccess,
     profile,
   };
 }

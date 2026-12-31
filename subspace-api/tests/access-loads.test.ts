@@ -66,5 +66,17 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       );
       expect(items.map(({ issueCount }) => issueCount.value)).toEqual([2, 2]);
     });
+
+    test("the identity with its directory", async () => {
+      const path = "/me?includeDirectory=true";
+      type Me = { accessStatus: string; directory?: { items: { name: string }[] } };
+      for (const by of [api.admin, api.viewer]) {
+        const me = await loadsAccessOnce<Me>(path, by);
+        expect(me.directory?.items.map(({ name }) => name)).toEqual(["Work"]);
+      }
+      const waiting = await loadsAccessOnce<Me>(path, api.waiting);
+      expect(waiting.accessStatus).toBe("waitingForInitiative");
+      expect(waiting.directory).toBeUndefined();
+    });
   });
 }
