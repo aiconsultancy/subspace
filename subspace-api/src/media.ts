@@ -83,7 +83,7 @@ export const digest = (data: Uint8Array) =>
   new Bun.CryptoHasher("sha256").update(data).digest("hex");
 
 const reference = (id: string) => shortReference(chatUploadReferencePrefix, id);
-const uuidFromReference = (value: string) =>
+export const chatUploadId = (value: string) =>
   uuidFromShortReference(chatUploadReferencePrefix, value);
 const url = (row: Row) =>
   row.kind === "chat" ? `/api/v1/chat/uploads/${reference(row.clientId!)}/content` : mediaUrl(row);
@@ -113,8 +113,15 @@ const imageDto = (row: Row, member: Member) => ({
   relayedCrew: row.relayedCrew,
 });
 
-type ChatSourceReads = Pick<MediaReadStore, "readableIssue" | "scopedAccess">;
-type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
+export type ChatSourceReads = Pick<MediaReadStore, "scopedAccess"> & {
+  readonly readableIssue: (
+    ...args: Parameters<MediaReadStore["readableIssue"]>
+  ) => Effect.Effect<
+    { readonly id: string } | undefined,
+    Effect.Error<ReturnType<MediaReadStore["readableIssue"]>>
+  >;
+};
+export type FindChatUpload = Pick<ChatUploadStore, "findByClientId">;
 
 /** The issue the member can read, or the 404 the read path reports for an unreadable one. */
 const requireReadableIssue = (media: ChatSourceReads, member: Member, reference: string) =>
@@ -136,7 +143,7 @@ function requireChatSource(media: ChatSourceReads, member: Member, row: Row) {
 
 function readChat(media: ChatSourceReads, chats: FindChatUpload, member: Member, key: string) {
   return Effect.gen(function* () {
-    const id = uuidFromReference(key);
+    const id = chatUploadId(key);
     if (!id) return yield* Effect.fail(problem(404, "Upload not found."));
     const row = yield* chats.findByClientId(member.organisationId, id, "chat");
     if (row) yield* requireChatSource(media, member, row);
@@ -355,8 +362,8 @@ export const readChatUpload = (member: Member, ref: string, offset: number) =>
   withStores(({ chats, reads }) => readChatUploadWith(reads, chats, member, ref, offset));
 
 export const resolveChatUploadWith = (
-  media: MediaReadStore,
-  chats: ChatUploadStore,
+  media: ChatSourceReads,
+  chats: FindChatUpload,
   member: Member,
   reference: string,
 ) =>

@@ -3,7 +3,7 @@
  * every migration applied, and the real API process on an ephemeral loopback port that trusts a
  * fictional Entra tenant whose keys only this test holds.
  */
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Effect, Exit, Layer, Scope, Tracer } from "effect";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import pg from "pg";
 import { server } from "../src/api";
@@ -195,8 +195,18 @@ export async function startApi(
   const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
   const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
+  const spans: Tracer.Span[] = [];
+  const tracer = Tracer.make({
+    span(options) {
+      const span = new Tracer.NativeSpan(options);
+      spans.push(span);
+      return span;
+    },
+  });
   await Effect.runPromise(
-    Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope),
+    Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope).pipe(
+      Effect.withTracer(tracer),
+    ),
   );
   const origin = `http://127.0.0.1:${port}`;
   return {
@@ -214,6 +224,9 @@ export async function startApi(
         signal: AbortSignal.timeout(10_000),
       });
     },
+    /** The SQL statements that ran since the last call. */
+    statements: () =>
+      spans.splice(0).flatMap((span) => span.attributes.get("db.query.text") ?? []) as string[],
     close: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   };
 }

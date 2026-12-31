@@ -205,6 +205,7 @@ export async function documentsStack(engine: Engine) {
     put,
     run,
     send,
+    statements: api.statements,
     tool,
     updates: async (project: string, by = admin) =>
       api.call(`/api/v1/updates?project=${project}`, await by.token()),
