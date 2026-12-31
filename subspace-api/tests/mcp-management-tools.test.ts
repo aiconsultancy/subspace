@@ -690,11 +690,16 @@ for (const backend of ["sqlite", "postgres"] as const) {
         issue: child.id,
         version: edited.version,
       });
+      expect(archived).toMatchObject({
+        version: edited.version + 1,
+        archivedAt: expect.stringMatching(/^\d{4}-.+Z$/),
+      });
       expect(archived).not.toHaveProperty("description");
       const restored = await call("subspace_unarchive_issue", {
         issue: child.id,
         version: archived.version,
       });
+      expect(restored).toMatchObject({ version: archived.version + 1, archivedAt: null });
       expect(restored).not.toHaveProperty("description");
     });
   });
