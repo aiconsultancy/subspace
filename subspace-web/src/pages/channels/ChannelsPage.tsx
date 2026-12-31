@@ -9,15 +9,13 @@ import { ChannelsFrame } from "./ChannelsFrame.tsx";
 import { ObserverChannels } from "./crew/ObserverChannels.tsx";
 import { useObservedFleets } from "./crew/use-observed-fleets.ts";
 import { useChannels } from "./use-channels.ts";
-import { useChannelChats } from "./use-comms.ts";
 
 /**
  * The frame of every Channels page: the list beside the open channel. On a
  * narrow window they are separate screens, and `/channels` is the list.
  */
 export function ChannelsPage() {
-  const { closed, failure, fleets, listed, filter, readAt, retry } =
-    useChannels();
+  const { closed, failure, fleets, listed, filter, retry } = useChannels();
 
   const { fleet: fleetId } = useParams({ strict: false });
   const { me } = useIdentity();
@@ -35,7 +33,6 @@ export function ChannelsPage() {
     useMatch({ from: "/_shell/channels/", shouldThrow: false }) !== undefined;
 
   useWatchAllProjects();
-  useChannelChats(fleets ?? [], readAt);
 
   if (closed || (atList && listed?.length === 0 && scopedObservers.length > 0))
     return (

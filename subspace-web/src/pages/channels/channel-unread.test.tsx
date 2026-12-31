@@ -1,11 +1,12 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { fleetChatsFor } from "@/integrations/chat/fleet-chats.ts";
 import { replyTag } from "@/lib/irc/read-line.ts";
 import { chatServer } from "@/mocks/chat.ts";
-import { exampleFleet, ships } from "@/mocks/fixtures/fleets.ts";
+import { exampleFleet, ships, trainingFleet } from "@/mocks/fixtures/fleets.ts";
 import { channelPath, openChannels } from "@/test/channels-page.ts";
 
 import type { ChatRecord } from "@/mocks/irc-server.ts";
@@ -38,6 +39,67 @@ async function openStatus() {
 describe("what is unread in the list", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the chat when a directory refresh temporarily fails", async () => {
+    const { services } = await openStatus();
+    const chats = fleetChatsFor(services);
+    const held = chats.get(exampleFleet.id);
+
+    expect(held).not.toBeNull();
+    await act(async () => {
+      await expect(
+        services.queryClient.fetchQuery({
+          queryKey: ["fleets", "directory"],
+          staleTime: 0,
+          retry: false,
+          queryFn: async () => {
+            throw new Error("Offline");
+          },
+        }),
+      ).rejects.toThrow("Offline");
+    });
+    say("rui", "@ada Check the release");
+    await list().findByRole("link", {
+      name: /Beacon, unread, 1 message for you/u,
+    });
+    expect(chats.get(exampleFleet.id)).toBe(held);
+  });
+
+  it("keeps the last fleet for mentions after leaving Channels", async () => {
+    const { router, services } = await openStatus();
+    const chats = fleetChatsFor(services);
+    const held = chats.get(exampleFleet.id);
+
+    expect(held).not.toBeNull();
+    expect(chats.get(trainingFleet.id)).not.toBeNull();
+    await act(async () => router.navigate({ to: "/issues/mine" }));
+    await waitFor(() => expect(chats.get(trainingFleet.id)).toBeNull());
+    expect(chats.get(exampleFleet.id)).toBe(held);
+
+    const work = within(screen.getByRole("list", { name: "Work" }));
+    const badge = () => work.getByRole("link", { name: /^Channels/u });
+
+    await waitFor(() => expect(badge()).toHaveTextContent("7 requests"));
+    say("rui", "@ada Check the release");
+    await waitFor(() => expect(badge()).toHaveTextContent("1 message for you"));
+
+    vi.stubGlobal("sessionStorage", {
+      getItem: sessionStorage.getItem.bind(sessionStorage),
+      setItem() {
+        throw new Error("Quota exceeded");
+      },
+    });
+    await act(async () =>
+      router.navigate({
+        to: "/channels/$fleet/$channel",
+        params: { fleet: trainingFleet.id, channel: "starbase" },
+      }),
+    );
+    await waitFor(() => expect(chats.get(trainingFleet.id)).not.toBeNull());
+    await act(async () => router.navigate({ to: "/issues/mine" }));
+    await waitFor(() => expect(chats.get(exampleFleet.id)).toBeNull());
+    expect(chats.get(trainingFleet.id)).not.toBeNull();
   });
 
   it("marks the channel, and counts an answer to the person in every place", async () => {
