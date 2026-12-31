@@ -153,7 +153,7 @@ On success standard output contains one JSON line, with these fields:
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | `organisationId`, `ownerId`, `fleetId`, `initiativeId` | UUID strings                                                                              |
 | `ownerCreated`                                         | `true` when this run created the owner, which a rerun does only when no owner is left     |
-| `ownerUsername`                                        | The owner's username, as the API allocated it                                             |
+| `ownerUsername`                                        | The owner's current username                                                              |
 | `officers`                                             | Array of `{name, id}` in request order, rear admiral first                                |
 | `deactivated`                                          | Array of the names of the agents this run deactivated, in code-point order; `[]` if none  |
 | `projects`                                             | Array of `{repository, id, key, fleetId}`; `fleetId` is a UUID or `null`                  |

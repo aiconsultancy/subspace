@@ -179,18 +179,18 @@ function reconcileRoster(
         });
       officers.push({ name: officer.name, id });
     }
-    if (!spec.deactivateMissing) return { officers, deactivated: [] };
-    yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, taken });
-    // Names only, in code-point order: setup reports officers it never registered too.
-    const names = left.map((officer) => officer.displayName);
-    return { officers, deactivated: names.toSorted((a, b) => (a < b ? -1 : a > b ? 1 : 0)) };
+    const deactivated = spec.deactivateMissing
+      ? yield* retireMissing(edits, owner, fleet, { before, left, ships, spec, taken })
+      : [];
+    return { officers, deactivated };
   });
 }
 
 /**
  * With deactivateMissing: deactivate the officers the roster left out, and clear the channel of
  * each ship no listed captain takes that an active officer held before the run, or whose channel
- * is a listed captain's or was a held ship's, such as a duplicate an earlier rename left.
+ * is a listed captain's or was a held ship's, such as a duplicate an earlier rename left. Returns
+ * the deactivated officers' names in code-point order.
  */
 function retireMissing(
   edits: FleetProvisioningEdits,
@@ -239,6 +239,7 @@ function retireMissing(
         changes: { fleetId: fleet.id, version: cleared.version, channel: null },
       });
     }
+    return left.map((officer) => officer.displayName).toSorted();
   });
 }
 
@@ -290,7 +291,6 @@ export const provisionFleetWith = (
     return {
       organisationId: organisation.id,
       ownerId: owner.id,
-      // The owner's username, as the API allocated it.
       ownerUsername: owner.username,
       // Reported as auth:owner reports it: a rerun creates an owner only when none is left.
       ownerCreated: Boolean(registered),
