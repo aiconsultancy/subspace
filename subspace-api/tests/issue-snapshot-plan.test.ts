@@ -41,7 +41,7 @@ describe("SQLite issue snapshot headRows query plan", () => {
   });
 });
 
-test("SQLite finds the parents that a scoped member can see by their IDs", () =>
+test("SQLite finds the blockers and the parents of a page by their IDs", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
       const facts = snapshotQueries(sqlite, ORG);
@@ -50,10 +50,10 @@ test("SQLite finds the parents that a scoped member can see by their IDs", () =>
         sql`explain query plan ${facts.counts(sqliteReferenceIds, [ISSUE_A], [ISSUE_B], readable)}`,
       );
       const byId = expect.stringContaining("(organisation_id=? AND id=?)");
-      // The blockers and the parents. A search by project would walk every issue they can see.
-      expect(plan.map(({ detail }) => detail).filter((d) => / issues /.test(d))).toEqual([
-        byId,
-        byId,
-      ]);
+      // A search by kind would read every blocking relation, and one by project every issue that
+      // a scoped member can see. The issues are the blockers and the parents.
+      expect(
+        plan.map(({ detail }) => detail).filter((d) => / (issue_relations|issues) /.test(d)),
+      ).toEqual([expect.stringContaining("(organisation_id=? AND target_id=?)"), byId, byId]);
     }),
   ));

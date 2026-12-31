@@ -64,9 +64,11 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
 
   /**
    * What takes one row for each issue, in one statement: its comments, its to-dos, that an open
-   * issue blocks it, and each parent that the reader can see. An issue without any has no row. The
-   * parents are bound one by one: with a JSON list, SQLite walks every issue that a scoped member
-   * can see.
+   * issue blocks it, and each parent that the reader can see. An issue without any has no row.
+   *
+   * Two of the forms are for SQLite. The blocked IDs are made distinct on their own, or it reads
+   * every blocking relation of the organisation. The parents are bound one by one, since with a
+   * JSON list it walks every issue that a scoped member can see.
    */
   const counts = (
     includeIds: ReferenceIds,
@@ -94,17 +96,19 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       where ${belongs(todos, todos.issueId)}
       group by ${todos.issueId}
       union all
-      select distinct ${issueRelations.targetId}, 'blocker', 1, 0
-      from ${issueRelations}
-      join ${issues} on ${issues.id} = ${issueRelations.sourceId} and ${visibleIssue}
-      join ${states} on ${and(
-        eq(states.organisationId, organisationId),
-        eq(states.id, issues.stateId),
-        eq(states.projectId, issues.projectId),
-      )}
-      where ${belongs(issueRelations, issueRelations.targetId)}
-        and ${issueRelations.kind} = 'blocks' and ${issues.archivedAt} is null
-        and ${states.type} not in ('completed', 'canceled', 'duplicate')
+      select id, 'blocker', 1, 0 from (
+        select distinct ${issueRelations.targetId} as id
+        from ${issueRelations}
+        join ${issues} on ${issues.id} = ${issueRelations.sourceId} and ${visibleIssue}
+        join ${states} on ${and(
+          eq(states.organisationId, organisationId),
+          eq(states.id, issues.stateId),
+          eq(states.projectId, issues.projectId),
+        )}
+        where ${belongs(issueRelations, issueRelations.targetId)}
+          and ${issueRelations.kind} = 'blocks' and ${issues.archivedAt} is null
+          and ${states.type} not in ('completed', 'canceled', 'duplicate')
+      ) as blocked
       union all
       select ${issues.id}, 'parent', 1, 0
       from ${issues}
