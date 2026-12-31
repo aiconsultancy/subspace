@@ -45,6 +45,7 @@ import {
   visibleApprovalStatus,
 } from "./response";
 import {
+  childrenOf,
   issueReplyFields,
   readSavedIssue,
   savedIssueFields,
@@ -136,7 +137,7 @@ function loadDetail(
     const children = yield* issuePageSqlite(
       tx,
       org,
-      and(readable, eq(issues.parentId, issueId), isNull(issues.archivedAt)),
+      and(readable, childrenOf({ issues }, issue), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
     );
     // Parent and duplicate references only need the joined row. The embedded

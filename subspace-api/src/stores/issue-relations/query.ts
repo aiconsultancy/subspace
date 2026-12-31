@@ -61,7 +61,16 @@ export function linkedRelationQuery(
       relationEdge(issueRelations, query),
       savedDuplicate === undefined
         ? undefined
-        : not(and(outgoing, eq(issueRelations.kind, "duplicateOf"))!),
+        : not(
+            and(
+              eq(issueRelations.kind, "duplicateOf"),
+              // Meanwhile the saved target can have become a duplicate of this issue instead.
+              or(
+                outgoing,
+                savedDuplicate ? eq(issueRelations.sourceId, savedDuplicate) : undefined,
+              ),
+            )!,
+          ),
     )}
     ${savedDuplicate ? sql`union all select ${savedDuplicate}, 'duplicateOf'` : sql.empty()}
   `;

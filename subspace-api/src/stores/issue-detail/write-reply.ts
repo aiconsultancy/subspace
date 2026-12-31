@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type * as sqlite from "../../db/sqlite-schema";
 import { databaseFailure } from "../../middleware";
@@ -45,6 +45,12 @@ export const issueReplyFields = Effect.fnUntraced(function* <E, R>(
   const duplicateId = yield* readDuplicate(visible.issue.id);
   return { row: visible, duplicateId, savedDuplicateId: undefined };
 });
+
+/** A saved parent stays the parent, even if it was moved under the issue meanwhile. */
+export const childrenOf = (
+  { issues }: Pick<typeof postgres | typeof sqlite, "issues">,
+  { id, parentId }: Pick<SummaryRow["issue"], "id" | "parentId">,
+) => and(eq(issues.parentId, id), parentId ? ne(issues.id, parentId) : undefined);
 
 /** The write is committed before this read begins. */
 export function readSavedIssue<A, E, R>(

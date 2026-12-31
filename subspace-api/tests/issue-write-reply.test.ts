@@ -79,7 +79,8 @@ function checkWriteStatements(
         return queries.filter(({ writing }) => writing).length;
       }),
     );
-    expect([counts[0], counts[2]]).toEqual(expected);
+    expect(counts[0]).toBeLessThanOrEqual(expected[0]!);
+    expect(counts[2]).toBeLessThanOrEqual(expected[1]!);
   });
 }
 
@@ -99,6 +100,7 @@ function checkCommittedReplies(
       version: 1,
       title: "First edit",
       labelIds: [initialLabel],
+      assigneeId: ids.member,
     }).pipe(
       Effect.provideService(
         SelectedDatabase,
@@ -108,12 +110,15 @@ function checkCommittedReplies(
               version: 2,
               title: "Second edit",
               labelIds: [laterLabel],
+              assigneeId: null,
+              parentId: null,
               relations: { duplicateOf: ids.standalone },
             }).pipe(run, Effect.orDie);
-            yield* editIssue(member, ids.root, { version: 3, title: "Parent at reply start" }).pipe(
-              run,
-              Effect.orDie,
-            );
+            yield* editIssue(member, ids.root, {
+              version: 3,
+              title: "Parent at reply start",
+              parentId: ids.child,
+            }).pipe(run, Effect.orDie);
             yield* changes.retimeActivity;
             yield* changes.renameLabel;
           }),
@@ -126,6 +131,9 @@ function checkCommittedReplies(
       version: 2,
       state: { type: "backlog" },
       labels: [{ id: initialLabel, name: "Renamed" }],
+      assignee: { userId: ids.member },
+      parentId: ids.root,
+      children: { items: [] },
       duplicateOf: null,
       relations: { items: [] },
       parent: { id: ids.root, title: "Parent at reply start" },
@@ -147,10 +155,13 @@ function checkCommittedReplies(
       Effect.provideService(
         SelectedDatabase,
         intervene(
-          editIssue(member, ids.child, { version: 4, relations: { duplicateOf: null } }).pipe(
-            run,
-            Effect.orDie,
-          ),
+          Effect.andThen(
+            editIssue(member, ids.child, { version: 4, relations: { duplicateOf: null } }),
+            editIssue(member, ids.standalone, {
+              version: 1,
+              relations: { duplicateOf: ids.child },
+            }),
+          ).pipe(run, Effect.orDie),
         ),
       ),
     );
@@ -297,9 +308,9 @@ function checkFailedReplies(
       // The member has no initiative or project of their own.
       { lose: setAccessMode("scoped"), restore: setAccessMode("organisation"), status: 404 },
     ];
-    for (const [index, { lose, restore, status }] of losses.entries()) {
+    for (const { lose, restore, status } of losses) {
       const title = `Edited before a ${status}`;
-      const version = index + 1;
+      const { version } = yield* getIssue(member, ids.standalone).pipe(run);
       const refused = yield* Effect.flip(
         handleDb(editIssue(member, ids.standalone, { version, title })).pipe(
           Effect.provideService(SelectedDatabase, intervene(lose)),

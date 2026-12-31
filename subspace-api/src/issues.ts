@@ -72,6 +72,7 @@ import {
 } from "./stores/issue-detail/response";
 import { getIssueSqlite, listRelationsSqlite } from "./stores/issue-detail/sqlite";
 import {
+  childrenOf,
   issueReplyFields,
   readSavedIssue,
   savedIssueFields,
@@ -242,7 +243,7 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
     const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       db,
-      and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
+      and(inOrg(member), readable, childrenOf({ issues }, issue), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
     );
     // Parent and duplicate references only need the joined row. The embedded

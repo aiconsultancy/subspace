@@ -164,49 +164,64 @@ export function useCreateIssue() {
       }
     },
     onSuccess: async ({ identifier, issue }) => {
-      const [projectKey = ""] = identifier.split("-");
-
       if (issue) queryClient.setQueryData(issueKeys.detail(identifier), issue);
 
-      await refreshAfterIssueWrite(queryClient, [projectKey]);
+      await refreshAfterIssueWrite(queryClient, [projectOf(identifier)]);
     },
   });
+}
+
+const projectOf = (identifier: string) =>
+  identifier.slice(0, identifier.indexOf("-"));
+
+/** Shows a saved issue, unless a newer version was read meanwhile. */
+function cacheSaved(
+  client: QueryClient,
+  reference: string,
+  saved: IssueDetail,
+) {
+  client.setQueryData<IssueDetail>(issueKeys.detail(reference), (current) =>
+    current && current.version > saved.version ? current : saved,
+  );
 }
 
 /**
  * Saves an edit. On success the page shows the returned issue, with its
  * first page of relations, and reads its conversation and any further
- * relations again.
+ * relations again. If only the answer was lost, it reads the issue too.
  */
 export function useEditIssue(key: string, pageKey = key) {
   const { api, queryClient, accessResets } = useServices();
+  const references = [...new Set([key, pageKey])];
+
+  const refreshRelated = async ({ id, projectKey }: IssueDetail) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: issueKeys.activity(id) }),
+      queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
+      queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
+      refreshAfterIssueWrite(queryClient, [projectKey]),
+    ]);
 
   return useSessionMutation(accessResets, {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
-      for (const reference of new Set([key, pageKey]))
-        queryClient.setQueryData<IssueDetail>(
-          issueKeys.detail(reference),
-          (current) =>
-            current && current.version > issue.version ? current : issue,
-        );
-      await Promise.all([
-        queryClient.invalidateQueries({
-          queryKey: issueKeys.activity(issue.id),
-        }),
-        queryClient.invalidateQueries({ queryKey: issueKeys.threads(key) }),
-        queryClient.invalidateQueries({ queryKey: issueKeys.relations(key) }),
-        refreshAfterIssueWrite(queryClient, [issue.projectKey]),
-      ]);
+      for (const reference of references)
+        cacheSaved(queryClient, reference, issue);
+      await refreshRelated(issue);
     },
     onError: async (error) => {
       if (!isApiError(error, "savedNotRead")) return;
 
-      // The change was saved, so what the page and the lists show is old.
-      await queryClient.invalidateQueries({
-        queryKey: issueKeys.detail(pageKey),
-      });
-      await refreshIssueLists(queryClient);
+      const edited = queryClient.getQueryData<IssueDetail>(
+        issueKeys.detail(pageKey),
+      );
+
+      for (const reference of references)
+        void queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(reference),
+        });
+
+      if (edited) await refreshRelated(edited);
     },
   });
 }
@@ -494,7 +509,7 @@ export function useMoveIssue() {
     onSuccess: (saved: IssueDetail | null) => {
       if (!saved) return;
 
-      queryClient.setQueryData(issueKeys.detail(saved.identifier), saved);
+      cacheSaved(queryClient, saved.identifier, saved);
       patchListed(queryClient, saved.id, (row) =>
         row.version < saved.version
           ? {
@@ -511,7 +526,7 @@ export function useMoveIssue() {
         row.version === issue.version ? { ...row, state: issue.state } : row,
       );
     },
-    onSettled: async (saved, _error, { issue }) =>
+    onSettled: async (_saved, error, { issue }) =>
       Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.detail(issue.identifier),
@@ -519,9 +534,9 @@ export function useMoveIssue() {
         queryClient.invalidateQueries({
           queryKey: issueKeys.activity(issue.id),
         }),
-        saved
-          ? refreshAfterIssueWrite(queryClient, [saved.projectKey])
-          : refreshIssueLists(queryClient),
+        error
+          ? refreshIssueLists(queryClient)
+          : refreshAfterIssueWrite(queryClient, [projectOf(issue.identifier)]),
       ]),
   });
 }
