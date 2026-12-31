@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "jest-axe";
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
@@ -75,6 +75,38 @@ describe("the Edit drawer", () => {
       screen.findByRole("heading", { level: 2, name: "Stream issue changes" }),
     ).resolves.toBeInTheDocument();
     expect(headerEdit()).toHaveFocus();
+  });
+
+  it("closes after one send when only the answer to a save was lost", async () => {
+    const { user, drawer } = await openEdit();
+
+    let sent = 0;
+
+    server.use(
+      http.patch("*/api/v1/issues/PLAT-31", () => {
+        sent += 1;
+
+        return HttpResponse.json(
+          {
+            type: "urn:subspace:problem:saved-not-read",
+            status: 500,
+            detail: "PLAT-31 was saved.",
+            savedIssue: "PLAT-31",
+          },
+          { status: 500 },
+        );
+      }),
+    );
+    await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
+    await user.paste(" now");
+    await user.click(
+      within(drawer).getByRole("button", { name: "Save changes" }),
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(sent).toBe(1);
   });
 
   it("closes without a request when nothing changed", async () => {

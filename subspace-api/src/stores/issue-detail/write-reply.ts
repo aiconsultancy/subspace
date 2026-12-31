@@ -53,13 +53,14 @@ export function readSavedIssue<A, E, R>(identifier: string, read: Effect.Effect<
     Effect.fnUntraced(function* (error: E) {
       if (isProblem(error)) return yield* Effect.fail(error);
       yield* Effect.logError("Could not read the saved issue", databaseFailure(error));
-      return yield* Effect.fail(
-        typedProblem(
+      return yield* Effect.fail({
+        ...typedProblem(
           500,
           problemTypes.savedNotRead,
           `${identifier} was saved, but it could not be read back. Open it instead of sending this again.`,
         ),
-      );
+        savedIssue: identifier,
+      });
     }),
   );
 }

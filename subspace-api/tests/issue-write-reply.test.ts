@@ -278,6 +278,7 @@ function checkFailedReplies(
         type: "urn:subspace:problem:saved-not-read",
         status: 500,
         detail: `${identifier} was saved, but it could not be read back. Open it instead of sending this again.`,
+        savedIssue: identifier,
       });
       const saved = yield* getIssue(member, identifier).pipe(run);
       expect(saved).toMatchObject({ identifier, title, version });

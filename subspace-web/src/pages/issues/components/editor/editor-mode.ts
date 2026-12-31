@@ -17,8 +17,8 @@ export interface EditorProblem {
   readonly conflict?: boolean;
   /** A note, not a failure: their changes are loaded under the person's. */
   readonly note?: boolean;
-  /** The new issue exists, though its answer was lost: creating again would make a second one. */
-  readonly created?: boolean;
+  /** The issue was saved, though it could not be read: there is nothing left to send or lose. */
+  readonly saved?: boolean;
 }
 
 export type EditorMode =
@@ -113,7 +113,7 @@ export function problemFor(error: ApiError, edit: boolean): EditorProblem {
 
   return {
     message: writeProblem(error, "issue"),
-    created: error.kind === "savedNotRead" && !edit,
+    saved: error.kind === "savedNotRead",
   };
 }
 

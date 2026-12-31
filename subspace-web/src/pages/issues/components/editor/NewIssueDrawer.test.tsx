@@ -161,6 +161,50 @@ describe("the New issue drawer", () => {
     ).toBeDisabled();
   });
 
+  it("opens a new issue whose answer was lost, after one send", async () => {
+    const { user, drawer } = await openDrawer();
+
+    let sent = 0;
+
+    server.use(
+      http.post("*/api/v1/issues", () => {
+        sent += 1;
+
+        return HttpResponse.json(
+          {
+            type: "urn:subspace:problem:saved-not-read",
+            status: 500,
+            detail: "PLAT-31 was saved.",
+            savedIssue: "PLAT-31",
+          },
+          { status: 500 },
+        );
+      }),
+    );
+    await fill(
+      user,
+      within(drawer).getByRole("textbox", { name: "Title" }),
+      "A title",
+    );
+    await fill(
+      user,
+      within(drawer).getByRole("textbox", { name: "Summary" }),
+      "A summary.",
+    );
+    await user.click(
+      within(drawer).getByRole("button", { name: "Create issue" }),
+    );
+
+    await expect(
+      screen.findByRole("heading", {
+        level: 2,
+        name: "Stream issue changes to the web app over server-sent events",
+      }),
+    ).resolves.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sent).toBe(1);
+  });
+
   it("says why when the person may not create issues there", async () => {
     const { user, drawer } = await openDrawer();
 

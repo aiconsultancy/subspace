@@ -49,6 +49,8 @@ export interface Problem {
   readonly correlationId: string | null;
   readonly errors: Readonly<Record<string, readonly string[]>>;
   readonly currentVersion: number | null;
+  /** The issue that was saved, for `savedNotRead`. */
+  readonly savedIssue?: string | null;
 }
 
 interface ApiErrorInit {
@@ -120,7 +122,8 @@ function readErrors(value: unknown) {
 export function readProblem(body: unknown, status: number): Problem | null {
   if (!isRecord(body)) return null;
 
-  const { type, title, detail, correlationId, currentVersion } = body;
+  const { type, title, detail, correlationId, currentVersion, savedIssue } =
+    body;
 
   if (typeof detail !== "string" && typeof title !== "string") return null;
 
@@ -135,6 +138,7 @@ export function readProblem(body: unknown, status: number): Problem | null {
       typeof currentVersion === "number" && Number.isInteger(currentVersion)
         ? currentVersion
         : null,
+    savedIssue: typeof savedIssue === "string" ? savedIssue : null,
   };
 }
 
