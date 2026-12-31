@@ -77,7 +77,7 @@ export function mentionPeople(db: Db, member: Member, ids: string[]) {
               postgresReferenceIds(users.id, ids),
             ),
           )
-          // The activity lists the people in this order. SQLite's index gives the same.
+          // The activity lists the people in this order.
           .orderBy(users.id),
         (rows) => rows.map(withAgentPlacement),
       )

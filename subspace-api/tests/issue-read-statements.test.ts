@@ -11,7 +11,7 @@ import { testDatabase } from "./entra-stack";
 type Issue = Versioned & { identifier: string };
 type Comment = Versioned & {
   body: string;
-  mentions: { userId: string }[];
+  mentions: { userId: string; displayName: string | null }[];
   media: { mediaId: string }[];
   resolvedBy: { userId: string } | null;
   archivedAt: string | null;
@@ -28,6 +28,8 @@ type Page<T> = { items: T[]; nextCursor: string | null };
 type Shown = ReturnType<typeof shown>;
 
 const uuid = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
+/** Enough people for twelve comments to name more than 500, each of them 50 of its own. */
+const crowd = Array.from({ length: 600 }, (_, index) => uuid(index + 3e6));
 const minutes = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, index) => from + index);
 
@@ -86,7 +88,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           userId: people[order % people.length]!.id,
           mediaId: uuid(order + 1e6),
         };
-        return { order, comment, at: time(minute, at.length - index) };
+        const from = (order * 50) % crowd.length;
+        const named = [comment.userId, ...crowd.slice(from, from + 50)];
+        return { order, comment, named, at: time(minute, at.length - index) };
       });
       const stored = seeds.toReversed();
       await insert(
@@ -106,12 +110,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       await insert(
         "issue_comments",
-        stored.map(({ comment: { id, userId, mediaId }, at: created_at }) => ({
+        stored.map(({ comment: { id, mediaId }, named, at: created_at }) => ({
           ...scope,
           id,
           parent_comment_id: root ?? null,
           author_id: by,
-          body: `For @[Someone](member:${userId}) ![Shot](subspace-media:${mediaId})`,
+          body: `For ${named.map((userId) => `@[Someone](member:${userId})`).join(" ")}
+            ![Shot](subspace-media:${mediaId})`,
           created_at,
           resolved_at: root ? null : created_at,
           resolved_by_id: root ? null : by,
@@ -119,12 +124,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
       );
       await insert(
         "issue_activity",
-        stored.map(({ order, comment }) => ({
+        stored.map(({ order, comment, named }) => ({
           ...scope,
           id: uuid(order + 2e6),
           actor_id: by,
           kind: "comment.created",
-          data: JSON.stringify({ commentId: comment.id }),
+          data: JSON.stringify({ commentId: comment.id, mentionUserIds: named }),
           created_at: time(order),
         })),
       );
@@ -147,6 +152,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
       stack = await documentsStack(engine, tracer);
       const initiative = await stack.initiative("Reads");
       project = (await stack.project("READ", initiative.id)).id;
+      const organisation_id = stack.organisationId;
+      await insert(
+        "users",
+        crowd.map((id) => ({ id, organisation_id, subject: id, display_name: `Person ${id}` })),
+      );
     }, 30_000);
     afterAll(() => stack?.close());
 
@@ -168,6 +178,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         for (const limit of [2, 12]) {
           const plain = await page<Comment>("roots", `comments?limit=${limit}`);
           expect(plain.map(shown)).toEqual(roots.slice(0, limit));
+          const named = plain.flatMap(({ mentions }) => mentions.slice(1));
+          expect(new Set(named.map(({ displayName }) => displayName)).size).toBe(limit * 50);
           expect(plain.map(({ resolvedBy }) => resolvedBy?.userId)).toEqual(
             plain.map(() => stack.admin.id),
           );
