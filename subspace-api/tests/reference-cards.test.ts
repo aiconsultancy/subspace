@@ -174,6 +174,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         assigneeId: captain.id,
         ownerId: stack.lead.id,
       });
+      // The viewer cannot see this sub-issue of a tracker, nor the tracker of the next one.
+      await createIssue(hidden, "Secret child", { parentId: tracker.id });
+      const secretTracker = await createIssue(hidden, "Secret tracker", { type: "tracker" });
+      const adopted = await createIssue(nav, "Under a secret tracker", {
+        parentId: secretTracker.id,
+      });
       const archived = await createIssue(nav, "Archived");
       await stack.post(`/issues/${archived.id}/archive`, { version: archived.version });
       const moved = await createIssue(hidden, "Moved in");
@@ -201,6 +207,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         issue: [
           tracker.identifier,
           child.identifier.toLowerCase(),
+          adopted.identifier,
           archived.identifier,
           moved.identifier,
           movedTo,
@@ -239,7 +246,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(cards, name).toEqual(wanted);
         seen[name] = wanted.filter(({ status }) => status === "available").length;
       }
-      expect(seen).toEqual({ admin: 22, viewer: 15, waiting: 0, captain: 15 });
+      expect(seen).toEqual({ admin: 23, viewer: 16, waiting: 0, captain: 16 });
       const [issue, decision, document] = await resolve(
         [arrivedAt, decisions[5]!.identifier, hiddenDesign.reference],
         viewer,
