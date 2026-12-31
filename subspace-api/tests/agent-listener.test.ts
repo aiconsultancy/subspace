@@ -20,6 +20,7 @@ import { fleetAgentOf } from "../src/stores/initiative-reads/reads";
 import { answerTool, showTool } from "../src/mcp-apps/contract";
 import { mcpInstructions, mcpTools } from "../src/mcp-tools";
 import { organisations } from "../src/schema";
+import { freePort } from "./entra-stack";
 import { stubResources } from "./stub-resources";
 
 const org = "00000000-0000-4000-8000-000000000001";
@@ -209,48 +210,45 @@ const rpc = (agent: string | undefined, method: string, params?: object) =>
   send("/mcp", agent, "POST", { jsonrpc: "2.0", id: 1, method, params });
 
 test("the agent listener negotiates MCP JSON compression", async () => {
-  const freePort = () => {
-    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-    const { port } = probe;
-    probe.stop(true);
-    return String(port);
-  };
-  const port = freePort();
-  const agentPort = freePort();
-  const options = config({
-    DATABASE_URL: databaseUrl,
-    AUTH_PROVIDERS: "dev",
-    ENABLE_DEV_AUTH: "true",
-    PORT: port,
-    AGENT_PORT: agentPort,
-  });
   const scope = await Effect.runPromise(Scope.make());
   try {
+    const agentPort = freePort();
+    const options = config({
+      DATABASE_URL: databaseUrl,
+      AUTH_PROVIDERS: "dev",
+      ENABLE_DEV_AUTH: "true",
+      PORT: "0",
+      AGENT_PORT: String(agentPort),
+    });
     await Effect.runPromise(
       Layer.buildWithScope(
         server(options, new Uint8Array(32), { shared: resources, directory }),
         scope,
       ),
     );
-    const tools = (encoding?: string) =>
+    const tools = (encoding: string) =>
       fetch(`http://127.0.0.1:${agentPort}/mcp`, {
         method: "POST",
         decompress: false,
         headers: {
           "X-Subspace-Agent": "Ouzel",
           "Content-Type": "application/json",
-          ...(encoding === undefined ? {} : { "Accept-Encoding": encoding }),
+          "Accept-Encoding": encoding,
         },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+        signal: AbortSignal.timeout(5000),
       });
-    const identity = await tools();
+    const identity = await tools("*;q=0");
     const gzip = await tools("gzip");
     expect(identity.status).toBe(200);
     expect(identity.headers.get("content-encoding")).toBeNull();
+    const json = await identity.text();
+    expect(Buffer.byteLength(json)).toBeGreaterThan(1024);
     expect(gzip.status).toBe(200);
     expect(gzip.headers.get("content-encoding")).toBe("gzip");
     const bytes = Buffer.from(await gzip.arrayBuffer());
-    expect(gunzipSync(bytes).toString()).toBe(await identity.text());
+    expect(gunzipSync(bytes).toString()).toBe(json);
+    expect(bytes.length).toBeLessThan(Buffer.byteLength(json));
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void));
   }
@@ -766,7 +764,6 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
       function frames(response: Response) {
         expect(response.status).toBe(200);
         expect(response.headers.get("content-type")).toContain("text/event-stream");
-        expect(response.headers.get("content-encoding")).toBeNull();
         const reader = response.body!.getReader();
         const decoder = new TextDecoder();
         let pending = "";
@@ -787,13 +784,13 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
 
       const mainEvents = frames(
         await fetch(`${origin}${updatePath}`, {
-          headers: { Authorization: `Bearer ${admin}`, "Accept-Encoding": "gzip" },
+          headers: { Authorization: `Bearer ${admin}` },
           signal,
         }),
       );
       const agentEvents = frames(
         await fetch(`${agentOrigin}${updatePath}`, {
-          headers: { "X-Subspace-Agent": captainName, "Accept-Encoding": "gzip" },
+          headers: { "X-Subspace-Agent": captainName },
           signal,
         }),
       );

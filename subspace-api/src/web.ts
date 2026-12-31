@@ -6,9 +6,9 @@ import {
   HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
+  HttpStaticServer,
 } from "effect/http";
 import type { Config } from "./config";
-import { compressedWebFiles } from "./compression";
 import { databaseFailure } from "./middleware";
 import { readPairingInvite } from "./pairing-invites";
 import { FleetReads } from "./stores/fleet-reads/queries";
@@ -228,7 +228,7 @@ export function webAppRoutes(directory: string, options: Config) {
   return Layer.effectDiscard(
     Effect.gen(function* () {
       const router = yield* HttpRouter.HttpRouter;
-      const files = yield* compressedWebFiles(directory);
+      const files = yield* HttpStaticServer.make({ root: directory, index: undefined });
       const appPageHeaders = Effect.map(yield* fleetWebsocketOrigins, (origins) =>
         appHeaders(options, origins),
       );
