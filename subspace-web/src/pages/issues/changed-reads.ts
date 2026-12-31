@@ -4,7 +4,10 @@ import { changedPart } from "@/integrations/live/issue-actions.ts";
 import type {
   IssueDetail,
   IssueRelation,
+  IssueSummary,
 } from "@/integrations/issues/types.ts";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+import type { Page } from "@/lib/api/pages.ts";
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 /** The reads that each part of an issue can change, beside the issue itself. */
@@ -24,13 +27,23 @@ const partReads = {
 /** Where the rows of other issues are, past the first page in the issue itself. */
 const rowReads = [issueKeys.children, issueKeys.relations];
 
-/** The issues that have a row or a link on the issue's page. */
-function shownKeys(issue: IssueDetail, relations: readonly IssueRelation[]) {
-  return new Set([
-    ...(issue.parent ? [issue.parent.identifier] : []),
-    ...(issue.children?.items.map((child) => child.identifier) ?? []),
-    ...relations.map((relation) => relation.identifier),
-  ]);
+/** The issues that have a row or a link on the issue's page, on any page of rows. */
+function shownIssues(client: QueryClient, issue: IssueDetail) {
+  const { identifier, parent, children, relations } = issue;
+
+  const later = client.getQueryData<InfiniteData<Page<IssueRelation>>>(
+    issueKeys.relationsAfter(identifier, relations.nextCursor ?? ""),
+  );
+
+  return [
+    ...(parent ? [parent] : []),
+    ...(children?.items ?? []),
+    ...(client.getQueryData<readonly IssueSummary[]>(
+      issueKeys.children(identifier),
+    ) ?? []),
+    ...relations.items,
+    ...(later?.pages.flatMap(({ items }) => items) ?? []),
+  ];
 }
 
 /**
@@ -38,24 +51,24 @@ function shownKeys(issue: IssueDetail, relations: readonly IssueRelation[]) {
  * or the issue itself and the reads under these keys.
  */
 export function changedReads(
+  client: QueryClient,
   change: IssueChange,
   issue: IssueDetail,
-  relations: readonly IssueRelation[],
 ) {
   const part = changedPart(change.action);
 
-  // The event of a move already names the new identifier.
   if (change.issueId === issue.id || change.identifier === issue.identifier)
     return part === "issue" ? "all" : partReads[part];
 
   // No row shows another issue's comments, decisions or to-dos.
   if (part !== "issue") return null;
 
-  const shown = shownKeys(issue, relations);
-  const parent = change.parentIdentifier;
-
-  return shown.has(change.identifier) ||
-    (parent !== null && (parent === issue.identifier || shown.has(parent)))
+  // A move changes the identifier, so a row is known by its ID.
+  return change.parentIdentifier === issue.identifier ||
+    shownIssues(client, issue).some(
+      ({ id, identifier }) =>
+        id === change.issueId || identifier === change.parentIdentifier,
+    )
     ? rowReads
     : null;
 }

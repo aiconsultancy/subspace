@@ -9,14 +9,8 @@ import {
 import { refreshReads } from "@/integrations/live/refresh.ts";
 
 import { changedReads } from "./changed-reads.ts";
-import { mergeRelationPages } from "./relations.ts";
 
-import type {
-  IssueDetail,
-  IssueRelation,
-} from "@/integrations/issues/types.ts";
-import type { InfiniteData } from "@tanstack/react-query";
-import type { Page } from "@/lib/api/pages.ts";
+import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 /**
  * Keeps the issue page current, keeping it on screen: a change to the issue
@@ -41,15 +35,7 @@ export function useIssueLive(
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
     if (!issue) return;
 
-    const pages = queryClient.getQueryData<InfiniteData<Page<IssueRelation>>>(
-      issueKeys.relationsAfter(
-        issue.identifier,
-        issue.relations.nextCursor ?? "",
-      ),
-    )?.pages;
-
-    const relations = mergeRelationPages(issue.relations, pages);
-    const reads = change ? changedReads(change, issue, relations) : "all";
+    const reads = change ? changedReads(queryClient, change, issue) : "all";
 
     if (reads === null) return;
 
