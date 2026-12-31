@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { issues, projects, states } from "../../schema";
@@ -6,7 +6,7 @@ import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
-import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
 import { issueColumns, issueRow, subtreeIds } from "./issue-row";
 
 const projectRow = (row: typeof projects.$inferSelect): MoveProjectRow => ({
@@ -43,14 +43,19 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
       ),
     subtree: (organisationId, rootId, lock) =>
       Effect.gen(function* () {
+        // A single parent's children can already exceed the move limit; read them in index order.
+        const children = sql`cross join lateral (
+          select id from issues
+          where organisation_id = ${organisationId} and parent_id = subtree.id
+          order by sub_issue_rank, id
+          limit ${maximumMoveIssues + 1}
+        ) child`;
+        const ids = subtreeIds(organisationId, rootId, children);
         const query = db
           .select(issueColumns(issues))
           .from(issues)
           .where(
-            and(
-              eq(issues.organisationId, organisationId),
-              inArray(issues.id, subtreeIds(organisationId, rootId)),
-            ),
+            and(eq(issues.organisationId, organisationId), sql`${issues.id} = any(array${ids})`),
           )
           .orderBy(asc(issues.identifier), asc(issues.id));
         const rows = lock ? yield* query.for("update") : yield* query;

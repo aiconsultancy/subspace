@@ -14,7 +14,10 @@ import { type MoveQuery, planMoveWith } from "./policy";
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
 
 // Keep the recursive row on the outside so SQLite probes by parent, even in a flat issue list.
-const joinChildren = sql`cross join issues child indexed by issues_parent_order_idx`;
+const joinChildren = (organisationId: string) => sql`
+  cross join issues child indexed by issues_parent_order_idx
+    on child.organisation_id = ${organisationId} and child.parent_id = subtree.id
+`;
 
 const projectRow = (row: typeof sqlite.projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -55,7 +58,11 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
             eq(sqlite.issues.organisationId, canonicalId(organisationId)),
             inArray(
               sqlite.issues.id,
-              subtreeIds(canonicalId(organisationId), rootId, joinChildren),
+              subtreeIds(
+                canonicalId(organisationId),
+                rootId,
+                joinChildren(canonicalId(organisationId)),
+              ),
             ),
           ),
         )
