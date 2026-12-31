@@ -129,23 +129,28 @@ function fleetStatuses({
   };
 }
 
-// A stopped officer cannot send an event when the three-minute lease expires.
+/**
+ * How long until a fleet's statuses, read at `readAt`, need another read. A
+ * stopped officer sends no event when its three-minute lease expires. Count
+ * from the read: a render restarts the timer and must not postpone it.
+ */
 export function statusInterval(
   items: readonly Pick<ChannelStatus, "checkedAt" | "freshness">[] | undefined,
   interval: number,
+  readAt: number,
 ) {
   let delay = interval;
 
   for (const item of items ?? []) {
     if (!item.checkedAt || item.freshness === "unverified") continue;
 
-    const remaining = Date.parse(item.checkedAt) + 180_000 - Date.now();
+    const remaining = Date.parse(item.checkedAt) + 180_000 - readAt;
 
     // A server-confirmed lease already past the local clock indicates clock skew.
     if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
   }
 
-  return delay;
+  return Math.max(1000, readAt + delay - Date.now());
 }
 
 /**
@@ -169,10 +174,14 @@ export function useChannelStatuses(
       refetchInterval: ({
         state,
       }: {
-        state: { error: Error | null; data: ChannelStatus[] | undefined };
+        state: {
+          error: Error | null;
+          data: ChannelStatus[] | undefined;
+          dataUpdatedAt: number;
+        };
       }) =>
-        state.error === null && interval > refreshMs
-          ? statusInterval(state.data, interval)
+        state.error === null && state.dataUpdatedAt && interval > refreshMs
+          ? statusInterval(state.data, interval, state.dataUpdatedAt)
           : refreshMs,
     })),
     combine: (results) =>

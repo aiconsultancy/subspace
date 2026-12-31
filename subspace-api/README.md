@@ -3415,6 +3415,9 @@ alike, and so does every retry: a token is accepted once.
   sends `notificationsChanged` with the signed-in member's unread total and
   groups, and `channelStatusChanged` with one operated fleet's `fleetId` and
   request `count`. Refresh an open list or that fleet's status on the event.
+  A renewal that changes nothing sends no event. Read the status again when an
+  officer's `checkedAt` is three minutes old, and at least every two minutes in
+  case an event is lost.
   Keep normal refresh intervals if the server does not advertise support.
   IRC messages still travel over the fleet's WebSocket.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly

@@ -156,6 +156,8 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
 
 export type RequestLedger = {
   actions: SavedAsk[];
+  // Digest of what readers saw at the last check. A renewal announces a change.
+  seen?: string;
   cursor?: {
     request: string;
     receipt: {
