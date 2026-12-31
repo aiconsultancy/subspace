@@ -9,14 +9,16 @@ use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 
-use super::inbox::{DECISION_COMMENT, answer, opened, toasts};
+use super::inbox::{DECISION_COMMENT, answer, notification, opened, toasts};
 use super::inbox_sync::{requested, settle_watch};
 use super::offline::{Offline, board_with_hub, offline_with, settle_board, settle_with};
 use super::{press, render};
 use crate::Issues;
 use crate::inbox::{Record, Target};
 
+const ISSUES: &str = "/api/v1/issues/issue-";
 const ISSUE: &str = "/api/v1/issues/issue-1";
+const GRACE: (&str, &str) = ("user-grace", "human");
 const CHANGED: &str = "Changed while the stream was down";
 
 /// The issue's summary as the Inbox last read it.
@@ -52,6 +54,65 @@ fn changing(phase: Arc<AtomicUsize>) -> Offline {
         }
         Some((200, value.to_string()))
     })
+}
+
+/// Ten notifications, each about an issue of its own whose identifier it
+/// carries, as the API sends them now.
+fn named() -> Offline {
+    offline_with(|request| {
+        let route = request.path.split('?').next().unwrap_or_default();
+        let value = if route == "/api/v1/notifications" {
+            let about = |row: i64| {
+                let about = json!({
+                    "issueId": format!("issue-{row}"),
+                    "recordIdentifier": format!("SUB-{row}"),
+                });
+                notification(&format!("n-{row}"), "mentioned", GRACE, row + 1, about)
+            };
+            json!({"items": (0..10).map(about).collect::<Vec<_>>(), "nextCursor": null})
+        } else if route.starts_with(ISSUES) {
+            answer("GET", ISSUE)?
+        } else {
+            answer(&request.method, &request.path)?
+        };
+        Some((200, value.to_string()))
+    })
+}
+
+#[gpui_kit::test]
+fn rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed(cx: &mut TestAppContext) {
+    let offline = named();
+    let (board, cx) = board_with_hub(&offline, cx);
+    settle_board(&board, cx, |board| {
+        board.is_ready() && board.inbox.counts.is_some()
+    });
+    press(cx, "i");
+    let read = |row: usize| {
+        let target = Target::Issue(format!("issue-{row}"));
+        move |board: &Issues| board.inbox.records.get(&target).is_some()
+    };
+    // `j` selects the first row; the inspector has its record by then.
+    settle_board(&board, cx, |board| {
+        !board.inbox.actors.is_empty() && (0..3).all(|row| read(row)(board))
+    });
+    render(cx);
+    let row = "issues-inbox-row:n-7";
+    let label = cx.update(|window, _| window.find(row).label().map(str::to_owned));
+    assert!(label.is_some_and(|label| label.starts_with("SUB-7, ")));
+    let reads = || {
+        let requests = offline.mock.requests();
+        let records = requests.iter().filter(|seen| seen.path.starts_with(ISSUES));
+        records.count()
+    };
+    assert_eq!(reads(), 3);
+    // Its menu says Follow or Unfollow, which only the record tells.
+    cx.update(|window, cx| window.hover(row, cx));
+    settle_board(&board, cx, read(7));
+    assert_eq!(reads(), 4);
+    press(cx, "j");
+    press(cx, "j");
+    press(cx, "j");
+    settle_board(&board, cx, read(3));
 }
 
 #[gpui_kit::test]

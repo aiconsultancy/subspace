@@ -130,15 +130,17 @@ rows, the inspector and the context menu. See the
   read one read at a time after a read of the list whose rows name a
   sender not yet named, as at first or after someone joined, and on
   Reload. A sender the last read did not name, such as a removed account,
-  is not asked for again until Reload (`ActorsRead`). The issue or
-  decision a row points to is read with the existing `Client::issue` and
-  `Client::decision` calls, which fill the identifier, the inspector and,
-  for an issue, whether the person follows it. The focused row's record is read first. Refresh reads every listed
-  record again, a hint reads those of new or changed rows, and a record
-  that failed is read again with the next page or when its row is
-  selected. A record that may have changed stays due until a read of it
-  lands, so one that fails is tried again with the next read of the list;
-  the old record shows until the new one lands.
+  is not asked for again until Reload (`ActorsRead`). A row's identifier
+  comes with it (`recordIdentifier`). The issue or decision it points to is
+  read with the existing `Client::issue` and `Client::decision` calls, which
+  fill the inspector and, for an issue, whether the person follows it. The
+  focused row's record is read first, then its neighbours', so that `j` and
+  `k` find them there, and any other row's when the pointer reaches it. An
+  older API does not send the identifiers, and there every listed record is
+  read. After Refresh every listed record is due again, after a hint those
+  of new or changed rows. A record stays due until a read of it lands, so
+  one that fails is tried again; the old record shows until the new one
+  lands.
 - **Its own hub.** The Inbox keeps the Issues hub it reads with, and its
   own watch attaches it every five seconds whether Issues shows or not.
   So the title-bar badge counts from a fresh start on another Space, and a

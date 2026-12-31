@@ -80,3 +80,20 @@ once, so a service that cannot be reached has to be found first.
 `opening_a_document_asks_at_most_once_who_is_signed_in` count them. At a real
 start-up the hub asks once more as its stream opens, and once more decides
 whether kept records may be shown.
+
+## Inbox rows
+
+The Inbox read the whole issue or decision behind every listed row, mostly for
+the identifier that the row shows. The API has since sent it with each
+notification. The rest of the record fills the inspector and the row menu's
+Follow or Unfollow. It is now read for the focused row and its neighbours, so
+that `j` and `k` find it there, and for another row when the pointer reaches
+it. An older API does not send identifiers, and there every record is still
+read.
+
+| Opening the Inbox, 25 rows about different issues | Before | After |
+|---|---:|---:|
+| Records read | 25 | 3 |
+
+`rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed`
+counts them for ten rows.

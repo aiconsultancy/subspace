@@ -13,7 +13,7 @@ use subspace_framework::dashboard::contracts::{self, MessageKey};
 use subspace_framework::dashboard::{BoardNavigation, DashboardEvent, Toast};
 use subspace_issues_core::inbox::{Chip, Day, InboxFilter, Shown};
 
-use super::{PageRead, Record, Target, now};
+use super::{PageRead, Target, now};
 use crate::Issues;
 
 // qual:allow(coupling, oi) reason: "The Inbox's choices change its selection and filters and open records through the board's issue page and the Decisions and Documents contracts."
@@ -49,10 +49,8 @@ impl Issues {
     }
 
     /// Selects the row alone without reading it, as opening its menu does.
-    /// Its record is read if it is missing.
     pub(crate) fn context_select_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
         self.inbox.selection.select(id);
-        self.read_inbox_records(&HashSet::new(), cx);
         self.preview_selection(false, cx);
         cx.notify();
     }
@@ -143,8 +141,9 @@ impl Issues {
         let Some(target) = Target::of(notification) else {
             return;
         };
-        let record = self.inbox.records.get(&target);
-        let identifier = record.and_then(Record::identifier);
+        let records = &self.inbox.records;
+        let known = notification.record_identifier.is_some() || records.get(&target).is_some();
+        let identifier = Some(records.reference(notification)).filter(|key| !key.is_empty());
         let comment = notification.comment_id.as_deref();
         let era = self.inbox.era();
         let opened = match (&target, identifier) {
@@ -173,7 +172,7 @@ impl Issues {
                 era,
                 cx,
             ),
-            (Target::Decision(_), None) if record.is_some() => {
+            (Target::Decision(_), None) if known => {
                 cx.emit(DashboardEvent::Toast(Toast::info(
                     "This decision has no identifier to open it by.",
                 )));

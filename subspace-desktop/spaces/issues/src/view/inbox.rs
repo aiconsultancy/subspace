@@ -9,7 +9,7 @@ mod toolbar;
 
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, Context, Focusable as _, InteractiveElement as _, IntoElement as _,
+    AnyElement, Context, ElementId, Focusable as _, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window, div,
 };
@@ -59,9 +59,20 @@ fn rows(issues: &Issues, focused: bool, tokens: &Tokens, cx: &mut Context<Issues
         .into_iter()
         .filter_map(|line| match line {
             Line::Day { day, count } => Some(heading(day, count, inbox.folded.contains(&day), cx)),
-            Line::Row(_) => inbox
-                .row_of(line)
-                .map(|item| row(issues, item, focused, &now, cx).into_any_element()),
+            Line::Row(_) => inbox.row_of(line).map(|item| {
+                let id = item.id.clone();
+                div()
+                    .id(ElementId::Name(format!("issues-inbox-reach:{id}").into()))
+                    .w_full()
+                    .flex_shrink_0()
+                    .on_hover(cx.listener(move |this, reached: &bool, _, cx| {
+                        if *reached {
+                            this.reach_inbox_row(&id, cx);
+                        }
+                    }))
+                    .child(row(issues, item, focused, &now, cx))
+                    .into_any_element()
+            }),
         })
         .collect();
     v_flex()

@@ -1,8 +1,10 @@
 //! The issues, decisions and documents the listed notifications are about, for the
-//! rows' identifiers and the inspector, and who sent each one. A record is
-//! read when its row first lists, again when a refresh, a new row or a gap
-//! in the update stream says it may have changed, and again after a read
-//! that failed.
+//! inspector and the row menu, and who sent each one. A record is read when
+//! the selection is on its row or next to it, or the pointer reaches it. It
+//! is read again when a refresh, a new row or a gap in the update stream
+//! said that it may have changed, and after a read that failed. An older API
+//! does not send the rows' identifiers, and there every listed record is
+//! read.
 
 use std::collections::{HashMap, HashSet};
 
@@ -97,11 +99,12 @@ impl Records {
         self.get(&Target::of(notification)?)
     }
 
-    /// The identifier a row shows for `notification`, empty until read.
-    pub(crate) fn reference(&self, notification: &Notification) -> &str {
-        self.of(notification)
-            .and_then(Record::identifier)
-            .unwrap_or_default()
+    /// The identifier a row shows for `notification`: the one it came with,
+    /// or from an older API its record's, empty until read.
+    pub(crate) fn reference<'a>(&'a self, notification: &'a Notification) -> &'a str {
+        let read = || self.of(notification).and_then(Record::identifier);
+        let sent = notification.record_identifier.as_ref();
+        sent.map_or_else(read, Option::as_deref).unwrap_or_default()
     }
 
     /// Every record read so far may have changed, as after a gap in the

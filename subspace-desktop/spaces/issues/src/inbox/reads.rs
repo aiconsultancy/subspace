@@ -10,7 +10,7 @@ use subspace_api_client::model::{Actor, Notification, NotificationFilter, Page, 
 use subspace_api_client::{Error, PageRequest};
 use subspace_issues_core::inbox::{Counts, Rows};
 
-use super::{PAGE, Record, Target};
+use super::{PAGE, Record, Target, now};
 use crate::Issues;
 
 /// When to read who sends notifications.
@@ -22,6 +22,9 @@ pub(crate) enum ActorsRead {
     /// On Reload.
     Always,
 }
+
+/// The focused row and the ones that `j` and `k` lead to.
+const NEAR: usize = 3;
 
 /// The most notifications the service lists in one page.
 const MAX_PAGE: u32 = 200;
@@ -200,16 +203,34 @@ impl Issues {
         self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 
-    /// Reads the records of listed rows that are not read, failed last time
-    /// or `stale`. The focused row's record comes first, on its own.
+    /// Reads the records that the inspector shows now or after the next
+    /// `j` or `k`, and those of rows that came without an identifier, where
+    /// they are not read, failed last time or are `stale`. The focused row's
+    /// record comes first, on its own.
     pub(super) fn read_inbox_records(&mut self, stale: &HashSet<Target>, cx: &mut Context<Self>) {
+        let order = self.inbox.order(&now());
         let inbox = &mut self.inbox;
-        let focus = inbox.selection.focus().and_then(|id| inbox.rows.get(id));
+        let focus = inbox.selection.focus();
+        let at = order.iter().position(|id| focus == Some(id)).unwrap_or(0);
+        let near = order.iter().skip(at.saturating_sub(1)).take(NEAR);
+        let near = near.filter_map(|id| inbox.rows.get(id));
+        let unnamed = |item: &&Notification| item.record_identifier.is_none();
+        let unnamed = inbox.rows.items().iter().filter(unnamed);
+        let focus = focus.and_then(|id| inbox.rows.get(id));
         let first = inbox.records.take_wanted(focus, stale);
-        let rest = inbox.records.take_wanted(inbox.rows.items(), stale);
+        let rest = inbox.records.take_wanted(near.chain(unnamed), stale);
         for wanted in [first, rest] {
             self.spawn_record_reads(wanted, cx);
         }
+    }
+
+    /// The pointer reached a row: its menu says whether the person follows
+    /// the issue, which only the issue's record tells.
+    pub(crate) fn reach_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        let inbox = &mut self.inbox;
+        let row = inbox.rows.get(id);
+        let wanted = inbox.records.take_wanted(row, &HashSet::new());
+        self.spawn_record_reads(wanted, cx);
     }
 
     fn spawn_record_reads(&mut self, wanted: Vec<Target>, cx: &mut Context<Self>) {
