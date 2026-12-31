@@ -233,7 +233,7 @@ describe("the API process with both listeners", () => {
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
         signal: AbortSignal.timeout(5000),
       });
-    const plain = await tools("identity");
+    const plain = await tools("br, deflate");
     expect(plain.status).toBe(200);
     expect(plain.headers.get("content-encoding")).toBeNull();
     const gzip = await tools("gzip");

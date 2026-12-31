@@ -35,7 +35,9 @@ const index = "<!doctype html><html><head><title>Subspace</title></head><body></
 const script = "console.log('app');";
 const largeScript = script.repeat(200);
 const mainScript = "/assets/index-C0ffee12.js";
-/** The other kinds of web file that are sent with gzip, each over the size limit. */
+/** The smallest file that is worth compressing, with bytes that are not text. */
+const binary = Buffer.alloc(1024, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0xff]));
+/** The other kinds of web file that are sent with gzip. */
 const compressed = {
   "/assets/index-C0ffee12.css": "text/css; charset=utf-8",
   "/assets/drawing.svg": "image/svg+xml; charset=utf-8",
@@ -53,11 +55,11 @@ writeFileSync(join(directory, "assets", "mermaid", "index.html"), index);
 writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
 writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
-for (const path of [mainScript, ...Object.keys(compressed), font])
-  writeFileSync(join(directory, path), largeScript);
+writeFileSync(join(directory, mainScript), largeScript);
+for (const path of [...Object.keys(compressed), font]) writeFileSync(join(directory, path), binary);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
-writeFileSync(join(directory, "manifest.webmanifest"), "{}");
+writeFileSync(join(directory, "manifest.webmanifest"), "{}".padEnd(1023));
 writeFileSync(join(directory, "nested", "file.txt"), "nested");
 // Outside WEB_DIR: no request may reach it.
 writeFileSync(join(root, "secret.txt"), "outside");
@@ -170,12 +172,12 @@ describe("the web app", () => {
         response.headers.get("content-encoding"),
         response.headers.get("content-type"),
       ]).toEqual([path, "gzip", type]);
-      expect(gunzipSync(Buffer.from(await response.arrayBuffer())).toString()).toBe(largeScript);
+      expect(gunzipSync(Buffer.from(await response.arrayBuffer()))).toEqual(binary);
     }
     const plain = await request(font);
     expect([plain.status, plain.headers.get("content-type")]).toEqual([200, "font/woff2"]);
     expect(plain.headers.get("content-encoding")).toBeNull();
-    expect(await plain.text()).toBe(largeScript);
+    expect(Buffer.from(await plain.arrayBuffer())).toEqual(binary);
   });
 
   test("gzips a static file, revalidates it and answers HEAD and ranges unencoded", async () => {
@@ -270,7 +272,7 @@ describe("the web app", () => {
       headers: { "Accept-Encoding": "gzip" },
     });
     expect([manifest.status, manifest.headers.get("cache-control")]).toEqual([200, "no-cache"]);
-    // Too small to be worth compressing.
+    // One byte too small to be worth compressing.
     expect(manifest.headers.get("content-encoding")).toBeNull();
     expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
     // An exact tag, so that a plain download can be resumed.
