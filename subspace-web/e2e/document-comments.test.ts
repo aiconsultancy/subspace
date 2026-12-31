@@ -185,6 +185,7 @@ test.describe("beside the text", () => {
   test("a new comment leaves its passage where it is", async ({ page }) => {
     await page.goto(`${brief}?${asContributor}`);
     await expect(thread(page, goal)).toBeVisible();
+    await page.mouse.move(500, 300);
     await page.mouse.wheel(0, 60);
     await expect.poll(async () => scrolled(page)).toStrictEqual([60, 0]);
     await selectWord(page);
