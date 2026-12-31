@@ -1044,6 +1044,32 @@ describe("the SQLite initiative read store", () => {
       writer.close();
     }
   });
+
+  // Both stores share this rule, so one of them is enough.
+  test("leaves the shell's directory out where one page cannot hold every initiative", async () => {
+    const { foreignUser, otherOrg } = backend!.fixture;
+    const admin = await backend!.member(foreignUser);
+    const writer = new SqliteFile(path!);
+    const add = (count: number) => {
+      for (let index = 0; index < count; index += 1)
+        writer.run(
+          "INSERT INTO initiatives (id, organisation_id, name, owner_id) VALUES (?, ?, 'Filler', ?)",
+          [crypto.randomUUID(), otherOrg, foreignUser],
+        );
+    };
+    try {
+      writer.run("BEGIN");
+      add(199);
+      writer.run("COMMIT");
+      const full = valueOf(await backend!.shell(admin));
+      expect("directory" in full && full.directory.items).toHaveLength(200);
+      add(1);
+      expect(valueOf(await backend!.shell(admin))).not.toHaveProperty("directory");
+    } finally {
+      writer.run("DELETE FROM initiatives WHERE name = 'Filler'");
+      writer.close();
+    }
+  });
 });
 
 describe.skipIf(!testDatabase)("the PostgreSQL initiative read store", () => {
