@@ -2,7 +2,7 @@ import { decisionCommentKey } from "@/integrations/decisions/comments.ts";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
-import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
+import { refreshDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -10,6 +10,7 @@ import {
   useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
+import { refreshReads } from "@/integrations/live/refresh.ts";
 import { designIssueId } from "./lifecycle.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -56,10 +57,8 @@ export function useDecisionRefresh(
     const issueId = decision && designIssueId(decision);
 
     if (issueId && (change === null || change.issueId === issueId)) {
-      invalidateDesignHistory(queryClient, issueId, "decision");
-      void queryClient.invalidateQueries({
-        queryKey: issueKeys.detail(issueId),
-      });
+      refreshDesignHistory(queryClient, issueId);
+      refreshReads(queryClient, { queryKey: issueKeys.detail(issueId) });
     }
 
     const linked =

@@ -1,4 +1,5 @@
 import { useWorkDirectory } from "@/integrations/projects/work-directory.ts";
+import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import {
   liveProjectKeys,
   projectByKey,
@@ -9,22 +10,27 @@ import {
 } from "@/integrations/decisions/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
+  useOnAccessChange,
+  useWatchProjects,
+} from "@/integrations/live/hooks.ts";
+import { useServices } from "@/app/services-context.ts";
+import {
   loggableProjects,
   projectChoices,
   viewOnlyInitiatives,
 } from "./access.ts";
 import { useDecisionFilters } from "./use-decision-filters.ts";
-import { useLogRefresh } from "./use-log-refresh.ts";
 import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
- * counts, what the person may do, and the live and access refreshes.
+ * counts, what the person may do, and the access refresh.
  */
 export function useDecisionLog() {
   const filterState = useDecisionFilters();
 
   const identity = useIdentity();
+  const { queryClient } = useServices();
   const { project: asked } = filterState.filters;
   const directory = useWorkDirectory(filterState.inProject, asked ?? undefined);
   const projects = directory.data ?? [];
@@ -57,7 +63,12 @@ export function useDecisionLog() {
       ? [...liveProjectKeys(projects)]
       : [filters.project];
 
-  useLogRefresh(watched);
+  useWatchProjects(watched);
+
+  // Access changed: what was shown may be out of reach now.
+  useOnAccessChange(() => {
+    void queryClient.resetQueries({ queryKey: decisionKeys.all });
+  });
 
   return {
     ...filterState,

@@ -1,56 +1,78 @@
-import { hashKey } from "@tanstack/react-query";
+import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
 
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
-
-/** The longest a change waits for the read that shows it. */
+/** The least time between two refreshes of one query. */
 export const burstMs = 1000;
 
 interface Refresh {
-  readonly queryKey: QueryKey;
-  /** Leaves out the reads whose keys only start with `queryKey`. */
-  readonly exact?: boolean;
+  /** An event came after the last refresh began. */
+  again: boolean;
 }
 
-/** The reads each client did less than `burstMs` ago, and whether to do them again. */
-const recent = new WeakMap<QueryClient, Map<string, { again: boolean }>>();
+type Refreshes = Map<Query, Refresh>;
 
-/**
- * Reads what is under `queryKey` again after a live event. The first event
- * reads at once. Those within `burstMs` of a read share one more, whichever
- * component asks, and even when the page that asked has gone by then.
- */
-export function refreshReads(client: QueryClient, refresh: Refresh) {
-  const bursts = recent.get(client) ?? new Map<string, { again: boolean }>();
-  const id = hashKey([refresh.queryKey, refresh.exact === true]);
-  const running = bursts.get(id);
+/** The queries of each client that wait for a refresh, or had one less than `burstMs` ago. */
+const byClient = new WeakMap<QueryClient, Refreshes>();
 
-  recent.set(client, bursts);
+async function refreshNext(
+  refreshes: Refreshes,
+  query: Query,
+  refresh: Refresh,
+): Promise<void> {
+  // A turn later at least, as one write can send several events. A read that
+  // is under way can predate the event: it finishes, and another follows.
+  await Promise.allSettled([query.promise]);
 
-  if (running) {
-    running.again = true;
+  if (refreshes.get(query) !== refresh) return;
+
+  if (query.promise) {
+    await refreshNext(refreshes, query, refresh);
 
     return;
   }
 
-  const burst = { again: false };
+  // The read that finished has cleared the mark.
+  if (refresh.again) query.invalidate();
 
-  const read = () => {
-    burst.again = false;
-    // On a page that was left, a read from before the change must not finish
-    // and count as fresh.
-    void client.cancelQueries({
-      ...refresh,
-      type: "inactive",
-      predicate: ({ state }) => state.data !== undefined,
-    });
-    void client.invalidateQueries(refresh);
-    setTimeout(() => {
-      if (burst.again) read();
-      else bursts.delete(id);
-    }, burstMs);
-  };
+  if (!refresh.again || !query.isActive()) {
+    refreshes.delete(query);
 
-  bursts.set(id, burst);
-  // One write can send several events at once.
-  queueMicrotask(read);
+    return;
+  }
+
+  refresh.again = false;
+  // The query itself holds a failure, for what shows it.
+  void Promise.allSettled([query.fetch()]);
+  setTimeout(() => void refreshNext(refreshes, query, refresh), burstMs);
+}
+
+/**
+ * Reads the matching queries again after a live event: at once, or when the
+ * read that is under way has finished. All events within `burstMs` share one
+ * more read, whoever asks for it. A query that nothing shows is only marked
+ * stale, for its next visit.
+ */
+export function refreshReads(client: QueryClient, filters: QueryFilters) {
+  const refreshes: Refreshes = byClient.get(client) ?? new Map();
+
+  byClient.set(client, refreshes);
+
+  for (const query of client.getQueryCache().findAll(filters)) {
+    query.invalidate();
+    const waiting = refreshes.get(query);
+
+    if (waiting) {
+      waiting.again = true;
+      continue;
+    }
+
+    const refresh = { again: true };
+
+    refreshes.set(query, refresh);
+    void refreshNext(refreshes, query, refresh);
+  }
+}
+
+/** Forgets the refreshes that wait, when what they would read is forgotten too. */
+export function dropRefreshes(client: QueryClient) {
+  byClient.get(client)?.clear();
 }

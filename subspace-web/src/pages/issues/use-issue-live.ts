@@ -1,8 +1,5 @@
 import { useServices } from "@/app/services-context.ts";
-import {
-  invalidateDesignHistory,
-  invalidateDesignProposals,
-} from "@/integrations/issues/design-cache.ts";
+import { refreshDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
@@ -35,52 +32,39 @@ export function useIssueLive(
   const { queryClient } = useServices();
 
   useOnDecisionChange(() => {
-    if (issue) invalidateDesignProposals(queryClient, issue.id);
+    if (issue)
+      refreshReads(queryClient, {
+        queryKey: issueKeys.designProposals(issue.id),
+      });
   });
 
   useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
-    if (!issue) {
-      refreshReads(queryClient, { queryKey: issueKeys.detail(key) });
+    if (!issue) return;
 
-      return;
-    }
+    const pages = queryClient.getQueryData<InfiniteData<Page<IssueRelation>>>(
+      issueKeys.relationsAfter(
+        issue.identifier,
+        issue.relations.nextCursor ?? "",
+      ),
+    )?.pages;
 
-    const cursor = issue.relations.nextCursor;
-
-    const pages =
-      cursor === null
-        ? undefined
-        : queryClient.getQueryData<InfiniteData<Page<IssueRelation>>>(
-            issueKeys.relationsAfter(issue.identifier, cursor),
-          )?.pages;
-
-    const reads =
-      change === null
-        ? "all"
-        : changedReads(
-            change,
-            issue,
-            mergeRelationPages(issue.relations, pages),
-          );
+    const relations = mergeRelationPages(issue.relations, pages);
+    const reads = change ? changedReads(change, issue, relations) : "all";
 
     if (reads === null) return;
 
-    if (reads === "all")
-      invalidateDesignHistory(queryClient, issue.id, "issue");
+    if (reads === "all") refreshDesignHistory(queryClient, issue.id);
 
     // Evidence and activity are keyed by the issue's UUID.
     for (const reference of new Set([key, issue.id, issue.identifier])) {
-      const detail = issueKeys.detail(reference);
+      refreshReads(queryClient, {
+        queryKey: issueKeys.detail(reference),
+        exact: reads !== "all",
+      });
 
-      if (reads === "all") {
-        refreshReads(queryClient, { queryKey: detail });
-        continue;
-      }
-
-      refreshReads(queryClient, { queryKey: detail, exact: true });
-
-      for (const read of reads)
-        refreshReads(queryClient, { queryKey: read(reference) });
+      if (reads !== "all")
+        for (const read of reads)
+          refreshReads(queryClient, { queryKey: read(reference) });
     }
   });
 

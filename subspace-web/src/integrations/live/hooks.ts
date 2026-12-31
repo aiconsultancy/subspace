@@ -21,6 +21,17 @@ export function useLiveStatus() {
   return useSyncExternalStore(live.subscribeStatus, live.getStatus);
 }
 
+/** Keeps the events of `projectKeys` coming, for reads that follow them everywhere. */
+export function useWatchProjects(projectKeys: readonly string[]) {
+  const { live } = useServices();
+  const keyList = projectKeys.join(",");
+
+  useEffect(
+    () => live.watch(keyList === "" ? [] : keyList.split(",")),
+    [live, keyList],
+  );
+}
+
 /**
  * Keeps a page current: watches `projectKeys` on the live stream and calls
  * `refresh` with the change when an issue in one of them changes, or with

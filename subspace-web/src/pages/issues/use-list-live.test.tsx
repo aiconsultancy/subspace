@@ -1,5 +1,6 @@
 import { waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
+import { describe, expect, it } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { liveTestTransport } from "@/test/live-transport.ts";
@@ -8,6 +9,10 @@ import { createTestServices } from "@/test/services.ts";
 
 import { useListLive } from "./use-list-live.ts";
 
+import type { QueryKey } from "@tanstack/react-query";
+
+const listReads = [issueKeys.lists, issueKeys.allTrackers, issueKeys.counts];
+
 function Harness() {
   useListLive(["PLAT"], () => {});
 
@@ -15,37 +20,40 @@ function Harness() {
 }
 
 describe("useListLive", () => {
-  it("coalesces a rapid burst of SSE events into a single batched invalidation", async () => {
+  it("reads the rows, trackers and counts once for changes that arrive together", async () => {
     const live = liveTestTransport();
     const services = createTestServices({ transport: live.transport });
-    const spy = vi.spyOn(services.queryClient, "invalidateQueries");
+    const reads: QueryKey[] = [];
+
+    const leave = listReads.map((queryKey) => {
+      services.queryClient.setQueryData(queryKey, []);
+
+      return new QueryObserver(services.queryClient, {
+        queryKey,
+        queryFn: () => {
+          reads.push(queryKey);
+
+          return [];
+        },
+      }).subscribe(() => {});
+    });
 
     services.live.start();
     renderWithProviders(<Harness />, services);
-
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
+      expect(services.queryClient.isFetching()).toBe(0);
     });
+    reads.length = 0;
 
-    for (let i = 0; i < 10; i++) {
-      live.change("PLAT", `issue-${i}`, `PLAT-${i}`);
-    }
+    for (let i = 0; i < 10; i++) live.change("PLAT", `issue-${i}`, `PLAT-${i}`);
 
     await waitFor(() => {
-      expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
+      expect(reads).not.toHaveLength(0);
     });
+    expect(reads).toStrictEqual(listReads);
 
-    // Count only invalidations that can fetch active issue lists.
-    const keys = spy.mock.calls
-      .filter(([filter]) => filter?.refetchType !== "none")
-      .map(([filter]) => filter?.queryKey)
-      .filter((key) => key?.[0] === "issues");
-
-    expect(keys).toStrictEqual([
-      issueKeys.lists,
-      issueKeys.allTrackers,
-      issueKeys.counts,
-    ]);
+    for (const stop of leave) stop();
   });
 
   it("marks inactive lists stale while another page keeps the stream open", async () => {
@@ -62,12 +70,11 @@ describe("useListLive", () => {
       await waitFor(() => {
         expect(live.watched()).toContain("PLAT");
       });
-      const lists = [issueKeys.lists, issueKeys.counts, issueKeys.allTrackers];
 
-      for (const queryKey of lists) queryClient.setQueryData(queryKey, []);
+      for (const queryKey of listReads) queryClient.setQueryData(queryKey, []);
       live.change("PLAT", "issue-1", "PLAT-1");
 
-      for (const queryKey of lists)
+      for (const queryKey of listReads)
         expect(queryClient.getQueryState(queryKey)).toMatchObject({
           isInvalidated: true,
           fetchStatus: "idle",

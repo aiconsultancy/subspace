@@ -3,11 +3,7 @@ import { useState } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { useDecisionList } from "@/integrations/decisions/queries.ts";
-import {
-  affectsDecisions,
-  useActivityRefresh,
-  useWatchAllProjects,
-} from "@/integrations/live/activity.ts";
+import { useWatchAllProjects } from "@/integrations/live/activity.ts";
 import { useOnAccessChange } from "@/integrations/live/hooks.ts";
 import { readFilters } from "@/pages/decisions/filters.ts";
 
@@ -48,7 +44,6 @@ export function useAssignedDecisions() {
   );
 
   useWatchAllProjects();
-  useActivityRefresh(decisionKeys.lists, affectsDecisions);
 
   // As on the Decisions page: what was shown may be out of reach now.
   useOnAccessChange(() => {

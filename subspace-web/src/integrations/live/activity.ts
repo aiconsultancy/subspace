@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useServices } from "@/app/services-context.ts";
 
+import { useWatchProjects } from "./hooks.ts";
 import { changedPart } from "./issue-actions.ts";
 import { refreshReads } from "./refresh.ts";
 
@@ -11,9 +12,6 @@ import type { IssueChangeAction, LiveEvent } from "@/lib/live/live-updates.ts";
 
 /** Whether an event can change a read. `badges`: the stream sends the counts itself. */
 type Affects = (event: LiveEvent, badges: boolean) => boolean;
-
-export const affectsDecisions: Affects = ({ type }) =>
-  type === "decisionChanged";
 
 export const affectsInbox: Affects = ({ type }, badges) =>
   !badges &&
@@ -65,11 +63,7 @@ export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
 
 /** For pages that span all projects; the shared stream runs its normal scope and size checks. */
 export function useWatchAllProjects() {
-  const { live } = useServices();
   const { data: projects } = useProjectDirectory();
 
-  useEffect(
-    () => live.watch(projects?.map((project) => project.key) ?? []),
-    [live, projects],
-  );
+  useWatchProjects(projects?.map((project) => project.key) ?? []);
 }

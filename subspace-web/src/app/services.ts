@@ -13,15 +13,11 @@ import { lazyTransport } from "@/lib/live/lazy-transport.ts";
 import { LiveUpdates } from "@/lib/live/live-updates.ts";
 import { createQueryClient } from "@/lib/query-client.ts";
 import { loadRuntimeConfig } from "@/lib/runtime-config.ts";
-import { noteAccessRequired } from "@/integrations/identity/queries.ts";
 
 import { createCatalogueTrail, forgetRecordReads } from "./access-reads.ts";
 import { createAccessResets } from "./access-resets.ts";
-import {
-  liveCacheOptions,
-  refreshReferences,
-  watchStreamScope,
-} from "./live-cache.ts";
+import { liveCacheOptions, watchStreamScope } from "./live-cache.ts";
+import { keepSharedReads } from "./shared-reads.ts";
 
 import type { AccessResets } from "./access-resets.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -78,7 +74,7 @@ export function createServices(options: ServicesOptions = {}): Services {
     onError: (error) => {
       if (error.kind === "unauthorised") auth.noteUnauthorised();
 
-      if (error.kind === "accessRequired") noteAccessRequired(queryClient);
+      if (error.kind === "accessRequired") cache.onAccessRequired();
     },
   });
 
@@ -123,14 +119,10 @@ export function createServices(options: ServicesOptions = {}): Services {
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
 
-    if (event.type === "issueChanged")
-      refreshReferences(queryClient, event.change.identifier);
-
-    if (event.type === "ready" && event.reconnected) {
-      refreshReferences(queryClient);
-      cache.refreshWorkScope();
-    }
+    if (event.type === "ready" && event.reconnected) cache.refreshWorkScope();
   });
+
+  keepSharedReads({ live, queryClient, accessResets });
 
   // Records and their key tiles are forgotten with the access they were read under.
   accessResets.register(() => {

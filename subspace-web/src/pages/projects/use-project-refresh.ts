@@ -6,7 +6,6 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
-  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 import { refreshReads } from "@/integrations/live/refresh.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
@@ -14,26 +13,22 @@ import { projectKeys } from "@/integrations/projects/keys.ts";
 /**
  * Keeps a project's overview current: every read about the project, its
  * trackers and its open decisions (read through the issues' and decisions'
- * keys). While `live`, a change in the project re-reads them in place, and
- * a changed decision re-reads the decisions; an access change clears and
- * re-reads them. Returns the retry for a failed read.
+ * keys). While `live`, a change in the project re-reads them in place, except
+ * the decisions, which follow their own events everywhere; an access change
+ * clears and re-reads them. Returns the retry for a failed read.
  */
 export function useProjectRefresh(projectKey: string, live: boolean) {
   const queryClient = useQueryClient();
-  const decisions = decisionKeys.list(openDecisions(projectKey));
 
-  const queryKeys = [
+  const ownKeys = [
     projectKeys.project(projectKey),
     issueKeys.trackers(projectKey),
-    decisions,
   ];
 
-  useLiveRefresh(live ? [projectKey] : [], () => {
-    for (const queryKey of queryKeys) refreshReads(queryClient, { queryKey });
-  });
+  const queryKeys = [...ownKeys, decisionKeys.list(openDecisions(projectKey))];
 
-  useOnDecisionChange(() => {
-    refreshReads(queryClient, { queryKey: decisions });
+  useLiveRefresh(live ? [projectKey] : [], () => {
+    for (const queryKey of ownKeys) refreshReads(queryClient, { queryKey });
   });
 
   useOnAccessChange(() => {

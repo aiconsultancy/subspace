@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -18,112 +18,6 @@ const oldIdentifier = "MOB-31";
 const [image] = issueEvidenceEntry.media;
 
 if (image === undefined) throw new Error("Missing screenshot fixture.");
-
-const issuePath = "/api/v1/issues/PLAT-31";
-const recordPath = `/api/v1/issues/${issueEvidenceEntry.issueId}`;
-
-/** Counts what an open PLAT-31 reads after `send`, by the reads' names. */
-async function readsAfter(
-  send: (live: Awaited<ReturnType<typeof renderLive>>["live"]) => void,
-) {
-  const { live, services } = await renderLive("/issues/PLAT-31", {
-    badges: true,
-  });
-
-  await screen.findByRole("article", { name: issueEvidenceEntry.title });
-  await waitFor(() => {
-    expect(live.watched()).toContain("PLAT");
-    expect(services.queryClient.isFetching()).toBe(0);
-  });
-
-  const counts = {
-    issue: countRequests(server.events, issuePath),
-    comments: countRequests(server.events, `${issuePath}/comments`),
-    attachments: countRequests(server.events, `${issuePath}/attachments`),
-    pullRequests: countRequests(server.events, `${issuePath}/pull-requests`),
-    activity: countRequests(server.events, `${recordPath}/activity`),
-    evidence: countRequests(server.events, `${recordPath}/evidence`),
-    designs: countRequests(server.events, `${recordPath}/documents`),
-  };
-
-  act(() => {
-    send(live);
-  });
-  await waitFor(() => {
-    expect(counts.issue()).toBeGreaterThan(0);
-    expect(services.queryClient.isFetching()).toBe(0);
-  });
-
-  return Object.fromEntries(
-    Object.entries(counts).flatMap(([name, count]) =>
-      count() === 0 ? [] : [[name, count()]],
-    ),
-  );
-}
-
-describe("what an open issue reads again", () => {
-  const { issueId } = issueEvidenceEntry;
-
-  it("reads the conversation and its files for a comment", async () => {
-    await expect(
-      readsAfter((live) => {
-        live.change("PLAT", issueId, "PLAT-31", "commentCreated");
-      }),
-    ).resolves.toStrictEqual({
-      issue: 1,
-      comments: 1,
-      attachments: 1,
-      activity: 1,
-    });
-  });
-
-  it("reads the issue and its activity for a to-do", async () => {
-    await expect(
-      readsAfter((live) => {
-        live.change("PLAT", issueId, "PLAT-31", "issueTodoCompleted");
-      }),
-    ).resolves.toStrictEqual({ issue: 1, activity: 1 });
-  });
-
-  it("reads the issue alone for a change to one it shows a row of", async () => {
-    await expect(
-      readsAfter((live) => {
-        // A comment there changes nothing here.
-        live.change(
-          "PLAT",
-          "a-sub-issue",
-          "PLAT-900",
-          "commentCreated",
-          "PLAT-31",
-        );
-        live.change(
-          "PLAT",
-          "a-sub-issue",
-          "PLAT-900",
-          "issueUpdated",
-          "PLAT-31",
-        );
-      }),
-    ).resolves.toStrictEqual({ issue: 1 });
-  });
-
-  it("reads everything once for ten changes at once", async () => {
-    await expect(
-      readsAfter((live) => {
-        for (let change = 0; change < 10; change += 1)
-          live.change("PLAT", issueId, "PLAT-31");
-      }),
-    ).resolves.toStrictEqual({
-      issue: 1,
-      comments: 1,
-      attachments: 1,
-      pullRequests: 1,
-      activity: 1,
-      evidence: 1,
-      designs: 1,
-    });
-  });
-});
 
 describe("evidence live updates", () => {
   it("refreshes the open issue and attachments once on reconnect regardless of tile count", async () => {

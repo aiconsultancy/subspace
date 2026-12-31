@@ -1,24 +1,54 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { burstMs, refreshReads } from "./refresh.ts";
+import { burstMs, dropRefreshes, refreshReads } from "./refresh.ts";
 
-const queryKey = ["list"];
+const queryKey = ["issues", "PLAT-1"];
 
-/** A read on screen, and how often it ran. */
-function openList(
-  queryFn = vi.fn<() => Promise<string>>().mockResolvedValue("rows"),
-) {
+/** The server's rows, and a read of them on screen that the test ends itself. */
+function openRead(cached?: string) {
   const client = new QueryClient({
-    defaultOptions: { queries: { staleTime: 30_000 } },
+    defaultOptions: { queries: { staleTime: 30_000, retry: false } },
   });
 
-  client.setQueryData(queryKey, "rows");
+  const answers: (() => void)[] = [];
+  const server = { rows: "first" };
 
-  const observer = new QueryObserver(client, { queryKey, queryFn });
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn: async () => {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      const { rows } = server;
 
-  return { client, queryFn, leave: observer.subscribe(() => {}) };
+      answers.push(() => {
+        resolve(rows);
+      });
+
+      return promise;
+    },
+  });
+
+  if (cached !== undefined) client.setQueryData(queryKey, cached);
+
+  return {
+    client,
+    server,
+    leave: observer.subscribe(() => {}),
+    reads: () => answers.length,
+    /** Ends the newest read with what the server had when it began. */
+    answer: async () => {
+      answers.at(-1)?.();
+      await vi.advanceTimersByTimeAsync(0);
+    },
+    change: (rows: string, filters = { queryKey }) => {
+      server.rows = rows;
+      refreshReads(client, filters);
+    },
+    state: () => client.getQueryState(queryKey),
+  };
 }
+
+const wait = async (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 describe("refreshReads", () => {
   beforeEach(() => {
@@ -30,58 +60,110 @@ describe("refreshReads", () => {
   });
 
   it("reads at once, and once more for all that changes within a second", async () => {
-    const { client, queryFn, leave } = openList();
+    const read = openRead("cached");
 
-    for (let change = 0; change < 10; change += 1) {
-      refreshReads(client, { queryKey });
-      // The first of them is read before the second arrives.
-      await vi.advanceTimersByTimeAsync(burstMs / 20);
-      expect(queryFn).toHaveBeenCalledTimes(1);
+    for (let change = 1; change <= 10; change += 1) {
+      read.change(`change ${String(change)}`);
+      await wait(burstMs / 20);
+      await read.answer();
+      expect(read.reads()).toBe(1);
     }
 
-    await vi.advanceTimersByTimeAsync(burstMs / 2);
-    expect(queryFn).toHaveBeenCalledTimes(2);
-
-    await vi.advanceTimersByTimeAsync(burstMs * 5);
-    expect(queryFn).toHaveBeenCalledTimes(2);
-
-    refreshReads(client, { queryKey });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(queryFn).toHaveBeenCalledTimes(3);
-    leave();
+    await wait(burstMs / 2);
+    await read.answer();
+    await wait(burstMs * 5);
+    expect(read.reads()).toBe(2);
+    expect(read.state()).toMatchObject({
+      data: "change 10",
+      isInvalidated: false,
+    });
   });
 
-  it("reads once for events that arrive together", async () => {
-    const { client, queryFn, leave } = openList();
+  it("reads once for events and filters that match the same query together", async () => {
+    const read = openRead("cached");
 
-    for (let change = 0; change < 10; change += 1)
-      refreshReads(client, { queryKey });
+    read.change("new", { queryKey: ["issues"] });
+    read.change("new");
+    refreshReads(read.client, { queryKey, exact: true });
+    await wait(0);
+    await read.answer();
+    await wait(burstMs * 5);
 
-    await vi.advanceTimersByTimeAsync(burstMs * 5);
-    expect(queryFn).toHaveBeenCalledTimes(1);
-    leave();
+    expect(read.reads()).toBe(1);
+    expect(read.state()?.data).toBe("new");
   });
 
-  it("leaves nothing out of date as fresh when the page has gone", async () => {
-    const slow = Promise.withResolvers<string>();
+  it("follows a first read that events overtook with exactly one more", async () => {
+    const read = openRead();
 
-    const { client, leave } = openList(
-      vi.fn<() => Promise<string>>().mockReturnValue(slow.promise),
-    );
+    for (let change = 1; change <= 3; change += 1) {
+      read.change(`change ${String(change)}`);
+      await wait(burstMs);
+    }
 
-    refreshReads(client, { queryKey });
-    await vi.advanceTimersByTimeAsync(0);
-    // This change comes after the read began, and the page closes before the next.
-    refreshReads(client, { queryKey });
-    leave();
-    await vi.advanceTimersByTimeAsync(burstMs);
-    slow.resolve("rows from before the change");
-    await vi.advanceTimersByTimeAsync(0);
+    expect(read.reads()).toBe(1);
+    await read.answer();
+    expect(read.state()?.data).toBe("first");
+    await read.answer();
+    await wait(burstMs * 5);
 
-    expect(client.getQueryState(queryKey)).toMatchObject({
-      data: "rows",
+    expect(read.reads()).toBe(2);
+    expect(read.state()).toMatchObject({
+      data: "change 3",
+      isInvalidated: false,
+    });
+  });
+
+  it("lets a slow read finish while changes keep coming", async () => {
+    const read = openRead("cached");
+
+    for (let change = 1; change <= 5; change += 1) {
+      read.change(`change ${String(change)}`);
+      await wait(burstMs);
+    }
+
+    expect(read.reads()).toBe(1);
+    await read.answer();
+    expect(read.state()?.data).toBe("change 1");
+    await read.answer();
+    await wait(burstMs * 5);
+
+    expect(read.reads()).toBe(2);
+    expect(read.state()?.data).toBe("change 5");
+  });
+
+  it("marks what nothing shows stale, also when an older read ends later", async () => {
+    const read = openRead("cached");
+
+    read.change("change 1");
+    await wait(0);
+    read.change("change 2");
+    read.leave();
+    await wait(burstMs);
+    await read.answer();
+    await wait(burstMs * 5);
+
+    expect(read.reads()).toBe(1);
+    expect(read.state()).toMatchObject({
+      data: "change 1",
       isInvalidated: true,
       fetchStatus: "idle",
     });
+  });
+
+  it("reads nothing more for a change from before a reset", async () => {
+    const read = openRead("cached");
+
+    read.change("change 1");
+    await wait(0);
+    await read.answer();
+    read.change("change 2");
+    dropRefreshes(read.client);
+    await wait(burstMs * 5);
+    expect(read.reads()).toBe(1);
+
+    read.change("change 3");
+    await wait(0);
+    expect(read.reads()).toBe(2);
   });
 });
