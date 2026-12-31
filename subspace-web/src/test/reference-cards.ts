@@ -54,7 +54,7 @@ export function answerDecisionCard(
   return http.post<PathParams, { references: string[] }>(
     "*/api/v1/resolve",
     async ({ request }) => {
-      const { references } = await request.json();
+      const { references } = await request.clone().json();
 
       if (!references.includes(id)) return undefined;
       await answered();
