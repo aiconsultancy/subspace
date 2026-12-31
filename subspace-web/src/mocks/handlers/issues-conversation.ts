@@ -36,6 +36,9 @@ const forbidden = () => problem(403, "You do not have permission to do that.");
 
 const maxCommentLength = 20_000;
 
+/** A number as the API reads it in a query. `Number` also takes others, such as `1.`. */
+const decimal = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/iu;
+
 function issueFor(reference: string | readonly string[] | undefined) {
   return typeof reference === "string" ? findIssue(reference) : undefined;
 }
@@ -374,12 +377,17 @@ export const handlers = [
       const archived = url.searchParams.get("archived");
 
       const asked = url.searchParams.get("replies");
-      const replies = asked === null ? null : Number(asked);
+      const replies = Number(asked);
 
       if (
         (archived !== null && archived !== "true" && archived !== "false") ||
-        (replies !== null &&
-          !(Number.isInteger(replies) && replies >= 1 && replies <= 10))
+        (asked !== null &&
+          !(
+            decimal.test(asked) &&
+            Number.isInteger(replies) &&
+            replies >= 1 &&
+            replies <= 10
+          ))
       )
         return problem(400, "The request contains invalid fields.");
 
@@ -396,7 +404,7 @@ export const handlers = [
 
       if (page instanceof Response) return page;
 
-      if (replies === null) return HttpResponse.json(page);
+      if (asked === null) return HttpResponse.json(page);
 
       const byRoot = Map.groupBy(
         issueStore().comments,

@@ -24,10 +24,16 @@ describe("the comments mock", () => {
         ],
       },
     });
-    await expect(call(`${comments}?replies=11`)).resolves.toMatchObject({
-      status: 400,
+  });
+
+  it.each([
+    ["01", 200],
+    ["1.", 400],
+    ["11", 400],
+  ])("answers a reply limit of %s as the API does", async (limit, status) => {
+    await expect(call(`${comments}?replies=${limit}`)).resolves.toMatchObject({
+      status,
     });
-    expect((await call(`${comments}?replies=01`)).status).toBe(200);
   });
 });
 
