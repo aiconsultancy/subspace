@@ -379,8 +379,8 @@ describe("activity lines", () => {
         describeActivity(input, context).map(({ id, text }) => [id, text]),
       ).toStrictEqual([
         ["1", "resolved a thread"],
-        ["3", "resolved a thread"],
         ["2", "reopened a thread"],
+        ["3", "resolved a thread"],
       ]);
     }
 

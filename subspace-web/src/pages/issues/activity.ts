@@ -375,5 +375,5 @@ export function describeActivity(
         },
       ];
     })
-    .toSorted((a, b) => a.at.localeCompare(b.at) || b.id.localeCompare(a.id));
+    .toSorted((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
