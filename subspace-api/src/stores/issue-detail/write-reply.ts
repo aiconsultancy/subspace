@@ -29,9 +29,22 @@ export function savedIssueFields(
 }
 
 export type SavedIssueRow = SummaryRow & {
-  readonly labelIds?: readonly string[];
-  readonly duplicateId?: string | null;
+  readonly labelIds: readonly string[];
+  readonly duplicateId: string | null;
 };
+
+export const issueReplyFields = Effect.fnUntraced(function* <E, R>(
+  visible: SummaryRow,
+  saved: SavedIssueRow | undefined,
+  readDuplicate: (id: string) => Effect.Effect<string | undefined, E, R>,
+) {
+  if (saved) {
+    const { duplicateId } = saved;
+    return { row: saved, duplicateId, savedDuplicateId: duplicateId };
+  }
+  const duplicateId = yield* readDuplicate(visible.issue.id);
+  return { row: visible, duplicateId, savedDuplicateId: undefined };
+});
 
 /** The write is committed before this read begins. */
 export function readSavedIssue<A, E, R>(identifier: string, read: Effect.Effect<A, E, R>) {

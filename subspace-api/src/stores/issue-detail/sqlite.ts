@@ -44,7 +44,12 @@ import {
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
-import { readSavedIssue, savedIssueFields, type SavedIssueRow } from "./write-reply";
+import {
+  issueReplyFields,
+  readSavedIssue,
+  savedIssueFields,
+  type SavedIssueRow,
+} from "./write-reply";
 
 /** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
 export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
@@ -91,20 +96,24 @@ function loadDetail(
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssuesSqlite(tx, org).where(where),
+      (where) => joinedIssuesSqlite(tx, org, {}).where(where),
       (where) => tx.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const row = saved ?? visibleRow;
+    const { row, duplicateId, savedDuplicateId } = yield* issueReplyFields(
+      visibleRow,
+      saved,
+      (id) =>
+        Effect.map(
+          tx.all<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, id)),
+          ([target]) => target?.id,
+        ),
+    );
     const issue = row.issue;
     const issueId = issue.id;
-    const duplicateId = saved
-      ? (saved.duplicateId ?? null)
-      : (yield* tx.all<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, issueId)))[0]
-          ?.id;
     const relations = yield* relationPageSqlite(
       tx,
       member,
@@ -113,13 +122,13 @@ function loadDetail(
       {
         limit: issueDetailRelationsLimit,
       },
-      saved ? duplicateId : undefined,
+      savedDuplicateId,
     );
     const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
-      ? yield* joinedIssuesSqlite(tx, org).where(
+      ? yield* joinedIssuesSqlite(tx, org, {}).where(
           and(eq(issues.organisationId, org), readable, inArray(issues.id, linkedIds)),
         )
       : [];

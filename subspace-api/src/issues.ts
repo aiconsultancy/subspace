@@ -72,6 +72,7 @@ import {
 } from "./stores/issue-detail/response";
 import { getIssueSqlite, listRelationsSqlite } from "./stores/issue-detail/sqlite";
 import {
+  issueReplyFields,
   readSavedIssue,
   savedIssueFields,
   type SavedIssueRow,
@@ -140,10 +141,14 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function joinedIssues(db: Db, org: string, saved?: ReturnType<typeof savedIssueFields>) {
+function joinedIssues<Fields extends Partial<ReturnType<typeof savedIssueFields>>>(
+  db: Db,
+  org: string,
+  fields: Fields,
+) {
   const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...saved })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...fields })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)
@@ -198,22 +203,24 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssues(db, org).where(where),
+      (where) => joinedIssues(db, org, {}).where(where),
       (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const row = saved ?? visibleRow;
+    const { row, duplicateId, savedDuplicateId } = yield* issueReplyFields(
+      visibleRow,
+      saved,
+      (id) =>
+        Effect.map(
+          db.execute<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, id), "objects"),
+          ([target]) => target?.id,
+        ),
+    );
     const issue = row.issue;
     const id = issue.id;
-    const duplicateId = saved
-      ? (saved.duplicateId ?? null)
-      : (yield* db.execute<{ id: string }>(
-          duplicateTargetQuery({ issueRelations }, org, id),
-          "objects",
-        ))[0]?.id;
     const relations = yield* relationPagePostgres(
       db,
       member,
@@ -222,13 +229,13 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
       {
         limit: issueDetailRelationsLimit,
       },
-      saved ? duplicateId : undefined,
+      savedDuplicateId,
     );
     const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
-      ? yield* joinedIssues(db, org).where(
+      ? yield* joinedIssues(db, org, {}).where(
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
@@ -284,7 +291,7 @@ export function issueRowsById(
     if (!ids.length) return [];
     const policy =
       snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
-    const rows = yield* joinedIssues(db, member.organisationId).where(
+    const rows = yield* joinedIssues(db, member.organisationId, {}).where(
       and(
         inOrg(member),
         visibleProjectFilter(policy, projects.id, projects.initiativeId),
@@ -329,7 +336,7 @@ const orderKeys = issueOrderKeys(
 function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50, cursor?: string) {
   return Effect.gen(function* () {
     const position = yield* issuePagePosition(scope, cursor, (id) =>
-      joinedIssues(db, scope.org).where(and(where, eq(issues.id, id))),
+      joinedIssues(db, scope.org, {}).where(and(where, eq(issues.id, id))),
     );
     const keys = [...issueSortFields(scope).map((field) => orderKeys[field]), issues.id];
     const after = position
@@ -338,7 +345,7 @@ function issuePage(db: Db, where: SQL | undefined, scope: IssueScope, limit = 50
           sql`, `,
         )})`
       : undefined;
-    const selected = yield* joinedIssues(db, scope.org)
+    const selected = yield* joinedIssues(db, scope.org, {})
       .where(and(where, after))
       .orderBy(...keys)
       .limit(limit + 1);

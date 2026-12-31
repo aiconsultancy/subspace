@@ -24,14 +24,14 @@ export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
 }
 
-export function joinedIssuesSqlite(
+export function joinedIssuesSqlite<Fields extends Partial<ReturnType<typeof savedIssueFields>>>(
   db: Pick<SqliteDatabase, "select">,
   organisationId: string,
-  saved?: ReturnType<typeof savedIssueFields>,
+  fields: Fields,
 ) {
   const joins = issueJoinsSqlite(organisationId);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...saved })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...fields })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)
@@ -49,7 +49,9 @@ export function issuePageSqlite(
   return Effect.gen(function* () {
     const scoped = and(eq(issues.organisationId, organisationId), where);
     const position = yield* issuePagePosition(scope, cursor, (id) =>
-      joinedIssuesSqlite(db, organisationId).where(and(scoped, eq(issues.id, id.toLowerCase()))),
+      joinedIssuesSqlite(db, organisationId, {}).where(
+        and(scoped, eq(issues.id, id.toLowerCase())),
+      ),
     );
     const columns = [...issueSortFields(scope).map((field) => keys[field]), issues.id];
     const after = position
@@ -58,7 +60,7 @@ export function issuePageSqlite(
           sql`, `,
         )})`
       : undefined;
-    const selected = yield* joinedIssuesSqlite(db, organisationId)
+    const selected = yield* joinedIssuesSqlite(db, organisationId, {})
       .where(and(scoped, after))
       .orderBy(...columns)
       .limit(limit + 1);
