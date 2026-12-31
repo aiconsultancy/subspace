@@ -25,6 +25,7 @@ type Comment = Versioned & {
   resolved: boolean;
   deletedAt: string | null;
 };
+type CommentReceipt = Omit<Comment, "body" | "passage" | "replyCount">;
 type Notice = {
   id: string;
   type: string;
@@ -689,7 +690,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const doc = await stack.create(nav, "By tool", "Sail north. Sail south.");
       const document = doc.id;
       const passage = { revisionNumber: 1, quote: "Sail south." };
-      const root = await tool<{ id: string }>(
+      const root = await tool<CommentReceipt>(
         "subspace_create_document_comment",
         { document, body: "Why south?", passage },
         contributor,
@@ -699,10 +700,19 @@ for (const engine of ["sqlite", "postgres"] as const) {
         body: "For the wind.",
         parentCommentId: root.id,
       });
+      const receipt = { documentId: document, deletedAt: null, resolved: false };
+      expect(root).toEqual({ ...receipt, id: root.id, parentCommentId: null, version: 1 });
       const list = (args: object) =>
         tool<Page<Comment>>("subspace_list_document_comments", { document, ...args }, viewer);
       expect(await list({})).toMatchObject({
-        items: [{ id: root.id, replyCount: 1, passage: { ...passage, before: "Sail north. " } }],
+        items: [
+          {
+            id: root.id,
+            body: "Why south?",
+            replyCount: 1,
+            passage: { ...passage, before: "Sail north. " },
+          },
+        ],
       });
       expect(await list({ rootId: root.id })).toMatchObject({
         items: [{ id: reply.id, parentCommentId: root.id, body: "For the wind." }],
@@ -710,24 +720,30 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
       const comment = { document, commentId: reply.id };
       expect(
-        await tool<Comment>("subspace_edit_document_comment", {
+        await tool<CommentReceipt>("subspace_edit_document_comment", {
           ...comment,
           body: "For the tide.",
         }),
-      ).toMatchObject({ version: 2 });
+      ).toEqual({ ...receipt, id: reply.id, parentCommentId: root.id, version: 2 });
       expect(await list({ rootId: root.id })).toMatchObject({
         items: [{ id: reply.id, body: "For the tide.", version: 2 }],
       });
       expect(
-        await tool<Comment>("subspace_set_document_comment_resolution", {
+        await tool<CommentReceipt>("subspace_set_document_comment_resolution", {
           document,
           rootId: root.id,
           resolved: true,
         }),
-      ).toMatchObject({ resolved: true });
+      ).toEqual({ ...receipt, id: root.id, parentCommentId: null, resolved: true, version: 2 });
       expect(
-        await tool<Comment>("subspace_delete_document_comment", { ...comment, version: 2 }),
-      ).toMatchObject({ id: reply.id, deletedAt: expect.any(String) });
+        await tool<CommentReceipt>("subspace_delete_document_comment", { ...comment, version: 2 }),
+      ).toEqual({
+        ...receipt,
+        id: reply.id,
+        parentCommentId: root.id,
+        deletedAt: expect.any(String),
+        version: 3,
+      });
       expect(await list({ rootId: root.id })).toMatchObject({
         items: [{ id: reply.id, body: "" }],
       });

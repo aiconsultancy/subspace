@@ -425,8 +425,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         version: entry.version,
         note: null,
       });
-      expect(updated).toMatchObject({ version: entry.version + 1 });
-      expect(updated).not.toHaveProperty("note");
+      expect(updated).toEqual({ ...entry, version: entry.version + 1 });
       expect((await list(id)).items[0]?.note).toBeNull();
       expect(
         await refusal(
@@ -436,7 +435,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         ),
       ).toMatchObject({ currentVersion: updated.version });
       await refusal("remove_issue_evidence", { ...target, version: entry.version }, 409);
-      await value("remove_issue_evidence", { ...target, version: updated.version });
+      expect(await value("remove_issue_evidence", { ...target, version: updated.version })).toEqual(
+        { ...entry, version: updated.version + 1 },
+      );
       expect((await list(issue)).items).toEqual([]);
     });
 

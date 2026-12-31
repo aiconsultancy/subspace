@@ -219,7 +219,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
       test("dates an answer apart from the date given when the decision was logged", async () => {
-        const { admin, lead, json, run } = fixture;
+        const { admin, lead, json, mcp, run } = fixture;
         /** The decision's dates, which its detail, list item and search hit must agree on. */
         const dates = async (decision: Decision) => {
           const [detail, list, found] = await Promise.all([
@@ -239,7 +239,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
         const proposal = await create();
         expect(await dates(proposal)).toEqual({ decidedOn: given, answeredAt: null });
-        const answer = await accepted(proposal);
+        const decision = "Record the date separately.";
+        const edited = await mcp(admin, "subspace_update_decision", {
+          decisionId: proposal.identifier,
+          changes: { version: proposal.version, decision },
+        });
+        expect(edited).not.toHaveProperty("decision");
+        expect(await json(200, admin, path(proposal))).toMatchObject({ decision });
+        const answer = await accepted(edited);
         expect(answer.acceptedAt).toEqual(expect.any(String));
         expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
         // An answer saved before provenances were still answered a proposal.
@@ -255,6 +262,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         const reopened = await change(rejected, { status: "proposed", reason: "Ask again" });
         expect(await dates(reopened)).toEqual({ decidedOn: given, answeredAt: null });
+        const reason = "We have enough information.";
+        const withdrawn = await mcp(admin, "subspace_withdraw_decision", {
+          decisionId: reopened.identifier,
+          version: reopened.version,
+          reason,
+        });
+        expect(withdrawn).not.toHaveProperty("withdrawalReason");
+        expect(withdrawn).toMatchObject({ status: "withdrawn" });
+        expect(await json(200, admin, path(reopened))).toMatchObject({ withdrawalReason: reason });
 
         for (const status of ["accepted", "rejected"]) {
           const logged = await create({ status });
@@ -383,7 +399,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           body,
         })) as Comment;
         expect(routine).toMatchObject({ kind: "update", needsAttention: false });
+        expect(routine).not.toHaveProperty("body");
         const item = `${discussion}/${routine.id}`;
+        expect(await json(200, reader, item)).toMatchObject({ body });
         const edit = (version: number, fields: object, code = 200) =>
           json<Comment>(code, recorder, item, "PUT", { version, body, ...fields });
         expect(await edit(1, { needsAttention: true })).toMatchObject({
@@ -605,6 +623,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           requiredApprovers: approvers.map((userId) => ({ userId })),
           approvalProgress: { mode: "all", ruleVersion, approvers, approvedBy: [admin.id] },
         });
+        expect(first).not.toHaveProperty("decision");
         const approved = await mcp(lead, "subspace_set_decision_status", {
           ...vote,
           version: first.version,

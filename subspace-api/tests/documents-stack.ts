@@ -121,12 +121,18 @@ export async function documentsStack(engine: Engine) {
     const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params };
     const response = await api.call("/mcp", await by.token(), "POST", call);
     const { result } = (await response.json()) as {
-      result: { isError: boolean; structuredContent: { status?: number } };
+      result: {
+        isError: boolean;
+        structuredContent: { status?: number };
+        content: { text: string }[];
+      };
     };
     const answer = JSON.stringify(result).slice(0, 600);
     expect(result.isError ? result.structuredContent.status : 200, `${name}: ${answer}`).toBe(
       status,
     );
+    if (status === 200)
+      expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
     return result.structuredContent as T;
   }
 

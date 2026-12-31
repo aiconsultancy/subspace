@@ -88,6 +88,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           relayedCrew: author,
         });
         expect(order.items.map(({ id }) => id)).toEqual(todoIds);
+        for (const row of order.items) expect(row).not.toHaveProperty("text");
         const ordered = (await readTodos()).items;
         expect(ordered[0]).toEqual(saved);
         for (const row of ordered.slice(1)) expect(row.updatedRelayedCrew).toEqual(author);
@@ -98,6 +99,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           version: 2,
         });
         expect(reopened).toMatchObject({ id: todoId, version: 3, done: false });
+        expect(reopened).not.toHaveProperty("text");
         expect((await readTodos()).items[0]).toMatchObject({
           relayedCrew: author,
           updatedRelayedCrew: null,
@@ -105,7 +107,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         const removal = { issue, todoId, version: 3, relayedCrew: reviewer };
         expect(await tool(admin, "delete_todo", removal, true)).toMatchObject({ status: 400 });
-        await tool(captain, "delete_todo", removal);
+        expect(await tool(captain, "delete_todo", removal)).toEqual(reopened);
         const remaining = await request<Page>(admin, "GET", path);
         expect(remaining.items).toEqual(ordered.slice(1));
         const activity = await request<{ items: { kind: string; data: unknown }[] }>(

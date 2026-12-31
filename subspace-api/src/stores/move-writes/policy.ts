@@ -38,24 +38,21 @@ export function moveIssueWith(
     yield* store.addAliases(
       plan.issues.map((row) => ({ identifier: row.oldIdentifier, issueId: row.id })),
     );
+    const moved: MoveItem[] = [];
     for (const [index, row] of plan.issues.entries()) {
       const projectRank = yield* store.allocateRank({ projectId: plan.destination.id });
-      yield* store.moveIssue(
-        row.id,
-        changeFor(plan.destination.id, plan.firstNumber + index, row, projectRank),
-      );
+      const change = changeFor(plan.destination.id, plan.firstNumber + index, row, projectRank);
+      yield* store.moveIssue(row.id, change);
       yield* store.recordMoved(row.id, {
         oldIdentifier: row.oldIdentifier,
         newIdentifier: row.newIdentifier,
         sourceProjectId: plan.source.id,
       });
+      moved.push({ ...row, version: change.version });
     }
     yield* store.setNextIssueNumber(plan.destination.id, plan.firstNumber + plan.issues.length);
     if (before.parentId) yield* refreshTrackerStates(store.trackers, [before.parentId]);
-    return {
-      id: plan.issues[0]!.id,
-      moved: plan.issues.map((row) => ({ ...row, version: row.version + 1 })),
-    };
+    return { id: plan.issues[0]!.id, moved };
   });
 }
 

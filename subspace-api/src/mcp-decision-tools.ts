@@ -28,7 +28,7 @@ const decision = { decisionId: DecisionRef };
 const project = { project: Ref };
 const decisionReceipt = {
   receipt: (decision: Effect.Success<ReturnType<typeof changeDecision>>) => {
-    const { approvalProgress, answerProvenance } = decision;
+    const { approvalProgress, answerProvenance, assignee } = decision;
     return {
       ...Struct.pick(decision, [
         "id",
@@ -55,6 +55,7 @@ const decisionReceipt = {
         "supersededById",
         "chatExpiresAt",
       ]),
+      assignee: assignee && Struct.pick(assignee, ["userId", "displayName"]),
       approvalProgress:
         approvalProgress &&
         Struct.pick(approvalProgress, ["mode", "approvers", "approvedBy", "ruleVersion"]),

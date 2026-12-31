@@ -85,21 +85,28 @@ for (const backend of ["sqlite", "postgres"] as const) {
     }
 
     async function call<T>(name: Tool, args: object, status = 200, person = admin) {
-      const result = await rpc<{ isError: boolean; structuredContent: T & { status?: number } }>(
-        "tools/call",
-        { name, arguments: args },
-        person,
-      );
+      const result = await rpc<{
+        isError: boolean;
+        structuredContent: T & { status?: number };
+        content: { text: string }[];
+      }>("tools/call", { name, arguments: args }, person);
       expect(
         result.isError,
         `${name}: ${JSON.stringify(result.structuredContent).slice(0, 500)}`,
       ).toBe(status !== 200);
       if (status !== 200) expect(result.structuredContent.status).toBe(status);
+      else expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
       return result.structuredContent;
     }
 
     async function createInitiative(name: string, parentId?: string) {
-      return call<Item>("subspace_create_initiative", { name, ownerId: admin.id, parentId });
+      const initiative = await call<Item>("subspace_create_initiative", {
+        name,
+        ownerId: admin.id,
+        parentId,
+      });
+      expect(initiative).not.toHaveProperty("description");
+      return initiative;
     }
 
     async function createProject(key: string) {
@@ -222,12 +229,23 @@ for (const backend of ["sqlite", "postgres"] as const) {
         member,
       );
 
-      const fleet = await rest<Item>(201, "/fleets", "POST", {
+      const fleetInput = {
         name: "Navigation Fleet",
         slug: "navigation",
         ircHost: "irc.example.com",
         ircPort: 6697,
         ircTls: true,
+      };
+      const fleet = await call<Item>("subspace_create_fleet", { fleet: fleetInput });
+      const { name, slug } = fleetInput;
+      expect<unknown>(fleet).toEqual({ id: expect.any(String), version: 1, name, slug });
+      const updatedFleet = await call<Item>("subspace_update_fleet", {
+        reference: fleet.id,
+        changes: { version: fleet.version, ircHost: "irc2.example.com" },
+      });
+      expect(updatedFleet).toEqual({ ...fleet, version: fleet.version + 1 });
+      expect(await call("subspace_get_fleet", { reference: fleet.id })).toMatchObject({
+        ircHost: "irc2.example.com",
       });
       const assigned = await call<Item>("subspace_set_initiative_fleets", {
         initiativeId: parent.id,
@@ -235,6 +253,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         fleetIds: [fleet.id],
       });
       expect(assigned).toMatchObject({ fleetIds: [fleet.id] });
+      expect(assigned).not.toHaveProperty("description");
       await call(
         "subspace_set_initiative_fleets",
         { initiativeId: parent.id, version: assigned.version, fleetIds: [] },
@@ -251,6 +270,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: assigned.version,
       });
       expect(archived).toMatchObject({ archived: true });
+      expect(archived).not.toHaveProperty("description");
       const newProject = await createProject("NAV");
       await call(
         "subspace_set_project_initiative",
@@ -273,10 +293,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
         { initiativeId: child.id, version: archivedChild.version },
         409,
       );
-      await call("subspace_unarchive_initiative", {
+      const restored = await call("subspace_unarchive_initiative", {
         initiativeId: parent.id,
         version: archived.version,
       });
+      expect(restored).not.toHaveProperty("description");
       expect(
         await call("subspace_unarchive_initiative", {
           initiativeId: child.id,
@@ -301,6 +322,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: project.version,
       });
       expect(placed).toMatchObject({ initiativeId: child.id });
+      expect(placed).not.toHaveProperty("description");
       expect(
         await call<Page<Item>>("subspace_list_initiative_projects", {
           initiativeId: initiative.id,
@@ -595,6 +617,29 @@ for (const backend of ["sqlite", "postgres"] as const) {
       expect(await call("subspace_get_review_requirements", { project: "FLOW" })).toMatchObject({
         kinds,
       });
+      const notes = "The collected reports cover the required checks.";
+      const review = await call<Item>("subspace_record_review", {
+        issue: issue.identifier,
+        kind: "spec",
+        model: "fixture-model",
+        reasoning: "high",
+        verdict: "approved",
+        subject: "Reports",
+        revision: "1",
+        notes,
+      });
+      expect<unknown>(review).toEqual({
+        id: expect.any(String),
+        kind: "spec",
+        verdict: "approved",
+        subject: "Reports",
+        revision: "1",
+        documentId: null,
+        documentRevision: null,
+      });
+      expect(await call("subspace_list_reviews", { issue: issue.identifier })).toMatchObject({
+        items: [{ id: review.id, notes }],
+      });
       const moved = await rest(200, `/issues/${issue.identifier}`);
       expect(moved).toMatchObject({ state: { id: replacement.id } });
       expect(
@@ -618,20 +663,39 @@ for (const backend of ["sqlite", "postgres"] as const) {
       const child = await file("Child", parent.id);
       const { version } = await rest<Item>(200, `/issues/${parent.id}`);
       const move = { issue: parent.id, destinationProjectId, version };
-      const { token } = await call<{ token: string }>("subspace_preview_issue_move", move);
+      type MoveRow = Item & { oldIdentifier: string; newIdentifier: string };
+      const { token, issues } = await call<{ token: string; issues: MoveRow[] }>(
+        "subspace_preview_issue_move",
+        move,
+      );
       const receipt = await call<{ issue: Item; moved: Item[] }>("subspace_move_issue", {
         ...move,
         token,
       });
       expect(receipt.issue).not.toHaveProperty("description");
-      expect(receipt.moved).toMatchObject([
-        { id: parent.id, version: receipt.issue.version, oldIdentifier: parent.identifier },
-        { id: child.id, oldIdentifier: child.identifier, newIdentifier: "THERE-3" },
-      ]);
-      await call("subspace_update_issue", {
+      expect(receipt.moved).toEqual(
+        issues.map(({ id, oldIdentifier, newIdentifier, version }) => ({
+          id,
+          oldIdentifier,
+          newIdentifier,
+          version: version + 1,
+        })),
+      );
+      expect(receipt.moved[0]!.version).toBe(receipt.issue.version);
+      const edited = await call<Item>("subspace_update_issue", {
         issue: child.id,
         changes: { version: receipt.moved[1]!.version, title: "Edited after the move" },
       });
+      const archived = await call<Item>("subspace_archive_issue", {
+        issue: child.id,
+        version: edited.version,
+      });
+      expect(archived).not.toHaveProperty("description");
+      const restored = await call("subspace_unarchive_issue", {
+        issue: child.id,
+        version: archived.version,
+      });
+      expect(restored).not.toHaveProperty("description");
     });
   });
 }

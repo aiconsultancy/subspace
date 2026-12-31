@@ -346,25 +346,27 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       test("updates one status across REST and MCP and validates root filters", async () => {
         const { issue, path } = await createIssue("STATUS");
+        const commentReceipt = async (name: string, args: object) => {
+          const result = await tool(name, { issue, ...args });
+          expect(result.isError).toBe(false);
+          expect(result.structuredContent).not.toHaveProperty("body");
+          expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+          return result.structuredContent;
+        };
         const first = await call<Item>(200, `${path}/status`, admin, "PUT", { body: "Working" });
         expect(first).toMatchObject({ kind: "status", version: 1, needsAttention: false });
-        expect(
-          await tool("subspace_set_status_comment", {
-            issue,
-            body: "Done",
-            version: first.version,
-          }),
-        ).toMatchObject({
-          isError: false,
-          structuredContent: { id: first.id, kind: "status", version: 2 },
+        const status = await commentReceipt("subspace_set_status_comment", {
+          body: "Done",
+          version: first.version,
         });
+        expect(status).toMatchObject({ id: first.id, kind: "status", version: 2 });
         expect(
           await tool("subspace_set_status_comment", { issue, body: "Late", version: 1 }),
         ).toMatchObject({
           isError: true,
           structuredContent: { status: 409, currentVersion: 2 },
         });
-        const question = await call<Item>(201, path, admin, "POST", {
+        const question = await commentReceipt("subspace_create_comment", {
           body: "Ready?",
           needsAttention: true,
         });
@@ -398,6 +400,35 @@ for (const engine of ["sqlite", "postgres"] as const) {
             isError: true,
             structuredContent: { status: 400 },
           });
+        const rootId = question.id;
+        const commentPath = `${path}/${rootId}`;
+        expect(listing.items.find(({ id }) => id === rootId)).toMatchObject({ body: "Ready?" });
+        const edited = await commentReceipt("subspace_edit_comment", {
+          commentId: rootId,
+          version: question.version,
+          body: "Ready for review?",
+        });
+        expect(await call(200, commentPath)).toMatchObject({ body: "Ready for review?" });
+        const resolved = await commentReceipt("subspace_set_comment_resolution", {
+          rootId,
+          version: edited.version,
+          resolved: true,
+        });
+        const archived = await commentReceipt("subspace_set_comment_archive", {
+          rootId,
+          version: resolved.version,
+          archived: true,
+        });
+        const restored = await commentReceipt("subspace_set_comment_archive", {
+          rootId,
+          version: archived.version,
+          archived: false,
+        });
+        const deleted = await commentReceipt("subspace_delete_comment", {
+          commentId: rootId,
+          version: restored.version,
+        });
+        expect(deleted).toMatchObject({ deletedAt: expect.any(String) });
       });
 
       test("checks read and write access before disclosing a status", async () => {

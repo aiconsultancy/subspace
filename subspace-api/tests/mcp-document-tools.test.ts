@@ -59,6 +59,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         leadId: stack.lead.id,
       });
       expect(project).toMatchObject({ key: "GUIDE", initiativeId: initiative.id, version: 1 });
+      expect(project).not.toHaveProperty("description");
 
       const text = { title: "Route plan", content: `# Route\n\n${"界".repeat(199_000)}` };
       const made = await tool<Saved>("subspace_create_project_document", {
@@ -123,13 +124,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
         currentRevisionNumber: 2,
       });
 
-      expect(await tool("subspace_archive_document", { document: id })).toMatchObject({
+      const archived = await tool("subspace_archive_document", { document: id });
+      expect(archived).not.toHaveProperty("content");
+      expect(archived).toMatchObject({
         id,
         version: 3,
         archivedAt: expect.any(String),
       });
       await tool("subspace_update_project_document", { ...change, version: 3 }, stack.admin, 409);
-      expect(await tool("subspace_unarchive_document", { document: id })).toMatchObject({
+      const restored = await tool("subspace_unarchive_document", { document: id });
+      expect(restored).not.toHaveProperty("content");
+      expect(restored).toMatchObject({
         id,
         version: 4,
         archivedAt: null,

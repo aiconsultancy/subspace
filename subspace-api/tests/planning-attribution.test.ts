@@ -108,16 +108,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
           cycleId: cycles.items[0]!.id,
           relayedCrew,
         });
-        const milestone = { name: "Release", relayedCrew };
+        const milestone = { name: "Release", description: "Publish the build.", relayedCrew };
         await request(admin, "POST", base + "/milestones", milestone, 400);
         await request(crew, "POST", base + "/milestones", milestone, 400);
-        const { id: milestoneId } = await request<RecordId>(
-          captain,
-          "POST",
-          base + "/milestones",
-          milestone,
-          201,
-        );
+        const createdMilestone = await tool<RecordId>(captain, "create_milestone", {
+          project,
+          ...milestone,
+        });
+        expect(createdMilestone).not.toHaveProperty("description");
+        const { id: milestoneId } = createdMilestone;
         await request(
           captain,
           "PATCH",
@@ -125,35 +124,53 @@ for (const engine of ["sqlite", "postgres"] as const) {
           { version: 1, relayedCrew },
           400,
         );
-        await tool(captain, "update_milestone", {
+        const editedMilestone = await tool<RecordId>(captain, "update_milestone", {
           project,
           milestoneId,
-          version: 1,
+          version: createdMilestone.version,
           name: "Published",
           relayedCrew,
         });
-        await tool(captain, "delete_milestone", { project, milestoneId, version: 2, relayedCrew });
+        expect(editedMilestone).not.toHaveProperty("description");
+        expect(await tool(admin, "list_milestones", { project })).toMatchObject({
+          items: [{ id: milestoneId, name: "Published", description: milestone.description }],
+        });
+        expect(
+          await tool(captain, "delete_milestone", {
+            project,
+            milestoneId,
+            version: editedMilestone.version,
+            relayedCrew,
+          }),
+        ).not.toHaveProperty("description");
         const update = { body: "All done.", health: "onTrack", relayedCrew };
         expect(
           await tool(admin, "create_project_update", { project, ...update }, true),
         ).toMatchObject({ status: 400 });
-        const {
-          update: { id: updateId },
-        } = await tool<{ update: RecordId }>(captain, "create_project_update", {
+        const created = await tool<{ update: RecordId }>(captain, "create_project_update", {
           project,
           ...update,
         });
-        await request(captain, "PATCH", base + "/updates/" + updateId, {
-          version: 1,
+        expect(created.update).not.toHaveProperty("body");
+        const { id: updateId, version: updateVersion } = created.update;
+        const listUpdates = () => tool(admin, "list_project_updates", { project });
+        expect(await listUpdates()).toMatchObject({ items: [{ id: updateId, body: update.body }] });
+        const edited = await tool<{ update: RecordId }>(captain, "update_project_update", {
+          project,
+          updateId,
+          version: updateVersion,
           body: "Ready.",
           relayedCrew,
         });
-        await tool(captain, "delete_project_update", {
+        expect(edited.update).not.toHaveProperty("body");
+        expect(await listUpdates()).toMatchObject({ items: [{ id: updateId, body: "Ready." }] });
+        const deleted = await tool<{ update: RecordId }>(captain, "delete_project_update", {
           project,
           updateId,
-          version: 2,
+          version: edited.update.version,
           relayedCrew,
         });
+        expect(deleted.update).not.toHaveProperty("body");
         const initiative = { ownerId: userId, name: "Planning" };
         await request(admin, "POST", "/api/v1/initiatives", { ...initiative, relayedCrew }, 400);
         const { id: initiativeId } = await request<RecordId>(
@@ -177,11 +194,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
         );
         for (const [action, source] of [
           ["cycleIssuesAdded", "mcp"],
-          ["milestoneCreated", "rest"],
+          ["milestoneCreated", "mcp"],
           ["milestoneUpdated", "mcp"],
           ["milestoneDeleted", "mcp"],
           ["projectUpdateCreated", "mcp"],
-          ["projectUpdateUpdated", "rest"],
+          ["projectUpdateUpdated", "mcp"],
           ["projectUpdateDeleted", "mcp"],
           ["initiative.updated", "rest"],
           ["initiative.updated", "mcp"],

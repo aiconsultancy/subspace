@@ -552,7 +552,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         "subspace_create_project_document",
         {
           title: "MCP child",
-          content: "",
+          content: "Check the channels.",
           parentId: parent.id,
         },
         stack.owner,
@@ -578,6 +578,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         stack.contributor,
       );
       expect(move.document.parentId).toBeNull();
+      expect(move.document).not.toHaveProperty("content");
+      expect(await get(move.document.id)).toMatchObject({ content: "Check the channels." });
       await stack.tool(
         "subspace_set_document_parent",
         {

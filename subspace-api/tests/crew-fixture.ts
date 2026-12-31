@@ -15,18 +15,16 @@ export async function crewFixture(api: Awaited<ReturnType<typeof mcpEvidenceFixt
     return JSON.parse(text) as T;
   }
   async function tool<T>(token: string, name: string, args: object, failure = false) {
-    const { result } = await request<{ result: { isError: boolean; structuredContent: T } }>(
-      token,
-      "POST",
-      "/mcp",
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "subspace_" + name, arguments: args },
-      },
-    );
+    const { result } = await request<{
+      result: { isError: boolean; structuredContent: T; content: { text: string }[] };
+    }>(token, "POST", "/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: "subspace_" + name, arguments: args },
+    });
     expect(result.isError, JSON.stringify(result.structuredContent)).toBe(failure);
+    if (!failure) expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
     return result.structuredContent;
   }
   const signIn = async (email: string) =>

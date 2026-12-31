@@ -862,7 +862,12 @@ describe("MCP Apps over the API", () => {
     );
     expect(logged.isError).toBe(false);
     const { identifier, version } = logged.structuredContent;
-    expect(logged.structuredContent.assigneeId).toBe(ownerId);
+    expect(logged.structuredContent).toMatchObject({
+      assigneeId: ownerId,
+      assignee: { userId: ownerId, displayName: "Owner" },
+    });
+    expect(logged.structuredContent).not.toHaveProperty("decision");
+    expect(JSON.parse(logged.content[0]!.text)).toEqual(logged.structuredContent);
 
     const words = "Keep it in SQLite, it keeps the install simple.";
     const reference = "Local session about the cache";
@@ -918,7 +923,11 @@ describe("MCP Apps over the API", () => {
       headers: { Authorization: `Bearer ${owner}` },
     });
     const full = { ...visible, evidenceReference: reference, evidenceExcerpt: words };
-    expect(await detail.json()).toMatchObject({ answerNotes: words, answerProvenance: full });
+    expect(await detail.json()).toMatchObject({
+      decision: "Store the outbound queue in SQLite.",
+      answerNotes: words,
+      answerProvenance: full,
+    });
     // Over REST, a fleet agent that may not read the comment reads none of the evidence quoting
     // it either, in the decision or in its revisions.
     const rest = async <T>(path: string) => {

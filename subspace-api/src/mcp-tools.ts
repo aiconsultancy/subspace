@@ -749,7 +749,7 @@ export const mcpTools = {
     (member, { issue, ...input }) => previewMove(member, issue, input),
   ),
   subspace_move_issue: tool(
-    "Move an issue using a current preview token. A fleet agent receives 403 when the source or destination project belongs to another fleet.",
+    "Move an issue using a current preview token. Each moved entry in the receipt gives its ID, old and new identifiers, and saved version. The preview gives the state mapping and other effects. A fleet agent receives 403 when the source or destination project belongs to another fleet.",
     false,
     Schema.Struct({ ...issue, ...MoveRequest.fields }),
     (member, { issue, ...input }) => moveIssue(member, issue, input),
@@ -757,19 +757,7 @@ export const mcpTools = {
       receipt: ({ issue, moved }) => ({
         issue: issueReceipt.receipt(issue),
         moved: moved.map((entry) =>
-          Struct.pick(entry, [
-            "id",
-            "version",
-            "oldIdentifier",
-            "newIdentifier",
-            "stateId",
-            "stateName",
-            "cycleCleared",
-            "milestoneCleared",
-            "estimateCleared",
-            "parentDetached",
-            "archived",
-          ]),
+          Struct.pick(entry, ["id", "oldIdentifier", "newIdentifier", "version"]),
         ),
       }),
     },
