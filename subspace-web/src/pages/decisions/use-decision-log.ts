@@ -12,6 +12,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -63,12 +64,16 @@ export function useDecisionLog() {
       ? [...liveProjectKeys(projects)]
       : [filters.project];
 
-  // After a reconnection, read again what is shown, keeping it on screen.
-  useLiveRefresh(watched, (change) => {
-    if (change !== null) return;
-
+  const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: decisionKeys.lists });
     void queryClient.invalidateQueries({ queryKey: decisionKeys.allCounts });
+  };
+
+  useOnDecisionChange(refresh);
+
+  // After a reconnection, read again what is shown, keeping it on screen.
+  useLiveRefresh(watched, (change) => {
+    if (change === null) refresh();
   });
 
   // Access changed: what was shown may be out of reach now.

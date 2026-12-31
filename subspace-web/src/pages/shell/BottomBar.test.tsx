@@ -265,7 +265,7 @@ describe("the bottom bar", () => {
     },
   );
 
-  it("asks again for its own count only", async () => {
+  it("asks again for its own count and the page's", async () => {
     const asked = serveCounts(() => 3);
     const { live, services } = await renderLive("/decisions");
     const bar = await findBar();
@@ -292,7 +292,9 @@ describe("the bottom bar", () => {
     });
     await settled();
 
-    expect(asked.slice(before)).toStrictEqual(["me"]);
+    expect(new Set(asked.slice(before))).toStrictEqual(
+      new Set(["me", "everyone"]),
+    );
   });
 
   it("opens the one drawer and the one palette, and has focus back after", async () => {
