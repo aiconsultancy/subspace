@@ -35,13 +35,13 @@ const index = "<!doctype html><html><head><title>Subspace</title></head><body></
 const script = "console.log('app');";
 const largeScript = script.repeat(200);
 const mainScript = "/assets/index-C0ffee12.js";
-/** Every kind of web file that is sent with gzip, each over the size limit. */
+/** The other kinds of web file that are sent with gzip, each over the size limit. */
 const compressed = {
-  [mainScript]: "text/javascript; charset=utf-8",
   "/assets/index-C0ffee12.css": "text/css; charset=utf-8",
   "/assets/drawing.svg": "image/svg+xml; charset=utf-8",
   "/assets/page.html": "text/html; charset=utf-8",
   "/assets/module.wasm": "application/wasm",
+  "/assets/app.webmanifest": "application/manifest+json",
 };
 const font = "/assets/font.woff2";
 const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
@@ -53,7 +53,7 @@ writeFileSync(join(directory, "assets", "mermaid", "index.html"), index);
 writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
 writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
-for (const path of [...Object.keys(compressed), font])
+for (const path of [mainScript, ...Object.keys(compressed), font])
   writeFileSync(join(directory, path), largeScript);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
@@ -160,7 +160,7 @@ describe("WEB_DIR", () => {
 });
 
 describe("the web app", () => {
-  test("gzips every kind of text file and WebAssembly, and no font", async () => {
+  test("gzips every other kind of text file and WebAssembly, and no font", async () => {
     const request = (path: string) =>
       call(withApp, path, { decompress: false, headers: { "Accept-Encoding": "gzip" } });
     for (const [path, type] of Object.entries(compressed)) {
@@ -172,7 +172,10 @@ describe("the web app", () => {
       ]).toEqual([path, "gzip", type]);
       expect(gunzipSync(Buffer.from(await response.arrayBuffer())).toString()).toBe(largeScript);
     }
-    expect((await request(font)).headers.get("content-encoding")).toBeNull();
+    const plain = await request(font);
+    expect([plain.status, plain.headers.get("content-type")]).toEqual([200, "font/woff2"]);
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(await plain.text()).toBe(largeScript);
   });
 
   test("gzips a static file, revalidates it and answers HEAD and ranges unencoded", async () => {
@@ -184,6 +187,7 @@ describe("the web app", () => {
 
     const response = await request();
     expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(response.headers.get("content-encoding")).toBe("gzip");
     expect(response.headers.get("accept-ranges")).toBeNull();
     expect(response.headers.get("vary")).toBe("Accept-Encoding");
@@ -207,6 +211,7 @@ describe("the web app", () => {
     const range = await request({ Range: "bytes=0-6" });
     expect(range.status).toBe(206);
     expect(range.headers.get("content-encoding")).toBeNull();
+    expect(range.headers.get("vary")).toBe("Accept-Encoding");
     expect(range.headers.get("content-range")).toBe(`bytes 0-6/${largeScript.length}`);
     expect(await range.text()).toBe("console");
 
@@ -316,14 +321,10 @@ describe("the web app", () => {
       const health = await call(port, "/health");
       expect(health.status).toBe(503);
       expect(health.headers.get("content-type")).toContain("json");
-      const openapi = await call(port, "/openapi.json", {
-        decompress: false,
-        headers: { "Accept-Encoding": "gzip" },
-      });
+      const openapi = await call(port, "/openapi.json", { headers: { "Accept-Encoding": "gzip" } });
       expect(openapi.headers.get("content-type")).toContain("application/json");
       expect(openapi.headers.get("content-encoding")).toBe("gzip");
-      const document = gunzipSync(Buffer.from(await openapi.arrayBuffer())).toString();
-      expect(JSON.parse(document)).toHaveProperty("openapi");
+      expect(await openapi.json()).toHaveProperty("openapi");
       expect((await call(port, "/api/v1/me")).status).toBe(401);
     }
     for (const [method, path] of [
