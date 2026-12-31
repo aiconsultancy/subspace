@@ -1,6 +1,7 @@
-import { and, eq, inArray, isNull, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
+import type { ReferenceIds } from "../../db/reference-ids";
 import { commentRootIsArchived } from "../issue-comments/query";
 import { repositoryMapping } from "../github-read-settings/query";
 
@@ -49,7 +50,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     projectRepositories,
   } = schema;
 
-  /** The organisation and issue-id scope shared by the label, comment, todo and head reads. */
+  /** The organisation and issue-id scope shared by the label, worker and head reads. */
   const issueScope = (table: Scoped, ids: readonly string[]) =>
     and(eq(table.organisationId, organisationId), inArray(table.issueId, ids));
 
@@ -61,46 +62,63 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     )}
     where ${repositoryMapping(projectRepositories, organisationId, issues.projectId, pullRequests.repository)})`;
 
+  /**
+   * What takes one row for each issue, in one statement: its comments, to-dos and open blockers,
+   * and each parent that the reader can see. An issue without any has no row.
+   */
+  const counts = (
+    includeIds: ReferenceIds,
+    ids: readonly string[],
+    parents: readonly string[],
+    visible: SQL | undefined,
+  ) => {
+    const visibleIssue = and(
+      eq(issues.organisationId, organisationId),
+      visible && inArray(issues.projectId, visible),
+    );
+    const belongs = (table: { organisationId: AnyColumn }, issueId: AnyColumn) =>
+      and(eq(table.organisationId, organisationId), includeIds(issueId, ids));
+    return sql`
+      select ${comments.issueId} as "issueId", 'comment' as fact,
+        cast(count(*) as integer) as total, 0 as done
+      from ${comments}
+      where ${belongs(comments, comments.issueId)} and ${comments.deletedAt} is null
+        and not ${commentRootIsArchived(comments)}
+      group by ${comments.issueId}
+      union all
+      select ${todos.issueId}, 'todo', cast(count(*) as integer),
+        cast(count(${todos.doneAt}) as integer)
+      from ${todos}
+      where ${belongs(todos, todos.issueId)}
+      group by ${todos.issueId}
+      union all
+      select ${issueRelations.targetId}, 'blocker', cast(count(*) as integer), 0
+      from ${issueRelations}
+      join ${issues} on ${issues.id} = ${issueRelations.sourceId} and ${visibleIssue}
+      join ${states} on ${and(
+        eq(states.organisationId, organisationId),
+        eq(states.id, issues.stateId),
+        eq(states.projectId, issues.projectId),
+      )}
+      where ${belongs(issueRelations, issueRelations.targetId)}
+        and ${issueRelations.kind} = 'blocks' and ${issues.archivedAt} is null
+        and ${states.type} not in ('completed', 'canceled', 'duplicate')
+      group by ${issueRelations.targetId}
+      union all
+      select ${issues.id}, 'parent', 1, 0
+      from ${issues}
+      where ${visibleIssue} and ${includeIds(issues.id, parents)}
+    `;
+  };
+
   return {
-    parents: (ids: readonly string[], visible: SQL | undefined) =>
-      and(
-        eq(issues.organisationId, organisationId),
-        inArray(issues.id, ids),
-        visible === undefined ? undefined : inArray(issues.projectId, visible),
-      ),
+    counts,
     labels: {
       join: and(eq(labels.organisationId, organisationId), eq(labels.id, issueLabels.labelId)),
       filter: (ids: readonly string[]) => issueScope(issueLabels, ids),
     },
-    commentFilter: (ids: readonly string[]) =>
-      and(
-        issueScope(comments, ids),
-        isNull(comments.deletedAt),
-        sql`not ${commentRootIsArchived(comments)}`,
-      ),
     workerFilter: (workers: Scoped, ids: readonly string[]) => issueScope(workers, ids),
-    todoFilter: (ids: readonly string[]) => issueScope(todos, ids),
     headFilter: (ids: readonly string[]) => issueScope(issueActivity, ids),
-    blocked: {
-      issueJoin: and(
-        eq(issues.organisationId, organisationId),
-        eq(issues.id, issueRelations.sourceId),
-      ),
-      stateJoin: and(
-        eq(states.organisationId, organisationId),
-        eq(states.id, issues.stateId),
-        eq(states.projectId, issues.projectId),
-      ),
-      filter: (ids: readonly string[], visible: SQL | undefined) =>
-        and(
-          eq(issueRelations.organisationId, organisationId),
-          inArray(issueRelations.targetId, ids),
-          eq(issueRelations.kind, "blocks"),
-          visible === undefined ? undefined : inArray(issues.projectId, visible),
-          isNull(issues.archivedAt),
-          sql`${states.type} not in ('completed', 'canceled', 'duplicate')`,
-        ),
-    },
     pulls: {
       join: and(
         eq(pullRequests.organisationId, organisationId),

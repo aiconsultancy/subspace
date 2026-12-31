@@ -25,12 +25,14 @@ import {
 import { scopeWorkReferences } from "../../work-references";
 import {
   assembleIssueSnapshot,
+  countedFacts,
   emptySnapshotFacts,
   maxProgressSamples,
   snapshotIssueIds,
   snapshotParentIds,
   snapshotPeopleIds,
   type IssueSnapshotFacts,
+  type SnapshotCount,
   type SnapshotProgress,
   type SnapshotRow,
 } from "./contract";
@@ -66,34 +68,15 @@ function readPostgresIssueFacts(
       },
       organisationId,
     );
-    const parents = snapshotParentIds(rows);
-    const visibleParents =
-      visible && parents.length
-        ? (yield* db
-            .select({ id: issues.id })
-            .from(issues)
-            .where(facts.parents(parents, visible))).map(({ id }) => id)
-        : parents;
+    const { rows: counts } = yield* db.execute<SnapshotCount>(
+      facts.counts(inArray, ids, snapshotParentIds(rows), visible),
+    );
     const labelRows = yield* db
       .select({ issueId: issueLabels.issueId, label: labels })
       .from(issueLabels)
       .innerJoin(labels, facts.labels.join)
       .where(facts.labels.filter(ids))
       .orderBy(asc(labels.name), asc(labels.id));
-    const counting = yield* db
-      .select({ issueId: comments.issueId, count: sql<number>`count(*)::int` })
-      .from(comments)
-      .where(facts.commentFilter(ids))
-      .groupBy(comments.issueId);
-    const todoStats = yield* db
-      .select({
-        issueId: todos.issueId,
-        total: sql<number>`count(*)::int`,
-        done: sql<number>`count(${todos.doneAt})::int`,
-      })
-      .from(todos)
-      .where(facts.todoFilter(ids))
-      .groupBy(todos.issueId);
     const heads = yield* db
       .selectDistinctOn([issueActivity.issueId])
       .from(issueActivity)
@@ -111,12 +94,6 @@ function readPostgresIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
-    const blocked = yield* db
-      .selectDistinct({ id: issueRelations.targetId })
-      .from(issueRelations)
-      .innerJoin(issues, facts.blocked.issueJoin)
-      .innerJoin(states, facts.blocked.stateJoin)
-      .where(facts.blocked.filter(ids, visible));
     const linkedPulls = yield* db
       .select({
         issueId: pullRequestLinks.issueId,
@@ -134,12 +111,9 @@ function readPostgresIssueFacts(
         .where(facts.workerFilter(issueWorkedBy, ids))
         .orderBy(asc(issueWorkedBy.createdAt), asc(issueWorkedBy.userId)),
       labels: labelRows,
-      comments: counting,
-      todos: todoStats,
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
-      blocked: blocked.map(({ id }) => id),
       pulls: linkedPulls,
-      visibleParents,
+      ...countedFacts(counts),
     } satisfies IssueSnapshotFacts;
   });
 }

@@ -62,6 +62,19 @@ export function hasFrontendLabelWith(
   return labelIds.length ? store.frontendLabel([...labelIds]) : Effect.succeed(false);
 }
 
+/** The approval reads for an issue whose labels the caller has already read in the same snapshot. */
+export const withIssueLabels = (
+  store: HumanApprovalReads,
+  labels: readonly { readonly id: string; readonly name: string }[],
+): HumanApprovalReads => ({
+  ...store,
+  issueLabelIds: () => Effect.succeed(labels.map(({ id }) => id)),
+  frontendLabel: (ids) =>
+    Effect.succeed(
+      labels.some(({ id, name }) => ids.includes(id) && name.toLowerCase() === "frontend"),
+    ),
+});
+
 export function approvalItemsWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,

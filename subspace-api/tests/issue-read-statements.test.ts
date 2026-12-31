@@ -154,5 +154,59 @@ for (const engine of ["sqlite", "postgres"] as const) {
       for (const refused of ["0", "11"])
         await stack.call(400, `${path}?replies=${refused}`, stack.viewer);
     }, 60_000);
+
+    test("one issue is read without asking for the same thing twice", async () => {
+      const parent = await create("Parent", { type: "tracker" });
+      const copied = await create("Copied");
+      const main = await create("Main", {
+        parentId: parent.id,
+        relations: { duplicateOf: copied.id },
+      });
+      await create("Child", { parentId: main.id });
+      await create("Blocker", { relations: { blocks: [main.id] } });
+      await discuss(main, 2);
+      const items = [{ text: "One" }, { text: "Two" }];
+      await stack.post(`/issues/${main.id}/todos`, { items }, stack.admin, 201);
+      await stack.put(`/issues/${main.id}/subscription`, { subscribed: true }, stack.viewer);
+
+      // PostgreSQL also sets the isolation level of its snapshot. A scoped member's grants, and
+      // what the latest activity may name to them, take the other five.
+      const own = engine === "postgres" ? 1 : 0;
+      for (const [by, most] of [
+        [stack.admin, 14 + own],
+        [stack.viewer, 19 + own],
+      ] as const) {
+        const { body, statements } = await read(`/issues/${main.identifier}`, by);
+        expect(body).toMatchObject({
+          id: main.id,
+          parent: { id: parent.id },
+          duplicateOf: { id: copied.id },
+          children: { items: [{ title: "Child" }] },
+          commentCount: 2,
+          todoCounts: { total: 2, done: 0 },
+          blocked: true,
+          subscription: { subscribed: true, explicitChoice: by === stack.viewer },
+        });
+        expect(statements.length).toBeLessThanOrEqual(most);
+      }
+    }, 60_000);
+
+    test("the approval check uses the labels of the issue it is read with", async () => {
+      const label = await stack.post<Versioned>(
+        "/labels",
+        { name: "Frontend", color: "#336699" },
+        stack.admin,
+        201,
+      );
+      const issue = await create("Screen", { labelIds: [label.id] });
+      await stack.run(
+        `update projects set require_frontend_design_approval = true where id = '${project}'`,
+      );
+      const { body, statements } = await read(`/issues/${issue.id}`, stack.admin);
+      expect(body).toMatchObject({
+        humanApproval: { items: [], frontendDesignRequired: true, allMet: false },
+      });
+      expect(statements.filter((text) => text.includes('"issue_labels"'))).toHaveLength(1);
+    }, 60_000);
   });
 }
