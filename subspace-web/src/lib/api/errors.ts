@@ -31,7 +31,9 @@ export type ApiErrorKind =
   | "gone"
   /** 503 or 429: try again shortly. */
   | "unavailable"
-  /** 5xx. */
+  /** A 500 after the save: its message says what was saved, and to open it. */
+  | "savedNotRead"
+  /** Any other 5xx. */
   | "server"
   | "unknown";
 
@@ -186,6 +188,9 @@ function kindOf(status: number, problem: Problem | null): ApiErrorKind {
 
   if (status === 429 || status === 503) return "unavailable";
 
+  if (problem?.type === "urn:subspace:problem:saved-not-read")
+    return "savedNotRead";
+
   if (status >= 500) return "server";
 
   return "unknown";
@@ -229,7 +234,13 @@ export function toApiError(error: unknown) {
 
 /** The change may have been saved all the same: only its answer was lost. */
 export function mayHaveSaved({ kind }: ApiError) {
-  return ["network", "unavailable", "server", "unknown"].includes(kind);
+  return [
+    "network",
+    "unavailable",
+    "savedNotRead",
+    "server",
+    "unknown",
+  ].includes(kind);
 }
 
 /**

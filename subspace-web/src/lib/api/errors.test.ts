@@ -4,6 +4,7 @@ import {
   accessRequiredType,
   apiErrorFor,
   isApiError,
+  mayHaveSaved,
   toApiError,
 } from "./errors.ts";
 import {
@@ -11,7 +12,10 @@ import {
   problemHeading,
   problemMessage,
   showsReference,
+  writeProblem,
 } from "./messages.ts";
+
+const savedNotReadType = "urn:subspace:problem:saved-not-read";
 
 function problem(status: number, extra: Record<string, unknown> = {}) {
   return {
@@ -38,6 +42,7 @@ describe("apiErrorFor", () => {
     [429, problem(429), "unavailable"],
     [503, problem(503), "unavailable"],
     [500, problem(500), "server"],
+    [500, problem(500, { type: savedNotReadType }), "savedNotRead"],
     [502, "<html>", "server"],
     [418, null, "unknown"],
   ])("maps %i to %s", (status, body, kind) => {
@@ -130,6 +135,17 @@ describe("problem wording", () => {
 
     expect(problemHeading(error, "issue")).toBe(heading);
     expect(problemMessage(error, "issue")).toBe(message);
+  });
+
+  it("says that a change was saved when only its answer failed", () => {
+    const error = apiErrorFor(
+      500,
+      problem(500, { type: savedNotReadType, detail: "PLAT-1 was saved." }),
+    );
+
+    expect(writeProblem(error, "issue")).toBe("PLAT-1 was saved.");
+    expect(canRetry(error)).toBe(false);
+    expect(mayHaveSaved(error)).toBe(true);
   });
 
   it("offers a retry and a reference only where they help", () => {

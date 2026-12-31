@@ -16,8 +16,9 @@ import type {
 } from "@/integrations/issues/types.ts";
 
 export interface MoveNotice {
-  /** A conflict is a warning; a refusal or failure is an error. */
+  /** A conflict and a lost answer are warnings; a refusal or failure is an error. */
   readonly tone: "warning" | "error";
+  readonly title: "Moved" | "Not moved";
   readonly text: string;
 }
 
@@ -113,11 +114,19 @@ export function useBoardMoves() {
 
         setNotice({
           tone: "warning",
+          title: "Not moved",
           text: conflictText(issue.identifier, current, me.userId),
+        });
+      } else if (problem.kind === "savedNotRead") {
+        setNotice({
+          tone: "warning",
+          title: "Moved",
+          text: writeProblem(problem, "issue"),
         });
       } else {
         setNotice({
           tone: "error",
+          title: "Not moved",
           text: `${issue.identifier} was not moved. ${writeProblem(problem, "issue")}`,
         });
       }
