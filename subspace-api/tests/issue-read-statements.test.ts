@@ -337,12 +337,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
         201,
       );
       const issue = await create("Screen", { labelIds: [label.id] });
-      await stack.run(
-        `update projects set require_frontend_design_approval = true where id = '${project}'`,
-      );
+      const design = { title: "Screen design", type: "design", content: "No screenshot." };
+      await stack.post(`/issues/${issue.id}/documents`, design, stack.admin, 201);
+      await stack.run(`update projects set require_frontend_design_approval = true,
+        required_human_approval_types = '["design"]' where id = '${project}'`);
       const { body, statements } = await read(`/issues/${issue.id}`, stack.admin);
       expect(body).toMatchObject({
-        humanApproval: { items: [], frontendDesignRequired: true, allMet: false },
+        humanApproval: {
+          items: [{ title: design.title, status: "missing" }],
+          frontendDesignRequired: true,
+          allMet: false,
+        },
       });
       expect(statements.filter((text) => text.includes('"issue_labels"'))).toHaveLength(1);
     }, 60_000);
