@@ -85,16 +85,16 @@ ask about.
 | An idle hour | 342 | 92 |
 | of these, statuses of a fleet | 171 | 18 |
 | The list of another project, which the stream then follows too | 18 | 20 |
-| An issue opened with a relation in a project that was not followed | 5 to 8 | 18 |
-| Any other issue opened | 5 to 8 | 3 |
+| One renewal while the open issue shows one of a project that is not followed | 18 | 5 |
+| An issue of the followed project opened, whatever it shows beside it | 5 to 8 | 2 |
 
 Both ran in one process against one server that counted, from when the app had
 settled. An hour has 19 renewals. Every fifth reads everything
 (`an_hour_of_streams_reads_everything_three_times_more`), here 20 requests. The
 two that are left count the person's issues and the requests in all fleets. An
-issue in the fixture takes three requests, a real one six to nine.
-`tests/live/resume.rs` counts every request of the hub for a renewal of each
-kind and checks that the other Spaces are not told.
+issue that is read again takes three requests in the fixture, a real one six to
+nine. `tests/live/resume.rs` counts every request of the hub for a renewal of
+each kind and checks that the other Spaces are not told.
 
 ## What the server offers
 

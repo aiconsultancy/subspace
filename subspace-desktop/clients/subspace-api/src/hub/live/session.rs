@@ -1,6 +1,6 @@
 //! One subscription catches up on ready and coalesces subsequent issue hints.
 use super::{
-    LiveStatus, SLICE, following, hints,
+    LiveStatus, SLICE, hints,
     pace::{Due, ISSUE_SPACING, LIST_SPACING, STABLE},
     set_status,
 };
@@ -143,7 +143,12 @@ impl Session {
         if !state.current(self.generation) {
             return false;
         }
-        if !self.position.open(projects, stream) && following::covers(state, projects) {
+        if !self.position.open(projects, stream) && hints::covers(state, projects) {
+            if hints::beside_others(state, projects) {
+                self.issue.note(state.issue_key(), now);
+            } else if let Some(issue) = &mut state.snapshot.issue {
+                issue.confirmed_at = Some(now);
+            }
             confirm(shared, state, now);
             return false;
         }
@@ -206,13 +211,10 @@ impl Session {
     }
 }
 
-/// The API has said that the list and the open issue are as they were read. It
-/// says nothing of other projects, where the person may have issues too.
+/// The API has said that the list is as it was read. It says nothing of other
+/// projects, where the person may have issues too.
 fn confirm(shared: &Shared, state: &mut crate::hub::State, now: Instant) {
     state.snapshot.updated_at = state.snapshot.updated_at.map(|_| now);
-    if let Some(issue) = &mut state.snapshot.issue {
-        issue.confirmed_at = Some(now);
-    }
     if state.snapshot.selected_project.is_some() {
         super::enqueue(shared, state, crate::hub::worker::Task::MyCount);
     }

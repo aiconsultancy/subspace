@@ -1,6 +1,8 @@
 //! A stream that is opened again goes on from the last event. Nothing that it
 //! tells of is read then, and everything as before when something may have been
 //! missed.
+mod beside;
+
 use super::{
     Client, Hub, ListQuery, LiveStatus, Peer, Server, client,
     refresh::Shown,

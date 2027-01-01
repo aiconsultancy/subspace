@@ -337,28 +337,25 @@ The Issues client opens one authenticated HTTP event stream at
 `GET {api}/v1/updates?project=SUB&badges=true` once it reads `/me` and has a
 project to follow. Each connection uses the native account's current Subspace
 API token. It subscribes to the selected project or the projects shown in the
-All projects list, and includes the open issue's project and those of its
-sub-issues, its relations and its parent, as far as the catalogue lists them as
-live (`hub/live/following.rs`). On a scope change it cancels the old stream and
-opens a new one for the settled scope. The `ready` event confirms the
-subscription. The open issue and list head are then read again, unless the
-stream resumes.
+All projects list, and includes the open issue's project. On a scope change
+it cancels the old stream and opens a new one for the settled scope. The
+`ready` event confirms the subscription. The open issue and list head are
+then read again, unless the stream resumes.
 
 **Resuming.** The API ends a stream after three minutes, so a new one is
 routine. Each event has an ID. The next stream sends the last one in
 `Last-Event-ID`, and when `ready` says `"resumed":true` the API sends what was
-missed. The client then reads nothing: no issue, list, access, features, Inbox
-or fleet status. What shows counts as current from then on. `Position`
-(`live/position.rs`) holds the ID for the hub and for the streams of Channels,
-Decisions and Documents. A stream goes on without reading only if all of this
-holds. Otherwise everything is read, as with the first one.
+missed. The client then reads nothing that the stream tells of: no issue, list,
+access, features, Inbox or fleet status. That counts as current from then on.
+`Position` (`live/position.rs`) holds the ID for the hub and for the streams of
+Channels, Decisions and Documents. A stream goes on without reading only if all
+of this holds. Otherwise everything is read, as with the first one.
 
 - The API resumed it. It does not from another process, after a restart or too
   many events, and an older API never does.
 - It follows no project that the last one did not. A change to an added project
   may be missing from what was read, so the ID is sent with an empty one before
-  it (`,<last>`). The API then compares the access and resumes nothing. Opening
-  an issue with a relation in a project that is not followed comes under this.
+  it (`,<last>`). The API then compares the access and resumes nothing.
 - It is for the same account and access (`ScopeGeneration`). Any other starts
   without an ID, also when access was taken and given back in between.
 - No read of the sign-in has failed since the last stream opened. An answer that
@@ -369,10 +366,15 @@ holds. Otherwise everything is read, as with the first one.
 - It covers all that shows. One with 64 projects does not, nor does any with an
   open issue or rows of an archived project.
 
-Two small counts are read with each stream all the same. While the stream
-follows one project, the hub reads the number of the person's open issues, which
-are in any project. Channels reads how many requests wait in each fleet, as an
-officer that has stopped announces none.
+Three things are read with each stream, as it does not tell of them:
+
+- The number of the person's open issues, which are in any project, while the
+  stream follows one.
+- The open issue, when it shows a sub-issue, a relation or its parent from a
+  project that the stream does not follow. A change there shows within three
+  minutes, and only the read says when the issue was current.
+- How many requests wait in each fleet, for Channels, as an officer that has
+  stopped announces none.
 
 `directoryChanged` comes to people who see every project when a project or an
 initiative was added, moved or archived, a fleet was renamed or somebody else's

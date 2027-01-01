@@ -33,6 +33,7 @@ pub(super) struct Shown {
     /// Linked pull requests.
     linked: AtomicI64,
     title: Mutex<String>,
+    pub(super) relations: Mutex<Vec<serde_json::Value>>,
     delay_ms: AtomicU64,
     /// My open issues, as the count read answers.
     mine: AtomicU64,
@@ -64,6 +65,7 @@ impl Shown {
         issue["version"] = self.version.load(Ordering::SeqCst).into();
         issue["title"] = self.title().into();
         issue["commentCount"] = self.comments.load(Ordering::SeqCst).into();
+        issue["relations"]["items"] = self.relations.lock().unwrap().clone().into();
         self.active.fetch_sub(1, Ordering::SeqCst);
         issue.to_string()
     }
