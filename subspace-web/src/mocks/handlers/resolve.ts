@@ -70,7 +70,13 @@ function issueCard(reference: string): Schemas["IssueCard"] | null {
     detail;
 
   const { state, parent, progress, lastActivity } = detail;
-  const { priority, dueDate, readyForAgents, pullRequestSummary } = detail;
+
+  const {
+    priority,
+    dueDate,
+    readyForAgents,
+    pullRequestSummary: pulls,
+  } = detail;
 
   return {
     identifier,
@@ -87,7 +93,14 @@ function issueCard(reference: string): Schemas["IssueCard"] | null {
     priority,
     dueDate,
     readyForAgents,
-    pullRequestSummary,
+    pullRequestSummary: pulls && {
+      total: pulls.total,
+      open: pulls.open,
+      closed: pulls.closed,
+      merged: pulls.merged,
+      closingPending: pulls.closingPending,
+      lastObservedAt: pulls.lastObservedAt,
+    },
     lastActivity: lastActivity && {
       kind: lastActivity.kind,
       occurredAt: lastActivity.occurredAt,

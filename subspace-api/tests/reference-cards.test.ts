@@ -112,11 +112,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
     const resolve = async (references: readonly string[], by?: Caller) =>
       (await stack.post<Cards>("/resolve", { references }, by)).items;
-    const createIssue = (projectId: string, title: string, input = {}) =>
+    const createIssue = (projectId: string, title: string, input = {}, by = stack.admin) =>
       stack.post<IssueRead>(
         "/issues",
         { projectId, title, summary: `About ${title}`, ...input },
-        stack.admin,
+        by,
         201,
       );
     const createDocument = (issue: string, title: string, type = "design") =>
@@ -448,6 +448,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         pullRequest: [],
       };
       const trackers: string[] = [];
+      const people = [stack.admin, stack.lead, stack.contributor];
       for (const name of ["one", "two", "three"]) {
         const tracker = await createIssue(nav, `Counted ${name}`, { type: "tracker" });
         trackers.push(tracker.id);
@@ -456,7 +457,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       }
       for (let made = 0; made < 11; made++) {
         const parentId = trackers[made % trackers.length];
-        const issue = await createIssue(nav, `Counted ${made}`, { parentId });
+        const [by, owner, assignee] = [0, 1, 2].map((next) => people[(made + next) % 3]!);
+        const assigneeId = (made % 2 ? captain : assignee!).id;
+        const input = { parentId, ownerId: owner!.id, assigneeId };
+        const issue = await createIssue(nav, `Counted ${made}`, input, by);
         const design = await createDocument(issue.identifier, `Design ${made}`);
         keys.issue.push(issue.identifier);
         keys.document.push(design.reference);
