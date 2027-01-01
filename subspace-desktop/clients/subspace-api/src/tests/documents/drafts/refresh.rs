@@ -71,6 +71,7 @@ fn offline_read_requires_a_retained_copy_and_discard_clears_that_copy() {
                 session.read(),
                 Err(DocumentWriteError::Read(Error::UnexpectedStatus(503)))
             ));
+            assert_eq!(client.features.failures(), 1, "the next stream reads it");
             let local = session.retain(&DocumentDraft::new(&published())).unwrap();
             assert_eq!(session.read().unwrap(), Some(local.clone()));
             assert!(matches!(

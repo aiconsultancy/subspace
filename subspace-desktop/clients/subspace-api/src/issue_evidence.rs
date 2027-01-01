@@ -149,7 +149,10 @@ impl Client {
                 return Ok(IssueEvidenceRead::UnmarkedNotFound);
             }
             Err(ReadStopped::Missing) => return Ok(IssueEvidenceRead::Missing),
-            Err(ReadStopped::Failed(error)) => return Err(error),
+            Err(ReadStopped::Failed(error)) => {
+                self.features.missed(error);
+                return Err(error);
+            }
             Ok(entries) => entries,
         };
         if let Ok(issue_id) = uuid::Uuid::parse_str(reference)

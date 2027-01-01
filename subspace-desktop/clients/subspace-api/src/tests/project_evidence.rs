@@ -121,10 +121,12 @@ fn older_endpoints_and_nett_are_hidden_but_a_service_error_is_reported() {
         ));
     }
     let mock = Mock::new(|_| (503, String::new()));
+    let failing = client(&mock);
     assert!(matches!(
-        client(&mock).project_evidence("SUB", &query),
+        failing.project_evidence("SUB", &query),
         Err(Error::UnexpectedStatus(503))
     ));
+    assert_eq!(failing.features.failures(), 1, "the next stream reads it");
     let nett = Client::nett_loopback(&format!("{}/api", mock.base_url()), None, None).unwrap();
     assert!(matches!(
         nett.project_evidence("SUB", &query),
