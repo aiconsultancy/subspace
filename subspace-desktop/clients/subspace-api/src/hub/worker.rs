@@ -12,6 +12,7 @@ pub(super) use list::read_list;
 pub(super) enum Task {
     Bootstrap,
     RefreshProjects(u64),
+    RecheckAccess(u64),
     ReloadProjects,
     List(ListQuery),
     SearchProbe(super::search::Probe),
@@ -238,6 +239,7 @@ fn dispatch(shared: &Shared, job: Job) {
     match &job.task {
         Task::Bootstrap | Task::ReloadProjects => connection::bootstrap(shared, &job),
         Task::RefreshProjects(revision) => connection::refresh_projects(shared, &job, *revision),
+        Task::RecheckAccess(revision) => connection::recheck_access(shared, &job, *revision),
         Task::List(query) => list::load(shared, &job, query),
         Task::SearchProbe(probe) => super::search::probe(shared, &job, probe),
         Task::IssuePeek(read) => super::peek::load(shared, &job, read),

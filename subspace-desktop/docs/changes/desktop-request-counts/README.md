@@ -44,7 +44,9 @@ The shared hub asked who is signed in and which projects they can see every
 30 seconds until Issues followed a project. Only a change of access needs the
 answer: it discards what the tracker Spaces hold and keep offline. The hub now
 follows the person's own update stream until then and reads both when the API
-says that the access changed, and once as each stream opens.
+says that the access changed, and once as each stream opens. The same stream
+tells the Inbox of new notifications, which reads its counts again then and as
+the stream opens.
 
 | Ten idle minutes without Issues | Before | After |
 |---|---:|---:|
@@ -55,6 +57,9 @@ says that the access changed, and once as each stream opens.
 counts the reads on the short clock of the tests. The table gives them for the
 app's 30 seconds and streams of three minutes, and for a person with access to
 the whole organisation; scoped access already followed the stream.
+
+The API does not say that a project was added for such a person. While Issues
+was never opened, it can take three minutes instead of 30 seconds to appear.
 
 ## What the server offers
 

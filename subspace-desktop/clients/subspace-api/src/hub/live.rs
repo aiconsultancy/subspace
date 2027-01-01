@@ -8,8 +8,10 @@ mod pace;
 mod session;
 
 pub(super) use catalogue::ProjectRefresh;
+use catalogue::Reason;
 pub(super) use flight::{LiveReads, ReadKey};
 pub(super) use hints::{reread_issue, reread_list};
+pub(super) use session::Hints;
 
 use super::{ReadPriority, Shared, lock, worker::Task};
 use crate::live::{self, LiveError};
@@ -117,7 +119,7 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
         }
         let missing = error == LiveError::Unavailable;
         if missing && !own {
-            catalogue::request(weak, scope.generation, false);
+            catalogue::request(weak, scope.generation, Reason::Missing);
         }
         let delay = if own && (missing || error == LiveError::Refused) {
             live::ASK_AGAIN
@@ -237,7 +239,7 @@ fn poll(weak: &Weak<Shared>) {
         drop(state);
         drop(shared);
         if let Some(generation) = recheck {
-            catalogue::request(weak, generation, true);
+            catalogue::request(weak, generation, Reason::Clock);
         }
         std::thread::sleep(SLICE);
     }

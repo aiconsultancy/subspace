@@ -134,8 +134,12 @@ struct Ready {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
-    Ready { badges: bool },
+    Ready {
+        badges: bool,
+    },
     AccessChanged,
+    /// The person's own notifications changed.
+    NotificationsChanged,
     Changed(IssueChanged),
     DecisionChanged(DecisionChanged),
     DocumentChanged(DocumentChanged),
@@ -217,6 +221,7 @@ impl Records {
                 Ok(Some(Record::Ready { badges }))
             }
             "accessChanged" => Ok(Some(Record::AccessChanged)),
+            "notificationsChanged" => Ok(Some(Record::NotificationsChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))
                 .map_err(|_| LiveError::Protocol),

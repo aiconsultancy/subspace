@@ -30,7 +30,6 @@ fn before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock() {
     let server = served(200);
     let hub = Hub::from_client(client(&server), "Subspace API");
     let mut peer = server.own_peer();
-    let hints = hub.hints();
     peer.announcing();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
     let before = server.count("GET", ME);
@@ -39,10 +38,44 @@ fn before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock() {
     let settled = server.count("GET", ME);
     assert!(settled <= before + 1, "only what changed before the stream");
     assert_eq!(server.count("GET", UPDATES), 1);
-    assert_eq!(hub.hints(), hints, "nothing that others follow has changed");
 
     peer.chunk(b"event: accessChanged\ndata: null\n\n");
     wait(&hub, |_| server.count("GET", ME) > settled);
+    hub.stop();
+}
+
+#[test]
+fn the_persons_own_stream_tells_the_inbox_alone() {
+    let server = served(200);
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    let mut peer = server.own_peer();
+    let before = (hub.inbox_hints(), hub.hints());
+    peer.announcing();
+    // A notification may have come while no stream was open.
+    wait(&hub, |_| hub.inbox_hints() == before.0 + 1);
+    peer.chunk(b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n");
+    wait(&hub, |_| hub.inbox_hints() == before.0 + 2);
+    assert_eq!(hub.hints(), before.1, "nothing that others follow changed");
+    hub.stop();
+}
+
+#[test]
+fn each_stream_that_opens_reads_the_access_whatever_the_profile_held_names() {
+    // This profile is from a server too old to name roles.
+    let server = Server::new(|seen| match route(&seen.path) {
+        UPDATES => sse(seen),
+        _ => crate::tests::common_path(&seen.path),
+    });
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    let mut peer = server.own_peer();
+    assert_eq!(server.count("GET", ME), 1);
+    for reads in 2..=3 {
+        peer.ready();
+        wait(&hub, |_| server.count("GET", ME) == reads);
+        wait(&hub, |_| server.count("GET", "/api/v1/projects") == reads);
+        peer.close();
+        peer = server.own_peer();
+    }
     hub.stop();
 }
 

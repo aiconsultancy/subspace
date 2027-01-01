@@ -152,11 +152,12 @@ rows, the inspector and the context menu. See the
   update stream moves it whenever it ends, reads the rows and every record
   again in place, since a record may have changed while the stream was
   down.
-- **Following changes.** The API streams no notification event. The
-  counts, and the listed rows while the Inbox shows, are read again when
+- **Following changes.** The API tells of a notification only on the
+  person's own stream, which is followed while Issues follows no project.
+  The counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the
   Issues update stream for the same account reports any issue or decision
-  change or becomes ready after a reconnect (`Hub::hints`), and every three
+  change or becomes ready after a reconnect (`Hub::inbox_hints`), and every three
   minutes, since the stream follows only the Issues project scope while
   the Inbox covers every project. The three-minute read runs only while
   `refresh::enabled` holds (Settings › General › Load and refresh Spaces
@@ -341,7 +342,8 @@ then read again, including on reconnect.
 
 Until there is a project to follow, as before Issues first opens, the client
 follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
-`accessChanged` event says when to read the projects again. An older API
+`accessChanged` event says when to read the projects again, and its
+`notificationsChanged` event when to read the Inbox again. An older API
 refuses it outside scoped access. The client then reads the access every 30 s
 and asks for the stream again after five minutes.
 

@@ -227,7 +227,7 @@ impl Stream<'_> {
     /// account or organisation changes.
     fn stop(&mut self, generation: ScopeGeneration, error: LiveError) -> Next {
         if error == LiveError::Unavailable {
-            catalogue::request(self.weak, generation, false);
+            catalogue::request(self.weak, generation, catalogue::Reason::Missing);
         }
         refresh_scope(self.weak, self.client);
         self.stopped = Some(generation);

@@ -318,7 +318,7 @@ impl EventStream {
                     | Record::ChannelStatusChanged(_) => {
                         return Err(LiveError::Protocol);
                     }
-                    Record::AccessChanged | Record::Other => {}
+                    Record::AccessChanged | Record::NotificationsChanged | Record::Other => {}
                 }
             }
         })

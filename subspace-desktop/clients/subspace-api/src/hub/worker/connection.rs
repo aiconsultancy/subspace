@@ -140,7 +140,7 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
         .as_ref()
         .is_some_and(crate::model::Me::supports_access_recheck);
     if recheck {
-        revalidate_access(shared, job, revision);
+        recheck_access(shared, job, revision);
         return;
     }
     let projects = shared.client.all_projects();
@@ -158,7 +158,7 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
     }
 }
 
-fn revalidate_access(shared: &Shared, job: &Job, revision: u64) {
+pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
     let profile = shared.client.me();
     let fresh = profile
         .as_ref()

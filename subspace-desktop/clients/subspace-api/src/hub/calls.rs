@@ -17,11 +17,17 @@ impl Hub {
         Ok(value)
     }
 
-    /// How many update-stream hints have arrived. A reader of something the
-    /// stream does not carry, such as the notification counts, reads again
-    /// when this moves past the count it last saw. Cheap: no snapshot.
+    /// How many hints have arrived for the projects that are followed. A
+    /// reader of something the stream does not carry reads again when this
+    /// moves past the count it last saw. Cheap: no snapshot.
     pub fn hints(&self) -> u64 {
-        lock(&self.0.state).snapshot.hints
+        lock(&self.0.state).snapshot.hints.followed
+    }
+
+    /// The same for a reader of the person's notifications, which also change
+    /// while no project is followed.
+    pub fn inbox_hints(&self) -> u64 {
+        lock(&self.0.state).snapshot.hints.all
     }
 
     /// The snapshot's scope epoch, which moves when the update stream says

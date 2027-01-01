@@ -56,6 +56,8 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
     let live = wait(&hub, |snapshot| {
         snapshot.live() == LiveStatus::Live && snapshot.list_id() != initial.list_id()
     });
+    // The stream that opened read the access again.
+    wait(&hub, |_| server.count("GET", PROJECTS) == 2);
 
     archived.store(true, Ordering::SeqCst);
     first.close();
@@ -70,8 +72,8 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
     assert!(projects[1].archived_at.is_some());
     assert_eq!(refreshed.list_id(), live.list_id(), "no list replacement");
     assert!(refreshed.issue().unwrap().detail().is_some());
-    assert_eq!(server.count("GET", "/api/v1/me"), 1, "no identity reload");
-    assert_eq!(server.count("GET", PROJECTS), 2, "one catalogue refresh");
+    assert_eq!(server.count("GET", "/api/v1/me"), 2, "no identity reload");
+    assert_eq!(server.count("GET", PROJECTS), 3, "one catalogue refresh");
     assert!(server.count("GET", DETAIL) >= 1);
     corrected.ready();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
