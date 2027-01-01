@@ -7,7 +7,7 @@ import {
   liveProjectKeys,
   useProjectDirectory,
 } from "@/integrations/projects/directory.ts";
-import { useLiveRefs } from "@/integrations/refs/queries.ts";
+import { useLiveProjects } from "@/integrations/refs/queries.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 
 import { DocumentUseGroup } from "./DocumentUseGroup.tsx";
@@ -35,7 +35,7 @@ export function DocumentUses({ documentId }: DocumentUsesProps) {
   const uses = unlessGone(query.data, query.error);
   const [limit, setLimit] = useState(step);
 
-  useLiveRefs(watched);
+  useLiveProjects(watched);
 
   const items = uses?.items ?? [];
 

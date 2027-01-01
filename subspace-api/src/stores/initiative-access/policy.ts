@@ -351,6 +351,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "documentReviews",
         "documentTransfer",
         "peopleByProjects",
+        "referenceCards",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),

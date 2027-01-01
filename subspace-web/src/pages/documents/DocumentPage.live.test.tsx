@@ -6,6 +6,7 @@ import { editIssue, fetchIssue } from "@/integrations/issues/api.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 
 import type { ResolvedRef } from "@/integrations/refs/types.ts";
@@ -85,19 +86,24 @@ describe("an issue document, live", () => {
     });
 
     // The read after the first change is slow, and answers as of that change.
+    const { body: card } = await call<object>("/resolve", {
+      method: "POST",
+      body: { references: ["PLAT-12"] },
+    });
+
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
 
     const { promise: reading, resolve: started } =
       Promise.withResolvers<void>();
 
     server.use(
-      http.get(
-        "*/api/v1/issues/PLAT-12",
+      http.post(
+        "*/api/v1/resolve",
         async () => {
           started();
           await held;
 
-          return HttpResponse.json(first);
+          return HttpResponse.json(card);
         },
         { once: true },
       ),

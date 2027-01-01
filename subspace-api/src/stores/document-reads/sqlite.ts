@@ -1,5 +1,5 @@
 import { readProjectSqlite } from "../../projects";
-import { and, inArray, type SQL } from "drizzle-orm";
+import { and, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -11,6 +11,7 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
+import { issueDocumentVisible } from "../documents/issue-home";
 import { documentDialect, documentRevisionReadsSqlite } from "../documents/sqlite";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
@@ -47,8 +48,9 @@ export function documentReadStoreSqlite(
       : use(snapshotPolicy);
   const visible = (policy: InitiativePolicy | null) =>
     policy
-      ? and(
-          inArray(issueDocuments.originalProjectId, readableProjectIdsSqlite(member, policy)),
+      ? issueDocumentVisible(
+          { issueDocuments },
+          readableProjectIdsSqlite(member, policy),
           readableIssueExistsSqlite(member, policy, stored.homeIssueId),
         )
       : undefined;

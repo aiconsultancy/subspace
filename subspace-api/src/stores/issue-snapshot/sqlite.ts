@@ -234,7 +234,7 @@ function progressBatch(
   });
 }
 
-function readSqliteIssueProgress(
+export function readSqliteIssueProgress(
   db: SqliteReader,
   organisationId: string,
   ids: readonly string[],

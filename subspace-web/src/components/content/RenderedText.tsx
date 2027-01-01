@@ -49,15 +49,7 @@ export function RenderedText({
     });
   }, [rendered, owner, runs]);
 
-  const projectKeys = useMemo(
-    () =>
-      rendered.references.flatMap((reference) =>
-        reference.kind === "issue" ? [reference.projectKey] : [],
-      ),
-    [rendered.references],
-  );
-
-  useLiveRefs(projectKeys);
+  useLiveRefs(rendered.references);
 
   return (
     <div className={cn("markdown", className)}>
