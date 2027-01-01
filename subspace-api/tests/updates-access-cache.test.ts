@@ -126,6 +126,49 @@ describe("SSE subscriber access caching", () => {
     expect(events[2]).toContain("event: projectEvidenceChanged");
   });
 
+  test("takes in a project that is new to an administrator whose own access is as it was", async () => {
+    const queue = await Effect.runPromise(Queue.dropping<Notice, import("effect/Cause").Done>(16));
+    const subscriber: Subscriber = {
+      organisationId: ORG,
+      memberId: USER,
+      projects: new Set([VISIBLE_PROJECT]),
+      accessRevision: 0,
+      queue,
+    };
+    const access: Access = {
+      mode: "scoped",
+      isAdmin: true,
+      fingerprint: "scoped:admin",
+      projects: new Set([VISIBLE_PROJECT]),
+      readableProjects: new Set([VISIBLE_PROJECT]),
+      data: null,
+    };
+    const stream = subscriberChangesStream(
+      subscriber,
+      { run: "", access, revision: 0 },
+      () =>
+        Effect.succeed({
+          ...access,
+          readableProjects: new Set([VISIBLE_PROJECT, HIDDEN_PROJECT]),
+        }),
+      (update) => Effect.succeed(update.data),
+    );
+    // The change of a tracker's evidence shows only to who can read the tracker.
+    const evidence: Update = {
+      event: "projectEvidenceChanged",
+      projectId: VISIBLE_PROJECT,
+      trackerProjectId: HIDDEN_PROJECT,
+      data: { projectKey: "VIS" },
+    };
+    for (const update of [evidence, "accessChanged", evidence] as const) offer(queue, update);
+    Queue.endUnsafe(queue);
+
+    expect(await Effect.runPromise(Stream.runCollect(stream))).toEqual([
+      "event: directoryChanged\ndata: null\n\n",
+      'event: projectEvidenceChanged\ndata: {"projectKey":"VIS"}\n\n',
+    ]);
+  });
+
   test("delivers admin issue updates without access or issue placement lookups", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {

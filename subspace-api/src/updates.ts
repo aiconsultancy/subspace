@@ -424,7 +424,8 @@ function scopedAccess<E, R>(
       isAdmin: admin,
       actor,
       operated: operatedIds(fleets),
-      fingerprint: fingerprintOf("scoped", actor.role, grants, direct, ids, fleets),
+      // An administrator sees every project: another one is a change of the directory.
+      fingerprint: fingerprintOf("scoped", actor.role, grants, direct, admin || ids, fleets),
       readableProjects,
       data,
     };
@@ -786,10 +787,11 @@ export function subscriberChangesStream<E, R>(
             cachedRevision = confirmed.revision;
             cachedExternalVersion = confirmed.externalVersion;
             const { badge, data, ...current } = confirmed.access;
-            if (current.fingerprint !== access.fingerprint) {
-              access = current;
-              subscriber.operated = access.operated;
-              subscriber.projects = access.projects;
+            const changed = current.fingerprint !== access.fingerprint;
+            access = current;
+            subscriber.operated = access.operated;
+            subscriber.projects = access.projects;
+            if (changed) {
               // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
               const discarded = yield* Queue.clear(subscriber.queue);
               const hint = discarded.findLast((notice) => notice.update === "accessChanged");

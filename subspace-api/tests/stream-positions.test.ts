@@ -386,6 +386,19 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       }
     });
 
+    test("an administrator with scoped access hears of another project, and not that access changed", async () => {
+      const stream = updateEvents(await api.updates("NAV", api.admin));
+      expect(await stream.next()).toMatchObject({ event: "ready" });
+      await api.project("ADA", work);
+      expect(await stream.next()).toEqual(directoryChanged);
+      const before = stream.position();
+      await stream.close();
+
+      await api.project("ADB", work);
+      const { received } = await events(2, "NAV", api.admin, before);
+      expect(received).toEqual([resumed, directoryChanged]);
+    });
+
     test("a client hears of a change of access that sent no notice", async () => {
       const { position } = await events(1, "NAV", api.viewer, await startOf(api.viewer));
       const fleetId = crypto.randomUUID();
