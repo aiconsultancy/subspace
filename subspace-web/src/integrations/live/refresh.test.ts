@@ -95,24 +95,19 @@ describe("refreshReads", () => {
     });
   });
 
-  it.each([
-    { what: "marks a query old", live: false, hidden: 0 },
-    { what: "reads a count", live: true, hidden: 1 },
-  ])("only $what while the tab is hidden", async ({ live, hidden }) => {
-    const read = openRead("cached");
+  it("only marks a query old while the tab is hidden, also one that is being read", async () => {
+    const read = openRead();
 
-    read.client.getQueryCache().find({ queryKey })?.setOptions({
-      meta: { live },
-    });
     focusManager.setFocused(false);
     onTestFinished(() => {
       focusManager.setFocused(undefined);
     });
     read.change("new");
+    await read.answer();
     await wait(burstMs * 5);
 
-    expect(read.reads()).toBe(hidden);
-    expect(read.state()?.isInvalidated).toBe(true);
+    expect(read.reads()).toBe(1);
+    expect(read.state()).toMatchObject({ data: "first", isInvalidated: true });
   });
 
   it("reads once for events and filters that match the same query together", async () => {

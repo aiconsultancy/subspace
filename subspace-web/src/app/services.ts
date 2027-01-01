@@ -83,8 +83,9 @@ export function createServices(options: ServicesOptions = {}): Services {
 
   // The reply to `/me` comes before anything that a page reads.
   api.client.use({
-    onResponse: ({ response }) => {
-      position = response.headers.get("Updates-Position") ?? position;
+    onResponse: ({ response, schemaPath }) => {
+      if (schemaPath === "/api/v1/me")
+        position = response.headers.get("Updates-Position");
     },
   });
 
@@ -104,6 +105,7 @@ export function createServices(options: ServicesOptions = {}): Services {
    */
   const forgetSession = () => {
     live.stop();
+    position = null;
     queryClient.clear();
     accessResets.run();
     sessionResets.run();
@@ -127,12 +129,6 @@ export function createServices(options: ServicesOptions = {}): Services {
 
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
-
-    if (
-      event.type === "directoryChanged" ||
-      (event.type === "ready" && event.reconnected)
-    )
-      cache.refreshWorkScope();
   });
 
   // Records and their key tiles are forgotten with the access they were read under.

@@ -8,6 +8,7 @@ import {
   useLiveRefresh,
   useOnAccessChange,
   useOnDecisionChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import {
   projectByKey,
@@ -41,21 +42,20 @@ export function useDocumentPage(
     ...(issueId === undefined ? [] : [issueKeys.detail(issueId)]),
   ];
 
-  useLiveRefresh(
-    issue === undefined ? [] : [issue.projectKey],
-    (change, refreshReads) => {
-      // The issue itself is refreshed for every page.
-      if (change === null || change.issueId === issue?.id)
-        refreshReads({ queryKey: documentKeys.document(reference) });
-    },
-  );
+  const refreshReads = useRefreshReads();
+
+  useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
+    // The issue itself is refreshed for every page.
+    if (change === null || change.issueId === issue?.id)
+      refreshReads({ queryKey: documentKeys.document(reference) });
+  });
 
   useOnAccessChange(() => {
     for (const queryKey of queryKeys)
       void queryClient.resetQueries({ queryKey });
   });
 
-  useOnDecisionChange((refreshReads) => {
+  useOnDecisionChange(() => {
     refreshReads({ queryKey: documentKeys.approvalEvidence(reference) });
   });
 

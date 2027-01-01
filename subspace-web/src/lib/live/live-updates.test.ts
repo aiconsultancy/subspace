@@ -77,6 +77,36 @@ async function settle(ms = 0) {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
+/** An open stream, which goes on from its last event each time that `renew` ends it. */
+async function openResumed(
+  overrides: Partial<LiveUpdatesOptions> = {},
+  projects = 1,
+  first = resumed,
+) {
+  const session = setup({ startPosition: () => "start", ...overrides });
+  const newest = () => session.streams.at(-1);
+
+  session.live.start();
+  session.live.watch(
+    Array.from({ length: projects }, (_, index) => `P${String(index)}`),
+  );
+  await settle(250);
+  newest()?.send("ready", first, "1");
+
+  return {
+    ...session,
+    newest,
+    sent: () => newest()?.request.after,
+    renew: async (...events: (readonly [event: string, id: string])[]) => {
+      for (const [event, id] of events) newest()?.send(event, "{}", id);
+
+      newest()?.end();
+      await settle();
+      newest()?.send("ready", resumed);
+    },
+  };
+}
+
 describe("LiveUpdates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -178,7 +208,7 @@ describe("LiveUpdates", () => {
   });
 
   it("reconnects at once when the server ends the stream", async () => {
-    const { live, streams, events, options } = setup();
+    const { live, streams, events } = setup();
 
     live.start();
     live.watch(["PLAT"]);
@@ -191,106 +221,91 @@ describe("LiveUpdates", () => {
     expect(streams).toHaveLength(2);
 
     streams[1]?.send("ready");
-    await settle();
 
-    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
   });
 
-  it("goes on from its last event and reads nothing when the server resumes there", async () => {
-    const { live, streams, events, options } = setup();
+  it("goes on from its last event, and from none once the server takes that away", async () => {
+    const { renew, sent, events } = await openResumed();
 
-    live.start();
-    live.watch(["PLAT"]);
-    await settle(250);
-    streams[0]?.send("ready", "null", "1");
-    streams[0]?.send("decisionChanged", "{}", "2");
-    streams[0]?.send("message", "", "3");
-    streams[0]?.end();
-    await settle();
-    expect(streams[1]?.request.after).toBe("3");
-    streams[1]?.send("ready", resumed, "4");
-    await settle();
-
-    expect(options.reloadIdentity).not.toHaveBeenCalled();
+    await renew(["decisionChanged", "2"], ["message", "3"]);
+    expect(sent()).toBe("3");
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: false });
+    await renew(["message", ""]);
+    expect(sent()).toBeUndefined();
   });
 
-  it("goes on from the new start when the server cannot resume, and from none when it says so", async () => {
-    const { live, streams, events } = setup();
+  it("sends an event from before a page began to read for a project that is new to the stream", async () => {
+    const { live, newest, renew, sent } = await openResumed();
 
-    live.start();
-    live.watch(["PLAT"]);
-    await settle(250);
-    streams[0]?.send("ready", "null", "1");
-    streams[0]?.end();
-    await settle();
-    streams[1]?.send("ready", "null", "other");
-    streams[1]?.end();
-    await settle();
-    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
-    expect(streams[2]?.request.after).toBe("other");
-
-    // The server could not read an event, and so takes the position away.
-    streams[2]?.send("message", "", "");
-    streams[2]?.end();
-    await settle();
-    expect(streams[3]?.request.after).toBeUndefined();
-  });
-
-  it("goes back to before a page began to read for a project that is new to the stream", async () => {
-    const { live, streams } = setup();
-
-    live.start();
-    live.watch(["PLAT"]);
-    await settle(250);
-    streams[0]?.send("ready", "null", "1");
-    await settle(stallTimeoutMs - 1);
-    streams[0]?.send("decisionChanged", "{}", "2");
-
-    // The page read the project, an event came, and then it knew the project.
-    const leave = live.watch(["MOB"]);
+    await renew(["decisionChanged", "2"]);
+    // The start of the session is before all that its first page read.
+    live.watch(["MOB"]);
     await settle(251);
-    expect(streams).toHaveLength(2);
-    expect(streams[1]?.request.after).toBeUndefined();
-    streams[1]?.send("ready", "null", "3");
-    leave();
+    expect(sent()).toBe("start,2");
+    newest()?.send("ready", resumed, "3");
 
-    for (let waited = 0; waited < readAheadMs; waited += 30_000) {
-      await settle(30_000);
-      streams[1]?.send("decisionChanged", "{}", `after ${String(waited)}`);
-    }
-
+    await settle(readAheadMs / 3);
+    newest()?.send("decisionChanged", "{}", "4");
+    // Somebody sets the clock. No time has passed.
+    vi.setSystemTime(Date.now() + readAheadMs * 9);
+    await settle(readAheadMs / 3);
+    newest()?.send("decisionChanged", "{}", "5");
+    await settle(readAheadMs / 3);
     live.watch(["WEB"]);
     await settle(251);
-    expect(streams[2]?.request.after).toBe("3");
-    streams[2]?.send("ready", resumed, "9");
-    streams[2]?.end();
-    await settle();
-    expect(streams[3]?.request.after).toBe("9");
+    expect(sent()).toBe("3,5");
+
+    // After a change of access everything is read again.
+    newest()?.send("accessChanged", "null", "6");
+    live.watch(["NEW"]);
+    await settle(251);
+    expect(sent()).toBe("6");
   });
 
-  it("starts where the session began, also for a project that its first page adds", async () => {
-    const { live, streams, events } = setup({
-      accessOnlyAllowed: () => true,
-      startPosition: () => "start",
+  it("names only the access it knows when no event is old enough", async () => {
+    const { live, renew, sent } = await openResumed({
+      startPosition: () => null,
     });
 
-    live.start();
-    await settle();
-    expect(streams[0]?.request.after).toBe("start");
-    streams[0]?.send("ready", resumed, "1");
-    streams[0]?.send("decisionChanged", "{}", "2");
-    live.watch(["PLAT"]);
+    await renew(["decisionChanged", "2"]);
+    live.watch(["MOB"]);
     await settle(251);
-    expect(streams[1]?.request.after).toBe("start");
-    streams[1]?.send("ready", resumed, "start");
-    await settle();
+    expect(sent()).toBe(",2");
+  });
 
-    expect(events.filter(({ type }) => type === "ready")).toStrictEqual([
-      { type: "ready", reconnected: false },
-      { type: "ready", reconnected: false },
-    ]);
+  it.each([
+    { what: "every 15 minutes", projects: 1, first: resumed, reads: [5, 10] },
+    {
+      what: "each time while it leaves projects out",
+      projects: 65,
+      first: resumed,
+      reads: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    },
+    {
+      what: "once after a first stream that may have missed something",
+      projects: 1,
+      first: "null",
+      reads: [1, 6],
+    },
+  ])("reads everything again $what", async ({ projects, first, reads }) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { events, newest, renew } = await openResumed({}, projects, first);
+
+    for (let renewal = 1; renewal <= 10; renewal += 1) {
+      for (let waited = 0; waited < 180_000; waited += 30_000) {
+        newest()?.request.onActivity();
+        await settle(30_000);
+      }
+
+      await renew();
+    }
+
+    const readies = events.filter((event) => event.type === "ready");
+
+    expect(readies.map(({ reconnected }) => reconnected)).toStrictEqual(
+      Array.from({ length: 11 }, (_, index) => reads.includes(index)),
+    );
   });
 
   it("passes issue changes on and reloads identity for access changes", async () => {
@@ -314,11 +329,10 @@ describe("LiveUpdates", () => {
 
     expect(events.map((event) => event.type)).toStrictEqual([
       "issueChanged",
-      "accessChanged",
       "directoryChanged",
+      "accessChanged",
     ]);
-    expect(options.reloadIdentity).toHaveBeenNthCalledWith(1, true);
-    expect(options.reloadIdentity).toHaveBeenNthCalledWith(2, false);
+    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
   });
 
   it("tells a comment on a document from a new revision", async () => {

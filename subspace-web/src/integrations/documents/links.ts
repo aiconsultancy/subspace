@@ -10,6 +10,7 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnDocumentChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
@@ -54,7 +55,9 @@ export function useLinkedDocuments(issueId: string) {
     },
   });
 
-  useOnDocumentChange((id, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDocumentChange((id) => {
     if (id === null || query.data?.items.some((item) => item.id === id))
       refreshReads({ queryKey });
   });
@@ -128,7 +131,9 @@ export function useDocumentUses(
     },
   });
 
-  useLiveRefresh(watched, (change, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useLiveRefresh(watched, (change) => {
     if (change === null || linkActions.has(change.action))
       refreshReads({ queryKey });
   });

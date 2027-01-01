@@ -62,8 +62,8 @@ export interface IssueChange {
 
 export type LiveEvent =
   /**
-   * Connected. `reconnected`: events were lost since the last connection, so
-   * refetch. When the server sends what was missed it is false.
+   * Connected. `reconnected`: refetch, as events may be lost or the regular
+   * read of everything is due (`fullReadMs`).
    */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | {
@@ -104,6 +104,13 @@ const unauthorisedLimit = 3;
  */
 export const readAheadMs = 120_000;
 
+/**
+ * The longest that a page goes without reading everything again while the
+ * stream resumes: the safety net for what has no event, such as names,
+ * workflow states, uploads and new people.
+ */
+export const fullReadMs = 900_000;
+
 /** The server sends a keepalive every 15 s; three missed means the stream is dead. */
 export const stallTimeoutMs = 45_000;
 
@@ -111,11 +118,8 @@ export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
   /** A position in the stream from before the first page read anything, if the API gave one. */
   readonly startPosition?: () => string | null;
-  /**
-   * Reloads identity quietly (after `accessChanged` and lost events). Unless
-   * access `changed`, a hidden tab can leave it until it is seen again.
-   */
-  readonly reloadIdentity: (changed: boolean) => Promise<void>;
+  /** Reloads identity quietly (after `accessChanged`). */
+  readonly reloadIdentity: () => Promise<void>;
   /** Scoped sessions need their access watch immediately. Other sessions can wait for page watchers. */
   readonly waitForProjects?: () => boolean;
   readonly accessOnlyAllowed: () => boolean;
@@ -172,8 +176,7 @@ interface Connection {
  *
  * Each event has an ID, and a new connection sends one, so that the server can
  * send what was missed. Then a renewal, or a change of projects, is no reason
- * to read anything again. An API that cannot tell, or is too old to, leaves
- * `reconnected` true.
+ * to read anything again, until the regular read of everything is due.
  *
  * A 404 means a watched project is archived or unreadable. Keys the loaded
  * directory already leaves out are dropped quietly. Otherwise the first 404
@@ -197,8 +200,13 @@ export class LiveUpdates {
   #controller: AbortController | null = null;
   #scopeTimer: ReturnType<typeof setTimeout> | null = null;
   #connectedKeys: readonly string[] = [];
-  /** The IDs received, with the time; the last one covers the connected keys. */
+  /**
+   * The IDs received, with the time by a clock that nobody sets: those of the
+   * last `readAheadMs` and one before. The last covers the connected keys.
+   */
   #positions: { readonly id: string; readonly at: number }[] = [];
+  /** From when a `ready` reads everything again, also when it resumed. */
+  #fullReadAt = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stallTimer: ReturnType<typeof setTimeout> | null = null;
   #attempt = 0;
@@ -323,10 +331,7 @@ export class LiveUpdates {
     this.#notFoundAnnounced = null;
     this.#connectedKeys = [];
 
-    const id = this.#options.startPosition?.();
-
-    // Older than anything a page shows.
-    this.#positions = id ? [{ id, at: 0 }] : [];
+    this.#startAt(this.#options.startPosition?.());
 
     this.#failures = 0;
     this.#unauthorised = 0;
@@ -455,20 +460,31 @@ export class LiveUpdates {
     }
   }
 
+  /** Everything that a page shows is read after this event. */
+  #startAt(id: string | null | undefined) {
+    this.#positions = id ? [{ id, at: -Infinity }] : [];
+  }
+
+  /** Finds the newest event from before a page can have read what it shows. */
+  #aheadOfReads() {
+    const before = performance.now() - readAheadMs;
+
+    return this.#positions.findLastIndex(({ at }) => at <= before);
+  }
+
   /**
-   * The event to go on from: the last one, or for a project that the stream
-   * did not cover one from before a page can have read it.
+   * The event to go on from: the last one. For a project that is new to the
+   * stream an earlier one comes first, and the last then only says which
+   * access the client knows.
    */
   #positionFor(keys: readonly string[]) {
-    const before = Date.now() - readAheadMs;
-    const index = this.#positions.findLastIndex(({ at }) => at <= before);
+    const last = this.#positions.at(-1)?.id;
 
-    this.#positions.splice(0, index);
+    if (keys.every((key) => this.#connectedKeys.includes(key))) return last;
 
-    if (keys.every((key) => this.#connectedKeys.includes(key)))
-      return this.#positions.at(-1)?.id;
+    const earlier = this.#positions[this.#aheadOfReads()]?.id ?? "";
 
-    return index === -1 ? undefined : this.#positions[0]?.id;
+    return last === undefined || last === earlier ? last : `${earlier},${last}`;
   }
 
   /** Aborts a connection that has been silent for too long; it then reconnects. */
@@ -491,9 +507,13 @@ export class LiveUpdates {
 
     const data = parseChange(event.data);
 
-    if (event.id) this.#positions.push({ id: event.id, at: Date.now() });
     // An empty ID takes the position away.
-    else if (event.id === "") this.#positions = [];
+    if (event.id === "" || event.event === "accessChanged")
+      this.#startAt(event.id);
+    else if (event.id !== null) {
+      this.#positions.splice(0, this.#aheadOfReads());
+      this.#positions.push({ id: event.id, at: performance.now() });
+    }
 
     switch (event.event) {
       case "ready": {
@@ -508,13 +528,25 @@ export class LiveUpdates {
 
         this.#setStatus("live");
 
-        const reconnected = this.#connectedBefore && data?.["resumed"] !== true;
+        const resumed = data?.["resumed"] === true;
+        const now = performance.now();
+
+        const reconnected =
+          this.#connectedBefore && (!resumed || now >= this.#fullReadAt);
+
+        // A full stream can leave projects out. A first one that did not
+        // resume reads nothing, as the page has just done so: the next reads.
+        if (
+          connection.keys.length === maxWatchedProjects ||
+          (!resumed && !reconnected)
+        )
+          this.#fullReadAt = 0;
+        else if (reconnected || !this.#connectedBefore)
+          this.#fullReadAt = now + fullReadMs;
 
         this.#connectedBefore = true;
 
-        if (reconnected)
-          void this.#afterIdentity({ type: "ready", reconnected });
-        else this.#emit({ type: "ready", reconnected });
+        this.#emit({ type: "ready", reconnected });
 
         break;
       }
@@ -566,9 +598,14 @@ export class LiveUpdates {
         break;
       }
 
-      case "accessChanged":
+      case "accessChanged": {
+        void this.#accessChanged();
+
+        break;
+      }
+
       case "directoryChanged": {
-        void this.#afterIdentity({ type: event.event });
+        this.#emit({ type: event.event });
 
         break;
       }
@@ -583,14 +620,14 @@ export class LiveUpdates {
    * Reloads identity, then emits: listeners see the new access. When the
    * reload fails the event still goes out, so pages refetch what they show.
    */
-  async #afterIdentity(event: LiveEvent) {
+  async #accessChanged() {
     try {
-      await this.#options.reloadIdentity(event.type === "accessChanged");
+      await this.#options.reloadIdentity();
     } catch {
       // Identity keeps its last good value until the next reload.
     }
 
-    this.#emit(event);
+    this.#emit({ type: "accessChanged" });
   }
 
   #handleFailure(error: unknown, keys: readonly string[]) {
@@ -676,7 +713,7 @@ export class LiveUpdates {
 
     if (this.#notFoundAnnounced !== keys.join(",")) {
       this.#notFoundAnnounced = keys.join(",");
-      await this.#options.reloadIdentity(true);
+      await this.#options.reloadIdentity();
       this.#emit({ type: "accessChanged" });
     }
 

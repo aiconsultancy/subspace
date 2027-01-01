@@ -7,7 +7,10 @@ import {
   fleetDirectoryQuery,
 } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useOnDirectoryChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDirectoryChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { fleetAccessLost } from "./fleet-access.ts";
@@ -40,7 +43,9 @@ export function useFleetAccess() {
     if (fleetId !== "") void access.refetch();
   }
 
-  useOnDirectoryChange((refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDirectoryChange(() => {
     for (const { queryKey } of [
       fleetDirectoryQuery(api),
       fleetAccessQuery(api, fleetId),

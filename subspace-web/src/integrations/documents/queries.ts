@@ -1,7 +1,10 @@
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
@@ -109,7 +112,9 @@ export function useDocumentPlace(id: string, byId: boolean) {
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });
 
-  useOnDocumentChange((changed, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDocumentChange((changed) => {
     if (changed === null || changed === query.data?.document.id)
       refreshReads({ queryKey: documentKeys.place(id), exact: true });
   });

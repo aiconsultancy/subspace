@@ -6,17 +6,32 @@ import { changesDecision } from "./decision-actions.ts";
 import { refreshReads } from "./refresh.ts";
 
 import type { QueryFilters } from "@tanstack/react-query";
-import type { IssueChange } from "@/lib/live/live-updates.ts";
+import type { IssueChange, LiveEvent } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
 
-/** Reads the matching queries again, as `refreshReads` does. */
-type Refresh = (filters: QueryFilters) => void;
+const readsEverything = (event: LiveEvent) =>
+  event.type === "ready" && event.reconnected;
 
-function useRefresh(): Refresh {
+/** Runs `listener` for every event of the live stream. */
+function useOnLive(listener: (event: LiveEvent) => void) {
+  const { live } = useServices();
+  const onEvent = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        onEvent(event);
+      }),
+    [live],
+  );
+}
+
+/** `refreshReads` on the app's own queries, for the listeners below. */
+export function useRefreshReads() {
   const { queryClient } = useServices();
 
-  return (filters) => {
+  return (filters: QueryFilters) => {
     refreshReads(queryClient, filters);
   };
 }
@@ -49,50 +64,35 @@ export function useWatchProjects(projectKeys: readonly string[]) {
 
 /**
  * Keeps a page current: watches `projectKeys` on the live stream and calls
- * `refresh` with the change when an issue in one of them changes, or with
- * null after a reconnection that lost events. Pass the keys
- * the page shows; an empty list watches nothing.
+ * `refresh` with the change when an issue in one of them changes, or with null
+ * when all of it is to be read again: the stream lost events, or 15 minutes
+ * have passed. Read with `useRefreshReads`: that merges a burst, and lets a
+ * hidden tab wait until it is seen. Pass the keys the page shows; an empty list
+ * watches nothing.
  *
  * ```tsx
- * useLiveRefresh([projectKey], (_change, refreshReads) => {
+ * const refreshReads = useRefreshReads();
+ *
+ * useLiveRefresh([projectKey], () => {
  *   refreshReads({ queryKey: issueKeys.list(projectKey) });
  * });
  * ```
  */
 export function useLiveRefresh(
   projectKeys: readonly string[],
-  refresh: (change: IssueChange | null, refreshReads: Refresh) => void,
+  refresh: (change: IssueChange | null) => void,
 ) {
-  const { live } = useServices();
-  const reads = useRefresh();
+  const keys = projectKeys.map((key) => key.toUpperCase()).toSorted();
 
-  const onRefresh = useEffectEvent((change: IssueChange | null) => {
-    refresh(change, reads);
+  useWatchProjects(keys);
+  useOnLive((event) => {
+    if (
+      event.type === "issueChanged" &&
+      keys.includes(event.change.projectKey.toUpperCase())
+    )
+      refresh(event.change);
+    else if (readsEverything(event)) refresh(null);
   });
-
-  const keyList = projectKeys
-    .map((key) => key.toUpperCase())
-    .toSorted()
-    .join(",");
-
-  useEffect(() => {
-    const keys = keyList === "" ? [] : keyList.split(",");
-    const unwatch = live.watch(keys);
-
-    const unsubscribe = live.subscribe((event) => {
-      if (
-        event.type === "issueChanged" &&
-        keys.includes(event.change.projectKey.toUpperCase())
-      )
-        onRefresh(event.change);
-      else if (event.type === "ready" && event.reconnected) onRefresh(null);
-    });
-
-    return () => {
-      unsubscribe();
-      unwatch();
-    };
-  }, [live, keyList]);
 }
 
 /**
@@ -101,43 +101,19 @@ export function useLiveRefresh(
  * runs.
  */
 export function useOnAccessChange(listener: () => void) {
-  const { live } = useServices();
-  const onChange = useEffectEvent(listener);
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "accessChanged") onChange();
-      }),
-    [live],
-  );
+  useOnLive((event) => {
+    if (event.type === "accessChanged") listener();
+  });
 }
 
 /**
- * Runs `listener` when a list of initiatives, fleets or people may be out of
- * date: one changed for somebody who sees them all, or events were lost.
+ * Runs `listener` when a list of fleets or people may be out of date: one
+ * changed for somebody who sees them all, or everything is read again.
  */
-export function useOnDirectoryChange(
-  listener: (refreshReads: Refresh) => void,
-) {
-  const { live } = useServices();
-  const reads = useRefresh();
-
-  const onChange = useEffectEvent(() => {
-    listener(reads);
+export function useOnDirectoryChange(listener: () => void) {
+  useOnLive((event) => {
+    if (event.type === "directoryChanged" || readsEverything(event)) listener();
   });
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (
-          event.type === "directoryChanged" ||
-          (event.type === "ready" && event.reconnected)
-        )
-          onChange();
-      }),
-    [live],
-  );
 }
 
 /** Holds the live connection open while the calling component is mounted. */
@@ -148,47 +124,21 @@ export function useLiveConnection() {
 }
 
 /** Refresh data derived from decisions on the shared stream; not for a comment on one. */
-export function useOnDecisionChange(listener: (refreshReads: Refresh) => void) {
-  const { live } = useServices();
-  const reads = useRefresh();
-
-  const onChange = useEffectEvent(() => {
-    listener(reads);
+export function useOnDecisionChange(listener: () => void) {
+  useOnLive((event) => {
+    if (event.type === "decisionChanged" && changesDecision(event.action))
+      listener();
   });
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "decisionChanged" && changesDecision(event.action))
-          onChange();
-      }),
-    [live],
-  );
 }
 
-type DocumentListener = (
-  documentId: string | null,
-  refreshReads: Refresh,
-) => void;
+type DocumentListener = (documentId: string | null) => void;
 
 function useDocumentEvents(comments: boolean, listener: DocumentListener) {
-  const { live } = useServices();
-  const reads = useRefresh();
-
-  const onChange = useEffectEvent((documentId: string | null) => {
-    listener(documentId, reads);
+  useOnLive((event) => {
+    if (event.type === "documentChanged") {
+      if ((event.commentId !== null) === comments) listener(event.documentId);
+    } else if (readsEverything(event)) listener(null);
   });
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "documentChanged") {
-          if ((event.commentId !== null) === comments)
-            onChange(event.documentId);
-        } else if (event.type === "ready" && event.reconnected) onChange(null);
-      }),
-    [live, comments],
-  );
 }
 
 /**

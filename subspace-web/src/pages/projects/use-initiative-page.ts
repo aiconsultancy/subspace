@@ -4,7 +4,10 @@ import {
   useInitiative,
   useInitiatives,
 } from "@/integrations/initiatives/queries.ts";
-import { useOnDirectoryChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDirectoryChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
@@ -53,7 +56,9 @@ export function useInitiativePage(
 
   const rowProgress = useProjectRows(projects);
 
-  useOnDirectoryChange((refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDirectoryChange(() => {
     refreshReads({ queryKey: fleetDirectoryQuery(api).queryKey });
   });
 

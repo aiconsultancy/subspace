@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { useProgressFor } from "@/integrations/projects/queries.ts";
@@ -31,7 +32,9 @@ export function useProjectRows(projects: readonly Project[]) {
     keys.map((key, index) => [key, results[index]] as const),
   );
 
-  useLiveRefresh(keys, (change, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useLiveRefresh(keys, (change) => {
     refreshReads({
       queryKey: change
         ? projectKeys.progress(change.projectKey)

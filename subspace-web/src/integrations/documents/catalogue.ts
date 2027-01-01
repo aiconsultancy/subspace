@@ -4,6 +4,7 @@ import { useServices } from "@/app/services-context.ts";
 import {
   useLiveRefresh,
   useOnDocumentChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -51,13 +52,15 @@ export function useDocumentCatalogue(
   const { id, key } = project ?? { id: "", key: "" };
   const catalogueKey = documentKeys.catalogue(key);
 
+  const refreshReads = useRefreshReads();
+
   // The whole tree is not read again for each change to an issue.
-  useLiveRefresh(project === null ? [] : [key], (_change, refreshReads) => {
+  useLiveRefresh(project === null ? [] : [key], () => {
     refreshReads({ queryKey: [...catalogueKey, "issue"] });
     refreshReads({ queryKey: projectKeys.attachments(key) });
   });
 
-  useOnDocumentChange((_id, refreshReads) => {
+  useOnDocumentChange(() => {
     refreshReads({ queryKey: [...catalogueKey, "project"] });
     refreshReads({ queryKey: documentKeys.projectList(key) });
   });

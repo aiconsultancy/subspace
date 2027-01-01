@@ -5,6 +5,8 @@ import { dropRefreshes, refreshReads } from "@/integrations/live/refresh.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { refreshDecisionCards } from "@/integrations/refs/refresh.ts";
 
+import { refreshDirectories } from "./directory-reads.ts";
+
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 import type { Services } from "./services.ts";
@@ -54,9 +56,9 @@ function refreshDecision(
 }
 
 /**
- * Refreshes what every page shares: the tiles, the issue details and all
- * reads of decisions. Other issue reads are only marked stale when nothing
- * shows them, as the stream stays open without their page.
+ * Refreshes what every page shares: the tiles, the issue details, all reads
+ * of decisions and the directories. Other issue reads are only marked stale
+ * when nothing shows them, as the stream stays open without their page.
  */
 function refreshShared(client: QueryClient, event: LiveEvent) {
   const missed = event.type === "ready" && event.reconnected;
@@ -90,6 +92,8 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
   if (event.type === "decisionChanged") refreshDecision(client, event);
 
   if (missed) refreshReads(client, { queryKey: decisionKeys.all });
+
+  if (missed || event.type === "directoryChanged") refreshDirectories(client);
 
   // A decision no longer shows a primary issue that moved to another project.
   if (change?.action === "issueMoved") refreshDecisionLists(client);

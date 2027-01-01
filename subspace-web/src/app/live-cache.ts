@@ -13,12 +13,10 @@ import {
   reloadProjectDirectory,
 } from "@/integrations/projects/directory.ts";
 
-import { focusManager, hashKey } from "@tanstack/react-query";
+import { hashKey } from "@tanstack/react-query";
 
 import { identityKeys } from "@/integrations/identity/keys.ts";
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
-import { invalidateShown } from "@/lib/query-client.ts";
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
@@ -32,38 +30,15 @@ export type LiveCacheOptions = Pick<
   | "readableKeys"
   | "reloadReadableKeys"
   | "onAccessRequired"
-> & { readonly refreshWorkScope: () => void };
+>;
 
 export function liveCacheOptions(
   queryClient: QueryClient,
   api: ApiClient,
 ): LiveCacheOptions {
-  let refreshed: ReturnType<QueryClient["getQueryState"]>;
-
   return {
-    reloadIdentity: async (changed) => {
-      refreshed = undefined;
-
-      if (!changed && !focusManager.isFocused()) {
-        await invalidateShown(queryClient, { queryKey: identityKeys.all });
-
-        return;
-      }
-
-      await reloadIdentity(queryClient, api, (state) => {
-        refreshed = state;
-      });
-    },
-    refreshWorkScope: () => {
-      // Only skip the directory refreshed by this reconnect. All other
-      // initiative reads still need to catch up on missed events.
-      const current = refreshed;
-      refreshed = undefined;
-      void invalidateShown(queryClient, {
-        queryKey: initiativeKeys.all,
-        predicate: (query) => query.state !== current,
-      });
-      void invalidateShown(queryClient, { queryKey: projectReads.directory });
+    reloadIdentity: async () => {
+      await reloadIdentity(queryClient, api);
     },
     accessOnlyAllowed: () => cachedIdentity(queryClient) !== undefined,
     waitForProjects: () =>

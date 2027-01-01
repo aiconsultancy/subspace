@@ -13,6 +13,7 @@ import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
   useOnAccessChange,
   useOnDocumentChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 import {
@@ -64,7 +65,9 @@ export function useProjectDocumentPage(
 
   const queryKey = documentKeys.projectDocument(projectKey, documentId);
 
-  useOnDocumentChange((id, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDocumentChange((id) => {
     if (id === null || id === documentId) refreshReads({ queryKey });
   });
 

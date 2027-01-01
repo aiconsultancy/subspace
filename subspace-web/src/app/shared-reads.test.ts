@@ -2,8 +2,11 @@ import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
+import { identityKeys } from "@/integrations/identity/keys.ts";
+import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { burstMs } from "@/integrations/live/refresh.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 import { openSession } from "@/test/live-session.ts";
 
 describe("the shared reads", () => {
@@ -31,6 +34,39 @@ describe("the shared reads", () => {
     accessResets.run();
     await vi.advanceTimersByTimeAsync(burstMs * 2);
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("read each directory at once and once more for a burst of changes", async () => {
+    const { queryClient, show, stream } = await openSession();
+
+    vi.useFakeTimers();
+
+    const lists = [
+      identityKeys.all,
+      projectReads.directory,
+      initiativeArchiveKey,
+    ].map((queryKey) => {
+      const queryFn = vi.fn<() => string[]>().mockReturnValue([]);
+
+      queryClient.setQueryData(queryKey, []);
+      show(
+        new QueryObserver(queryClient, {
+          queryKey,
+          queryFn,
+          staleTime: Infinity,
+        }),
+      );
+
+      return queryFn;
+    });
+
+    for (let change = 0; change < 4; change += 1) {
+      stream.directoryChanged();
+      await vi.advanceTimersByTimeAsync(burstMs / 10);
+    }
+
+    await vi.advanceTimersByTimeAsync(burstMs * 5);
+    expect(lists.map(({ mock }) => mock.calls.length)).toStrictEqual([2, 2, 2]);
   });
 
   it("mark the issue lists that no page shows stale, and read none", async () => {

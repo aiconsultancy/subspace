@@ -2,7 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import { documentKeys } from "./keys.ts";
@@ -58,7 +61,9 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
     },
   });
 
-  useOnDocumentChange((id, refreshReads) => {
+  const refreshReads = useRefreshReads();
+
+  useOnDocumentChange((id) => {
     if (enabled && (id === null || id === reference))
       refreshReads({ queryKey: reviewKey });
   });

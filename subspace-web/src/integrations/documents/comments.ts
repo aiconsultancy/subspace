@@ -3,9 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useWatchAllProjects } from "@/integrations/live/activity.ts";
-import { useOnDocumentComment } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentComment,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { collectPages } from "@/lib/api/pages.ts";
-import { invalidateShown } from "@/lib/query-client.ts";
 import {
   MAX_THREAD_REPLY_CONCURRENCY,
   mapWithConcurrency,
@@ -148,10 +150,14 @@ export function useDocumentThreads(documentId: string) {
 
   // An update stream tells of every document, but is open only for projects.
   useWatchAllProjects();
+  const refreshReads = useRefreshReads();
+
   useOnDocumentComment((id) => {
+    if (id !== null && id !== documentId) return;
+
     // A read under way can have many replies to go. It stops.
-    if (id === null || id === documentId)
-      void invalidateShown(queryClient, { queryKey });
+    void queryClient.cancelQueries({ queryKey });
+    refreshReads({ queryKey });
   });
 
   return query;

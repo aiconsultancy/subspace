@@ -1,8 +1,9 @@
-import { act, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { livePosition } from "@/mocks/state.ts";
+import { renderBreaking } from "@/test/breaking-stream.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { setTab } from "@/test/tab.ts";
@@ -30,9 +31,7 @@ async function openLive(
   {
     projects = ["PLAT"],
     whenOpen,
-    ...options
   }: {
-    position?: string;
     projects?: readonly string[];
     whenOpen?: () => void;
   } = {},
@@ -42,7 +41,7 @@ async function openLive(
   const { live, services } = await renderLive(path, {
     api: "organisation",
     badges: true,
-    ...options,
+    position: livePosition(),
   });
 
   await waitFor(() => expect(live.connections()).toBe(1));
@@ -109,7 +108,6 @@ describe("the live stream under an open page", () => {
     );
 
     const page = await openLive("/issues/PLAT-4", {
-      position: livePosition(),
       whenOpen: () => {
         open.resolve(undefined);
       },
@@ -137,7 +135,7 @@ describe("the live stream under an open page", () => {
     await settled();
   });
 
-  it("reads nothing for a hidden tab but the counts, and the rest once it is seen", async () => {
+  it("reads nothing for a hidden tab until it is seen", async () => {
     const { live, reads, services, settled } = await openLive("/issues/PLAT-4");
 
     setTab("hidden");
@@ -146,17 +144,28 @@ describe("the live stream under an open page", () => {
     await waitFor(() => expect(live.connections()).toBe(2));
     act(() => live.change("PLAT", "issue-4", "PLAT-4"));
     await settled();
-    expect(reads.toSorted()).toStrictEqual([
-      "me/channel-request-counts",
-      "notifications/unread-counts",
-    ]);
+    expect(reads).toStrictEqual([]);
 
-    reads.length = 0;
     setTab("visible");
     await waitFor(() => expect(reads).toContain("issues/PLAT-4"));
     await settled();
     expect(reads).toContain("me?includeDirectory=true");
     expect(new Set(reads).size).toBe(reads.length);
     expect(services.queryClient.isFetching()).toBe(0);
+  });
+
+  it("goes on from the first of two missed changes when the stream breaks between them", async () => {
+    const stream = await renderBreaking("/projects/PLAT/issues", {
+      start: "PLAT-9",
+      "PLAT-9": "PLAT-10",
+    });
+
+    await waitFor(() => expect(stream.watched()).toStrictEqual(["PLAT"]));
+    stream.asked.length = 0;
+    act(stream.end);
+
+    await expect(screen.findByText("Renamed PLAT-9")).resolves.toBeVisible();
+    await expect(screen.findByText("Renamed PLAT-10")).resolves.toBeVisible();
+    expect(stream.asked).toStrictEqual(["start", "PLAT-9", "PLAT-10"]);
   });
 });

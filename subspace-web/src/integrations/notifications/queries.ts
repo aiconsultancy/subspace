@@ -40,7 +40,6 @@ export function unreadCountsQuery(
 ) {
   return queryOptions({
     queryKey: notificationKeys.counts(filters),
-    meta: { live: true },
     queryFn: async ({ signal }) => fetchUnreadCounts(api, filters, signal),
     refetchInterval: (query) => refreshAfter(query.state.error, interval),
   });

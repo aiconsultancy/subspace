@@ -39,13 +39,10 @@ function refreshesOf(client: QueryClient) {
 const overtaken = new WeakSet<Promise<unknown>>();
 
 /**
- * Whether a refresh reads the query now. A hidden tab reads only what has the
- * meta `live`, the counts. The rest is read when the tab is seen again, as
- * the query client then reads all that is stale.
+ * Whether a refresh reads the query now. A hidden tab reads nothing: when it is
+ * seen again, the query client reads all that is stale.
  */
-const reads = (query: Query) =>
-  query.isActive() &&
-  (focusManager.isFocused() || query.meta?.["live"] === true);
+const reads = (query: Query) => query.isActive() && focusManager.isFocused();
 
 async function refreshNext(
   refreshes: Refreshes,
