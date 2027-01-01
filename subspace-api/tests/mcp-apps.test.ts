@@ -532,6 +532,7 @@ describe("MCP Apps over the API", () => {
       ui: { resourceUri: viewUri, visibility: ["app"] },
     });
     expect(tools.find(({ name }) => name === "subspace_get_issue")).not.toHaveProperty("_meta");
+    expect(tools.some((tool) => Object.hasOwn(tool, "outputSchema"))).toBe(false);
   });
 
   test("the view is the one resource, readable by its URI only", async () => {
@@ -564,6 +565,13 @@ describe("MCP Apps over the API", () => {
     });
     expect(created.isError).toBe(false);
     const { identifier } = created.structuredContent;
+    expect(created.structuredContent).toMatchObject({
+      identifier,
+      title: "Retry IRC reconnects",
+      version: 1,
+    });
+    expect(created.structuredContent).not.toHaveProperty("children");
+    expect(JSON.parse(created.content[0]!.text)).toEqual(created.structuredContent);
 
     const shown = await tool<Envelope>("subspace_show", { view: "issue", issue: identifier });
     expect(shown.isError).toBe(false);
@@ -583,6 +591,7 @@ describe("MCP Apps over the API", () => {
     });
     const read = await tool("subspace_get_issue", { issue: identifier });
     expect(shown.structuredContent.result).toEqual(read.structuredContent);
+    expect(JSON.parse(read.content[0]!.text)).toEqual(read.structuredContent);
 
     const queue = await tool<Envelope>("subspace_show", { view: "queue", limit: 5 });
     expect(queue.structuredContent.query).toEqual({ view: "queue", limit: 5 });
@@ -598,6 +607,36 @@ describe("MCP Apps over the API", () => {
     expect(listed.isError).toBe(false);
     expect(listed.structuredContent.result.items).toHaveLength(1);
     expect(listed.content[0]!.text).toStartWith("Issues:\n");
+  });
+
+  test("an issue update returns the current version without echoing the issue text", async () => {
+    const description = "Technical notes for this issue. ".repeat(1000).trim();
+    const created = await tool<{ identifier: string; version: number }>("subspace_create_issue", {
+      project: "EXA",
+      title: "Receipt size fixture",
+      summary: "Check that an edit gives the next version.",
+      description,
+    });
+    const { identifier, version } = created.structuredContent;
+    const updated = await tool<{ version: number }>("subspace_update_issue", {
+      issue: identifier,
+      changes: { version, priority: 2 },
+    });
+    expect(updated.structuredContent).toMatchObject({
+      identifier,
+      priority: 2,
+      version: version + 1,
+    });
+    expect(updated.structuredContent).not.toHaveProperty("description");
+    expect(JSON.parse(updated.content[0]!.text)).toEqual(updated.structuredContent);
+    expect(Buffer.byteLength(JSON.stringify(updated))).toBeLessThan(1600);
+    const next = await tool("subspace_update_issue", {
+      issue: identifier,
+      changes: { version: updated.structuredContent.version, priority: 3 },
+    });
+    expect(next.structuredContent).toMatchObject({ priority: 3, version: version + 2 });
+    const read = await tool("subspace_get_issue", { issue: identifier });
+    expect(read.structuredContent.description).toBe(description);
   });
 
   test("subspace_show refuses fields of another view and keeps the caller's access", async () => {
@@ -823,7 +862,12 @@ describe("MCP Apps over the API", () => {
     );
     expect(logged.isError).toBe(false);
     const { identifier, version } = logged.structuredContent;
-    expect(logged.structuredContent.assigneeId).toBe(ownerId);
+    expect(logged.structuredContent).toMatchObject({
+      assigneeId: ownerId,
+      assignee: { userId: ownerId, displayName: "Owner" },
+    });
+    expect(logged.structuredContent).not.toHaveProperty("decision");
+    expect(JSON.parse(logged.content[0]!.text)).toEqual(logged.structuredContent);
 
     const words = "Keep it in SQLite, it keeps the install simple.";
     const reference = "Local session about the cache";
@@ -879,7 +923,11 @@ describe("MCP Apps over the API", () => {
       headers: { Authorization: `Bearer ${owner}` },
     });
     const full = { ...visible, evidenceReference: reference, evidenceExcerpt: words };
-    expect(await detail.json()).toMatchObject({ answerNotes: words, answerProvenance: full });
+    expect(await detail.json()).toMatchObject({
+      decision: "Store the outbound queue in SQLite.",
+      answerNotes: words,
+      answerProvenance: full,
+    });
     // Over REST, a fleet agent that may not read the comment reads none of the evidence quoting
     // it either, in the decision or in its revisions.
     const rest = async <T>(path: string) => {

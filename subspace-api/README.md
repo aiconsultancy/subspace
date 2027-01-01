@@ -2500,9 +2500,13 @@ belongs to a project, or to an initiative.
 
 "Any `document`" is an issue document's reference or UUID, or a project or
 initiative document's UUID. An update tool given the other kind of document
-answers 400 and changes nothing. The tools answer as
-[the document routes](#documents-of-projects-and-initiatives) do, with the same
-rights and conflicts. Creating in a project raises its `version`. When creating
+answers 400 and changes nothing. The read tools answer as
+[the document routes](#documents-of-projects-and-initiatives) do. The write
+tools have the same rights and conflicts, and return a receipt without the
+text. A document write returns the document's IDs, title and new version or
+revision; read the whole document with `subspace_get_document`. A comment
+write returns the comment's ID and version; read its body and passage with
+`subspace_list_document_comments`. Creating in a project raises its `version`. When creating
 with an explicit project, read its version again before creating the next page.
 A second request with the same project version answers 409.
 

@@ -99,7 +99,13 @@ for (const backend of ["sqlite", "postgres"] as const) {
     }
 
     async function createInitiative(name: string, parentId?: string) {
-      return call<Item>("subspace_create_initiative", { name, ownerId: admin.id, parentId });
+      const initiative = await call<Item>("subspace_create_initiative", {
+        name,
+        ownerId: admin.id,
+        parentId,
+      });
+      expect(initiative).not.toHaveProperty("description");
+      return initiative;
     }
 
     async function createProject(key: string) {
@@ -183,7 +189,8 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: parent.version,
         description: "Delivery plans",
       });
-      expect(updated).toMatchObject({ version: parent.version + 1, description: "Delivery plans" });
+      expect(updated).toMatchObject({ version: parent.version + 1 });
+      expect(updated).not.toHaveProperty("description");
       await call(
         "subspace_update_initiative",
         { initiativeId: parent.id, version: updated.version, parentId: child.id },
@@ -195,7 +202,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         channels: "#planning",
         addMemberUserIds: [member.id],
       });
-      expect(channels).toMatchObject({ channels: "#planning", memberUserIds: [member.id] });
+      expect<unknown>(channels).toEqual({ id: parent.id, version: updated.version + 1 });
       const stale = await call<{ currentVersion: number }>(
         "subspace_update_initiative_channel_configuration",
         { initiativeId: parent.id, version: updated.version, channels: "#stale" },
@@ -208,7 +215,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         200,
         member,
       );
-      expect(readable).toMatchObject({ channels: "#planning", description: "Delivery plans" });
+      expect(readable).toMatchObject({
+        channels: "#planning",
+        description: "Delivery plans",
+      });
       const memberList = await call<Page<Item>>("subspace_list_initiatives", {}, 200, member);
       expect(memberList.items.map(({ id }) => id)).toContain(parent.id);
       await call(
@@ -218,12 +228,23 @@ for (const backend of ["sqlite", "postgres"] as const) {
         member,
       );
 
-      const fleet = await rest<Item>(201, "/fleets", "POST", {
+      const fleetInput = {
         name: "Navigation Fleet",
         slug: "navigation",
         ircHost: "irc.example.com",
         ircPort: 6697,
         ircTls: true,
+      };
+      const fleet = await call<Item>("subspace_create_fleet", { fleet: fleetInput });
+      const { name, slug } = fleetInput;
+      expect<unknown>(fleet).toEqual({ id: expect.any(String), version: 1, name, slug });
+      const updatedFleet = await call<Item>("subspace_update_fleet", {
+        reference: fleet.id,
+        changes: { version: fleet.version, ircHost: "irc2.example.com" },
+      });
+      expect(updatedFleet).toEqual({ ...fleet, version: fleet.version + 1 });
+      expect(await call("subspace_get_fleet", { reference: fleet.id })).toMatchObject({
+        ircHost: "irc2.example.com",
       });
       const assigned = await call<Item>("subspace_set_initiative_fleets", {
         initiativeId: parent.id,
@@ -231,6 +252,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         fleetIds: [fleet.id],
       });
       expect(assigned).toMatchObject({ fleetIds: [fleet.id] });
+      expect(assigned).not.toHaveProperty("description");
       await call(
         "subspace_set_initiative_fleets",
         { initiativeId: parent.id, version: assigned.version, fleetIds: [] },
@@ -247,6 +269,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: assigned.version,
       });
       expect(archived).toMatchObject({ archived: true });
+      expect(archived).not.toHaveProperty("description");
       const newProject = await createProject("NAV");
       await call(
         "subspace_set_project_initiative",
@@ -269,10 +292,11 @@ for (const backend of ["sqlite", "postgres"] as const) {
         { initiativeId: child.id, version: archivedChild.version },
         409,
       );
-      await call("subspace_unarchive_initiative", {
+      const restored = await call("subspace_unarchive_initiative", {
         initiativeId: parent.id,
         version: archived.version,
       });
+      expect(restored).not.toHaveProperty("description");
       expect(
         await call("subspace_unarchive_initiative", {
           initiativeId: child.id,
@@ -297,6 +321,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         version: project.version,
       });
       expect(placed).toMatchObject({ initiativeId: child.id });
+      expect(placed).not.toHaveProperty("description");
       expect(
         await call<Page<Item>>("subspace_list_initiative_projects", {
           initiativeId: initiative.id,
@@ -328,6 +353,7 @@ for (const backend of ["sqlite", "postgres"] as const) {
         fleetCheckoutEnabled: false,
         version: child.version,
       });
+      expect<unknown>(catalogue).toEqual({ version: child.version + 1 });
       await call(
         "subspace_set_initiative_repository",
         {
@@ -354,7 +380,9 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/temp",
         version: one.version,
       });
-      expect(two).toMatchObject({
+      expect<unknown>(two).toEqual({ project: "PLAT", version: one.version + 1 });
+      expect(await call("subspace_list_project_repositories", { project: "PLAT" })).toMatchObject({
+        version: two.version,
         items: [{ repository: "example/platform" }, { repository: "example/temp" }],
       });
       await call(
@@ -367,7 +395,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/temp",
         version: two.version,
       });
-      expect(kept).toMatchObject({ items: [{ repository: "example/platform" }] });
+      expect<unknown>(kept).toEqual({ project: "PLAT", version: two.version + 1 });
+      const left = await call<Page<Item>>("subspace_list_project_repositories", {
+        project: "PLAT",
+      });
+      expect(left.items).toHaveLength(1);
+      expect(left.items[0]).toMatchObject({ repository: "example/platform" });
       const result = await call(
         "subspace_list_repository_projects",
         { repository: "EXAMPLE/PLATFORM" },
@@ -431,11 +464,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
       const restored = await rest<Item>(200, "/projects/PLAT/unarchive", "POST", {
         version: archived.version,
       });
-      const unlinked = await call<Item>("subspace_remove_project_repository", {
+      const unlinked = await call<Item>("subspace_set_project_repositories", {
         project: "PLAT",
-        repository: "example/platform",
+        repositories: [],
         version: restored.version,
       });
+      expect<unknown>(unlinked).toEqual({ project: "PLAT", version: restored.version + 1 });
       const latest = await call<Item>("subspace_list_initiative_repositories", {
         initiativeId: child.id,
       });
@@ -444,9 +478,10 @@ for (const backend of ["sqlite", "postgres"] as const) {
         repository: "example/platform",
         version: latest.version,
       });
-      expect(removed).toMatchObject({
-        items: [{ repository: "example/temp", fleetCheckoutEnabled: false }],
-      });
+      expect<unknown>(removed).toEqual({ version: latest.version + 1 });
+      expect(
+        await call("subspace_list_initiative_repositories", { initiativeId: child.id }),
+      ).toMatchObject({ items: [{ repository: "example/temp", fleetCheckoutEnabled: false }] });
       await call("subspace_remove_project_member", {
         projectId: project.id,
         userId: member.id,
@@ -475,6 +510,12 @@ for (const backend of ["sqlite", "postgres"] as const) {
           { name: "Checking", type: "started", isDefault: false },
         ],
       });
+      expect<unknown>(edited).toEqual({
+        id: project.id,
+        key: "FLOW",
+        version: project.version + 1,
+        defaultStateId: defaultState.id,
+      });
       const current = await call<Page<State>>("subspace_list_issue_statuses", { project: "FLOW" });
       const target = current.items.find(({ name }) => name === "Checking")!;
       const issue = await call<{ identifier: string }>("subspace_create_issue", {
@@ -483,6 +524,22 @@ for (const backend of ["sqlite", "postgres"] as const) {
         summary: "Confirm the reports have been checked.",
         stateId: target.id,
       });
+      const blocker = await call<Item>("subspace_create_issue", {
+        project: "FLOW",
+        title: "Collect reports",
+        summary: "Collect the reports to check.",
+      });
+      const waiting = await call<Item>("subspace_update_issue", {
+        issue: issue.identifier,
+        changes: { version: 1, relations: { add: { blockedBy: [blocker.id] } } },
+      });
+      expect(waiting).toMatchObject({ blocked: true });
+      expect(
+        await call("subspace_update_issue", {
+          issue: issue.identifier,
+          changes: { version: waiting.version, relations: { remove: { blockedBy: [blocker.id] } } },
+        }),
+      ).toMatchObject({ blocked: false });
       const { version } = await call<Item>("subspace_set_project_member", {
         projectId: project.id,
         userId: member.id,
@@ -515,13 +572,73 @@ for (const backend of ["sqlite", "postgres"] as const) {
         },
         409,
       );
-      const deleted = await call<Item>("subspace_delete_issue_status", {
-        project: "FLOW",
-        stateId: target.id,
-        replacementStateId: replacement.id,
-        version,
+      const deleted = await call<Item & { key: string; defaultStateId: string }>(
+        "subspace_delete_issue_status",
+        {
+          project: "FLOW",
+          stateId: target.id,
+          replacementStateId: replacement.id,
+          version,
+        },
+      );
+      expect(deleted).toEqual({
+        id: project.id,
+        key: "FLOW",
+        version: version + 1,
+        defaultStateId: defaultState.id,
       });
-      expect(deleted.version).toBe(version + 1);
+      expect(
+        await call<{
+          project: Item & { key: string; estimateScale: string };
+          changes: { issuesMapped: number };
+        }>("subspace_update_estimate_scale", {
+          project: "FLOW",
+          version: deleted.version,
+          scale: "fibonacci",
+        }),
+      ).toEqual({
+        project: {
+          id: project.id,
+          key: "FLOW",
+          version: deleted.version + 1,
+          estimateScale: "fibonacci",
+        },
+        changes: { issuesMapped: 0 },
+      });
+      const kinds = { spec: [{ model: "fixture-model", reasoning: "high" }] };
+      expect<unknown>(
+        await call("subspace_set_review_requirements", {
+          project: "FLOW",
+          version: deleted.version + 1,
+          kinds,
+        }),
+      ).toEqual({ project: "FLOW", version: deleted.version + 2 });
+      expect(await call("subspace_get_review_requirements", { project: "FLOW" })).toMatchObject({
+        kinds,
+      });
+      const notes = "The collected reports cover the required checks.";
+      const review = await call<Item>("subspace_record_review", {
+        issue: issue.identifier,
+        kind: "spec",
+        model: "fixture-model",
+        reasoning: "high",
+        verdict: "approved",
+        subject: "Reports",
+        revision: "1",
+        notes,
+      });
+      expect<unknown>(review).toEqual({
+        id: expect.any(String),
+        kind: "spec",
+        verdict: "approved",
+        subject: "Reports",
+        revision: "1",
+        documentId: null,
+        documentRevision: null,
+      });
+      expect(await call("subspace_list_reviews", { issue: issue.identifier })).toMatchObject({
+        items: [{ id: review.id, notes }],
+      });
       const moved = await rest(200, `/issues/${issue.identifier}`);
       expect(moved).toMatchObject({ state: { id: replacement.id } });
       expect(
@@ -529,6 +646,60 @@ for (const backend of ["sqlite", "postgres"] as const) {
           ({ id }) => id,
         ),
       ).not.toContain(target.id);
+    });
+
+    test("answers a move with the versions that the next edits need", async () => {
+      await createProject("HERE");
+      const { id: destinationProjectId } = await createProject("THERE");
+      const file = (title: string, parentId?: string) =>
+        call<Item & { identifier: string }>("subspace_create_issue", {
+          project: "HERE",
+          title,
+          summary: "A moved issue",
+          parentId,
+        });
+      const parent = await file("Parent");
+      const child = await file("Child", parent.id);
+      const { version } = await rest<Item>(200, `/issues/${parent.id}`);
+      const move = { issue: parent.id, destinationProjectId, version };
+      type MoveRow = Item & { oldIdentifier: string; newIdentifier: string };
+      const { token, issues } = await call<{ token: string; issues: MoveRow[] }>(
+        "subspace_preview_issue_move",
+        move,
+      );
+      const receipt = await call<{ issue: Item; moved: Item[] }>("subspace_move_issue", {
+        ...move,
+        token,
+      });
+      expect(receipt.issue).not.toHaveProperty("description");
+      expect(receipt.moved).toEqual(
+        issues.map(({ id, oldIdentifier, newIdentifier, version }) => ({
+          id,
+          oldIdentifier,
+          newIdentifier,
+          version: version + 1,
+        })),
+      );
+      expect(receipt.moved[0]!.version).toBe(receipt.issue.version);
+      const edited = await call<Item>("subspace_update_issue", {
+        issue: child.id,
+        changes: { version: receipt.moved[1]!.version, title: "Edited after the move" },
+      });
+      const archived = await call<Item>("subspace_archive_issue", {
+        issue: child.id,
+        version: edited.version,
+      });
+      expect(archived).toMatchObject({
+        version: edited.version + 1,
+        archivedAt: expect.stringMatching(/^\d{4}-.+Z$/),
+      });
+      expect(archived).not.toHaveProperty("description");
+      const restored = await call("subspace_unarchive_issue", {
+        issue: child.id,
+        version: archived.version,
+      });
+      expect(restored).toMatchObject({ version: archived.version + 1, archivedAt: null });
+      expect(restored).not.toHaveProperty("description");
     });
   });
 }

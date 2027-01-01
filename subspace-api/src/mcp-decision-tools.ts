@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 import { DecisionCommentInput } from "./decision-comments";
 import { OnBehalf } from "./decision-provenance";
 import {
@@ -26,6 +26,45 @@ import { PageQuery, Paragraph, Ref } from "./validation";
 const { projectId: _projectId, ...decisionFields } = NewDecision.fields;
 const decision = { decisionId: DecisionRef };
 const project = { project: Ref };
+const decisionReceipt = {
+  receipt: (decision: Effect.Success<ReturnType<typeof changeDecision>>) => {
+    const { approvalProgress, answerProvenance, assignee } = decision;
+    return {
+      ...Struct.pick(decision, [
+        "id",
+        "identifier",
+        "title",
+        "status",
+        "version",
+        "revisionNumber",
+        "projectId",
+        "assigneeId",
+        "primaryIssueId",
+        "requiredApprovers",
+        "canAnswer",
+        "canChangeAnswer",
+        "selectedOptionId",
+        "answeredAt",
+        "acceptedAt",
+        "acceptedByUserId",
+        "rejectedAt",
+        "rejectedByUserId",
+        "withdrawnAt",
+        "withdrawnByUserId",
+        "supersedesId",
+        "supersededById",
+        "chatExpiresAt",
+      ]),
+      assignee: assignee && Struct.pick(assignee, ["userId", "displayName"]),
+      approvalProgress:
+        approvalProgress &&
+        Struct.pick(approvalProgress, ["mode", "approvers", "approvedBy", "ruleVersion"]),
+      answerProvenance:
+        answerProvenance &&
+        Struct.pick(answerProvenance, ["channel", "agentModel", "evidenceKind"]),
+    };
+  },
+};
 
 export const decisionTools = {
   subspace_list_decisions: tool(
@@ -64,6 +103,17 @@ export const decisionTools = {
     false,
     Schema.Struct({ ...decision, ...DecisionCommentInput.fields }),
     (member, { decisionId, ...input }) => createDecisionComment(member, decisionId, input),
+    {
+      receipt: (comment) =>
+        Struct.pick(comment, [
+          "id",
+          "decisionId",
+          "parentCommentId",
+          "version",
+          "kind",
+          "needsAttention",
+        ]),
+    },
   ),
   subspace_get_recorded_decision_response: tool(
     "Read the private response to a decision you recorded as a fleet officer: the person's alternative answer, comment and full answer provenance, whose evidence can quote them. Other MCP decision reads leave out the alternative answer, comment and evidence.",
@@ -94,20 +144,19 @@ export const decisionTools = {
     (member, { project, ...input }) =>
       Effect.gen(function* () {
         const found = yield* readSelectedProject(member, project);
-        return yield* createDecision(member, { ...input, projectId: found.project.id }).pipe(
-          Effect.map(withoutPrivateResponse),
-        );
+        return yield* createDecision(member, { ...input, projectId: found.project.id });
       }),
+    decisionReceipt,
   ),
   subspace_update_decision: tool(
     "Edit a proposed decision.",
     false,
     Schema.Struct({ ...decision, changes: DecisionEdit }),
-    (member, { decisionId, changes }) =>
-      changeDecision(member, decisionId, changes).pipe(Effect.map(withoutPrivateResponse)),
+    (member, { decisionId, changes }) => changeDecision(member, decisionId, changes),
+    decisionReceipt,
   ),
   subspace_set_decision_status: tool(
-    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf.',
+    'Accept or reject a proposed decision at its current version. As a person\'s local agent (kind "human"), answer only when the person asked you to. Send onBehalf with your model and version in agentModel, which is required, and quote their words in evidenceExcerpt when you can. The decision records that the answer came through an agent, with your model and any evidence. A fleet agent answers as itself, without onBehalf. A partial approval under an all-reviewers rule returns status proposed with approvalProgress.',
     false,
     StatusChange.mapFields(
       ({ withdrawalReason: _withdrawal, customAnswer: _custom, ...answer }) => ({
@@ -118,9 +167,8 @@ export const decisionTools = {
       }),
     ),
     (member, { decisionId, onBehalf, ...input }) =>
-      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }).pipe(
-        Effect.map(withoutPrivateResponse),
-      ),
+      changeDecision(member, decisionId, input, { channel: "mcpAgent", onBehalf }),
+    decisionReceipt,
   ),
   subspace_withdraw_decision: tool(
     "Withdraw a pending proposal you recorded as an officer, or as an administrator. Supply its current version and a reason.",
@@ -131,7 +179,8 @@ export const decisionTools = {
         status: "withdrawn",
         version,
         withdrawalReason: reason,
-      }).pipe(Effect.map(withoutPrivateResponse)),
+      }),
+    decisionReceipt,
   ),
   subspace_list_decision_revisions: tool(
     "List immutable decision revisions.",

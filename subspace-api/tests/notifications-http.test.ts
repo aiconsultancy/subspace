@@ -124,6 +124,28 @@ for (const engine of ["sqlite", "postgres"] as const) {
           expect(result.isError).toBe(true);
           expect(JSON.stringify(result.content)).toContain("Only a captain");
         }
+        const { name, visibility, definition } = view;
+        const created = await tool(alex, "subspace_create_issue_view", {
+          name,
+          visibility,
+          definition,
+        });
+        const { id: viewId, version } = created.structuredContent;
+        const saved = { id: viewId, name, visibility, version };
+        expect(created.structuredContent).toEqual({ ...saved, id: expect.any(String), version: 1 });
+        const edited = await tool(alex, "subspace_update_issue_view", {
+          viewId,
+          version,
+          name: "All work",
+        });
+        const updated = { ...saved, name: "All work", version: 2 };
+        expect(edited.structuredContent).toEqual(updated);
+        expect(await request(200, `/issue-views/${viewId}`, alex)).toMatchObject({
+          ...updated,
+          definition,
+        });
+        const deleted = await tool(alex, "subspace_delete_issue_view", { viewId, version: 2 });
+        expect(deleted.structuredContent).toEqual(updated);
       });
 
       test("creates one assignment notice and reassigns without notifying the old assignee again", async () => {

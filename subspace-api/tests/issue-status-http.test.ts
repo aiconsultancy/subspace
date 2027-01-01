@@ -176,7 +176,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           { issue, body: "Historical", isImport: true, provenance: source },
           editor,
         );
-        const imported = result.structuredContent;
+        const { id: imported } = result.structuredContent;
         expect(await call(200, path)).toMatchObject({
           lastActivity: before.lastActivity,
           lastActivityAt: before.lastActivityAt,
@@ -186,9 +186,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
           displayCreatedAt: originalCreatedAt,
           provenance: { ...source, originalCreatedAt },
         };
-        expect(imported).toMatchObject(history);
-        expect(imported.createdAt).not.toBe(originalCreatedAt);
-        expect(await call(200, `/issue-comments/${imported.id}/location`)).toMatchObject({
+        const saved = await call<Item & { createdAt: string }>(
+          200,
+          `${path}/comments/${imported}`,
+          editor,
+        );
+        expect(saved).toMatchObject(history);
+        expect(saved.createdAt).not.toBe(originalCreatedAt);
+        expect(await call(200, `/issue-comments/${imported}/location`)).toMatchObject({
           root: history,
         });
         expect(await call(200, `${path}/activity`)).toMatchObject({
@@ -209,7 +214,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(
           await tool("subspace_list_comments", { issue, cursor: page.nextCursor }),
         ).toMatchObject({ structuredContent: { items: [{ id: current.id }] } });
-        const commentPath = `${path}/comments/${imported.id}`;
+        const commentPath = `${path}/comments/${imported}`;
         await call(400, commentPath, editor, "PUT", {
           body: "Rewritten",
           version: 1,
@@ -274,9 +279,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const result = await tool("subspace_create_issue", { ...input, project: "PRIVATE" });
         expect(result).toMatchObject({
           isError: false,
-          structuredContent: { provenance, createdBy: { userId: admin.id } },
+          structuredContent: { projectId, title: input.title, version: 1 },
         });
         const created = result.structuredContent;
+        expect(await tool("subspace_get_issue", { issue: created.id })).toMatchObject({
+          structuredContent: { provenance, createdBy: { userId: admin.id } },
+        });
         const comment = await call<Item>(201, path, admin, "POST", note);
         await call(404, `/issues/${created.id}`, editor);
         await call(404, path, editor);
@@ -354,25 +362,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
       test("updates one status across REST and MCP and validates root filters", async () => {
         const { issue, path } = await createIssue("STATUS");
+        const commentReceipt = async (name: string, args: object) => {
+          const result = await tool(name, { issue, ...args });
+          expect(result.isError).toBe(false);
+          expect(result.structuredContent).not.toHaveProperty("body");
+          return result.structuredContent;
+        };
         const first = await call<Item>(200, `${path}/status`, admin, "PUT", { body: "Working" });
         expect(first).toMatchObject({ kind: "status", version: 1, needsAttention: false });
-        expect(
-          await tool("subspace_set_status_comment", {
-            issue,
-            body: "Done",
-            version: first.version,
-          }),
-        ).toMatchObject({
-          isError: false,
-          structuredContent: { id: first.id, kind: "status", version: 2, body: "Done" },
+        const status = await commentReceipt("subspace_set_status_comment", {
+          body: "Done",
+          version: first.version,
         });
+        expect(status).toMatchObject({ id: first.id, kind: "status", version: 2 });
         expect(
           await tool("subspace_set_status_comment", { issue, body: "Late", version: 1 }),
         ).toMatchObject({
           isError: true,
           structuredContent: { status: 409, currentVersion: 2 },
         });
-        const question = await call<Item>(201, path, admin, "POST", {
+        const question = await commentReceipt("subspace_create_comment", {
           body: "Ready?",
           needsAttention: true,
         });
@@ -406,6 +415,40 @@ for (const engine of ["sqlite", "postgres"] as const) {
             isError: true,
             structuredContent: { status: 400 },
           });
+        const rootId = question.id;
+        const commentPath = `${path}/${rootId}`;
+        expect(listing.items.find(({ id }) => id === rootId)).toMatchObject({ body: "Ready?" });
+        const edited = await commentReceipt("subspace_edit_comment", {
+          commentId: rootId,
+          version: question.version,
+          body: "Ready for review?",
+        });
+        expect(await call(200, commentPath)).toMatchObject({ body: "Ready for review?" });
+        const resolved = await commentReceipt("subspace_set_comment_resolution", {
+          rootId,
+          version: edited.version,
+          resolved: true,
+        });
+        expect(resolved).toMatchObject({ resolved: true });
+        const archived = await commentReceipt("subspace_set_comment_archive", {
+          rootId,
+          version: resolved.version,
+          archived: true,
+        });
+        expect(archived).toMatchObject({
+          archivedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+        });
+        const restored = await commentReceipt("subspace_set_comment_archive", {
+          rootId,
+          version: archived.version,
+          archived: false,
+        });
+        expect(restored).toMatchObject({ archivedAt: null });
+        const deleted = await commentReceipt("subspace_delete_comment", {
+          commentId: rootId,
+          version: restored.version,
+        });
+        expect(deleted).toMatchObject({ deletedAt: expect.any(String) });
       });
 
       test("checks read and write access before disclosing a status", async () => {
@@ -430,11 +473,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
           structuredContent: { status: 403 },
         });
         await grant(projectId, "contributor");
-        expect(
-          await tool("subspace_set_status_comment", { issue, body: "Allowed" }, editor),
-        ).toMatchObject({
+        const status = await tool(
+          "subspace_set_status_comment",
+          { issue, body: "Allowed" },
+          editor,
+        );
+        expect(status).toMatchObject({
           isError: false,
-          structuredContent: { actualAuthor: { userId: editor.id } },
+          structuredContent: { kind: "status", version: 1 },
+        });
+        expect(await call(200, `${path}/${status.structuredContent.id}`, editor)).toMatchObject({
+          actualAuthor: { userId: editor.id },
         });
       });
     },

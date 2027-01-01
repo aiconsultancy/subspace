@@ -104,7 +104,7 @@ const revision = {
 const expectedMoved: Moved[] = [
   {
     id: ids.root,
-    version: 3,
+    version: 4,
     oldIdentifier: "SRC-1",
     newIdentifier: "DST-5",
     stateId: ids.dstBacklog,
@@ -117,7 +117,7 @@ const expectedMoved: Moved[] = [
   },
   {
     id: ids.child,
-    version: 1,
+    version: 2,
     oldIdentifier: "SRC-2",
     newIdentifier: "DST-6",
     stateId: ids.dstBacklog,

@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { type Effect, Schema, Struct } from "effect";
 import {
   DeleteDocumentComment,
   EditDocumentComment,
@@ -16,6 +16,17 @@ import { PageQuery, Ref, Uuid } from "./validation";
 
 const document = { document: Ref };
 const comment = { ...document, commentId: Uuid };
+const commentReceipt = {
+  receipt: (comment: Effect.Success<ReturnType<typeof changeDocumentCommentWith>>) =>
+    Struct.pick(comment, [
+      "id",
+      "documentId",
+      "parentCommentId",
+      "version",
+      "deletedAt",
+      "resolved",
+    ]),
+};
 
 export const documentCommentTools = {
   subspace_list_document_comments: tool(
@@ -31,6 +42,7 @@ export const documentCommentTools = {
     Schema.Struct({ ...document, ...NewDocumentComment.fields }),
     (member, { document, ...input }) =>
       withStore((store) => createDocumentCommentWith(store, member, document, input)),
+    commentReceipt,
   ),
   subspace_edit_document_comment: tool(
     "Edit a comment that you wrote on a project or initiative document. Its passage stays as it is.",
@@ -40,6 +52,7 @@ export const documentCommentTools = {
       withStore((store) =>
         changeDocumentCommentWith(store, member, document, commentId, { action: "edit", ...input }),
       ),
+    commentReceipt,
   ),
   subspace_delete_document_comment: tool(
     "Delete a comment on a project or initiative document while retaining its thread.",
@@ -52,6 +65,7 @@ export const documentCommentTools = {
           ...input,
         }),
       ),
+    commentReceipt,
   ),
   subspace_set_document_comment_resolution: tool(
     "Resolve or reopen a root comment on a project or initiative document.",
@@ -61,5 +75,6 @@ export const documentCommentTools = {
       withStore((store) =>
         changeDocumentCommentWith(store, member, document, rootId, { action: "resolve", ...input }),
       ),
+    commentReceipt,
   ),
 };

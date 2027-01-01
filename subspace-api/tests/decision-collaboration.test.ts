@@ -219,7 +219,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
       test("dates an answer apart from the date given when the decision was logged", async () => {
-        const { admin, lead, json, run } = fixture;
+        const { admin, lead, json, mcp, run } = fixture;
         /** The decision's dates, which its detail, list item and search hit must agree on. */
         const dates = async (decision: Decision) => {
           const [detail, list, found] = await Promise.all([
@@ -239,7 +239,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
 
         const proposal = await create();
         expect(await dates(proposal)).toEqual({ decidedOn: given, answeredAt: null });
-        const answer = await accepted(proposal);
+        const decision = "Record the date separately.";
+        const edited = await mcp(admin, "subspace_update_decision", {
+          decisionId: proposal.identifier,
+          changes: { version: proposal.version, decision },
+        });
+        expect(edited).not.toHaveProperty("decision");
+        expect(await json(200, admin, path(proposal))).toMatchObject({ decision });
+        const answer = await accepted(edited);
         expect(answer.acceptedAt).toEqual(expect.any(String));
         expect(await dates(answer)).toEqual({ decidedOn: given, answeredAt: answer.acceptedAt });
         // An answer saved before provenances were still answered a proposal.
@@ -255,6 +262,15 @@ for (const engine of ["sqlite", "postgres"] as const) {
         });
         const reopened = await change(rejected, { status: "proposed", reason: "Ask again" });
         expect(await dates(reopened)).toEqual({ decidedOn: given, answeredAt: null });
+        const reason = "We have enough information.";
+        const withdrawn = await mcp(admin, "subspace_withdraw_decision", {
+          decisionId: reopened.identifier,
+          version: reopened.version,
+          reason,
+        });
+        expect(withdrawn).not.toHaveProperty("withdrawalReason");
+        expect(withdrawn).toMatchObject({ status: "withdrawn" });
+        expect(await json(200, admin, path(reopened))).toMatchObject({ withdrawalReason: reason });
 
         for (const status of ["accepted", "rejected"]) {
           const logged = await create({ status });
@@ -383,7 +399,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           body,
         })) as Comment;
         expect(routine).toMatchObject({ kind: "update", needsAttention: false });
+        expect(routine).not.toHaveProperty("body");
         const item = `${discussion}/${routine.id}`;
+        expect(await json(200, reader, item)).toMatchObject({ body });
         const edit = (version: number, fields: object, code = 200) =>
           json<Comment>(code, recorder, item, "PUT", { version, body, ...fields });
         expect(await edit(1, { needsAttention: true })).toMatchObject({
@@ -466,9 +484,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           decisionId: proposed.identifier,
           body,
         })) as Comment;
-        expect(root).toMatchObject({ body, version: 1, replyCount: 0 });
+        expect(root).toMatchObject({ version: 1 });
         const item = `${discussion}/${root.id}`;
-        expect(await json(200, reader, item)).toMatchObject(root);
+        expect(await json(200, reader, item)).toMatchObject({ ...root, body, replyCount: 0 });
         expect(await notices(maker, proposed)).toMatchObject([
           { type: "mentioned", decisionId: proposed.id, commentId: root.id, issueId: null },
         ]);
@@ -548,12 +566,27 @@ for (const engine of ["sqlite", "postgres"] as const) {
       });
 
       test("approval gates follow the live answer after rejection and reopening", async () => {
-        const { admin, recorder, json } = fixture;
-        const project = await json<{ id: string }>(201, admin, "/projects", "POST", {
-          key: "SPEC",
+        const { admin, lead, recorder, json, mcp } = fixture;
+        const project = await json<{ id: string; version: number }>(
+          201,
+          admin,
+          "/projects",
+          "POST",
+          {
+            key: "SPEC",
+            name: "Example specification",
+            requiredHumanApprovalTypes: ["spec"],
+          },
+        );
+        const approvers = [admin.id, lead.id].sort();
+        const { humanApprovalRules } = await json<{
+          humanApprovalRules: { spec: { ruleVersion: string } };
+        }>(200, admin, `/projects/${project.id}`, "PUT", {
           name: "Example specification",
-          requiredHumanApprovalTypes: ["spec"],
+          version: project.version,
+          humanApprovalRules: { spec: { mode: "all", approvers } },
         });
+        const { ruleVersion } = humanApprovalRules.spec;
         const issue = await json<{ id: string }>(201, admin, "/issues", "POST", {
           title: "Example specification",
           summary: "Review the specification.",
@@ -572,7 +605,38 @@ for (const engine of ["sqlite", "postgres"] as const) {
           admin,
           `/decisions/${items[0]!.decisionReference}`,
         );
-        const approved = await accepted(decision, { selectedOptionId: "approve-document" }, admin);
+        const vote = {
+          decisionId: decision.identifier,
+          status: "accepted",
+          selectedOptionId: "approve-document",
+          onBehalf: { agentModel: "Example model 1" },
+        };
+        const first = await mcp(admin, "subspace_set_decision_status", {
+          ...vote,
+          version: decision.version,
+          approvalRuleVersion: ruleVersion,
+        });
+        expect(first).toMatchObject({
+          status: "proposed",
+          version: decision.version + 1,
+          canAnswer: false,
+          requiredApprovers: approvers.map((userId) => ({ userId })),
+          approvalProgress: { mode: "all", ruleVersion, approvers, approvedBy: [admin.id] },
+        });
+        expect(first).not.toHaveProperty("decision");
+        const approved = await mcp(lead, "subspace_set_decision_status", {
+          ...vote,
+          version: first.version,
+          approvalRuleVersion: first.approvalProgress.ruleVersion,
+        });
+        expect(approved).toMatchObject({
+          status: "accepted",
+          selectedOptionId: vote.selectedOptionId,
+          version: first.version + 1,
+          acceptedByUserId: lead.id,
+          answerProvenance: { channel: "mcpAgent", agentModel: vote.onBehalf.agentModel },
+          approvalProgress: { approvedBy: [admin.id, lead.id] },
+        });
         expect(await json(200, admin, gate)).toMatchObject({ allMet: true });
         const rejected = await change(
           approved,

@@ -194,6 +194,9 @@ class FixtureTests(FixtureCase):
         self.assertEqual(result['issue']['identifier'], 'OPS-2')
         self.assertEqual(self.get('/issues/SUB-2')['identifier'], 'OPS-3')
         self.assertEqual(len(result['moved']), 3)
+        for item in result['moved']:
+            with self.subTest(issue=item['newIdentifier']):
+                self.assertEqual(item['version'], self.get('/issues/' + item['newIdentifier'])['version'])
 
     def test_chat_upload_round_trip_and_short_reference_resolution(self):
         import base64
