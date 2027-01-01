@@ -9,18 +9,6 @@ const parseReference = (reference: string): IssueReference =>
     ? { kind: "id", value: reference.toLowerCase() }
     : { kind: "identifier", value: reference.toUpperCase() };
 
-export function resolveIssue<E, Row>(
-  reference: string,
-  aliasId: (identifier: string) => Effect.Effect<string | undefined, E>,
-  lookup: (reference: IssueReference) => Effect.Effect<Row | undefined, E>,
-) {
-  const parsed = parseReference(reference);
-  if (parsed.kind === "id") return lookup(parsed);
-  return Effect.flatMap(aliasId(parsed.value), (id) =>
-    lookup(id ? { kind: "id", value: id } : parsed),
-  );
-}
-
 /** Resolves references in input order with the same alias precedence as a single lookup. */
 export function resolveIssueReferences<E, F, Row extends { id: string; identifier: string }>(
   references: readonly string[],

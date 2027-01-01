@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
-import { eq } from "drizzle-orm";
 import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -9,7 +8,12 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { readIssue } from "../src/issues";
 import { isProblem } from "../src/problems";
 import * as postgres from "../src/schema";
-import { lookupIssueSqlite, lookupIssuesSqlite } from "../src/stores/issue-lookup/sqlite";
+import type { InitiativeCaller } from "../src/stores/initiative-access/policy";
+import {
+  lookupReadableIssueSqlite,
+  sqliteInitiativeAuthorisation,
+} from "../src/stores/initiative-access/sqlite";
+import { lookupIssuesSqlite } from "../src/stores/issue-lookup/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { id, ids, seedSqlite, seedSqlitePlanIssues } from "./issue-write-fixture";
 import { withSqlite } from "./local-sqlite";
@@ -20,7 +24,22 @@ function seedRows() {
   const projectId = crypto.randomUUID();
   const stateId = crypto.randomUUID();
   const issueId = "abcdef00-0000-4000-8000-000000000001";
-  const otherIssueId = crypto.randomUUID();
+  const reader = {
+    id: crypto.randomUUID(),
+    organisationId,
+    subject: "reader@example.com",
+    displayName: "Reader",
+    role: "member" as const,
+    agentRank: null,
+    agentFleetId: null,
+  };
+  const live = { projectId: crypto.randomUUID(), stateId: crypto.randomUUID() };
+  const initiative = {
+    id: crypto.randomUUID(),
+    organisationId,
+    name: "Live",
+    ownerId: userId,
+  };
   const issue = {
     id: issueId,
     organisationId,
@@ -33,33 +52,61 @@ function seedRows() {
     number: 2,
     version: 3,
   };
+  const project = {
+    id: projectId,
+    organisationId,
+    key: "NAV",
+    name: "Navigation",
+    leadId: userId,
+    createdByUserId: userId,
+    defaultStateId: stateId,
+  };
+  const state = {
+    id: stateId,
+    organisationId,
+    projectId,
+    name: "Todo",
+    type: "unstarted" as const,
+    position: 0,
+  };
   return {
-    organisation: { id: organisationId, provider: "dev" as const, externalId: organisationId },
+    organisation: {
+      id: organisationId,
+      provider: "dev" as const,
+      externalId: organisationId,
+      initiativeAccessMode: "scoped" as const,
+    },
     user: {
+      ...reader,
       id: userId,
-      organisationId,
       subject: "navigator@example.com",
       displayName: "Navigator",
+      role: "admin" as const,
     },
-    project: {
-      id: projectId,
-      organisationId,
-      key: "NAV",
-      name: "Navigation",
-      leadId: userId,
-      createdByUserId: userId,
-      defaultStateId: stateId,
-    },
-    state: {
-      id: stateId,
-      organisationId,
-      projectId,
-      name: "Todo",
-      type: "unstarted" as const,
-      position: 0,
-    },
+    project,
+    state,
     issue,
-    collision: { ...issue, id: otherIssueId, identifier: "NAV-1", number: 1 },
+    /** Another project, whose issue holds the old key now. Its reader sees no other project. */
+    live: {
+      reader,
+      initiative,
+      project: {
+        ...project,
+        id: live.projectId,
+        key: "LIVE",
+        name: "Live",
+        defaultStateId: live.stateId,
+        initiativeId: initiative.id,
+      },
+      state: { ...state, id: live.stateId, projectId: live.projectId },
+      membership: {
+        organisationId,
+        projectId: live.projectId,
+        userId: reader.id,
+        role: "viewer" as const,
+      },
+      issue: { ...issue, ...live, id: crypto.randomUUID(), identifier: "NAV-1", number: 1 },
+    },
     alias: { organisationId, identifier: "NAV-1", issueId },
   };
 }
@@ -75,7 +122,7 @@ function foreignRows() {
 }
 
 type Lookup = (
-  organisationId: string,
+  caller: InitiativeCaller,
   reference: string,
 ) => Effect.Effect<{ id: string; identifier: string; version: number } | undefined, unknown>;
 
@@ -85,19 +132,22 @@ function checkIssueLookup(
   foreign: ReturnType<typeof foreignRows>,
 ) {
   return Effect.gen(function* () {
-    const { id: organisationId } = fixture.organisation;
+    const { user, live } = fixture;
     const { id, identifier, version } = fixture.issue;
     for (const reference of ["nav-2", "nav-1", id, id.toUpperCase()]) {
-      expect(yield* lookup(organisationId, reference)).toMatchObject({ id, identifier, version });
+      expect(yield* lookup(user, reference)).toMatchObject({ id, identifier, version });
     }
-    expect(yield* lookup(organisationId, fixture.collision.id)).toMatchObject({
-      id: fixture.collision.id,
-      identifier: "NAV-1",
-    });
-    expect(yield* lookup(foreign.organisation.id, id)).toBeUndefined();
-    expect(yield* lookup(foreign.organisation.id, "nav-1")).toBeUndefined();
-    expect(yield* lookup(foreign.organisation.id, "nav-2")).toMatchObject({ id: foreign.issue.id });
-    expect(yield* lookup(organisationId, "NAV-3")).toBeUndefined();
+    // The old key names the moved issue for a reader who cannot see it too, not the live one.
+    expect(yield* lookup(live.reader, "nav-1")).toBeUndefined();
+    for (const caller of [user, live.reader])
+      expect(yield* lookup(caller, live.issue.id)).toMatchObject({
+        id: live.issue.id,
+        identifier: "NAV-1",
+      });
+    expect(yield* lookup(foreign.user, id)).toBeUndefined();
+    expect(yield* lookup(foreign.user, "nav-1")).toBeUndefined();
+    expect(yield* lookup(foreign.user, "nav-2")).toMatchObject({ id: foreign.issue.id });
+    expect(yield* lookup(user, "NAV-3")).toBeUndefined();
   });
 }
 
@@ -120,11 +170,20 @@ describe("issue reference lookup", () => {
               .values({ ...data.issue, ...issueTextValues(data.issue) });
             yield* tx.insert(sqlite.issueAliases).values(data.alias);
           }
+          const { live } = home;
+          yield* tx.insert(sqlite.users).values(live.reader);
+          yield* tx.insert(sqlite.initiatives).values(live.initiative);
+          yield* tx.insert(sqlite.projects).values(live.project);
+          yield* tx.insert(sqlite.projectMemberships).values(live.membership);
           yield* tx
-            .insert(sqlite.issues)
-            .values({ ...home.collision, ...issueTextValues(home.collision) });
+            .insert(sqlite.states)
+            .values({ ...live.state, ...workflowStateNameValues(live.state) });
+          yield* tx.insert(sqlite.issues).values({ ...live.issue, ...issueTextValues(live.issue) });
           yield* checkIssueLookup(
-            (organisationId, reference) => lookupIssueSqlite(tx, organisationId, reference),
+            (caller, reference) =>
+              Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(caller), (policy) =>
+                lookupReadableIssueSqlite(tx, caller, policy, reference),
+              ),
             home,
             foreign,
           );
@@ -153,15 +212,22 @@ describe("issue reference lookup", () => {
                   yield* tx.insert(postgres.issues).values(data.issue);
                   yield* tx.insert(postgres.issueAliases).values(data.alias);
                 }
-                yield* tx.insert(postgres.issues).values(home.collision);
-                const [member] = yield* tx
-                  .select()
-                  .from(postgres.users)
-                  .where(eq(postgres.users.id, home.user.id));
+                const { live } = home;
+                yield* tx.insert(postgres.users).values(live.reader);
+                yield* tx.insert(postgres.initiatives).values(live.initiative);
+                yield* tx.insert(postgres.projects).values(live.project);
+                yield* tx.insert(postgres.projectMemberships).values(live.membership);
+                yield* tx.insert(postgres.states).values(live.state);
+                yield* tx.insert(postgres.issues).values(live.issue);
+                const members = yield* tx.select().from(postgres.users);
                 yield* checkIssueLookup(
-                  (organisationId, reference) =>
+                  (caller, reference) =>
                     Effect.catch(
-                      readIssue(tx, { ...member!, organisationId }, reference),
+                      readIssue(
+                        tx,
+                        members.find(({ id }) => id === caller.id)!,
+                        reference,
+                      ),
                       (error) => {
                         expect(isProblem(error) && error.status).toBe(404);
                         return Effect.succeed(undefined);

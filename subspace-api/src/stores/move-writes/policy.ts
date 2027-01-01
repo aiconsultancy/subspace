@@ -12,7 +12,7 @@ export type MoveRequest = MoveQuery & { readonly token: string };
 /**
  * Moves an issue subtree on the caller's write transaction, after the write lock is held. The plan
  * is revalidated under that lock, so a stale preview is refused before any row changes. Returns
- * the moved issues; the caller reads the returned issue's detail on the same transaction.
+ * the moved issues for the caller's reply.
  */
 export function moveIssueWith(
   store: MoveWriteStore,

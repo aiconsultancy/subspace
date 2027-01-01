@@ -63,10 +63,22 @@ export function commentQueries(
           : undefined,
       );
     },
-    discussionOrder: [asc(commentMilliseconds), asc(comments.id)] as const,
+    oldestFirst: [asc(commentMilliseconds), asc(comments.id)] as const,
     replyCount: sql`(select count(*) from ${comments} as reply where
         reply.organisation_id = ${comments.organisationId} and reply.issue_id = ${comments.issueId}
         and reply.parent_comment_id = ${comments.id})`.mapWith(Number),
+    // Both reads name the issue, so that the index that starts with it can serve them.
+    firstReplies: (issueId: string, rootIds: readonly string[], limit: number) =>
+      and(
+        issue(issueId),
+        sql`${comments.id} in (select id from (
+          select ${comments.id} as id, row_number() over (
+            partition by ${comments.parentCommentId} order by ${commentMilliseconds}, ${comments.id}
+          ) as place
+          from ${comments}
+          where ${and(issue(issueId), inArray(comments.parentCommentId, [...rootIds]))}
+        ) as ranked where place <= ${limit})`,
+      ),
     row,
     root: (issueId: string, commentId: string) =>
       and(row(issueId, commentId), isNull(comments.parentCommentId), isNull(comments.deletedAt)),

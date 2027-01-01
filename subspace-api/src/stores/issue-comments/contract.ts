@@ -59,6 +59,12 @@ export type IssueCommentReadStore = {
     after: InboxCursorAnchor | undefined,
     limit: number,
   ) => Query<readonly (CommentRecord & { replyCount: number })[]>;
+  /** The first replies to each root, including removed ones, oldest first. */
+  readonly firstReplies: (
+    issueId: string,
+    rootIds: readonly string[],
+    limit: number,
+  ) => Query<readonly CommentRecord[]>;
   /** A root and its direct replies, including removed comments, each with its author. */
   readonly threadRows: (issueId: string, rootId: string) => Query<readonly CommentRecord[]>;
   /** The live root comment that a reply names as its parent. */
@@ -66,12 +72,12 @@ export type IssueCommentReadStore = {
   /** Every reply to a root, including removed ones. */
   readonly replyCount: (issueId: string, rootId: string) => Query<number>;
   readonly mentionPeople: (ids: readonly string[]) => Query<readonly Member[]>;
-  /** The managed files a body links to. Strict mode refuses any link that is not ready on the issue. */
+  /** The managed files each body links to. Strict mode refuses any link that is not ready on the issue. */
   readonly media: (
     issueId: string,
-    body: string | null | undefined,
+    bodies: readonly string[],
     strict: boolean,
-  ) => Effect.Effect<readonly CommentMedia[], EffectDrizzleQueryError | MediaProblem>;
+  ) => Effect.Effect<readonly (readonly CommentMedia[])[], EffectDrizzleQueryError | MediaProblem>;
   readonly timeline: (
     issueId: string,
     page?: {

@@ -3,7 +3,7 @@
  * every migration applied, and the real API process on an ephemeral loopback port that trusts a
  * fictional Entra tenant whose keys only this test holds.
  */
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Effect, Exit, Layer, Scope, Tracer } from "effect";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 import pg from "pg";
 import { server } from "../src/api";
@@ -190,14 +190,14 @@ export async function startApi(
   fetchRemote?: RemoteFetch,
   store = {} as (typeof Storage)["Service"],
   devKey: Uint8Array | null = null,
+  tracer?: Tracer.Tracer,
 ) {
   const port = freePort();
   const database = databaseUrl === undefined ? {} : { DATABASE_URL: databaseUrl };
   const options = config({ ...env, ...database, PORT: String(port) });
   const scope = await Effect.runPromise(Scope.make());
-  await Effect.runPromise(
-    Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope),
-  );
+  const started = Layer.buildWithScope(server(options, devKey, { store, fetchRemote }), scope);
+  await Effect.runPromise(tracer ? Effect.withTracer(started, tracer) : started);
   const origin = `http://127.0.0.1:${port}`;
   return {
     origin,

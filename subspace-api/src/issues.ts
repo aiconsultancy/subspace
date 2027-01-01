@@ -2,9 +2,9 @@ import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
-import { readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
+import { isFrontendWork, readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
 import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
-import { issueLookup } from "./stores/issue-lookup/query";
+import { issueByReference } from "./stores/issue-lookup/query";
 import type { Member } from "./identity";
 import {
   readableProjectIds,
@@ -32,6 +32,7 @@ import {
   comments,
   cycles,
   issueAliases,
+  issueLabels,
   issueRelations,
   issueSubscriptions,
   issues,
@@ -71,6 +72,12 @@ import {
 } from "./stores/issue-detail/response";
 import { getIssueSqlite, listRelationsSqlite } from "./stores/issue-detail/sqlite";
 import {
+  childrenOf,
+  readSavedIssue,
+  savedIssueFields,
+  type SavedIssueRow,
+} from "./stores/issue-detail/write-reply";
+import {
   clearReadyForAgents,
   editIssueWith,
   setIssueArchivedWith,
@@ -83,7 +90,10 @@ import {
   setIssueArchivedSqlite,
 } from "./stores/issue-edits/sqlite";
 import { lookupIssuePostgres } from "./stores/issue-lookup/postgres";
-import { lookupReadableIssuePostgres } from "./stores/initiative-access/postgres";
+import {
+  lookupReadableIssuePostgres,
+  postgresInitiativeAuthorisation,
+} from "./stores/initiative-access/postgres";
 import {
   finishIssuePage,
   issueCursorScope,
@@ -107,7 +117,7 @@ import {
 } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
 import { relationFilters } from "./stores/issue-relations/selection";
-import { duplicateTargetQuery } from "./stores/issue-relations/query";
+import { duplicateTarget } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
@@ -131,45 +141,111 @@ export const readIssue = (db: Db, member: Member, reference: string) =>
     return row;
   });
 
-function joinedIssues(db: Db, org: string) {
+function joinedIssues<Fields extends Record<string, SQL> = Record<never, SQL>>(
+  db: Db,
+  org: string,
+  fields = {} as Fields,
+) {
   const joins = issueJoins({ issues, projects, states, cycles }, org);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...fields })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)
     .leftJoin(cycles, joins.cycle);
 }
 
-export function detailFrom(db: Db, member: Member, id: string) {
-  return Effect.map(loadDetail(db, member, id, id), ({ detail }) => detail);
-}
+/** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
+export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: string }, E>(
+  db: Db,
+  member: Member,
+  write: (tx: Db) => Effect.Effect<A, E>,
+) {
+  const { result, row } = yield* db.transaction((tx) =>
+    Effect.gen(function* () {
+      const result = yield* write(tx);
+      const org = member.organisationId;
+      const saved = savedIssueFields(
+        { issues, issueLabels, issueRelations },
+        org,
+        result.id,
+        "postgres",
+      );
+      const [row] = yield* joinedIssues(tx, org, saved).where(
+        and(inOrg(member), eq(issues.id, result.id)),
+      );
+      if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+      return { result, row };
+    }),
+  );
+  const { detail: issue } = yield* readSavedIssue(
+    row.issue,
+    db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+          return yield* loadDetail(tx, actor, result.id, row);
+        }),
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    ),
+  );
+  return { result, issue };
+});
 
-function loadDetail(db: Db, member: Member, reference: string, cursorParent?: string) {
+const lockedIssueReply = <E>(db: Db, member: Member, write: (tx: Db) => Effect.Effect<string, E>) =>
+  issueWritePostgres(db, member, (tx) =>
+    lockIssues(tx, member).pipe(
+      Effect.andThen(write(tx)),
+      Effect.map((id) => ({ id })),
+    ),
+  ).pipe(Effect.map(({ issue }) => issue));
+
+function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssueRow) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const row = yield* issueLookup(
-      issues,
-      issueAliases,
-      (where) => joinedIssues(db, org).where(where),
-      (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
-      org,
-      reference,
-      readable,
-    );
-    if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
-    const issue = row.issue;
+    const joins = issueJoins({ issues, projects, states, cycles }, org);
+    const [visibleRow] = yield* db
+      .select({
+        issue: issues,
+        project: projects,
+        state: states,
+        cycle: cycles,
+        duplicateId: duplicateTarget({ issueRelations, issues }, org),
+        subscription: {
+          subscribed: issueSubscriptions.subscribed,
+          explicitChoice: issueSubscriptions.explicitChoice,
+        },
+      })
+      .from(issues)
+      .innerJoin(projects, joins.project)
+      .innerJoin(states, joins.state)
+      .leftJoin(cycles, joins.cycle)
+      .leftJoin(
+        issueSubscriptions,
+        and(
+          eq(issueSubscriptions.organisationId, org),
+          eq(issueSubscriptions.issueId, issues.id),
+          eq(issueSubscriptions.userId, member.id),
+        ),
+      )
+      .where(and(issueByReference({ issues, issueAliases }, org, reference), readable));
+    if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
+    const row = saved ?? visibleRow;
+    const { issue, duplicateId } = row;
     const id = issue.id;
-    const [duplicateLink] = yield* db.execute<{ id: string }>(
-      duplicateTargetQuery({ issueRelations }, org, id),
-      "objects",
+    const relations = yield* relationPagePostgres(
+      db,
+      member,
+      policy,
+      issue.id,
+      {
+        limit: issueDetailRelationsLimit,
+      },
+      saved?.duplicateId,
     );
-    const relations = yield* relationPagePostgres(db, member, policy, issue.id, {
-      limit: issueDetailRelationsLimit,
-    });
-    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+    const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -177,10 +253,10 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
           and(inOrg(member), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const filters = { parent: cursorParent ?? id, order: "manual" } as const;
+    const filters = { parent: id, order: "manual" } as const;
     const result = yield* issuePage(
       db,
-      and(inOrg(member), readable, eq(issues.parentId, id), isNull(issues.archivedAt)),
+      and(inOrg(member), readable, childrenOf({ issues }, issue), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
     );
     // Parent and duplicate references only need the joined row. The embedded
@@ -189,31 +265,18 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
     const snapshot = yield* issueSnapshotPostgres(
       db,
       member,
-      [row, ...result.items, ...relationRows],
+      [visibleRow, ...result.items, ...relationRows],
       row,
       policy,
     );
-    const [subscription] = yield* db
-      .select({
-        subscribed: issueSubscriptions.subscribed,
-        explicitChoice: issueSubscriptions.explicitChoice,
-      })
-      .from(issueSubscriptions)
-      .where(
-        and(
-          eq(issueSubscriptions.organisationId, org),
-          eq(issueSubscriptions.issueId, issue.id),
-          eq(issueSubscriptions.userId, member.id),
-        ),
-      )
-      .limit(1);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId }, result, {
       snapshot,
+      lastActivityAt: visibleRow.issue.lastActivityAt,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
-      subscription,
+      subscription: visibleRow.subscription,
     });
-    return { detail, row };
+    return { detail, row: visibleRow };
   });
 }
 
@@ -254,6 +317,7 @@ export const getIssue = (member: Member, reference: string) =>
                     humanApprovalStorePostgres(tx, member),
                     row.issue,
                     row.project,
+                    isFrontendWork(detail.labels),
                   )
                 : undefined;
             return { ...detail, humanApproval: visibleApprovalStatus(approval) };
@@ -472,17 +536,8 @@ export const createIssue = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* createIssueWith(
-            issueCreatePostgres(tx, member),
-            member,
-            payload,
-            idempotencyKey,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        createIssueWith(issueCreatePostgres(tx, member), member, payload, idempotencyKey),
       ),
     sqlite: (activity) => createIssueSqlite(activity, member, payload, idempotencyKey),
   });
@@ -495,18 +550,8 @@ export const editIssue = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* editIssueWith(
-            issueEditsPostgres(tx, member),
-            member,
-            reference,
-            payload,
-            fleetOfferId,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        editIssueWith(issueEditsPostgres(tx, member), member, reference, payload, fleetOfferId),
       ),
     sqlite: (activity) => editIssueSqlite(activity, member, reference, payload, fleetOfferId),
   });
@@ -604,6 +649,7 @@ function relationPagePostgres(
   policy: InitiativePolicy | null,
   issueId: string,
   query: typeof RelationQuery.Type,
+  savedDuplicateId?: string | null,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -615,6 +661,7 @@ function relationPagePostgres(
       ...filters,
       organisationId: org,
       issueId,
+      savedDuplicateId,
       anchor,
       limit: limit + 1,
       visible: policy ? inArray(issues.projectId, readableProjectIds(member, policy)) : undefined,
@@ -660,18 +707,8 @@ export const setIssueArchived = (
 ) =>
   onBackend({
     postgres: (db) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          yield* lockIssues(tx, member);
-          const id = yield* setIssueArchivedWith(
-            issueEditsPostgres(tx, member),
-            member,
-            reference,
-            archive,
-            version,
-          );
-          return yield* detailFrom(tx, member, id);
-        }),
+      lockedIssueReply(db, member, (tx) =>
+        setIssueArchivedWith(issueEditsPostgres(tx, member), member, reference, archive, version),
       ),
     sqlite: (activity) => setIssueArchivedSqlite(activity, member, reference, archive, version),
   });

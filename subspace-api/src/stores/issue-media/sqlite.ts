@@ -1,4 +1,6 @@
 import { sql } from "drizzle-orm";
+import { Effect } from "effect";
+import { sqliteReferenceIds } from "../../db/reference-ids";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { comments, documentRevisions, documents, uploads } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -10,6 +12,7 @@ const media = issueMediaQueries(
   uploads.id,
   // The pinned locale folds İ to i and K to k. Neither reference prefix nor UUID can contain k.
   (body, target) => sql`instr(lower(replace(${body}, 'İ', 'i')), ${target}) > 0`,
+  sqliteReferenceIds,
 );
 
 /** Run this on the write transaction when deciding whether to remove an upload. */
@@ -26,12 +29,15 @@ export function mediaRemovalSqlite(
   );
 }
 
+type Reader = Pick<SqliteDatabase, "select">;
+type Reading = Pick<Member, "organisationId">;
+
 /** Strict validation uses the caller's SQLite write transaction rather than a row lock. */
-export function localMediaSqlite(
-  db: Pick<SqliteDatabase, "select">,
-  member: Pick<Member, "organisationId">,
+export function localMediaByBodySqlite(
+  db: Reader,
+  member: Reading,
   issueId: string,
-  body?: string | null,
+  bodies: readonly (string | null | undefined)[],
   strict = false,
 ) {
   return localMediaWith(
@@ -41,7 +47,15 @@ export function localMediaSqlite(
         .from(uploads)
         .where(media.readyUploads(member.organisationId, issueId, ids))
         .orderBy(uploads.id),
-    body,
+    bodies,
     strict,
   );
 }
+
+export const localMediaSqlite = (
+  db: Reader,
+  member: Reading,
+  issueId: string,
+  body?: string | null,
+  strict = false,
+) => Effect.map(localMediaByBodySqlite(db, member, issueId, [body], strict), ([files]) => files!);

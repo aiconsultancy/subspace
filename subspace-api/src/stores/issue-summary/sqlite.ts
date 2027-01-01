@@ -7,7 +7,7 @@ import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { visibleProjectFilter } from "../initiative-access/query";
 import { joinedIssuesSqlite } from "../issue-page/sqlite";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
-import { issueSummariesInOrder } from "./summary";
+import { issueSummariesInOrder, type SummaryRow } from "./summary";
 
 type SqliteReader = Parameters<typeof issueSnapshotSqlite>[0];
 
@@ -28,7 +28,7 @@ export function issueRowsByIdSqlite(
         ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
         : snapshotPolicy;
     const visible = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const rows: Effect.Success<ReturnType<typeof joinedIssuesSqlite>> = [];
+    const rows: SummaryRow[] = [];
     const batchSize = 400;
     for (let start = 0; start < keys.length; start += batchSize) {
       const batch = yield* joinedIssuesSqlite(db, org).where(

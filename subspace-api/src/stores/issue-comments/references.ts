@@ -62,10 +62,7 @@ function peopleReferences(
   entries: readonly CommentTimelineEntry[],
 ) {
   return Effect.gen(function* () {
-    // A timeline page can collect mentions from many posts. Bound native IN lists on both stores.
-    const people: Member[] = [];
-    for (let start = 0; start < ids.length; start += 500)
-      people.push(...(yield* readPeople(ids.slice(start, start + 500))));
+    const people = yield* readPeople(ids);
     const allowed = policy
       ? yield* authorisation.usersInScope(
           member.organisationId,
