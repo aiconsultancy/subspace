@@ -20,6 +20,7 @@ import {
   snapshotParentIds,
   snapshotPeopleIds,
   type IssueSnapshotFacts,
+  type SnapshotDetail,
   type SnapshotCount,
   type SnapshotProgress,
   type SnapshotRow,
@@ -114,13 +115,14 @@ function readSqliteIssueFacts(
   policy: InitiativePolicy | null,
   rows: readonly SnapshotRow[],
   ids: readonly string[],
+  detail?: SnapshotDetail,
 ) {
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
     const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const facts = snapshotQueries(sqlite, organisationId);
-    const parents = snapshotParentIds(rows);
+    const parents = snapshotParentIds(rows, detail);
     const counts = yield* db.all<SnapshotCount>(
       facts.counts(sqliteReferenceIds, ids, parents, visible),
     );
@@ -132,6 +134,21 @@ function readSqliteIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
+    const labelIds = detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids;
+    const labels = yield* forBatches(labelIds, (batch) => labelRows(db, facts, batch));
+    if (detail?.labelIds?.length) {
+      const savedLabels = yield* db
+        .select()
+        .from(sqlite.labels)
+        .where(
+          and(
+            eq(sqlite.labels.organisationId, organisationId),
+            inArray(sqlite.labels.id, detail.labelIds),
+          ),
+        )
+        .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
+      labels.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
+    }
     return {
       workers: yield* forBatches(ids, (batch) =>
         db
@@ -140,7 +157,7 @@ function readSqliteIssueFacts(
           .where(facts.workerFilter(sqlite.issueWorkedBy, batch))
           .orderBy(asc(sqlite.issueWorkedBy.createdAt), asc(sqlite.issueWorkedBy.userId)),
       ),
-      labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
+      labels,
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
       pulls: yield* forBatches(ids, (batch) => pullRows(db, facts, batch, policy !== null)),
       ...countedFacts(counts, visible ? undefined : parents),
@@ -234,7 +251,7 @@ export function issueSnapshotSqlite(
   db: SqliteReader,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail?: SnapshotRow,
+  detail?: SnapshotDetail,
   snapshotPolicy?: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
@@ -244,7 +261,7 @@ export function issueSnapshotSqlite(
       snapshotPolicy === undefined
         ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
         : snapshotPolicy;
-    const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids);
+    const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids, detail);
     const members = yield* mentionPeopleSqlite(
       db,
       organisationId,

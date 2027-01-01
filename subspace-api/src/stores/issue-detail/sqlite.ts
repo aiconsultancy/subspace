@@ -4,6 +4,7 @@ import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import {
   cycles,
   issueAliases,
+  issueLabels,
   issueRelations,
   issueSubscriptions,
   issues,
@@ -17,7 +18,11 @@ import { cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
 import { isFrontendWork, readHumanApprovalStatusWith } from "../human-approvals/policy";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
-import type { SqliteIssueTransaction } from "../issue-activity/sqlite";
+import type {
+  AppendSqliteIssueActivity,
+  SqliteIssueActivity,
+  SqliteIssueTransaction,
+} from "../issue-activity/sqlite";
 import { readableIssuesSqlite } from "../issue-list/references";
 import { issueCursorScope } from "../issue-page/cursor";
 import { issueJoinsSqlite, issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
@@ -41,27 +46,57 @@ import {
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
+import { childrenOf, readSavedIssue, savedIssueFields, type SavedIssueRow } from "./write-reply";
 
-/**
- * One issue's detail on the caller's transaction, which it does not open. Reads in that
- * transaction see one snapshot and any writes made earlier in it.
- */
-export function issueDetailSqlite(tx: SqliteIssueTransaction, member: Member, id: string) {
-  return Effect.map(loadDetail(tx, member, id, id), ({ detail }) => detail);
-}
+/** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
+export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
+  activity: SqliteIssueActivity,
+  member: Member,
+  write: (tx: SqliteIssueTransaction, append: AppendSqliteIssueActivity) => Effect.Effect<A, E>,
+) {
+  const org = member.organisationId;
+  const { result, row } = yield* activity.withIssueActivity((tx, append) =>
+    Effect.gen(function* () {
+      const result = yield* write(tx, append);
+      const saved = savedIssueFields(
+        { issues, issueLabels, issueRelations },
+        org,
+        result.id,
+        "sqlite",
+      );
+      const [row] = yield* joinedIssuesSqlite(tx, org, saved).where(
+        and(eq(issues.organisationId, org), eq(issues.id, result.id)),
+      );
+      if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
+      return { result, row };
+    }),
+  );
+  const { detail: issue } = yield* readSavedIssue(
+    row.issue,
+    sqliteReadSnapshot(
+      activity.db.transaction((tx) =>
+        Effect.gen(function* () {
+          const actor = yield* sqliteInitiativeAuthorisation(tx).currentActor(member);
+          return yield* loadDetail(tx, actor, result.id, row);
+        }),
+      ),
+    ),
+  );
+  return { result, issue };
+});
 
 function loadDetail(
   tx: SqliteIssueTransaction,
   member: Member,
   reference: string,
-  cursorParent?: string,
+  saved?: SavedIssueRow,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
     const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
     const joins = issueJoinsSqlite(org);
-    const [row] = yield* tx
+    const [visibleRow] = yield* tx
       .select({
         issue: issues,
         project: projects,
@@ -86,13 +121,21 @@ function loadDetail(
         ),
       )
       .where(and(issueByReference({ issues, issueAliases }, org, reference), readable));
-    if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
-    const issue = row.issue;
+    if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
+    const row = saved ?? visibleRow;
+    const { issue, duplicateId } = row;
     const issueId = issue.id;
-    const relations = yield* relationPageSqlite(tx, member, policy, issue.id, {
-      limit: issueDetailRelationsLimit,
-    });
-    const linkedIds = [issue.parentId, row.duplicateId, ...relations.ids].filter(
+    const relations = yield* relationPageSqlite(
+      tx,
+      member,
+      policy,
+      issue.id,
+      {
+        limit: issueDetailRelationsLimit,
+      },
+      saved?.duplicateId,
+    );
+    const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -100,11 +143,11 @@ function loadDetail(
           and(eq(issues.organisationId, org), readable, inArray(issues.id, linkedIds)),
         )
       : [];
-    const filters = { parent: cursorParent ?? issueId, order: "manual" } as const;
+    const filters = { parent: issueId, order: "manual" } as const;
     const children = yield* issuePageSqlite(
       tx,
       org,
-      and(readable, eq(issues.parentId, issueId), isNull(issues.archivedAt)),
+      and(readable, childrenOf({ issues }, issue), isNull(issues.archivedAt)),
       issueCursorScope(member, filters),
     );
     // Parent and duplicate references only need the joined row. The embedded
@@ -113,18 +156,19 @@ function loadDetail(
     const snapshot = yield* issueSnapshotSqlite(
       tx,
       member,
-      [row, ...children.items, ...relationRows],
+      [visibleRow, ...children.items, ...relationRows],
       row,
       policy,
     );
     const todos = sqliteTodoReadStore(tx);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: row.duplicateId }, children, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId }, children, {
       snapshot,
+      lastActivityAt: visibleRow.issue.lastActivityAt,
       todos: yield* todoDtosWith(todos, org, yield* todos.rows(org, issueId)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
-      subscription: row.subscription,
+      subscription: visibleRow.subscription,
     });
-    return { detail, row };
+    return { detail, row: visibleRow };
   });
 }
 
@@ -154,6 +198,7 @@ function relationPageSqlite(
   policy: InitiativePolicy | null,
   issueId: string,
   query: typeof RelationQuery.Type,
+  savedDuplicateId?: string | null,
 ) {
   return Effect.gen(function* () {
     const org = member.organisationId;
@@ -165,6 +210,7 @@ function relationPageSqlite(
       ...filters,
       organisationId: org,
       issueId,
+      savedDuplicateId,
       anchor,
       limit: limit + 1,
       visible: readableIssuesSqlite(member, policy),

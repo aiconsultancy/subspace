@@ -257,7 +257,6 @@ function editsSqlite(
     issueDocument: documentReadStoreSqlite(tx, member).document,
     ...transferQueries(member, (statement) => tx.all(statement)),
     ...reviewQueries(member, sqliteInitiativeAuthorisation(tx), (statement) => tx.all(statement)),
-    ...favouriteEdits(member, (statement) => tx.all(statement)),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -323,6 +322,18 @@ export function projectDocumentStoreSqlite({
           return yield* work(
             yield* projectDocumentEditsSqlite(tx, actor, append, publishAfterCommit),
           );
+        }),
+      ),
+    favouritesTransaction: (member, work) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          const authorisation = sqliteInitiativeAuthorisation(tx);
+          const actor = yield* authorisation.currentActor(member);
+          const policy = yield* authorisation.scoped(actor);
+          return yield* work({
+            documents: projectDocumentReadsSqlite(tx, actor, policy).documents,
+            ...favouriteEdits(actor, (statement) => tx.all(statement)),
+          });
         }),
       ),
   };

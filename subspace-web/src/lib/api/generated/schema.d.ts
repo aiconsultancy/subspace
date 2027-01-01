@@ -4232,6 +4232,7 @@ export interface components {
                 [key: string]: string[];
             } | null;
             currentVersion?: number | null;
+            savedIssue?: string | null;
         };
         Problem503: {
             type: string;

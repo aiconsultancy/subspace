@@ -33,6 +33,7 @@ import {
   snapshotParentIds,
   snapshotPeopleIds,
   type IssueSnapshotFacts,
+  type SnapshotDetail,
   type SnapshotCount,
   type SnapshotProgress,
   type SnapshotRow,
@@ -71,21 +72,33 @@ function readPostgresIssueFacts(
   rows: readonly SnapshotRow[],
   ids: readonly string[],
   visible: ReadableProjects | undefined,
+  detail?: SnapshotDetail,
 ) {
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
     const facts = snapshotQueries(tables, organisationId);
-    const parents = snapshotParentIds(rows);
+    const parents = snapshotParentIds(rows, detail);
     const { rows: counts } = yield* db.execute<SnapshotCount>(
       snapshotCountsPostgres(organisationId, ids, parents, visible),
     );
-    const labelRows = yield* db
-      .select({ issueId: issueLabels.issueId, label: labels })
-      .from(issueLabels)
-      .innerJoin(labels, facts.labels.join)
-      .where(facts.labels.filter(ids))
-      .orderBy(asc(labels.name), asc(labels.id));
+    const labelIds = detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids;
+    const labelRows = labelIds.length
+      ? yield* db
+          .select({ issueId: issueLabels.issueId, label: labels })
+          .from(issueLabels)
+          .innerJoin(labels, facts.labels.join)
+          .where(facts.labels.filter(labelIds))
+          .orderBy(asc(labels.name), asc(labels.id))
+      : [];
+    if (detail?.labelIds?.length) {
+      const savedLabels = yield* db
+        .select()
+        .from(labels)
+        .where(and(eq(labels.organisationId, organisationId), inArray(labels.id, detail.labelIds)))
+        .orderBy(asc(labels.name), asc(labels.id));
+      labelRows.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
+    }
     const heads = yield* db
       .selectDistinctOn([issueActivity.issueId])
       .from(issueActivity)
@@ -174,7 +187,7 @@ export function issueSnapshotPostgres(
   db: PgDatabase,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail?: SnapshotRow,
+  detail?: SnapshotDetail,
   snapshotPolicy?: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
@@ -183,7 +196,7 @@ export function issueSnapshotPostgres(
     const policy =
       snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const visible = policy ? readableProjectIds(member, policy) : undefined;
-    const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible);
+    const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible, detail);
     const members = yield* mentionPeople(
       db,
       member,

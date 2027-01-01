@@ -27,6 +27,8 @@ export type SnapshotIssue = {
 
 export type SnapshotRow = { readonly issue: SnapshotIssue };
 
+export type SnapshotDetail = SnapshotRow & { readonly labelIds?: readonly string[] };
+
 export type SnapshotPull = {
   readonly issueId: string;
   readonly kind: (typeof pullRequestLinks.$inferSelect)["kind"];
@@ -101,8 +103,10 @@ export function snapshotIssueIds(rows: readonly SnapshotRow[]) {
   return [...new Set(rows.map(({ issue }) => issue.id))];
 }
 
-export function snapshotParentIds(rows: readonly SnapshotRow[]) {
-  return [...new Set(rows.flatMap(({ issue }) => (issue.parentId ? [issue.parentId] : [])))];
+export function snapshotParentIds(rows: readonly SnapshotRow[], detail?: SnapshotRow) {
+  const parents = new Set(rows.flatMap(({ issue }) => (issue.parentId ? [issue.parentId] : [])));
+  if (detail?.issue.parentId) parents.add(detail.issue.parentId);
+  return [...parents];
 }
 
 /**
@@ -122,6 +126,8 @@ export function snapshotPeopleIds(
   }
   for (const head of heads) if (head.actorId) people.add(head.actorId);
   if (detail) {
+    if (detail.issue.assigneeId) people.add(detail.issue.assigneeId);
+    if (detail.issue.ownerId) people.add(detail.issue.ownerId);
     people.add(detail.issue.createdById);
     if (detail.issue.archivedById) people.add(detail.issue.archivedById);
     for (const { userId } of markdownMentions(detail.issue.description)) people.add(userId);

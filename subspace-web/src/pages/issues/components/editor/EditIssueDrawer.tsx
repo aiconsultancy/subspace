@@ -12,6 +12,8 @@ import type { EditorField } from "./editor-model.ts";
 
 export interface EditIssueDrawerProps {
   readonly issue: IssueDetail;
+  /** The key or ID that the page was opened with. */
+  readonly pageKey: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The field to focus. */
@@ -25,6 +27,7 @@ export interface EditIssueDrawerProps {
  */
 export function EditIssueDrawer({
   issue,
+  pageKey,
   open,
   onOpenChange,
   first,
@@ -32,7 +35,7 @@ export function EditIssueDrawer({
 }: EditIssueDrawerProps) {
   const { api, queryClient } = useServices();
   const key = issue.identifier;
-  const edit = useEditIssue(key);
+  const edit = useEditIssue(key, pageKey);
 
   return (
     <IssueEditorDrawer
@@ -56,10 +59,10 @@ export function EditIssueDrawer({
             // The page shows what the person can do now, or that the issue is gone.
             if (failure.kind === "forbidden" || failure.kind === "notFound")
               void queryClient.invalidateQueries({
-                queryKey: issueKeys.detail(key),
+                queryKey: issueKeys.detail(pageKey),
               });
 
-            throw failure;
+            if (failure.kind !== "savedNotRead") throw failure;
           }
 
         onOpenChange(false);

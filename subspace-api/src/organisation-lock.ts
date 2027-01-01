@@ -6,14 +6,14 @@ import { organisations } from "./schema";
 type Db = (typeof Database)["Service"];
 
 /**
- * Locks the organisation's row FOR NO KEY UPDATE, which every write to its members, agents,
+ * Defaults to FOR NO KEY UPDATE, which every write to its members, agents,
  * fleets, ships and invites takes before their rows. A leaf module, so that any domain module can
  * take it without importing another domain.
  */
 export const lockOrganisation = (
   db: Db,
   organisationId: string,
-  strength: "no key update" | "update" = "no key update",
+  strength: "no key update" | "update" | "share" = "no key update",
 ) =>
   db
     .select({ id: organisations.id })
