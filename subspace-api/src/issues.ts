@@ -73,7 +73,6 @@ import {
 import { getIssueSqlite, listRelationsSqlite } from "./stores/issue-detail/sqlite";
 import {
   childrenOf,
-  issueReplyFields,
   readSavedIssue,
   savedIssueFields,
   type SavedIssueRow,
@@ -118,7 +117,7 @@ import {
 } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
 import { relationFilters } from "./stores/issue-relations/selection";
-import { duplicateTargetQuery } from "./stores/issue-relations/query";
+import { duplicateTarget } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
@@ -166,7 +165,12 @@ export const issueWritePostgres = Effect.fnUntraced(function* <A extends { id: s
     Effect.gen(function* () {
       const result = yield* write(tx);
       const org = member.organisationId;
-      const saved = savedIssueFields({ issueLabels, issueRelations }, org, result.id, "postgres");
+      const saved = savedIssueFields(
+        { issues, issueLabels, issueRelations },
+        org,
+        result.id,
+        "postgres",
+      );
       const [row] = yield* joinedIssues(tx, org, saved).where(
         and(inOrg(member), eq(issues.id, result.id)),
       );
@@ -204,23 +208,18 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssues(db, org).where(where),
+      (where) =>
+        joinedIssues(db, org, {
+          duplicateId: duplicateTarget({ issues, issueRelations }, org),
+        }).where(where),
       (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const { row, duplicateId, savedDuplicateId } = yield* issueReplyFields(
-      visibleRow,
-      saved,
-      (id) =>
-        Effect.map(
-          db.execute<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, id), "objects"),
-          ([target]) => target?.id,
-        ),
-    );
-    const issue = row.issue;
+    const row = saved ?? visibleRow;
+    const { issue, duplicateId } = row;
     const id = issue.id;
     const relations = yield* relationPagePostgres(
       db,
@@ -230,7 +229,7 @@ function loadDetail(db: Db, member: Member, reference: string, saved?: SavedIssu
       {
         limit: issueDetailRelationsLimit,
       },
-      savedDuplicateId,
+      saved?.duplicateId,
     );
     const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),

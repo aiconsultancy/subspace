@@ -164,7 +164,7 @@ export function useCreateIssue() {
       }
     },
     onSuccess: async ({ identifier, issue }) => {
-      if (issue) queryClient.setQueryData(issueKeys.detail(identifier), issue);
+      if (issue) cacheSaved(queryClient, identifier, issue);
 
       await refreshAfterIssueWrite(queryClient, [projectOf(identifier)]);
     },

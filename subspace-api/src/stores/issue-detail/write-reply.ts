@@ -4,10 +4,10 @@ import type * as sqlite from "../../db/sqlite-schema";
 import { databaseFailure } from "../../middleware";
 import { isProblem, problemTypes, typedProblem } from "../../problems";
 import type * as postgres from "../../schema";
-import { duplicateTargetQuery } from "../issue-relations/query";
+import { duplicateTarget } from "../issue-relations/query";
 import type { SummaryRow } from "../issue-summary/summary";
 
-type Tables = Pick<typeof postgres | typeof sqlite, "issueLabels" | "issueRelations">;
+type Tables = Pick<typeof postgres | typeof sqlite, "issues" | "issueLabels" | "issueRelations">;
 
 /** Read the saved label membership and duplicate edge with the saved issue row. */
 export function savedIssueFields(
@@ -24,7 +24,7 @@ export function savedIssueFields(
     labelIds: sql`coalesce((select ${aggregate} from ${issueLabels}
       where ${and(eq(issueLabels.organisationId, organisationId), eq(issueLabels.issueId, issueId))}
     ), '')`.mapWith((value) => (typeof value === "string" && value ? value.split(",") : [])),
-    duplicateId: sql<string | null>`(${duplicateTargetQuery(tables, organisationId, issueId)})`,
+    duplicateId: duplicateTarget(tables, organisationId),
   };
 }
 
@@ -32,19 +32,6 @@ export type SavedIssueRow = SummaryRow & {
   readonly labelIds: readonly string[];
   readonly duplicateId: string | null;
 };
-
-export const issueReplyFields = Effect.fnUntraced(function* <E, R>(
-  visible: SummaryRow,
-  saved: SavedIssueRow | undefined,
-  readDuplicate: (id: string) => Effect.Effect<string | undefined, E, R>,
-) {
-  if (saved) {
-    const { duplicateId } = saved;
-    return { row: saved, duplicateId, savedDuplicateId: duplicateId };
-  }
-  const duplicateId = yield* readDuplicate(visible.issue.id);
-  return { row: visible, duplicateId, savedDuplicateId: undefined };
-});
 
 /** A saved parent stays the parent, even if it was moved under the issue meanwhile. */
 export const childrenOf = (

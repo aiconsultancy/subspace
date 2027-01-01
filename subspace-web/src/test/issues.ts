@@ -65,7 +65,9 @@ export function loseAnswer(
       if (writes.length > 1) return undefined;
 
       await hold;
-      await respond(request, { readOnly: false });
+      const saved = await respond(request, { readOnly: false });
+
+      if (!saved.ok) return saved;
 
       const issue = issueByKey(savedIssue);
 

@@ -26,7 +26,7 @@ import { issueCursorScope } from "../issue-page/cursor";
 import { issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
 import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
 import { relationFilters } from "../issue-relations/selection";
-import { duplicateTargetQuery } from "../issue-relations/query";
+import { duplicateTarget } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueSummariesInOrder } from "../issue-summary/summary";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
@@ -44,13 +44,7 @@ import {
   linkedRelationPage,
   visibleApprovalStatus,
 } from "./response";
-import {
-  childrenOf,
-  issueReplyFields,
-  readSavedIssue,
-  savedIssueFields,
-  type SavedIssueRow,
-} from "./write-reply";
+import { childrenOf, readSavedIssue, savedIssueFields, type SavedIssueRow } from "./write-reply";
 
 /** Saves an issue under the lock, then replies with the row it saved. Related data may be newer. */
 export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: string }, E>(
@@ -62,7 +56,12 @@ export const issueWriteSqlite = Effect.fnUntraced(function* <A extends { id: str
   const { result, row } = yield* activity.withIssueActivity((tx, append) =>
     Effect.gen(function* () {
       const result = yield* write(tx, append);
-      const saved = savedIssueFields({ issueLabels, issueRelations }, org, result.id, "sqlite");
+      const saved = savedIssueFields(
+        { issues, issueLabels, issueRelations },
+        org,
+        result.id,
+        "sqlite",
+      );
       const [row] = yield* joinedIssuesSqlite(tx, org, saved).where(
         and(eq(issues.organisationId, org), eq(issues.id, result.id)),
       );
@@ -97,23 +96,18 @@ function loadDetail(
     const visibleRow = yield* issueLookup(
       issues,
       issueAliases,
-      (where) => joinedIssuesSqlite(tx, org).where(where),
+      (where) =>
+        joinedIssuesSqlite(tx, org, {
+          duplicateId: duplicateTarget({ issues, issueRelations }, org),
+        }).where(where),
       (where) => tx.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
       org,
       reference,
       readable,
     );
     if (!visibleRow) return yield* Effect.fail(problem(404, "Issue not found."));
-    const { row, duplicateId, savedDuplicateId } = yield* issueReplyFields(
-      visibleRow,
-      saved,
-      (id) =>
-        Effect.map(
-          tx.all<{ id: string }>(duplicateTargetQuery({ issueRelations }, org, id)),
-          ([target]) => target?.id,
-        ),
-    );
-    const issue = row.issue;
+    const row = saved ?? visibleRow;
+    const { issue, duplicateId } = row;
     const issueId = issue.id;
     const relations = yield* relationPageSqlite(
       tx,
@@ -123,7 +117,7 @@ function loadDetail(
       {
         limit: issueDetailRelationsLimit,
       },
-      savedDuplicateId,
+      saved?.duplicateId,
     );
     const linkedIds = [issue.parentId, duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),

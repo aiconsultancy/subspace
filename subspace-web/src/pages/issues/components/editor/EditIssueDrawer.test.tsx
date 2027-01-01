@@ -77,24 +77,28 @@ describe("the Edit drawer", () => {
     expect(headerEdit()).toHaveFocus();
   });
 
-  it("closes after one save whose answer was lost", async () => {
-    const { user, drawer } = await openEdit();
-    const writes = loseAnswer("patch", "PLAT-31", 2);
+  // The page reads the issue under the key or ID in its address.
+  it.each(["PLAT-31", "00000000-0000-4000-8000-000000011031"])(
+    "closes after one save whose answer was lost, on the page of %s",
+    async (key) => {
+      const { user, drawer } = await openEdit(key);
+      const writes = loseAnswer("patch", "PLAT-31", 2);
 
-    await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
-    await user.paste(" now");
-    await user.click(
-      within(drawer).getByRole("button", { name: "Save changes" }),
-    );
+      await user.click(within(drawer).getByRole("textbox", { name: "Title" }));
+      await user.paste(" now");
+      await user.click(
+        within(drawer).getByRole("button", { name: "Save changes" }),
+      );
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    await expect(
-      screen.findByRole("heading", { level: 2, name: / now$/u }),
-    ).resolves.toBeInTheDocument();
-    expect(writes).toHaveLength(1);
-  });
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+      await expect(
+        screen.findByRole("heading", { level: 2, name: / now$/u }),
+      ).resolves.toBeInTheDocument();
+      expect(writes).toHaveLength(1);
+    },
+  );
 
   it("closes without a request when nothing changed", async () => {
     const { user, drawer } = await openEdit();

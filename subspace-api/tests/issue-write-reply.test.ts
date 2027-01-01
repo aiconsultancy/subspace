@@ -352,34 +352,32 @@ test("SQLite keeps the saved fields and reads replies in a separate snapshot", (
       const intervene: ReplyIntervention = (afterCommit, afterFirstRead = Effect.void) => {
         const observed: SqliteDatabase = Object.create(db);
         observed.transaction = (work) =>
-          afterCommit.pipe(
-            Effect.andThen(
-              db.transaction((tx) =>
-                tx
-                  .select({ id: sqlite.issues.id })
-                  .from(sqlite.issues)
-                  .limit(1)
-                  .pipe(Effect.orDie, Effect.andThen(afterFirstRead), Effect.andThen(work(tx))),
-              ),
-            ),
+          db.transaction((tx) =>
+            tx
+              .select({ id: sqlite.issues.id })
+              .from(sqlite.issues)
+              .limit(1)
+              .pipe(Effect.orDie, Effect.andThen(afterFirstRead), Effect.andThen(work(tx))),
           );
         return {
           backend: "sqlite",
           ...activity,
           db: observed,
           withIssueActivity: (work) =>
-            activity.withIssueActivity((tx, append) =>
-              Effect.sync(() => {
-                writing = true;
-              }).pipe(
-                Effect.andThen(work(tx, append)),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    writing = false;
-                  }),
+            activity
+              .withIssueActivity((tx, append) =>
+                Effect.sync(() => {
+                  writing = true;
+                }).pipe(
+                  Effect.andThen(work(tx, append)),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      writing = false;
+                    }),
+                  ),
                 ),
-              ),
-            ),
+              )
+              .pipe(Effect.tap(afterCommit.pipe(Effect.orDie))),
         };
       };
       yield* checkWriteStatements(member, intervene, queries, {
@@ -469,38 +467,35 @@ test.skipIf(!testDatabase)(
             const observed: typeof db = Object.create(db);
             observed.transaction = (work, config) =>
               config?.accessMode === "read only"
-                ? checkLock.pipe(
-                    Effect.andThen(afterCommit),
-                    Effect.andThen(
-                      db.transaction(
-                        (tx) =>
-                          tx
-                            .select({ id: postgres.issues.id })
-                            .from(postgres.issues)
-                            .limit(1)
-                            .pipe(
-                              Effect.orDie,
-                              Effect.andThen(afterFirstRead),
-                              Effect.andThen(work(tx)),
-                            ),
-                        config,
-                      ),
-                    ),
-                  )
-                : db.transaction(
+                ? db.transaction(
                     (tx) =>
-                      Effect.sync(() => {
-                        writing = true;
-                      }).pipe(
-                        Effect.andThen(work(tx)),
-                        Effect.ensuring(
-                          Effect.sync(() => {
-                            writing = false;
-                          }),
+                      tx
+                        .select({ id: postgres.issues.id })
+                        .from(postgres.issues)
+                        .limit(1)
+                        .pipe(
+                          Effect.orDie,
+                          Effect.andThen(afterFirstRead),
+                          Effect.andThen(work(tx)),
                         ),
-                      ),
                     config,
-                  );
+                  )
+                : db
+                    .transaction(
+                      (tx) =>
+                        Effect.sync(() => {
+                          writing = true;
+                        }).pipe(
+                          Effect.andThen(work(tx)),
+                          Effect.ensuring(
+                            Effect.sync(() => {
+                              writing = false;
+                            }),
+                          ),
+                        ),
+                      config,
+                    )
+                    .pipe(Effect.tap(Effect.andThen(checkLock, afterCommit).pipe(Effect.orDie)));
             return { backend: "postgres", db: observed };
           };
           yield* checkWriteStatements(member, intervene, queries, {

@@ -7,7 +7,7 @@ import { holdEdits, holdReads, loseAnswer } from "@/test/issues.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { issueKeys } from "./keys.ts";
-import { useEditIssue, useMoveIssue } from "./mutations.ts";
+import { useCreateIssue, useEditIssue, useMoveIssue } from "./mutations.ts";
 import { issueQuery, useIssue } from "./queries.ts";
 
 import type { ReactNode } from "react";
@@ -16,10 +16,12 @@ async function setup() {
   const services = createTestServices();
   await signInAs(services);
 
+  const read = async (key: string) =>
+    services.queryClient.fetchQuery(issueQuery(services.api, key));
+
   return {
-    issue: await services.queryClient.fetchQuery(
-      issueQuery(services.api, "PLAT-31"),
-    ),
+    issue: await read("PLAT-31"),
+    read,
     queryClient: services.queryClient,
     wrapper: ({ children }: { readonly children: ReactNode }) => (
       <AppProviders services={services}>{children}</AppProviders>
@@ -83,17 +85,24 @@ describe("issue edits", () => {
   });
 
   it("keeps the saved version of a board move whose answer was lost", async () => {
-    const { issue, queryClient, wrapper } = await setup();
-    const state = { ...issue.state, id: "state-next", name: "Next" };
+    const { issue, read, queryClient, wrapper } = await setup();
+    const { state } = await read("PLAT-21");
     queryClient.setQueryData(issueKeys.list({}), [issue]);
     loseAnswer("patch", issue.identifier, 2);
     const { result } = renderHook(() => useMoveIssue(), { wrapper });
 
     await act(async () => result.current.mutateAsync({ issue, state }));
 
-    // The list cannot be newer, and the next move has to send this version.
-    expect(queryClient.getQueryData(issueKeys.list({}))).toStrictEqual([
-      { ...issue, state, version: 2 },
+    const moved = { ...issue, state, version: 2 };
+
+    expect(queryClient.getQueryData(issueKeys.list({}))).toStrictEqual([moved]);
+
+    // The next move sends what the list holds, and the API takes its version.
+    await act(async () =>
+      result.current.mutateAsync({ issue: moved, state: issue.state }),
+    );
+    expect(queryClient.getQueryData(issueKeys.list({}))).toMatchObject([
+      { state: issue.state, version: 3 },
     ]);
   });
 
@@ -112,5 +121,26 @@ describe("issue edits", () => {
     });
 
     expect(queryClient.getQueryData(detail)).toStrictEqual(newer);
+  });
+
+  it("keeps a newer issue that was read before the answer to its creation", async () => {
+    const { issue, queryClient, wrapper } = await setup();
+    const newer = { ...issue, identifier: "PLAT-42", version: 9 };
+    queryClient.setQueryData(issueKeys.detail("PLAT-42"), newer);
+    const { result } = renderHook(() => useCreateIssue(), { wrapper });
+
+    await act(async () => {
+      const created = await result.current.mutateAsync({
+        projectId: issue.projectId,
+        title: "New issue",
+        summary: "A fixture issue.",
+      });
+
+      expect(created.identifier).toBe("PLAT-42");
+    });
+
+    expect(queryClient.getQueryData(issueKeys.detail("PLAT-42"))).toStrictEqual(
+      newer,
+    );
   });
 });

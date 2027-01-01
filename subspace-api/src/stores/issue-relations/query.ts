@@ -5,17 +5,17 @@ import type { LinkedRelationQuery } from "./selection";
 
 type LinkedRelationTables = Pick<typeof postgres | typeof sqlite, "issueRelations" | "issues">;
 
-export const duplicateTargetQuery = (
-  { issueRelations }: Pick<LinkedRelationTables, "issueRelations">,
+/** The ID of the issue that a selected issue duplicates, as a column of its row. */
+export const duplicateTarget = (
+  { issueRelations, issues }: LinkedRelationTables,
   organisationId: string,
-  issueId: string,
-) => sql`
-  select ${issueRelations.targetId} as id from ${issueRelations}
+) => sql<string | null>`(
+  select ${issueRelations.targetId} from ${issueRelations}
   where ${eq(issueRelations.organisationId, organisationId)}
     and ${issueRelations.kind} = 'duplicateOf'
-    and ${eq(issueRelations.sourceId, issueId)}
+    and ${eq(issueRelations.sourceId, issues.id)}
   limit 1
-`;
+)`;
 
 /** Filter the stored direction directly so each engine can use the source or target index. */
 function relationEdge(table: LinkedRelationTables["issueRelations"], query: LinkedRelationQuery) {
