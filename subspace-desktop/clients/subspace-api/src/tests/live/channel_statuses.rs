@@ -1,7 +1,10 @@
 //! Channel status announcements: the person's own stream, what it says of
 //! itself on each API, and what a follower hears of a fleet and of a drop.
 use serde_json::json;
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use super::server::Server;
 use super::{client, sse};
@@ -31,6 +34,25 @@ async fn a_follower_hears_each_fleet_a_drop_and_the_stream_opening_again() {
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
     server.own_peer().announcing();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_follower_asks_again_once_the_sign_in_may_be_renewed() {
+    for refusal in [401, 403] {
+        let refused = AtomicBool::new(false);
+        let server = Server::new(move |seen| {
+            if refused.swap(true, Ordering::SeqCst) {
+                sse(seen)
+            } else {
+                (refusal, "{}".into())
+            }
+        });
+        let mut updates = client(&server).follow_channel_statuses().unwrap();
+        // The listener would wait five minutes after a follower that ended.
+        let renewed = async { server.own_peer().announcing() };
+        let (first, ()) = tokio::join!(next(&mut updates), renewed);
+        assert_eq!(first, Some(ChannelUpdate::Announcing), "after {refusal}");
+    }
 }
 
 #[test]

@@ -51,7 +51,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
 }
 
 /// Follows what the API announces for as long as the reader stays the same.
-/// While it refuses to, the fleets are read on a clock.
+/// While it does not, the fleets are read on a clock.
 fn listen(cx: &mut Context<Hub>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         loop {

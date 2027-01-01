@@ -87,7 +87,7 @@ async fn follow<T>(
     loop {
         let mut ready_at = None;
         let Err(error) = follower.session(opened_before, &mut ready_at).await;
-        if final_error(error)
+        if final_error(error, projects.is_empty())
             || client.account_changed()
             || ready_at.is_some() && follower.forward(News::Lost).is_err()
         {
@@ -136,14 +136,15 @@ impl<T> Follower<'_, T> {
     }
 }
 
-fn final_error(error: LiveError) -> bool {
+/// Whether the follower ends. The person's `own` stream is refused only until
+/// the sign-in is renewed, which the next try finds out.
+fn final_error(error: LiveError, own: bool) -> bool {
     matches!(
         error,
         LiveError::Unavailable
-            | LiveError::Refused
             | LiveError::ProxyRefused
             | LiveError::NotCarried
             | LiveError::Unauthorized
             | LiveError::Forbidden
-    )
+    ) || error == LiveError::Refused && !own
 }

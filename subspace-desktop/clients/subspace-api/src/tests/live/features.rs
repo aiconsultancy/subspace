@@ -116,10 +116,11 @@ async fn a_refused_request_or_stream_asks_again() {
         assert!(client.issue("SUB-1").is_err());
         assert_eq!(asked(&client, &server), expected, "after {status}");
     }
+    let http = live::http_client(&client).unwrap();
     for (status, expected) in [(400, 3), (401, 4), (403, 5)] {
         refused.lock().unwrap().insert(UPDATES, status);
-        let mut second = client.follow_channel_statuses().unwrap();
-        assert_eq!(next(&mut second).await, None);
+        let second = live::connect(&http, &client, &BTreeSet::new()).await;
+        assert!(second.is_err());
         assert_eq!(asked(&client, &server), expected, "after {status}");
     }
     // A follower that starts again after a refusal opened another stream.

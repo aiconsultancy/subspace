@@ -31,8 +31,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(40);
 /// does meanwhile, so they get the same limit: a shorter one dropped the
 /// stream under them on a busy machine.
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long after an API refused the person's own stream it is asked again:
-/// an older one does until it is replaced.
+/// How long after an API turned out to have no stream of the person's own it is
+/// asked again: an older one has none until it is replaced.
 pub const ASK_AGAIN: Duration = Duration::from_secs(300);
 
 /// Failures carry no URLs, credentials or response text.
