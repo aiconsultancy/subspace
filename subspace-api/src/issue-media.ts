@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { marked } from "marked";
 import { type Database } from "./db";
+import { postgresReferenceIds } from "./db/reference-ids";
 import { type Member } from "./identity";
 import { problem } from "./problems";
 import { comments, documentRevisions, documents, uploads } from "./schema";
@@ -29,6 +30,7 @@ const media = issueMediaQueries(
   { uploads, comments, documents, documentRevisions },
   sql`${uploads.id}::text`,
   (body, target) => sql`position(${target} in lower(${body})) > 0`,
+  postgresReferenceIds,
 );
 
 export function mediaRemoval(db: Db, issue: IssueForMediaRemoval, ids: readonly string[]) {
@@ -89,11 +91,12 @@ export function mediaDescriptor(row: Row) {
   };
 }
 
-export function localMedia(
+/** The managed files each body of one issue links to, in the order of the bodies. */
+export function localMediaByBody(
   db: Db,
   member: Member,
   issueId: string,
-  body?: string | null,
+  bodies: readonly (string | null | undefined)[],
   lock = false,
 ) {
   return localMediaWith(
@@ -105,53 +108,69 @@ export function localMedia(
         .orderBy(uploads.id);
       return lock ? select.for("share") : select;
     },
-    body,
+    bodies,
     lock,
   );
 }
 
+export const localMedia = (
+  db: Db,
+  member: Member,
+  issueId: string,
+  body?: string | null,
+  lock = false,
+) => Effect.map(localMediaByBody(db, member, issueId, [body], lock), ([files]) => files!);
+
+/** The managed files a body names, in order and with repeats. */
+function managedFiles(body: string | null | undefined) {
+  if (!body) return [];
+  // Retain support for existing API paths. Tags are parsed only as Markdown destinations.
+  const found = [
+    ...body.matchAll(
+      /(?:^|[\s(<])\/api\/v1\/issues\/(media|attachments)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=[)\s>]|$)/giu,
+    ),
+  ].map((match) => ({
+    id: match[2]!.toLowerCase(),
+    kind: match[1]?.toLowerCase() === "media" ? "image" : "",
+  }));
+  marked.walkTokens(marked.lexer(body), (token) => {
+    if (token.type !== "image" && token.type !== "link") return;
+    const prefix = mediaReferencePrefixes.find((prefix) => token.href.startsWith(prefix));
+    if (!prefix) return;
+    const id = token.href.slice(prefix.length);
+    const canonical = id.toLowerCase();
+    if (isUuid(id) && (prefix !== issueMediaReferencePrefix || id === canonical)) {
+      found.push({ id: canonical, kind: token.type === "image" ? "image" : "" });
+    }
+  });
+  return found;
+}
+
+/** Reads the uploads of every body at once, so a page of comments costs one statement. */
 export function localMediaWith<E>(
   readReadyUploads: (ids: readonly string[]) => Effect.Effect<readonly Row[], E>,
-  body?: string | null,
+  bodies: readonly (string | null | undefined)[],
   strict = false,
 ) {
   return Effect.gen(function* () {
-    if (!body) return [];
-    // Retain support for existing API paths. Tags are parsed only as Markdown destinations.
-    const found = [
-      ...body.matchAll(
-        /(?:^|[\s(<])\/api\/v1\/issues\/(media|attachments)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=[)\s>]|$)/giu,
-      ),
-    ].map((match) => ({
-      id: match[2]!.toLowerCase(),
-      kind: match[1]?.toLowerCase() === "media" ? "image" : "",
-    }));
-    marked.walkTokens(marked.lexer(body), (token) => {
-      if (token.type !== "image" && token.type !== "link") return;
-      const prefix = mediaReferencePrefixes.find((prefix) => token.href.startsWith(prefix));
-      if (!prefix) return;
-      const id = token.href.slice(prefix.length);
-      const canonical = id.toLowerCase();
-      if (isUuid(id) && (prefix !== issueMediaReferencePrefix || id === canonical)) {
-        found.push({ id: canonical, kind: token.type === "image" ? "image" : "" });
-      }
-    });
-    if (!found.length) return [];
-    const ids = [...new Set(found.map(({ id }) => id))];
-    if (ids.length > 100)
+    const linked = bodies.map(managedFiles);
+    if (linked.some((found) => new Set(found.map(({ id }) => id)).size > 100))
       return yield* Effect.fail(problem(400, "Use at most 100 managed files per message."));
-    const rows = yield* readReadyUploads(ids);
+    const ids = [...new Set(linked.flat().map(({ id }) => id))];
+    const rows = ids.length ? yield* readReadyUploads(ids) : [];
     const byId = new Map(rows.map((row) => [row.id, row]));
-    const descriptors = found.flatMap((match) => {
-      const row = byId.get(match.id);
-      if (!row || (match.kind && row.kind !== match.kind)) return [];
-      return [mediaDescriptor(row)];
-    });
-    if (strict && descriptors.length !== found.length) {
+    const files = linked.map((found) =>
+      found.flatMap((match) => {
+        const row = byId.get(match.id);
+        return row && (!match.kind || row.kind === match.kind) ? [mediaDescriptor(row)] : [];
+      }),
+    );
+    if (strict && files.some((descriptors, index) => descriptors.length !== linked[index]!.length))
       return yield* Effect.fail(
         problem(400, "A referenced file does not belong to this issue or is unavailable."),
       );
-    }
-    return [...new Map(descriptors.map((media) => [media.mediaId, media])).values()];
+    return files.map((descriptors) => [
+      ...new Map(descriptors.map((media) => [media.mediaId, media])).values(),
+    ]);
   });
 }

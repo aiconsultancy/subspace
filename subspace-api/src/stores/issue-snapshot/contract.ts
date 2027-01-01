@@ -73,6 +73,28 @@ export const emptySnapshotFacts: IssueSnapshotFacts = {
   visibleParents: [],
 };
 
+/**
+ * One row of the statement that counts what each issue has. A `parent` row holds its own ID, and
+ * the totals of a `blocker` or `parent` row mean nothing.
+ */
+export type SnapshotCount = {
+  readonly issueId: string;
+  readonly fact: "comment" | "todo" | "blocker" | "parent";
+  readonly total: number;
+  readonly done: number;
+};
+
+/** `parents` are those of an unrestricted reader, who can see them all. */
+export function countedFacts(rows: readonly SnapshotCount[], parents?: readonly string[]) {
+  const of = (fact: SnapshotCount["fact"]) => rows.filter((row) => row.fact === fact);
+  return {
+    comments: of("comment").map(({ issueId, total }) => ({ issueId, count: total })),
+    todos: of("todo"),
+    blocked: of("blocker").map(({ issueId }) => issueId),
+    visibleParents: parents ?? of("parent").map(({ issueId }) => issueId),
+  };
+}
+
 export const maxProgressSamples = 40;
 
 export function snapshotIssueIds(rows: readonly SnapshotRow[]) {

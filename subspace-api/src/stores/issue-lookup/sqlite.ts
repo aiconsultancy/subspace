@@ -1,7 +1,8 @@
-import type { SQL } from "drizzle-orm";
+import { and, type SQL } from "drizzle-orm";
+import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import { issueAliases, issues } from "../../db/sqlite-schema";
-import { issueLookup } from "./query";
+import { issueByReference } from "./query";
 
 export function lookupIssueSqlite(
   db: Pick<SqliteDatabase, "select">,
@@ -9,13 +10,9 @@ export function lookupIssueSqlite(
   reference: string,
   visible?: SQL,
 ) {
-  return issueLookup(
-    issues,
-    issueAliases,
-    (where) => db.select().from(issues).where(where),
-    (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
-    organisationId,
-    reference,
-    visible,
-  );
+  return db
+    .select()
+    .from(issues)
+    .where(and(issueByReference({ issues, issueAliases }, organisationId, reference), visible))
+    .pipe(Effect.map(([row]) => row));
 }

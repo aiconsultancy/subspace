@@ -2,9 +2,9 @@ import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database } from "./db";
 import { onBackend } from "./db/selected";
-import { readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
+import { isFrontendWork, readHumanApprovalStatusWith } from "./stores/human-approvals/policy";
 import { humanApprovalStorePostgres } from "./stores/human-approvals/postgres";
-import { issueLookup } from "./stores/issue-lookup/query";
+import { issueByReference } from "./stores/issue-lookup/query";
 import type { Member } from "./identity";
 import {
   readableProjectIds,
@@ -107,7 +107,7 @@ import {
 } from "./stores/issue-list/sqlite";
 import { selectLinkedRelationsPostgres } from "./stores/issue-relations/postgres";
 import { relationFilters } from "./stores/issue-relations/selection";
-import { duplicateTargetQuery } from "./stores/issue-relations/query";
+import { duplicateTarget } from "./stores/issue-relations/query";
 import { issueSnapshotPostgres } from "./stores/issue-snapshot/postgres";
 import { issueDto, issueSummariesInOrder } from "./stores/issue-summary/summary";
 import { refreshTrackerStates, datesForState } from "./stores/tracker-refresh/policy";
@@ -150,26 +150,39 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
     const org = member.organisationId;
     const policy = yield* scopedInitiativePolicy(db, member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const row = yield* issueLookup(
-      issues,
-      issueAliases,
-      (where) => joinedIssues(db, org).where(where),
-      (where) => db.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
-      org,
-      reference,
-      readable,
-    );
+    const joins = issueJoins({ issues, projects, states, cycles }, org);
+    const [row] = yield* db
+      .select({
+        issue: issues,
+        project: projects,
+        state: states,
+        cycle: cycles,
+        duplicateId: duplicateTarget({ issueRelations, issues }, org),
+        subscription: {
+          subscribed: issueSubscriptions.subscribed,
+          explicitChoice: issueSubscriptions.explicitChoice,
+        },
+      })
+      .from(issues)
+      .innerJoin(projects, joins.project)
+      .innerJoin(states, joins.state)
+      .leftJoin(cycles, joins.cycle)
+      .leftJoin(
+        issueSubscriptions,
+        and(
+          eq(issueSubscriptions.organisationId, org),
+          eq(issueSubscriptions.issueId, issues.id),
+          eq(issueSubscriptions.userId, member.id),
+        ),
+      )
+      .where(and(issueByReference({ issues, issueAliases }, org, reference), readable));
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
     const id = issue.id;
-    const [duplicateLink] = yield* db.execute<{ id: string }>(
-      duplicateTargetQuery({ issueRelations }, org, id),
-      "objects",
-    );
     const relations = yield* relationPagePostgres(db, member, policy, issue.id, {
       limit: issueDetailRelationsLimit,
     });
-    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+    const linkedIds = [issue.parentId, row.duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -193,25 +206,11 @@ function loadDetail(db: Db, member: Member, reference: string, cursorParent?: st
       row,
       policy,
     );
-    const [subscription] = yield* db
-      .select({
-        subscribed: issueSubscriptions.subscribed,
-        explicitChoice: issueSubscriptions.explicitChoice,
-      })
-      .from(issueSubscriptions)
-      .where(
-        and(
-          eq(issueSubscriptions.organisationId, org),
-          eq(issueSubscriptions.issueId, issue.id),
-          eq(issueSubscriptions.userId, member.id),
-        ),
-      )
-      .limit(1);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, result, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId: row.duplicateId }, result, {
       snapshot,
       todos: yield* todoDtos(db, member, yield* todoRows(db, member, issue.id)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
-      subscription,
+      subscription: row.subscription,
     });
     return { detail, row };
   });
@@ -254,6 +253,7 @@ export const getIssue = (member: Member, reference: string) =>
                     humanApprovalStorePostgres(tx, member),
                     row.issue,
                     row.project,
+                    isFrontendWork(detail.labels),
                   )
                 : undefined;
             return { ...detail, humanApproval: visibleApprovalStatus(approval) };

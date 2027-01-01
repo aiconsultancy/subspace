@@ -1,36 +1,32 @@
-import { and, eq, type SQL } from "drizzle-orm";
-import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
-import { Effect } from "effect";
+import { and, eq, sql } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import { resolveIssue } from "./reference";
+import { isUuid } from "../../validation";
 
-type Reader<Row> = (
-  where: SQL | undefined,
-) => Effect.Effect<readonly Row[], EffectDrizzleQueryError>;
+type Tables = Pick<typeof postgres | typeof sqlite, "issues" | "issueAliases">;
 
-export function issueLookup<Row>(
-  issues: typeof postgres.issues | typeof sqlite.issues,
-  aliases: typeof postgres.issueAliases | typeof sqlite.issueAliases,
-  readIssue: Reader<Row>,
-  readAlias: Reader<{ readonly id: string }>,
+/**
+ * Matches the issue that a UUID or a key names. A key that an issue had before it moved still names
+ * that issue, even when another issue holds the key now.
+ */
+export function issueByReference(
+  { issues, issueAliases }: Tables,
   organisationId: string,
   reference: string,
-  visible?: SQL,
 ) {
-  return resolveIssue(
-    reference,
-    (identifier) =>
-      readAlias(
-        and(eq(aliases.organisationId, organisationId), eq(aliases.identifier, identifier)),
-      ).pipe(Effect.map(([row]) => row?.id)),
-    ({ kind, value }) =>
-      readIssue(
-        and(
-          eq(issues.organisationId, organisationId),
-          kind === "id" ? eq(issues.id, value) : eq(issues.identifier, value),
-          visible,
-        ),
-      ).pipe(Effect.map(([row]) => row)),
+  const inOrganisation = eq(issues.organisationId, organisationId);
+  if (isUuid(reference)) return and(inOrganisation, eq(issues.id, reference.toLowerCase()));
+  const identifier = reference.toUpperCase();
+  return and(
+    inOrganisation,
+    sql`${issues.id} = coalesce(
+      (select ${issueAliases.issueId} from ${issueAliases} where ${and(
+        eq(issueAliases.organisationId, organisationId),
+        eq(issueAliases.identifier, identifier),
+      )}),
+      (select ${issues.id} from ${issues} where ${and(
+        inOrganisation,
+        eq(issues.identifier, identifier),
+      )}))`,
   );
 }

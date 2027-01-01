@@ -16,7 +16,7 @@ export const issueDetailRelationsLimit = 20;
 /** Shapes an issue detail from rows that a backend has read on the caller's snapshot. */
 export function issueDetailDto<Todo>(
   row: SummaryRow,
-  links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string },
+  links: { readonly rows: readonly SummaryRow[]; readonly duplicateId?: string | null },
   children: { readonly items: readonly SummaryRow[]; readonly nextCursor: string | null },
   facts: {
     readonly snapshot: IssueSnapshot;
@@ -25,7 +25,7 @@ export function issueDetailDto<Todo>(
       readonly items: readonly (typeof Relation.Type)[];
       readonly nextCursor: string | null;
     };
-    readonly subscription: typeof IssueSubscriptionState.Type | undefined;
+    readonly subscription: typeof IssueSubscriptionState.Type | null | undefined;
   },
 ) {
   const { issue } = row;
