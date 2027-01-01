@@ -58,8 +58,8 @@ counts the reads on the short clock of the tests. The table gives them for the
 app's 30 seconds and streams of three minutes, and for a person with access to
 the whole organisation; scoped access already followed the stream.
 
-The API does not say that a project was added for such a person. While Issues
-was never opened, it can take three minutes instead of 30 seconds to appear.
+The API tells such a person that a project was added (`directoryChanged`), and
+the projects are read then.
 
 ## What the server offers
 

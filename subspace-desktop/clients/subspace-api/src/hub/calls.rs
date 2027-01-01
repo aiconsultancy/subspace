@@ -30,6 +30,12 @@ impl Hub {
         lock(&self.0.state).snapshot.hints.all
     }
 
+    /// How often the API has said that the projects, initiatives or fleets
+    /// changed, which the hub's reader of them should read again.
+    pub fn directory_changes(&self) -> u64 {
+        lock(&self.0.state).snapshot.hints.directory
+    }
+
     /// The snapshot's scope epoch, which moves when the update stream says
     /// access may have changed: on NETT also at every end of a live stream.
     /// Cheap: no snapshot.
@@ -48,6 +54,13 @@ impl Hub {
     // qual:test_helper
     pub fn recheck_access_for_test(&self) {
         super::live::recheck_access(&self.0);
+    }
+
+    /// Says that the projects, initiatives or fleets changed, as a stream does.
+    #[cfg(feature = "test-support")]
+    // qual:test_helper
+    pub fn announce_directory_for_test(&self) {
+        lock(&self.0.state).snapshot.hints.directory += 1;
     }
 
     /// Moves the scope epoch alone, as NETT's update stream does at each end

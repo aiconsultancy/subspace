@@ -138,6 +138,9 @@ pub(crate) enum Record {
         badges: bool,
     },
     AccessChanged,
+    /// The projects, initiatives or fleets changed for somebody who sees them
+    /// all, and not what they may see.
+    DirectoryChanged,
     /// The person's own notifications changed.
     NotificationsChanged,
     Changed(IssueChanged),
@@ -221,6 +224,7 @@ impl Records {
                 Ok(Some(Record::Ready { badges }))
             }
             "accessChanged" => Ok(Some(Record::AccessChanged)),
+            "directoryChanged" => Ok(Some(Record::DirectoryChanged)),
             "notificationsChanged" => Ok(Some(Record::NotificationsChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))

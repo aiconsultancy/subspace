@@ -129,11 +129,11 @@ fn projects_for(client: &crate::Client, me: &Me) -> Result<Vec<Project>, Error> 
 }
 
 pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
-    let recheck = lock(&shared.state)
-        .snapshot
-        .me
-        .as_ref()
-        .is_some_and(Me::supports_access_recheck);
+    let recheck = {
+        let state = lock(&shared.state);
+        let me = state.snapshot.me.as_ref();
+        !state.project_refresh.of_directory() && me.is_some_and(Me::supports_access_recheck)
+    };
     if recheck {
         recheck_access(shared, job, revision);
         return;

@@ -349,6 +349,11 @@ follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
 refuses it outside scoped access. The client then reads the access every 30 s
 and asks for the stream again after five minutes.
 
+`directoryChanged` comes to people who see every project when a project or an
+initiative was added, moved or archived, a fleet was renamed or somebody else's
+access changed. The projects are then read and replaced in place, which keeps
+unsaved edits, and the initiatives with their fleets are read again.
+
 Each stream that opens has the access read again, `/me` first and then the
 projects, since a change may have come while none was open. The API ends a
 stream after three minutes, so this is routine. If the projects cannot be read

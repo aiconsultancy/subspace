@@ -86,6 +86,38 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
 }
 
 #[test]
+fn a_changed_directory_reads_the_projects_and_keeps_what_the_person_is_writing() {
+    let added = Arc::new(AtomicBool::new(false));
+    let serving = added.clone();
+    let rest = api(Arc::new(AtomicI64::new(1)));
+    let server = super::Server::new(move |seen| match route(&seen.path) {
+        // Another project would otherwise count as another access of this account.
+        "/api/v1/me" => {
+            let me = json!({"userId":"fixture","displayName":"Fixture","kind":"human",
+                "features":["initiativeMembershipRoles"]});
+            (200, me.to_string())
+        }
+        PROJECTS if serving.load(Ordering::SeqCst) => projects(false),
+        _ => rest(seen),
+    });
+    let hub = super::hub(&server);
+    let mut peer = server.peer();
+    super::ready_and_caught_up(&hub, &mut peer);
+    let held = (hub.issue_write_scope().unwrap(), hub.scope_epoch());
+    let before = (server.count("GET", PROJECTS), server.sent("GET"));
+
+    added.store(true, Ordering::SeqCst);
+    peer.chunk(b"event: directoryChanged\ndata: null\n\n");
+    wait(&hub, |snapshot| snapshot.projects().len() == 2);
+    wait(&hub, |_| hub.idle());
+    let after = (server.count("GET", PROJECTS), server.sent("GET"));
+    assert_eq!(after, (before.0 + 1, before.1 + 1), "and nothing else");
+    assert!((hub.issue_write_scope().unwrap(), hub.scope_epoch()) == held);
+    assert_eq!(hub.directory_changes(), 1);
+    hub.stop();
+}
+
+#[test]
 fn scoped_catalogue_recovers_after_a_transient_identity_failure() {
     let unavailable = Arc::new(AtomicBool::new(false));
     let serving = unavailable.clone();

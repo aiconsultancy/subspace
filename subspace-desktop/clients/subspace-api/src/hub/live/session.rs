@@ -18,6 +18,8 @@ pub(in crate::hub) struct Hints {
     pub(in crate::hub) all: u64,
     /// Those of a stream that follows projects.
     pub(in crate::hub) followed: u64,
+    /// Those that the projects, initiatives or fleets changed.
+    pub(in crate::hub) directory: u64,
 }
 
 pub(super) struct Session {
@@ -102,6 +104,9 @@ impl Session {
                 }
                 Some(Record::NotificationsChanged) => self.count_hint(&shared, false),
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
+                Some(Record::DirectoryChanged) => {
+                    directory_changed(weak, &shared, self.generation);
+                }
                 Some(_) => {}
                 None => self.apply(&shared),
             }
@@ -179,6 +184,11 @@ fn count(state: &mut crate::hub::State, followed: bool) {
     if followed {
         hints.followed = hints.followed.wrapping_add(1);
     }
+}
+
+fn directory_changed(weak: &Weak<Shared>, shared: &Shared, generation: ScopeGeneration) {
+    lock(&shared.state).snapshot.hints.directory += 1;
+    super::catalogue::request(weak, generation, super::catalogue::Reason::Directory);
 }
 
 fn access_changed(shared: &Shared, generation: ScopeGeneration) {
