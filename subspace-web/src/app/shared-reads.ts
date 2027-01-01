@@ -1,11 +1,30 @@
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { dropRefreshes, refreshReads } from "@/integrations/live/refresh.ts";
+import {
+  dropRefreshes,
+  refreshReads,
+  refreshesBegun,
+} from "@/integrations/live/refresh.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type {
+  Query,
+  QueryClient,
+  QueryFilters,
+  QueryKey,
+} from "@tanstack/react-query";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 import type { Services } from "./services.ts";
+
+/** An issue's tile can be read through the issue's detail, so it follows that. */
+async function refreshTiles(
+  client: QueryClient,
+  details: QueryFilters,
+  queryKey: QueryKey,
+) {
+  await refreshesBegun(client, details);
+  refreshReads(client, { queryKey });
+}
 
 /**
  * Refreshes what every page shares: the tiles, the issue details behind them,
@@ -17,19 +36,22 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
   const change = event.type === "issueChanged" ? event.change : null;
 
   if (change || missed) {
-    const isDetail = ({ queryKey }: Query) =>
-      queryKey.length === issueKeys.details.length + 1 &&
-      (change === null ||
-        queryKey.at(-1) === change.identifier ||
-        queryKey.at(-1) === change.issueId);
+    const details = {
+      queryKey: issueKeys.details,
+      predicate: ({ queryKey }: Query) =>
+        queryKey.length === issueKeys.details.length + 1 &&
+        (change === null ||
+          queryKey.at(-1) === change.identifier ||
+          queryKey.at(-1) === change.issueId),
+    };
 
-    refreshReads(client, {
-      queryKey: issueKeys.all,
-      predicate: (query) => !query.isActive() || isDetail(query),
-    });
-    refreshReads(client, {
-      queryKey: change ? refKeys.ref("issue", change.identifier) : refKeys.all,
-    });
+    refreshReads(client, details);
+    refreshReads(client, { queryKey: issueKeys.all, type: "inactive" });
+    void refreshTiles(
+      client,
+      details,
+      change ? refKeys.ref("issue", change.identifier) : refKeys.all,
+    );
   }
 
   // A decision no longer shows a primary issue that moved to another project.
@@ -42,16 +64,22 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
       refreshReads(client, { queryKey });
 }
 
-/** Keeps the shared reads current for the whole session. */
+/** Keeps the shared reads current until the returned function runs. */
 export function keepSharedReads({
   live,
   queryClient,
   accessResets,
 }: Pick<Services, "accessResets" | "live" | "queryClient">) {
-  live.subscribe((event) => {
+  const unsubscribe = live.subscribe((event) => {
     refreshShared(queryClient, event);
   });
-  accessResets.register(() => {
+
+  const unregister = accessResets.register(() => {
     dropRefreshes(queryClient);
   });
+
+  return () => {
+    unsubscribe();
+    unregister();
+  };
 }

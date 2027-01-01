@@ -55,33 +55,4 @@ describe("useListLive", () => {
 
     for (const stop of leave) stop();
   });
-
-  it("marks inactive lists stale while another page keeps the stream open", async () => {
-    const live = liveTestTransport();
-
-    const { queryClient, live: stream } = createTestServices({
-      transport: live.transport,
-    });
-
-    const stop = stream.start();
-    const leave = stream.watch(["PLAT"]);
-
-    try {
-      await waitFor(() => {
-        expect(live.watched()).toContain("PLAT");
-      });
-
-      for (const queryKey of listReads) queryClient.setQueryData(queryKey, []);
-      live.change("PLAT", "issue-1", "PLAT-1");
-
-      for (const queryKey of listReads)
-        expect(queryClient.getQueryState(queryKey)).toMatchObject({
-          isInvalidated: true,
-          fetchStatus: "idle",
-        });
-    } finally {
-      leave();
-      stop();
-    }
-  });
 });

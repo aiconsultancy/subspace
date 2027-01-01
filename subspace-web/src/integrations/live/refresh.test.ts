@@ -30,10 +30,13 @@ function openRead(cached?: string) {
 
   if (cached !== undefined) client.setQueryData(queryKey, cached);
 
+  const visit = () => observer.subscribe(() => {});
+
   return {
     client,
     server,
-    leave: observer.subscribe(() => {}),
+    visit,
+    leave: visit(),
     reads: () => answers.length,
     /** Ends the newest read with what the server had when it began. */
     answer: async () => {
@@ -151,14 +154,34 @@ describe("refreshReads", () => {
     });
   });
 
-  it("reads nothing more for a change from before a reset", async () => {
+  it("only marks what is idle and not shown, so that its next visit reads it once", async () => {
     const read = openRead("cached");
+
+    read.leave();
+    read.change("change 1");
+    expect(read.state()).toMatchObject({
+      isInvalidated: true,
+      fetchStatus: "idle",
+    });
+    read.visit();
+    await read.answer();
+    await wait(burstMs * 5);
+
+    expect(read.reads()).toBe(1);
+    expect(read.state()?.data).toBe("change 1");
+  });
+
+  it("reads nothing more for a change from before a reset, and leaves no timer", async () => {
+    const read = openRead("cached");
+    const timers = vi.getTimerCount();
 
     read.change("change 1");
     await wait(0);
     await read.answer();
     read.change("change 2");
+    expect(vi.getTimerCount()).toBeGreaterThan(timers);
     dropRefreshes(read.client);
+    expect(vi.getTimerCount()).toBe(timers);
     await wait(burstMs * 5);
     expect(read.reads()).toBe(1);
 

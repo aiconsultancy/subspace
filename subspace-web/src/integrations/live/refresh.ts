@@ -4,8 +4,9 @@ import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
 export const burstMs = 1000;
 
 interface Refresh {
-  /** An event came after the last refresh began. */
-  again: boolean;
+  /** Settles when the read that an event asks for begins; null when no event asks. */
+  next: PromiseWithResolvers<undefined> | null;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 type Refreshes = Map<Query, Refresh>;
@@ -30,19 +31,25 @@ async function refreshNext(
     return;
   }
 
+  const { next } = refresh;
+
+  refresh.next = null;
+
   // The read that finished has cleared the mark.
-  if (refresh.again) query.invalidate();
+  if (next) query.invalidate();
 
-  if (!refresh.again || !query.isActive()) {
+  if (next && query.isActive()) {
+    // The query itself holds a failure, for what shows it.
+    void Promise.allSettled([query.fetch()]);
+    refresh.timer = setTimeout(
+      () => void refreshNext(refreshes, query, refresh),
+      burstMs,
+    );
+  } else {
     refreshes.delete(query);
-
-    return;
   }
 
-  refresh.again = false;
-  // The query itself holds a failure, for what shows it.
-  void Promise.allSettled([query.fetch()]);
-  setTimeout(() => void refreshNext(refreshes, query, refresh), burstMs);
+  next?.resolve(undefined);
 }
 
 /**
@@ -61,18 +68,39 @@ export function refreshReads(client: QueryClient, filters: QueryFilters) {
     const waiting = refreshes.get(query);
 
     if (waiting) {
-      waiting.again = true;
-      continue;
+      waiting.next ??= Promise.withResolvers();
+    } else if (query.isActive() || query.promise) {
+      const refresh = { next: Promise.withResolvers<undefined>() };
+
+      refreshes.set(query, refresh);
+      void refreshNext(refreshes, query, refresh);
     }
-
-    const refresh = { again: true };
-
-    refreshes.set(query, refresh);
-    void refreshNext(refreshes, query, refresh);
   }
+}
+
+/**
+ * Waits until no matching query has a read from before the last event: what
+ * is derived from them then joins the new read, or begins it.
+ */
+export async function refreshesBegun(
+  client: QueryClient,
+  filters: QueryFilters,
+) {
+  const refreshes = byClient.get(client);
+
+  await Promise.all(
+    client
+      .getQueryCache()
+      .findAll(filters)
+      .map(async (query) => refreshes?.get(query)?.next?.promise),
+  );
 }
 
 /** Forgets the refreshes that wait, when what they would read is forgotten too. */
 export function dropRefreshes(client: QueryClient) {
-  byClient.get(client)?.clear();
+  const refreshes = byClient.get(client);
+
+  for (const { timer } of refreshes?.values() ?? []) clearTimeout(timer);
+
+  refreshes?.clear();
 }
