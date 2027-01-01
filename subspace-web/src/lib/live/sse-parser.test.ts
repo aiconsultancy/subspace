@@ -31,6 +31,18 @@ describe("SseParser", () => {
     ).toStrictEqual([{ event: "accessChanged", data: "null", id: null }]);
   });
 
+  it("passes on an ID without an event, once", () => {
+    expect(
+      parse([
+        "event: ready\ndata: null\nid: 1\n\nid: 2\n\n: keepalive\n\nid:\n\n",
+      ]),
+    ).toStrictEqual([
+      { event: "ready", data: "null", id: "1" },
+      { event: "message", data: "", id: "2" },
+      { event: "message", data: "", id: "" },
+    ]);
+  });
+
   it("joins multi-line data and defaults the event name", () => {
     expect(parse(["data: one\ndata: two\nid: 7\n\n"])).toStrictEqual([
       { event: "message", data: "one\ntwo", id: "7" },

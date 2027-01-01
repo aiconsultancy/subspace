@@ -50,7 +50,7 @@ export function useWatchProjects(projectKeys: readonly string[]) {
 /**
  * Keeps a page current: watches `projectKeys` on the live stream and calls
  * `refresh` with the change when an issue in one of them changes, or with
- * null after a reconnection (events may have been missed). Pass the keys
+ * null after a reconnection that lost events. Pass the keys
  * the page shows; an empty list watches nothing.
  *
  * ```tsx
@@ -108,6 +108,33 @@ export function useOnAccessChange(listener: () => void) {
     () =>
       live.subscribe((event) => {
         if (event.type === "accessChanged") onChange();
+      }),
+    [live],
+  );
+}
+
+/**
+ * Runs `listener` when a list of initiatives, fleets or people may be out of
+ * date: one changed for somebody who sees them all, or events were lost.
+ */
+export function useOnDirectoryChange(
+  listener: (refreshReads: Refresh) => void,
+) {
+  const { live } = useServices();
+  const reads = useRefresh();
+
+  const onChange = useEffectEvent(() => {
+    listener(reads);
+  });
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        if (
+          event.type === "directoryChanged" ||
+          (event.type === "ready" && event.reconnected)
+        )
+          onChange();
       }),
     [live],
   );

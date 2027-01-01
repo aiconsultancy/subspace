@@ -163,8 +163,15 @@ export function takeFailure(method: string, path: string) {
   return failure;
 }
 
+let sent = 0;
+
+/** The client's place in the mock live stream: how many events there were. */
+export const livePosition = () => String(sent);
+
 /** Sends an event to every open mock live stream. */
 export function emitLive(event: MockLiveEvent) {
+  sent += 1;
+
   for (const listener of liveListeners) listener(event);
 }
 

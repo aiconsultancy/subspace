@@ -61,7 +61,10 @@ export interface IssueChange {
 }
 
 export type LiveEvent =
-  /** Connected. After a reconnection events may have been missed: refetch. */
+  /**
+   * Connected. `reconnected`: events were lost since the last connection, so
+   * refetch. When the server sends what was missed it is false.
+   */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | {
       readonly type: "notificationsChanged" | "channelStatusChanged";
@@ -83,7 +86,9 @@ export type LiveEvent =
       readonly commentId: string | null;
     }
   /** Access changed; identity is already reloaded. Refetch everything. */
-  | { readonly type: "accessChanged" };
+  | { readonly type: "accessChanged" }
+  /** The lists of projects, initiatives, fleets or people changed for somebody who sees them all. */
+  | { readonly type: "directoryChanged" };
 
 /** The API accepts at most this many projects per stream. */
 export const maxWatchedProjects = 64;
@@ -92,13 +97,22 @@ const keyChangeDebounceMs = 250;
 const backoffMaxMs = 30_000;
 const unauthorisedLimit = 3;
 
+/**
+ * How long before the stream first covers a project a page can have read it:
+ * cached data shows for up to a minute without another read, and the page
+ * learns its projects from a read of its own.
+ */
+export const readAheadMs = 120_000;
+
 /** The server sends a keepalive every 15 s; three missed means the stream is dead. */
 export const stallTimeoutMs = 45_000;
 
 export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
+  /** A position in the stream from before the first page read anything, if the API gave one. */
+  readonly startPosition?: () => string | null;
   /**
-   * Reloads identity quietly (after `accessChanged` and reconnections). Unless
+   * Reloads identity quietly (after `accessChanged` and lost events). Unless
    * access `changed`, a hidden tab can leave it until it is seen again.
    */
   readonly reloadIdentity: (changed: boolean) => Promise<void>;
@@ -156,6 +170,11 @@ interface Connection {
  * watch until the next reconnect. With no keys a signed-in client still receives
  * badge events and access changes.
  *
+ * Each event has an ID, and a new connection sends one, so that the server can
+ * send what was missed. Then a renewal, or a change of projects, is no reason
+ * to read anything again. An API that cannot tell, or is too old to, leaves
+ * `reconnected` true.
+ *
  * A 404 means a watched project is archived or unreadable. Keys the loaded
  * directory already leaves out are dropped quietly. Otherwise the first 404
  * for a key set reloads identity and raises `accessChanged`, then the
@@ -178,6 +197,8 @@ export class LiveUpdates {
   #controller: AbortController | null = null;
   #scopeTimer: ReturnType<typeof setTimeout> | null = null;
   #connectedKeys: readonly string[] = [];
+  /** The IDs received, with the time; the last one covers the connected keys. */
+  #positions: { readonly id: string; readonly at: number }[] = [];
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stallTimer: ReturnType<typeof setTimeout> | null = null;
   #attempt = 0;
@@ -200,8 +221,13 @@ export class LiveUpdates {
 
   public readonly getStatus = () => this.#status;
 
-  /** Older servers do not advertise direct count events. */
-  public readonly hasBadges = () => this.#status === "live" && this.#badges;
+  /**
+   * Older servers do not advertise direct count events. A renewal changes
+   * nothing here, or the checks that wait for two minutes would start again.
+   */
+  public readonly hasBadges = () =>
+    this.#badges &&
+    (this.#status === "live" || this.#status === "reconnecting");
 
   /** The project keys the stream covers now. */
   public get projectKeys() {
@@ -295,6 +321,12 @@ export class LiveUpdates {
     this.#running = true;
     this.#connectedBefore = false;
     this.#notFoundAnnounced = null;
+    this.#connectedKeys = [];
+
+    const id = this.#options.startPosition?.();
+
+    // Older than anything a page shows.
+    this.#positions = id ? [{ id, at: 0 }] : [];
 
     this.#failures = 0;
     this.#unauthorised = 0;
@@ -398,6 +430,7 @@ export class LiveUpdates {
     try {
       await this.#options.transport.open({
         projectKeys: keys,
+        after: this.#positionFor(keys),
         signal: controller.signal,
         onEvent: (event) => {
           this.#handle(event, controller, connection);
@@ -422,6 +455,22 @@ export class LiveUpdates {
     }
   }
 
+  /**
+   * The event to go on from: the last one, or for a project that the stream
+   * did not cover one from before a page can have read it.
+   */
+  #positionFor(keys: readonly string[]) {
+    const before = Date.now() - readAheadMs;
+    const index = this.#positions.findLastIndex(({ at }) => at <= before);
+
+    this.#positions.splice(0, index);
+
+    if (keys.every((key) => this.#connectedKeys.includes(key)))
+      return this.#positions.at(-1)?.id;
+
+    return index === -1 ? undefined : this.#positions[0]?.id;
+  }
+
   /** Aborts a connection that has been silent for too long; it then reconnects. */
   #watchStall(controller: AbortController) {
     if (this.#stallTimer !== null) clearTimeout(this.#stallTimer);
@@ -440,9 +489,15 @@ export class LiveUpdates {
   ) {
     if (controller.signal.aborted) return;
 
+    const data = parseChange(event.data);
+
+    if (event.id) this.#positions.push({ id: event.id, at: Date.now() });
+    // An empty ID takes the position away.
+    else if (event.id === "") this.#positions = [];
+
     switch (event.event) {
       case "ready": {
-        this.#badges = parseChange(event.data)?.["badges"] === true;
+        this.#badges = data?.["badges"] === true;
         this.#connectedKeys = connection.keys;
         connection.sawReady = true;
         this.#failures = 0;
@@ -453,36 +508,33 @@ export class LiveUpdates {
 
         this.#setStatus("live");
 
-        const reconnected = this.#connectedBefore;
+        const reconnected = this.#connectedBefore && data?.["resumed"] !== true;
 
         this.#connectedBefore = true;
 
         if (reconnected)
-          void this.#afterIdentity({ type: "ready", reconnected: true });
-        else this.#emit({ type: "ready", reconnected: false });
+          void this.#afterIdentity({ type: "ready", reconnected });
+        else this.#emit({ type: "ready", reconnected });
 
         break;
       }
 
       case "notificationsChanged":
       case "channelStatusChanged": {
-        if (this.hasBadges())
-          this.#emit({ type: event.event, data: parseChange(event.data) });
+        if (this.hasBadges()) this.#emit({ type: event.event, data });
 
         break;
       }
 
       case "issueChanged": {
-        const change = parseChange(event.data);
-
-        if (isIssueChange(change)) this.#emit({ type: "issueChanged", change });
+        if (isIssueChange(data))
+          this.#emit({ type: "issueChanged", change: data });
 
         break;
       }
 
       case "decisionChanged": {
-        const { decisionId, identifier, action } =
-          parseChange(event.data) ?? {};
+        const { decisionId, identifier, action } = data ?? {};
 
         this.#emit({
           type: "decisionChanged",
@@ -495,7 +547,7 @@ export class LiveUpdates {
       }
 
       case "projectEvidenceChanged": {
-        const key = parseChange(event.data)?.["projectKey"];
+        const key = data?.["projectKey"];
 
         if (typeof key === "string")
           this.#emit({ type: "projectEvidenceChanged", projectKey: key });
@@ -504,7 +556,7 @@ export class LiveUpdates {
       }
 
       case "documentChanged": {
-        const { documentId, commentId } = parseChange(event.data) ?? {};
+        const { documentId, commentId } = data ?? {};
         this.#emit({
           type: "documentChanged",
           documentId: typeof documentId === "string" ? documentId : null,
@@ -514,8 +566,9 @@ export class LiveUpdates {
         break;
       }
 
-      case "accessChanged": {
-        void this.#afterIdentity({ type: "accessChanged" });
+      case "accessChanged":
+      case "directoryChanged": {
+        void this.#afterIdentity({ type: event.event });
 
         break;
       }

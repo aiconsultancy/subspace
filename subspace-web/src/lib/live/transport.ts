@@ -17,6 +17,8 @@ export interface UpdateTransport {
 
 export interface UpdateRequest {
   readonly projectKeys: readonly string[];
+  /** The ID of an event: the server sends what came after it, if it still can. */
+  readonly after?: string | undefined;
   readonly signal: AbortSignal;
   readonly onEvent: (event: SseEvent) => void;
   readonly onActivity: () => void;
@@ -38,7 +40,7 @@ export function createFetchTransport(
   getAccessToken: () => Promise<string>,
 ): UpdateTransport {
   return {
-    async open({ projectKeys, signal, onEvent, onActivity }) {
+    async open({ projectKeys, after, signal, onEvent, onActivity }) {
       const url = new URL("/api/v1/updates", globalThis.location.origin);
 
       url.searchParams.set("badges", "true");
@@ -62,6 +64,7 @@ export function createFetchTransport(
           headers: {
             Accept: "text/event-stream",
             Authorization: `Bearer ${token}`,
+            ...(after !== undefined && { "Last-Event-ID": after }),
           },
           cache: "no-store",
           signal,

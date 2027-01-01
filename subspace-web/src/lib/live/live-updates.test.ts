@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiErrorFor } from "@/lib/api/errors.ts";
-import { LiveUpdates, stallTimeoutMs } from "./live-updates.ts";
+import { LiveUpdates, readAheadMs, stallTimeoutMs } from "./live-updates.ts";
 
 import type {
   LiveEvent,
@@ -14,7 +14,7 @@ interface OpenStream {
   readonly request: UpdateRequest;
   readonly end: () => void;
   readonly fail: (error: unknown) => void;
-  readonly send: (event: string, data?: string) => void;
+  readonly send: (event: string, data?: string, id?: string) => void;
 }
 
 function fakeTransport() {
@@ -33,9 +33,9 @@ function fakeTransport() {
           resolve(undefined);
         },
         fail: reject,
-        send: (event, data = "null") => {
+        send: (event, data = "null", id: string | null = null) => {
           request.onActivity();
-          request.onEvent({ event, data, id: null });
+          request.onEvent({ event, data, id });
         },
       });
 
@@ -70,6 +70,8 @@ function setup(overrides: Partial<LiveUpdatesOptions> = {}) {
 
   return { live, streams, events, options };
 }
+
+const resumed = JSON.stringify({ resumed: true });
 
 async function settle(ms = 0) {
   await vi.advanceTimersByTimeAsync(ms);
@@ -195,6 +197,102 @@ describe("LiveUpdates", () => {
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
   });
 
+  it("goes on from its last event and reads nothing when the server resumes there", async () => {
+    const { live, streams, events, options } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready", "null", "1");
+    streams[0]?.send("decisionChanged", "{}", "2");
+    streams[0]?.send("message", "", "3");
+    streams[0]?.end();
+    await settle();
+    expect(streams[1]?.request.after).toBe("3");
+    streams[1]?.send("ready", resumed, "4");
+    await settle();
+
+    expect(options.reloadIdentity).not.toHaveBeenCalled();
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: false });
+  });
+
+  it("goes on from the new start when the server cannot resume, and from none when it says so", async () => {
+    const { live, streams, events } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready", "null", "1");
+    streams[0]?.end();
+    await settle();
+    streams[1]?.send("ready", "null", "other");
+    streams[1]?.end();
+    await settle();
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
+    expect(streams[2]?.request.after).toBe("other");
+
+    // The server could not read an event, and so takes the position away.
+    streams[2]?.send("message", "", "");
+    streams[2]?.end();
+    await settle();
+    expect(streams[3]?.request.after).toBeUndefined();
+  });
+
+  it("goes back to before a page began to read for a project that is new to the stream", async () => {
+    const { live, streams } = setup();
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready", "null", "1");
+    await settle(stallTimeoutMs - 1);
+    streams[0]?.send("decisionChanged", "{}", "2");
+
+    // The page read the project, an event came, and then it knew the project.
+    const leave = live.watch(["MOB"]);
+    await settle(251);
+    expect(streams).toHaveLength(2);
+    expect(streams[1]?.request.after).toBeUndefined();
+    streams[1]?.send("ready", "null", "3");
+    leave();
+
+    for (let waited = 0; waited < readAheadMs; waited += 30_000) {
+      await settle(30_000);
+      streams[1]?.send("decisionChanged", "{}", `after ${String(waited)}`);
+    }
+
+    live.watch(["WEB"]);
+    await settle(251);
+    expect(streams[2]?.request.after).toBe("3");
+    streams[2]?.send("ready", resumed, "9");
+    streams[2]?.end();
+    await settle();
+    expect(streams[3]?.request.after).toBe("9");
+  });
+
+  it("starts where the session began, also for a project that its first page adds", async () => {
+    const { live, streams, events } = setup({
+      accessOnlyAllowed: () => true,
+      startPosition: () => "start",
+    });
+
+    live.start();
+    await settle();
+    expect(streams[0]?.request.after).toBe("start");
+    streams[0]?.send("ready", resumed, "1");
+    streams[0]?.send("decisionChanged", "{}", "2");
+    live.watch(["PLAT"]);
+    await settle(251);
+    expect(streams[1]?.request.after).toBe("start");
+    streams[1]?.send("ready", resumed, "start");
+    await settle();
+
+    expect(events.filter(({ type }) => type === "ready")).toStrictEqual([
+      { type: "ready", reconnected: false },
+      { type: "ready", reconnected: false },
+    ]);
+  });
+
   it("passes issue changes on and reloads identity for access changes", async () => {
     const { live, streams, events, options } = setup();
 
@@ -211,13 +309,16 @@ describe("LiveUpdates", () => {
       }),
     );
     streams[0]?.send("accessChanged");
+    streams[0]?.send("directoryChanged");
     await settle();
 
     expect(events.map((event) => event.type)).toStrictEqual([
       "issueChanged",
       "accessChanged",
+      "directoryChanged",
     ]);
-    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
+    expect(options.reloadIdentity).toHaveBeenNthCalledWith(1, true);
+    expect(options.reloadIdentity).toHaveBeenNthCalledWith(2, false);
   });
 
   it("tells a comment on a document from a new revision", async () => {
@@ -282,6 +383,26 @@ describe("LiveUpdates", () => {
     await settle(1000);
 
     expect(streams).toHaveLength(2);
+  });
+
+  it("keeps the pushed counts through a routine reconnection, and not after a failure", async () => {
+    const { live, streams } = setup();
+    const badges = JSON.stringify({ badges: true });
+    const changes: boolean[] = [];
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready", badges);
+    live.subscribeStatus(() => changes.push(live.hasBadges()));
+    streams[0]?.end();
+    await settle();
+    streams[1]?.send("ready", badges);
+    expect(changes).toStrictEqual([true, true]);
+
+    streams[1]?.fail(apiErrorFor(503, null));
+    await settle();
+    expect(live.hasBadges()).toBe(false);
   });
 
   it("does not report a routine reconnection as a failure", async () => {

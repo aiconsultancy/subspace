@@ -1,6 +1,7 @@
 /**
  * A live stream for page tests: it records each opened connection, and
- * `change` sends an issue change on the newest one.
+ * `change` sends an issue change on the newest one. It resumes for a client
+ * that comes back with its `position`.
  */
 import { onTestFinished } from "vitest";
 
@@ -11,8 +12,9 @@ import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 import type { RenderAppOptions } from "@/test/render.tsx";
 
-export function liveTestTransport(badges = false) {
-  const streams: UpdateRequest[] = [];
+export function liveTestTransport(badges = false, position = "first") {
+  const streams: (UpdateRequest & { readonly end: () => void })[] = [];
+  const server = { position };
 
   const transport: UpdateTransport = {
     open: async (request) => {
@@ -21,11 +23,19 @@ export function liveTestTransport(badges = false) {
       request.signal.addEventListener("abort", () => {
         resolve(undefined);
       });
-      streams.push(request);
+      streams.push({
+        ...request,
+        end: () => {
+          resolve(undefined);
+        },
+      });
       request.onEvent({
         event: "ready",
-        data: JSON.stringify({ badges }),
-        id: null,
+        data: JSON.stringify({
+          badges,
+          resumed: request.after === server.position,
+        }),
+        id: server.position,
       });
 
       await promise;
@@ -36,6 +46,16 @@ export function liveTestTransport(badges = false) {
     transport,
     /** The project keys the newest connection watches. */
     watched: () => streams.at(-1)?.projectKeys ?? [],
+    connections: () => streams.length,
+    /** Ends the connection, as the API does every three minutes. */
+    renew: () => {
+      streams.at(-1)?.end();
+    },
+    /** Ends it, and events are lost before the next. */
+    lose: () => {
+      server.position += "+";
+      streams.at(-1)?.end();
+    },
     badge: (
       event: "notificationsChanged" | "channelStatusChanged",
       data: unknown,
@@ -47,6 +67,11 @@ export function liveTestTransport(badges = false) {
     },
     accessChanged: () => {
       streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
+    },
+    directoryChanged: () => {
+      streams
+        .at(-1)
+        ?.onEvent({ event: "directoryChanged", data: "null", id: null });
     },
     decisionChanged: (
       decisionId?: string,
@@ -126,9 +151,9 @@ export function countRequests(
 /** Renders the app at `path` with a live stream the test drives. */
 export async function renderLive(
   path: string,
-  options: RenderAppOptions & { badges?: boolean } = {},
+  options: RenderAppOptions & { badges?: boolean; position?: string } = {},
 ) {
-  const live = liveTestTransport(options.badges);
+  const live = liveTestTransport(options.badges, options.position);
 
   const result = await renderApp(path, {
     ...options,

@@ -2,19 +2,22 @@
 export interface SseEvent {
   readonly event: string;
   readonly data: string;
+  /** The newest ID that the stream sent, empty once it took that away. */
   readonly id: string | null;
 }
 
 /**
  * An incremental parser for `text/event-stream` (the WHATWG rules): lines
  * end with CRLF, LF or CR; `:` lines are comments (keepalives); a blank
- * line dispatches the event. Feed it text as it arrives.
+ * line dispatches the event. An ID on its own is passed on too, as an empty
+ * message. Feed it text as it arrives.
  */
 export class SseParser {
   private buffer = "";
   private event = "";
   private data: string[] = [];
   private id: string | null = null;
+  private sentId: string | null = null;
   private readonly onEvent: (event: SseEvent) => void;
 
   public constructor(onEvent: (event: SseEvent) => void) {
@@ -79,12 +82,14 @@ export class SseParser {
   }
 
   private dispatch() {
-    if (this.data.length > 0 || this.event !== "")
+    if (this.data.length > 0 || this.event !== "" || this.id !== this.sentId) {
+      this.sentId = this.id;
       this.onEvent({
         event: this.event === "" ? "message" : this.event,
         data: this.data.join("\n"),
         id: this.id,
       });
+    }
 
     this.event = "";
     this.data = [];

@@ -14,13 +14,10 @@ import type { RowProgress } from "./components/IssuesCell.tsx";
 /**
  * Issue progress for the projects a table lists, in one parallel round.
  * A change to a listed project re-reads its counts in place; a
- * reconnection re-reads them all; an access change clears and re-reads.
- * `onReconnect` lets the page refresh its other reads at the same time.
+ * reconnection that lost events re-reads them all; an access change clears
+ * and re-reads.
  */
-export function useProjectRows(
-  projects: readonly Project[],
-  onReconnect?: () => void,
-) {
+export function useProjectRows(projects: readonly Project[]) {
   const queryClient = useQueryClient();
 
   const keys = useMemo(
@@ -34,16 +31,11 @@ export function useProjectRows(
     keys.map((key, index) => [key, results[index]] as const),
   );
 
-  useLiveRefresh(keys, (change) => {
-    if (change === null) {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.perProject });
-      onReconnect?.();
-
-      return;
-    }
-
-    void queryClient.invalidateQueries({
-      queryKey: projectKeys.progress(change.projectKey),
+  useLiveRefresh(keys, (change, refreshReads) => {
+    refreshReads({
+      queryKey: change
+        ? projectKeys.progress(change.projectKey)
+        : projectKeys.perProject,
     });
   });
 

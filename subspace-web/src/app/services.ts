@@ -79,10 +79,19 @@ export function createServices(options: ServicesOptions = {}): Services {
   });
 
   const cache = liveCacheOptions(queryClient, api);
+  let position: string | null = null;
+
+  // The reply to `/me` comes before anything that a page reads.
+  api.client.use({
+    onResponse: ({ response }) => {
+      position = response.headers.get("Updates-Position") ?? position;
+    },
+  });
 
   const live = new LiveUpdates({
     transport: options.transport ?? lazyTransport(getAccessToken),
     ...cache,
+    startPosition: () => position,
     onUnauthorised: () => {
       auth.noteUnauthorised();
     },
@@ -119,7 +128,11 @@ export function createServices(options: ServicesOptions = {}): Services {
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
 
-    if (event.type === "ready" && event.reconnected) cache.refreshWorkScope();
+    if (
+      event.type === "directoryChanged" ||
+      (event.type === "ready" && event.reconnected)
+    )
+      cache.refreshWorkScope();
   });
 
   // Records and their key tiles are forgotten with the access they were read under.
