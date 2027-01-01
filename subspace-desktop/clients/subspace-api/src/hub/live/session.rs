@@ -143,7 +143,8 @@ impl Session {
         if !state.current(self.generation) {
             return false;
         }
-        if !self.position.open(projects, stream) && hints::covers(state, projects) {
+        let covers = hints::covers(state, projects);
+        if !self.position.open(projects, stream, covers) {
             if hints::beside_others(state, projects) {
                 self.issue.note(state.issue_key(), now);
             } else if let Some(issue) = &mut state.snapshot.issue {

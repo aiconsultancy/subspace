@@ -123,7 +123,7 @@ impl<T> Follower<'_, T> {
         let mut stream = connect(self.http, self.client, projects, own, after).await?;
         let badges = stream.ready().await?;
         *ready_at = Some(Instant::now());
-        let all = position.open(projects, &stream);
+        let all = position.open(projects, &stream, true);
         self.forward(if all {
             News::Open { badges }
         } else {

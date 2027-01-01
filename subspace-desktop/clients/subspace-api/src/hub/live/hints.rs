@@ -27,9 +27,9 @@ fn shown(state: &State) -> BTreeSet<String> {
 }
 
 /// Whether the stream of `projects` tells of everything that shows. It tells
-/// nothing of an archived project, and a full one can leave others out.
+/// nothing of an archived project, and leaves out those that exceed its limit.
 pub(super) fn covers(state: &State, projects: &BTreeSet<String>) -> bool {
-    projects.len() < crate::live::MAX_PROJECTS && shown(state).is_subset(projects)
+    shown(state).is_subset(projects) && wanted(state).is_subset(projects)
 }
 
 /// The projects to follow. All projects also follows the catalogue so a
@@ -284,7 +284,7 @@ pub(super) fn bounded(projects: BTreeSet<String>, state: &State) -> BTreeSet<Str
 
 #[cfg(test)]
 mod bounds_tests {
-    use super::bounded;
+    use super::{bounded, covers, wanted};
     use std::collections::BTreeSet;
 
     #[test]
@@ -301,5 +301,21 @@ mod bounds_tests {
         );
         let few: BTreeSet<String> = ["OPS".into(), "WEB".into()].into();
         assert_eq!(bounded(few.clone(), &state), few);
+    }
+
+    #[test]
+    fn a_stream_tells_of_as_many_projects_as_it_can_follow_and_not_of_one_more() {
+        let mut state = crate::hub::State::new("http://127.0.0.1:9/api", "Fixture");
+        state.query = Some(crate::ListQuery::default());
+        for (count, told) in [(64, true), (65, false)] {
+            let project = |n| {
+                serde_json::json!({"id":format!("{n}"),"key":format!("P{n}"),"name":"Example",
+                    "defaultStateId":"1"})
+            };
+            let projects = (0..count).map(project).collect();
+            state.install_projects(serde_json::from_value(projects).unwrap());
+            let followed = bounded(wanted(&state), &state);
+            assert_eq!(covers(&state, &followed), told, "{count}");
+        }
     }
 }

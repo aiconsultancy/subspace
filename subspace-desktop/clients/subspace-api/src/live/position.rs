@@ -36,17 +36,24 @@ impl Position {
         })
     }
 
-    /// The stream of `projects` is ready. Returns whether to read everything.
-    pub(crate) fn open(&mut self, projects: &BTreeSet<String>, stream: &EventStream) -> bool {
+    /// The stream of `projects` is ready, and `covers` says whether they are
+    /// all that shows. Returns whether to read everything.
+    pub(crate) fn open(
+        &mut self,
+        projects: &BTreeSet<String>,
+        stream: &EventStream,
+        covers: bool,
+    ) -> bool {
         self.projects.clone_from(projects);
         self.advance(stream);
-        self.reads_all(stream.resumed, stream.features.failures())
+        self.reads_all(stream.resumed && covers, stream.features.failures())
     }
 
-    fn reads_all(&mut self, resumed: bool, failures: u64) -> bool {
+    /// `told` of all that changed, or not.
+    fn reads_all(&mut self, told: bool, failures: u64) -> bool {
         let failed = std::mem::replace(&mut self.failures, failures) != failures;
         self.streams += 1;
-        let all = !resumed || failed || self.streams == FULL_READ;
+        let all = !told || failed || self.streams == FULL_READ;
         if all {
             self.streams = 0;
         }
@@ -76,7 +83,7 @@ mod tests {
     #[test]
     fn a_gap_and_a_failed_read_read_everything_once_and_start_the_count_again() {
         let mut position = Position::default();
-        let mut next = |resumed, failures| position.reads_all(resumed, failures);
+        let mut next = |told, failures| position.reads_all(told, failures);
         assert!(next(false, 2), "the first stream");
         assert_eq!([next(true, 2), next(true, 3)], [false, true]);
         assert_eq!([next(true, 3), next(false, 3)], [false, true]);
