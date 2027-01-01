@@ -1,5 +1,5 @@
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
@@ -150,19 +150,57 @@ describe("apiRefResolver", () => {
 
     const resolve = await resolver();
 
+    const numbers = Array.from({ length: 60 }, (_, index) => index + 1);
+
+    // The first call is full when the 51st tile asks for one that it already has.
     await Promise.all(
-      Array.from({ length: 60 }, async (_, index) =>
-        resolve({ kind: "pullRequest", key: `marsh/tracker#${index + 1}` }),
+      numbers
+        .toSpliced(50, 0, 43)
+        .map(async (number) =>
+          resolve({ kind: "pullRequest", key: `marsh/tracker#${number}` }),
+        ),
+    );
+
+    expect(calls).toStrictEqual([50, 10]);
+  });
+
+  it("reads at most four records at once where a replica lacks their cards", async () => {
+    const { api, queryClient } = await createPageServices();
+    const { promise: held, resolve: release } = Promise.withResolvers<void>();
+    let reading = 0;
+    let most = 0;
+
+    answerWithoutCards();
+    server.use(
+      http.get("*/api/v1/issues/:reference", async () => {
+        reading += 1;
+        most = Math.max(most, reading);
+        await held;
+        reading -= 1;
+
+        return problem(404, "No.");
+      }),
+    );
+
+    // Every tile has its own resolver.
+    const tiles = Promise.all(
+      Array.from({ length: 10 }, async (_, index) =>
+        apiRefResolver(
+          api,
+          queryClient,
+        )({ kind: "issue", key: `PLAT-${index + 1}` }),
       ),
     );
 
-    // Two tiles of one pull request ask for it once.
-    await Promise.all([
-      resolve({ kind: "pullRequest", key: "marsh/tracker#43" }),
-      resolve({ kind: "pullRequest", key: "marsh/tracker#43" }),
-    ]);
+    await vi.waitFor(() => {
+      expect(reading).toBe(4);
+    });
+    release();
 
-    expect(calls).toStrictEqual([50, 10, 1]);
+    await expect(tiles).resolves.toStrictEqual(
+      Array.from({ length: 10 }, () => null),
+    );
+    expect(most).toBe(4);
   });
 
   it("leaves a record that is already loaded as it is", async () => {

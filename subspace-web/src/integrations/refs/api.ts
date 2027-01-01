@@ -6,6 +6,7 @@ import { isApiError } from "@/lib/api/errors.ts";
 
 import {
   readDecisionCard,
+  readDetail,
   readDocumentCard,
   readIssueCard,
   readPullRequest,
@@ -138,7 +139,7 @@ export function apiRefResolver(
       ? await readCard(api, key)
       : undefined;
 
-    return card === undefined ? settle(inFull()) : card;
+    return card === undefined ? settle(readDetail(api, inFull)) : card;
   }
 
   async function resolve({

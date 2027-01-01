@@ -1,4 +1,4 @@
-import { readDecisionCard } from "@/integrations/refs/cards.ts";
+import { detailsAtOnce, readDecisionCard } from "@/integrations/refs/cards.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency.ts";
@@ -99,9 +99,6 @@ export async function fetchDecision(
     }),
   );
 }
-
-/** Decisions to read at once where each one is a request of its own. */
-const detailsAtOnce = 4;
 
 /** What a decision's card says, from its detail: null when the person cannot open it. */
 async function readInFull(api: ApiClient, id: string, signal: AbortSignal) {

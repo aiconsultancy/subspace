@@ -1,8 +1,13 @@
+import { limitConcurrency } from "@/lib/limit-concurrency.ts";
+
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { ReferenceCard } from "./types.ts";
 
 /** The most references one call of `POST /resolve` takes. */
 const cardCallLimit = 50;
+
+/** Records to read at once where each one is a request of its own. */
+export const detailsAtOnce = 4;
 
 interface Call {
   readonly references: Set<string>;
@@ -11,6 +16,12 @@ interface Call {
 
 /** The call each client is still filling. */
 const filling = new WeakMap<ApiClient, Call>();
+
+/** Each tile has a resolver of its own, so they share their client's limit. */
+const detailLimits = new WeakMap<
+  ApiClient,
+  ReturnType<typeof limitConcurrency>
+>();
 
 async function send(api: ApiClient, references: ReadonlySet<string>) {
   // The tiles of one render ask in the same task, so their call waits for its end.
@@ -34,7 +45,10 @@ async function send(api: ApiClient, references: ReadonlySet<string>) {
 async function readCard(api: ApiClient, reference: string) {
   let call = filling.get(api);
 
-  if (call === undefined || call.references.size === cardCallLimit) {
+  if (
+    call === undefined ||
+    (call.references.size === cardCallLimit && !call.references.has(reference))
+  ) {
     const references = new Set<string>();
 
     call = { references, cards: send(api, references) };
@@ -81,4 +95,16 @@ export async function readPullRequest(api: ApiClient, reference: string) {
   const card = await readCard(api, reference);
 
   return card?.kind === "pullRequest" ? card.pullRequest : null;
+}
+
+/** Reads a record that has no card, a few at a time. */
+export async function readDetail<Detail>(
+  api: ApiClient,
+  read: () => Promise<Detail>,
+) {
+  const limited = detailLimits.get(api) ?? limitConcurrency(detailsAtOnce);
+
+  detailLimits.set(api, limited);
+
+  return limited(read);
 }
