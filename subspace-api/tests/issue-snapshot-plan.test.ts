@@ -15,7 +15,7 @@ const ISSUE_A = "00000000-0000-4000-8000-000000000101";
 const ISSUE_B = "00000000-0000-4000-8000-000000000102";
 
 describe("SQLite issue snapshot headRows query plan", () => {
-  test("uses the covering issue_activity_head_idx index without a temp B-tree or full scan", async () => {
+  test("steps once into the head index for each issue and reads no other activity", async () => {
     const { path, drop } = await isolatedSqliteDatabase();
     try {
       const plan = await Effect.runPromise(
@@ -32,11 +32,11 @@ describe("SQLite issue snapshot headRows query plan", () => {
         ),
       );
       const details = plan.map((row) => row.detail);
-      expect(
-        details.some((detail) => detail.includes("USING COVERING INDEX issue_activity_head_idx")),
-      ).toBe(true);
-      expect(details.some((detail) => detail.includes("TEMP B-TREE"))).toBe(false);
-      expect(details.some((detail) => detail.startsWith("SCAN "))).toBe(false);
+      expect(details.filter((detail) => / (issue_activity|entry) /.test(detail))).toEqual([
+        expect.stringMatching(/^SEARCH issue_activity .*\(id=\?\)$/),
+        expect.stringContaining("SEARCH entry USING INDEX issue_activity_head_idx"),
+      ]);
+      expect(details.filter((detail) => /TEMP B-TREE|^SCAN /.test(detail))).toEqual([]);
     } finally {
       await drop();
     }

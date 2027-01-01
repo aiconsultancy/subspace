@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresIdArray } from "../../db/reference-ids";
@@ -64,15 +64,9 @@ export const snapshotCountsPostgres = (
 /** The newest activity of each issue. Its `data` is not scoped to the reader yet. */
 export const readPostgresHeads = (db: PgDatabase, organisationId: string, ids: readonly string[]) =>
   db
-    .selectDistinctOn([issueActivity.issueId])
+    .select()
     .from(issueActivity)
-    .where(
-      and(
-        snapshotQueries(tables, organisationId).headFilter(ids),
-        sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
-      ),
-    )
-    .orderBy(asc(issueActivity.issueId), desc(issueActivity.createdAt), desc(issueActivity.id));
+    .where(snapshotQueries(tables, organisationId).newestActivity(ids));
 
 export function readPostgresPulls(
   db: PgDatabase,

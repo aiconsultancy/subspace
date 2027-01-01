@@ -50,7 +50,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     projectRepositories,
   } = schema;
 
-  /** The organisation and issue-id scope shared by the label, worker and head reads. */
+  /** The organisation and issue-id scope shared by the label and worker reads. */
   const issueScope = (table: Scoped, ids: readonly string[]) =>
     and(eq(table.organisationId, organisationId), inArray(table.issueId, ids));
 
@@ -121,14 +121,27 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     `;
   };
 
+  /**
+   * The newest activity of each issue, by creation time and then ID. The import of a comment is
+   * not one. Each issue takes one step from the end of its own entries in the index; to compare
+   * all entries of a busy issue takes far longer.
+   */
+  const newestActivity = (ids: readonly string[]) => sql`${issueActivity.id} in (select (
+      select entry.id from ${issueActivity} as entry
+      where entry.organisation_id = ${issues.organisationId} and entry.issue_id = ${issues.id}
+        and (entry.kind <> 'comment.created' or entry.data->>'imported' is null)
+      order by entry.created_at desc, entry.id desc limit 1
+    ) from ${issues}
+    where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]))})`;
+
   return {
     counts,
+    newestActivity,
     labels: {
       join: and(eq(labels.organisationId, organisationId), eq(labels.id, issueLabels.labelId)),
       filter: (ids: readonly string[]) => issueScope(issueLabels, ids),
     },
     workerFilter: (workers: Scoped, ids: readonly string[]) => issueScope(workers, ids),
-    headFilter: (ids: readonly string[]) => issueScope(issueActivity, ids),
     pulls: {
       join: and(
         eq(pullRequests.organisationId, organisationId),
