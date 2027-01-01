@@ -110,8 +110,29 @@ Besides the streams these were all requests of it:
 
 In between, clocks that were there before read the Inbox counts every three
 minutes, with the rows while it shows, the fleets of a Channels view in front
-every two, and the address of the fleets' server every five. The PRs Space reads its lists every ten minutes
-in the background and tells Channels, which then reads every fleet.
+every two, and the address of the fleets' server every five.
+
+## Pull requests on screen
+
+The PRs Space tells the others after each read from GitHub: of a list, by default
+every ten minutes in the background, and of the pull request on screen, every 25
+seconds. Channels read every fleet each time. The API makes its statuses from what
+it reads on GitHub itself, and announces what changes in them, so a read by the
+desktop changes none. Channels now only asks again for the details of the pull
+requests that it mentions.
+
+| Ten minutes with a pull request on screen, three fleets, Channels out of sight | Before | After |
+|---|---:|---:|
+| Status reads for it | 72 | 0 |
+
+`ten_minutes_with_a_pull_request_on_screen_read_no_fleet_for_it` counts them.
+Where nothing is announced, the clock of 15 seconds stays. A change of the GitHub
+account still has every fleet read.
+
+A merge or an approval takes its request off the status with the officer's next
+renewal, as in [Channel statuses](#channel-statuses), and a merge at once if
+Issues follows the project of its issue. With the pull request on screen this
+was 25 seconds at most once the API knew of it.
 
 ## What the server offers
 

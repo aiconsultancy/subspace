@@ -34,7 +34,8 @@ pub(crate) fn attach(hub: &Entity<Hub>, cx: &mut App) {
         ID,
         hub,
         |hub: &mut Hub, _: &Changed, cx| {
-            hub.briefings.source_changed();
+            // No fleet is read for it: the API makes its statuses from what it
+            // knows of pull requests itself, not from what this app has read.
             if hub.pull_requests.refreshed() {
                 cx.notify();
             }
