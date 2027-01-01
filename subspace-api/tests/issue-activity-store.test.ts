@@ -6,8 +6,7 @@ import type { Done } from "effect/Cause";
 import { Client } from "pg";
 import { Database, databaseLayer } from "../src/db";
 import * as sqlite from "../src/db/sqlite-schema";
-import { openReadonlySqlite, parseAbsolutePath, type SqliteDatabase } from "../src/db/sqlite";
-import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
+import { openReadonlySqlite, parseAbsolutePath } from "../src/db/sqlite";
 import { addActivity } from "../src/issues";
 import * as postgres from "../src/schema";
 import {
@@ -23,33 +22,20 @@ import {
   IssueChangeSource,
   UpdateHub,
   updateHubLayer,
-  type IssueChange,
   type Subscriber,
   type Update,
 } from "../src/updates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
+import {
+  type Fixture,
+  id,
+  type LiveChange,
+  parseChange,
+  type PgDb,
+  seedPostgres,
+  seedSqlite,
+} from "./issue-activity-fixture";
 import { withSqlite } from "./local-sqlite";
-
-type PgDb = (typeof Database)["Service"];
-type LiveChange = IssueChange & { readonly organisationId: string; readonly projectId: string };
-
-type Project = { readonly id: string; readonly key: string; readonly stateId: string };
-type Fixture = {
-  readonly org: string;
-  readonly otherOrg: string;
-  readonly actor: string;
-  readonly assignee: string;
-  readonly mentioned: string;
-  readonly inactive: string;
-  readonly stranger: string;
-  readonly home: Project;
-  readonly other: Project;
-  readonly unrelated: Project;
-  readonly foreign: Project;
-  readonly issue: string;
-};
-
-const id = () => crypto.randomUUID();
 
 async function withPostgres<A, E>(
   use: (db: PgDb, url: string) => Effect.Effect<A, E, Scope.Scope>,
@@ -92,231 +78,6 @@ async function listenPostgres(url: string) {
   };
 }
 
-function seedSqliteProject(
-  db: SqliteDatabase,
-  organisationId: string,
-  leadId: string,
-  key: string,
-  name: string,
-) {
-  return Effect.gen(function* () {
-    const projectId = id();
-    const stateId = id();
-    yield* db.insert(sqlite.projects).values({
-      id: projectId,
-      organisationId,
-      key,
-      name,
-      leadId,
-      createdByUserId: leadId,
-      defaultStateId: stateId,
-    });
-    yield* db.insert(sqlite.states).values({
-      id: stateId,
-      organisationId,
-      projectId,
-      ...workflowStateNameValues({ name: "Todo" }),
-      type: "unstarted",
-      position: 1,
-      isDefault: true,
-    });
-    return { id: projectId, key, stateId };
-  });
-}
-
-function seedSqlite(db: SqliteDatabase) {
-  return Effect.gen(function* () {
-    const org = id();
-    const otherOrg = id();
-    yield* db.insert(sqlite.organisations).values([
-      { id: org, provider: "dev", externalId: `activity-${org}` },
-      { id: otherOrg, provider: "dev", externalId: `activity-${otherOrg}` },
-    ]);
-    const actor = id();
-    const assignee = id();
-    const mentioned = id();
-    const inactive = id();
-    const stranger = id();
-    yield* db.insert(sqlite.users).values([
-      {
-        id: actor,
-        organisationId: org,
-        subject: `${actor}@example.com`,
-        displayName: "Ada Actor",
-        role: "admin",
-      },
-      {
-        id: assignee,
-        organisationId: org,
-        subject: `${assignee}@example.com`,
-        displayName: "Bea Assignee",
-      },
-      {
-        id: mentioned,
-        organisationId: org,
-        subject: `${mentioned}@example.com`,
-        displayName: "Cleo Mentioned",
-      },
-      {
-        id: inactive,
-        organisationId: org,
-        subject: `${inactive}@example.com`,
-        displayName: "Ian Inactive",
-        active: false,
-      },
-      {
-        id: stranger,
-        organisationId: otherOrg,
-        subject: `${stranger}@example.com`,
-        displayName: "Sam Stranger",
-      },
-    ]);
-    const home = yield* seedSqliteProject(db, org, actor, "HOM", "Home project");
-    const other = yield* seedSqliteProject(db, org, actor, "OTH", "Other project");
-    const unrelated = yield* seedSqliteProject(db, org, actor, "UNR", "Unrelated project");
-    const foreign = yield* seedSqliteProject(db, otherOrg, stranger, "FOR", "Foreign project");
-    const issueId = id();
-    yield* db.insert(sqlite.issues).values({
-      id: issueId,
-      organisationId: org,
-      projectId: home.id,
-      number: 1,
-      identifier: `${home.key}-1`,
-      ...issueTextValues({ title: "A mentioned issue", summary: "Example summary" }),
-      stateId: home.stateId,
-      assigneeId: assignee,
-      createdById: actor,
-    });
-    return {
-      org,
-      otherOrg,
-      actor,
-      assignee,
-      mentioned,
-      inactive,
-      stranger,
-      home,
-      other,
-      unrelated,
-      foreign,
-      issue: issueId,
-    } satisfies Fixture;
-  });
-}
-
-function seedPostgresProject(
-  db: PgDb,
-  organisationId: string,
-  leadId: string,
-  key: string,
-  name: string,
-) {
-  return Effect.gen(function* () {
-    const projectId = id();
-    const stateId = id();
-    yield* db.insert(postgres.projects).values({
-      id: projectId,
-      organisationId,
-      key,
-      name,
-      leadId,
-      createdByUserId: leadId,
-      defaultStateId: stateId,
-    });
-    yield* db.insert(postgres.states).values({
-      id: stateId,
-      organisationId,
-      projectId,
-      name: "Todo",
-      type: "unstarted",
-      position: 1,
-      isDefault: true,
-    });
-    return { id: projectId, key, stateId };
-  });
-}
-
-function seedPostgres(db: PgDb) {
-  return Effect.gen(function* () {
-    const org = id();
-    const otherOrg = id();
-    yield* db.insert(postgres.organisations).values([
-      { id: org, provider: "dev", externalId: `activity-${org}` },
-      { id: otherOrg, provider: "dev", externalId: `activity-${otherOrg}` },
-    ]);
-    const actor = id();
-    const assignee = id();
-    const mentioned = id();
-    const inactive = id();
-    const stranger = id();
-    yield* db.insert(postgres.users).values([
-      {
-        id: actor,
-        organisationId: org,
-        subject: `${actor}@example.com`,
-        displayName: "Ada Actor",
-        role: "admin",
-      },
-      {
-        id: assignee,
-        organisationId: org,
-        subject: `${assignee}@example.com`,
-        displayName: "Bea Assignee",
-      },
-      {
-        id: mentioned,
-        organisationId: org,
-        subject: `${mentioned}@example.com`,
-        displayName: "Cleo Mentioned",
-      },
-      {
-        id: inactive,
-        organisationId: org,
-        subject: `${inactive}@example.com`,
-        displayName: "Ian Inactive",
-        active: false,
-      },
-      {
-        id: stranger,
-        organisationId: otherOrg,
-        subject: `${stranger}@example.com`,
-        displayName: "Sam Stranger",
-      },
-    ]);
-    const home = yield* seedPostgresProject(db, org, actor, "HOM", "Home project");
-    const other = yield* seedPostgresProject(db, org, actor, "OTH", "Other project");
-    const unrelated = yield* seedPostgresProject(db, org, actor, "UNR", "Unrelated project");
-    const foreign = yield* seedPostgresProject(db, otherOrg, stranger, "FOR", "Foreign project");
-    const issueId = id();
-    yield* db.insert(postgres.issues).values({
-      id: issueId,
-      organisationId: org,
-      projectId: home.id,
-      number: 1,
-      identifier: `${home.key}-1`,
-      title: "A mentioned issue",
-      summary: "Example summary",
-      stateId: home.stateId,
-      assigneeId: assignee,
-      createdById: actor,
-    });
-    return {
-      org,
-      otherOrg,
-      actor,
-      assignee,
-      mentioned,
-      inactive,
-      stranger,
-      home,
-      other,
-      unrelated,
-      foreign,
-      issue: issueId,
-    } satisfies Fixture;
-  });
-}
-
 const actorOf = (
   fixture: Fixture,
   overrides: Partial<{
@@ -331,8 +92,6 @@ const actorOf = (
   relayedCrew: null,
   ...overrides,
 });
-
-const parseChange = (payload: string) => JSON.parse(payload) as LiveChange;
 
 const changeOf = (queue: Queue.Queue<Update, Done>, within: Duration.Input = "2 seconds") =>
   Queue.take(queue).pipe(
@@ -425,7 +184,7 @@ describe("the SQLite issue activity store", () => {
           });
 
         const issueActivity = sqliteIssueActivity(db, publish);
-        const result = yield* issueActivity.withIssueActivity((tx, append) =>
+        yield* issueActivity.withIssueActivity((tx, append) =>
           Effect.gen(function* () {
             yield* tx
               .update(sqlite.issues)
@@ -560,8 +319,6 @@ describe("the SQLite issue activity store", () => {
           actorType: "human",
         });
         expect(issueEvent?.change.occurredAt).toBe(activity!.createdAt.toISOString());
-        expect(result.payloads.map(parseChange)).toEqual([issueEvent!.change]);
-        expect(result.activityId).toBe(activity!.id);
       }),
     );
   }, 20000);
@@ -816,7 +573,7 @@ describe("the SQLite issue activity store", () => {
           const issueActivity = sqliteIssueActivity(db, (payload) =>
             Queue.offer(queue, payload).pipe(Effect.asVoid),
           );
-          const result = yield* issueActivity.withIssueActivity((tx, append) =>
+          yield* issueActivity.withIssueActivity((tx, append) =>
             Effect.gen(function* () {
               yield* tx
                 .update(sqlite.issues)
@@ -845,10 +602,11 @@ describe("the SQLite issue activity store", () => {
               );
             }),
           );
-          expect(result.payloads.map(parseChange)).toMatchObject([
-            { projectId: fixture.other.id, projectKey: "OTH", action: "issueMoved" },
-            { projectId: fixture.home.id, projectKey: "HOM", action: "issueMoved" },
-          ]);
+          const [activity] = yield* db
+            .select({ id: sqlite.issueActivity.id, kind: sqlite.issueActivity.kind })
+            .from(sqlite.issueActivity)
+            .where(eq(sqlite.issueActivity.issueId, fixture.issue));
+          expect(activity?.kind).toBe("issue.moved");
           expect(
             yield* db
               .select()
@@ -868,11 +626,13 @@ describe("the SQLite issue activity store", () => {
             identifier: "OTH-1",
             action: "issueMoved",
             projectKey: "OTH",
+            auditId: activity?.id,
           });
           expect(atOrigin).toMatchObject({
             identifier: "OTH-1",
             action: "issueMoved",
             projectKey: "HOM",
+            auditId: activity?.id,
           });
           expect(yield* changeOf(unrelated.queue, "50 millis")).toBeNull();
           expect(yield* changeOf(foreign.queue, "50 millis")).toBeNull();

@@ -32,6 +32,7 @@ export function IssueScreen({ issueKey }: { readonly issueKey: string }) {
     issue && page.canEdit ? (
       <EditIssueAction
         issue={issue}
+        issueKey={issueKey}
         open={editing}
         onOpenChange={(open) => {
           if (open) setFirst("title");

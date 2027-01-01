@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import { issues, projects, states } from "../../schema";
@@ -6,7 +6,7 @@ import { projectAccessPostgres } from "../project-access/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
-import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
 import { issueColumns, issueRow } from "./issue-row";
 
 const projectRow = (row: typeof projects.$inferSelect): MoveProjectRow => ({
@@ -41,12 +41,31 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
       Effect.map(lookupProjectPostgres(db, organisationId, reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    issues: (organisationId, lock) =>
+    subtree: (organisationId, rootId, lock) =>
       Effect.gen(function* () {
+        // Follow parent links across projects and through archived issues so the planner can
+        // validate the whole move. UNION also terminates if old data has a cycle. A single
+        // parent's children can already exceed the move limit; read them in index order.
+        const ids = sql`(
+          with recursive subtree(id) as (
+            select id from issues where organisation_id = ${organisationId} and id = ${rootId}
+            union
+            select child.id from subtree
+            cross join lateral (
+              select id from issues
+              where organisation_id = ${organisationId} and parent_id = subtree.id
+              order by sub_issue_rank, id
+              limit ${maximumMoveIssues + 1}
+            ) child
+          )
+          select id from subtree limit ${maximumMoveIssues + 1}
+        )`;
         const query = db
           .select(issueColumns(issues))
           .from(issues)
-          .where(eq(issues.organisationId, organisationId))
+          .where(
+            and(eq(issues.organisationId, organisationId), sql`${issues.id} = any(array${ids})`),
+          )
           .orderBy(asc(issues.identifier), asc(issues.id));
         const rows = lock ? yield* query.for("update") : yield* query;
         return rows.map(issueRow);

@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -7,7 +7,7 @@ import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
-import type { MovePlanReads, MoveProjectRow } from "./contract";
+import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
 import { issueColumns, issueRow } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
@@ -43,13 +43,38 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
       Effect.map(lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    issues: (organisationId) =>
-      tx
-        .select(issueColumns(sqlite.issues))
-        .from(sqlite.issues)
-        .where(eq(sqlite.issues.organisationId, canonicalId(organisationId)))
-        .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
-        .pipe(Effect.map((rows) => rows.map(issueRow))),
+    subtree: Effect.fnUntraced(function* (organisationId, rootId) {
+      const org = canonicalId(organisationId);
+      const { issues } = sqlite;
+      const ids = [rootId];
+      let level = [rootId];
+      while (level.length && ids.length <= maximumMoveIssues) {
+        // Each issue has one parent, so only the root can be reached twice.
+        const children = yield* tx
+          .select({ id: sql<string>`${issues.id}` })
+          .from(sql`${issues} indexed by issues_parent_order_idx`)
+          .where(
+            and(
+              eq(issues.organisationId, org),
+              inArray(issues.parentId, level),
+              ne(issues.id, rootId),
+            ),
+          )
+          .limit(maximumMoveIssues + 1 - ids.length);
+        level = children.map(({ id }) => id);
+        ids.push(...level);
+      }
+      const rows = yield* (
+        tx
+          .select(issueColumns(issues))
+          // Drive the join from the bounded list to look up each issue by ID.
+          .from(sql`json_each(${JSON.stringify(ids)}) as picked`)
+          .crossJoin(issues)
+          .where(and(eq(issues.organisationId, org), sql`${issues.id} = picked.value`))
+          .orderBy(asc(issues.identifier), asc(issues.id))
+      );
+      return rows.map(issueRow);
+    }),
     states: (organisationId, projectIds) =>
       tx
         .select({

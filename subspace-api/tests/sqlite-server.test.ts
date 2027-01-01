@@ -135,6 +135,7 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
     const project = await request(main, "/projects", owner, {
       name: "Research journal",
       key: "RSR",
+      description: "A long description. ".repeat(60),
       initiativeId,
     });
     expect(project.status).toBe(201);
@@ -145,7 +146,11 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       accessStatus: "waitingForInitiative",
     });
 
-    const stream = await request(main, "/updates", viewer);
+    const stream = await fetch(`http://127.0.0.1:${main}/api/v1/updates`, {
+      decompress: false,
+      headers: { Authorization: `Bearer ${viewer}`, "Accept-Encoding": "gzip" },
+      signal: AbortSignal.timeout(2000),
+    });
     expect(stream.status).toBe(200);
     const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
     let received = "";
@@ -157,6 +162,8 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       }
     };
     try {
+      expect(stream.headers.get("content-type")).toContain("text/event-stream");
+      expect(stream.headers.get("content-encoding")).toBeNull();
       await readUntil("ready");
       const grant = await fetch(
         `http://127.0.0.1:${main}/api/v1/initiatives/${initiativeId}/members/${viewerId}`,
@@ -171,6 +178,7 @@ test("a committed SQLite membership grant reaches an access-only HTTP stream", a
       await readUntil("accessChanged");
       const visible = await request(main, "/projects", viewer);
       expect(visible.status).toBe(200);
+      expect(visible.headers.get("content-encoding")).toBe("gzip");
       expect(await visible.json()).toMatchObject({ items: [{ id: projectId }] });
     } finally {
       await reader.cancel().catch(() => {});

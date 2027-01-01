@@ -47,6 +47,10 @@ export type WorkflowState =
   Get<"/api/v1/projects/{reference}/workflow-states">["items"][number];
 
 export type Comment =
+  Get<"/api/v1/issues/{reference}/comments/{root}/replies">["items"][number];
+
+/** A root as the comments list sends it, with its first replies when asked. */
+export type RootComment =
   Get<"/api/v1/issues/{reference}/comments">["items"][number];
 
 export type ActivityPage = Get<"/api/v1/issues/{reference}/activity">;

@@ -24,24 +24,40 @@ export function refreshTrackerStates(
   candidates: readonly (string | null)[],
 ) {
   return Effect.gen(function* () {
-    for (const initial of new Set(candidates)) {
+    const ancestry = new Map<string, { issue: TrackerIssue; depth: number }>();
+    for (const initial of candidates) {
+      const path: TrackerIssue[] = [];
       let id = initial;
+      let depth = 0;
       while (id) {
+        const known = ancestry.get(id);
+        if (known) {
+          depth = known.depth;
+          break;
+        }
         const issue = yield* store.issue(id);
         if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
+        path.push(issue);
         id = issue.parentId;
-        if (issue.type !== "tracker" || issue.archivedAt) continue;
-        const type = trackerState(yield* store.activeChildStates(issue.id));
-        const state = yield* store.stateOfType(issue.projectId, type);
-        if (!state) return yield* Effect.fail(problem(409, "A tracker workflow state is missing."));
-        if (state.id === issue.stateId) continue;
-        yield* store.changeState(issue.id, {
-          stateId: state.id,
-          ...datesForState(type, issue),
-          version: issue.version + 1,
-        });
-        yield* store.recordActivity(issue.id, "issue.state-derived", { stateId: state.id });
       }
+      for (const issue of path.reverse()) {
+        depth++;
+        ancestry.set(issue.id, { issue, depth });
+      }
+    }
+    // Both branches must settle before their shared parent derives its state.
+    for (const { issue } of [...ancestry.values()].sort((a, b) => b.depth - a.depth)) {
+      if (issue.type !== "tracker" || issue.archivedAt) continue;
+      const type = trackerState(yield* store.activeChildStates(issue.id));
+      const state = yield* store.stateOfType(issue.projectId, type);
+      if (!state) return yield* Effect.fail(problem(409, "A tracker workflow state is missing."));
+      if (state.id === issue.stateId) continue;
+      yield* store.changeState(issue.id, {
+        stateId: state.id,
+        ...datesForState(type, issue),
+        version: issue.version + 1,
+      });
+      yield* store.recordActivity(issue.id, "issue.state-derived", { stateId: state.id });
     }
   });
 }

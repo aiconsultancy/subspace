@@ -16,7 +16,7 @@ import { issueCreateSqlite } from "../issue-create/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
-import { issueDetailSqlite } from "../issue-detail/sqlite";
+import { issueWriteSqlite } from "../issue-detail/sqlite";
 import type { IssueChange, IssueEditStore } from "./contract";
 import { editIssueWith, setIssueArchivedWith } from "./policy";
 import { fleetOfferWith } from "./fleet-offers";
@@ -166,7 +166,7 @@ export function issueEditsSqlite(
 
 /**
  * Edits an issue and returns its detail. The edit, its tracker children, the derived tracker
- * states, the activity and the detail share one BEGIN IMMEDIATE transaction. Published events go
+ * states and the activity share one BEGIN IMMEDIATE transaction. Published events go
  * out only after it commits.
  */
 export function editIssueSqlite(
@@ -176,18 +176,15 @@ export function editIssueSqlite(
   payload: typeof EditIssue.Type,
   fleetOfferId?: string,
 ) {
-  return activity.withIssueActivity((tx, append) =>
-    Effect.gen(function* () {
-      const id = yield* editIssueWith(
-        issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
-        member,
-        reference,
-        payload,
-        fleetOfferId,
-      );
-      return yield* issueDetailSqlite(tx, member, id);
-    }),
-  );
+  return issueWriteSqlite(activity, member, (tx, append) =>
+    editIssueWith(
+      issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      payload,
+      fleetOfferId,
+    ).pipe(Effect.map((id) => ({ id }))),
+  ).pipe(Effect.map(({ issue }) => issue));
 }
 
 export function fleetOfferSqlite(
@@ -206,7 +203,7 @@ export function fleetOfferSqlite(
   );
 }
 
-/** Archives or unarchives an issue and returns its detail, in one BEGIN IMMEDIATE transaction. */
+/** Archives or unarchives an issue and reads its detail after the write commits. */
 export function setIssueArchivedSqlite(
   activity: SqliteIssueActivity,
   member: Member,
@@ -214,16 +211,13 @@ export function setIssueArchivedSqlite(
   archive: boolean,
   version?: number,
 ) {
-  return activity.withIssueActivity((tx, append) =>
-    Effect.gen(function* () {
-      const id = yield* setIssueArchivedWith(
-        issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
-        member,
-        reference,
-        archive,
-        version,
-      );
-      return yield* issueDetailSqlite(tx, member, id);
-    }),
-  );
+  return issueWriteSqlite(activity, member, (tx, append) =>
+    setIssueArchivedWith(
+      issueEditsSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      archive,
+      version,
+    ).pipe(Effect.map((id) => ({ id }))),
+  ).pipe(Effect.map(({ issue }) => issue));
 }

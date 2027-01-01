@@ -1477,9 +1477,10 @@ npm registry.
 
 - Every API path wins: `/api/*`, `/health`, `/mcp` and `/openapi.json` keep
   the API's answers, including its 404s.
-- A file in the directory is served as it is. Any other GET or HEAD path is an
-  app route and receives `index.html`, except under `/assets/`, where a
-  missing file is a plain 404.
+- A file in the directory is served from there. HTML, CSS, JavaScript, SVG,
+  WebAssembly and JSON replies of 1 KB or more are sent with gzip when the
+  client accepts it. Any other GET or HEAD path is an app route and receives
+  `index.html`, except under `/assets/`, where a missing file is a plain 404.
 - Files under `/assets/` are content-hashed and cached for a year
   (`public, max-age=31536000, immutable`). `index.html` and the unhashed
   public files, such as `favicon.svg`, are sent with `Cache-Control: no-cache`
@@ -2428,6 +2429,10 @@ to read agent updates and statuses. The MCP equivalent is
 The filters select roots. Replies are read separately and remain visible
 regardless of their author's kind. Keep the same filters when following a
 cursor. Omit the filters to read all active threads.
+
+Over REST, add `replies` (1 to 10) to receive that many first replies with each
+root, as `replies.items`. When a thread has more, pass `replies.nextCursor` to
+`GET /api/v1/issues/{reference}/comments/{commentId}/replies`.
 
 ### Archive and restore issue threads
 
@@ -3419,6 +3424,9 @@ alike, and so does every retry: a token is accepted once.
   sends `notificationsChanged` with the signed-in member's unread total and
   groups, and `channelStatusChanged` with one operated fleet's `fleetId` and
   request `count`. Refresh an open list or that fleet's status on the event.
+  A renewal that changes nothing sends no event. Read the status again when an
+  officer's `checkedAt` is three minutes old, and at least every two minutes in
+  case an event is lost.
   Keep normal refresh intervals if the server does not advertise support.
   IRC messages still travel over the fleet's WebSocket.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly

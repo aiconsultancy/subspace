@@ -3,6 +3,7 @@ import { type Member } from "../../identity";
 import { person } from "../../projects";
 import { problem } from "../../problems";
 import { dateTime, dateTimeOrNull } from "../../validation";
+import { issueActivityInput } from "../issue-activity/activity";
 import type { ScopedUser } from "../issue-scope/contract";
 import { readableIssue, recordIssueActivity, writableIssue } from "../issue-scope/policy";
 import type { TodoReadStore, TodoRow, TodoStore } from "./contract";
@@ -86,7 +87,7 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
     if (rows.length + entries.length > todoMaximum)
       return yield* Effect.fail(problem(409, "An issue can have at most 200 todos."));
     const position = (rows.at(-1)?.position ?? -1) + 1;
-    const inserted = yield* store.insert(
+    const saved = (yield* store.insert(
       organisationId,
       issue.id,
       member.id,
@@ -95,11 +96,15 @@ export function addTodos(store: TodoStore, member: Member, reference: string, in
         position: position + index,
         relayedCrew: member.relayedCrew ?? null,
       })),
-    );
-    // Neither database promises the order of the rows that an insert returns.
-    const saved = inserted.toSorted((a, b) => a.position - b.position);
-    for (const row of saved)
-      yield* recordIssueActivity(store, member, issue.id, "item.created", { todoId: row.id });
+    )).toSorted((left, right) => left.position - right.position);
+    if (saved.length) {
+      yield* store.touchIssue(organisationId, issue.id);
+      yield* store.recordActivities(
+        saved.map((row) =>
+          issueActivityInput(member, issue.id, "item.created", { todoId: row.id }),
+        ),
+      );
+    }
     return todoPage(yield* todoDtosWith(store, organisationId, saved));
   });
 }
@@ -174,15 +179,16 @@ export function reorderTodos(
     // Move all occupied positions out of the way in this transaction, then
     // install the new order while retaining versions for unchanged positions.
     yield* store.shiftPositions(organisationId, issue.id);
-    for (const [position, id] of requested.entries()) {
-      const moved = old.get(id) !== position;
-      yield* store.place(organisationId, issue.id, {
-        todoId: id,
+    yield* store.place(
+      organisationId,
+      issue.id,
+      requested.map((todoId, position) => ({
+        todoId,
         position,
-        changedById: moved ? member.id : null,
-        updatedRelayedCrew: member.relayedCrew ?? null,
-      });
-    }
+        moved: old.get(todoId) !== position,
+      })),
+      member,
+    );
     yield* recordIssueActivity(store, member, issue.id, "item.moved", { todoIds: [...requested] });
     const ordered = yield* store.rows(organisationId, issue.id);
     return todoPage(yield* todoDtosWith(store, organisationId, ordered));

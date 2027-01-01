@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { asc, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
@@ -9,10 +9,9 @@ import { lockInitiativeWrites } from "../../organisation-lock";
 import { cycleResults, cycles, issues, projects, states } from "../../schema";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { recordAuditPostgres } from "../audit/postgres";
-import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
-import { lookupIssuePostgres } from "../issue-lookup/postgres";
+import { appendPostgresIssueActivities } from "../issue-activity/postgres";
 import type { CycleStore } from "./contract";
+import { lookupIssuesPostgres } from "../issue-lookup/postgres";
 import { cycleQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
@@ -23,6 +22,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
   const query = cycleQueries({ cycles, cycleResults, issues, projects, states }, org);
   const scoped = () => postgresInitiativeAuthorisation(db).scoped(member);
   return {
+    member,
     lockIssues: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
     project: (reference) => readProject(db, member, reference),
     requireProjectWrite: (reference) => readProjectForWrite(db, member, reference),
@@ -68,17 +68,8 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
             ),
           );
       }),
-    issue: (reference) =>
-      Effect.gen(function* () {
-        const row = yield* lookupIssuePostgres(db, org, reference);
-        const policy = yield* scoped();
-        if (!row || !policy) return row;
-        const [visible] = yield* db
-          .select({ id: issues.id })
-          .from(issues)
-          .where(and(eq(issues.id, row.id), inArray(issues.id, readableIssueIds(member, policy))));
-        return visible ? row : undefined;
-      }),
+    issues: (references) =>
+      Effect.flatMap(scoped(), (policy) => lookupIssuesPostgres(db, org, references, policy)),
     candidates: (ids, trackerIds) =>
       db
         .select({ issue: issues, state: states, previous: cycles })
@@ -123,22 +114,11 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .values({ organisationId: org, ...row })
         .onConflictDoNothing()
         .pipe(Effect.asVoid),
-    assignIssue: (issue, cycleId, cycleJoinedAt) =>
+    assignIssues: (ids, cycleId, joinedAt) =>
       db
-        .update(issues)
-        .set({
-          cycleId,
-          cycleJoinedAt,
-          version: issue.version + 1,
-          updatedAt: sql`now()`,
-          lastActivityAt: sql`now()`,
-        })
-        .where(query.issue(issue.id))
+        .execute(query.assignIssues(ids, cycleId, joinedAt, sql`now()`), "objects")
         .pipe(Effect.asVoid),
-    recordActivity: (issueId, kind, data) =>
-      appendPostgresIssueActivity(db, issueActivityInput(member, issueId, kind, data)).pipe(
-        Effect.asVoid,
-      ),
+    appendActivities: (activities) => appendPostgresIssueActivities(db, activities),
     audit: (fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }

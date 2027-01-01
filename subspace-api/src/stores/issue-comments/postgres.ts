@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresReferenceIds } from "../../db/reference-ids";
 import type { Member } from "../../identity";
-import { localMedia } from "../../issue-media";
+import { localMediaByBody } from "../../issue-media";
 import { mentionPeople } from "../../mentions";
 import { lockOrganisation } from "../../organisation-lock";
 import * as tables from "../../schema";
@@ -63,8 +63,12 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .from(comments)
         .innerJoin(users, query.authorJoin)
         .where(query.discussion(issueId, filters, after))
-        .orderBy(...query.discussionOrder)
+        .orderBy(...query.oldestFirst)
         .limit(limit),
+    firstReplies: (issueId, rootIds, limit) =>
+      commentSelection()
+        .where(query.firstReplies(issueId, rootIds, limit))
+        .orderBy(...query.oldestFirst),
     threadRows: (issueId, rootId) => commentSelection().where(query.thread(issueId, rootId)),
     rootComment: (issueId, commentId) =>
       db
@@ -79,14 +83,15 @@ export function postgresIssueCommentStore(db: Db, member: Member): IssueCommentS
         .where(query.replies(issueId, rootId))
         .pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     mentionPeople: (ids) => mentionPeople(db, member, [...ids]),
-    media: (issueId, body, strict) => localMedia(db, member, issueId, body, strict),
+    media: (issueId, bodies, strict) => localMediaByBody(db, member, issueId, bodies, strict),
     timeline: (issueId, page) => {
+      const { where, orderBy } = query.timeline(issueId, page?.after, page?.kind);
       const base = db
         .select({ event: issueActivity, actor: users })
         .from(issueActivity)
         .leftJoin(users, query.actorJoin)
-        .where(query.timeline(issueId, page?.after, page?.kind))
-        .orderBy(...query.timelineOrder);
+        .where(where)
+        .orderBy(...orderBy);
       return page?.limit === undefined ? base : base.limit(page.limit);
     },
     timelineContext: (projectId, entries) =>

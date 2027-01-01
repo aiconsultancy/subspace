@@ -2,13 +2,14 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { todos } from "../../schema";
+import { appendPostgresIssueActivities } from "../issue-activity/postgres";
 import { issueScopeWritesPostgres } from "../issue-scope/postgres";
 import type { TodoStore } from "./contract";
 import {
   removeTodoStatement,
+  placeTodosStatement,
   shiftTodoPositionsStatement,
   todoIssueScope,
-  todoPlacementValues,
   todoRowScope,
 } from "./query";
 
@@ -18,6 +19,7 @@ type Db = (typeof Database)["Service"];
 export function postgresTodoStore(db: Db): TodoStore {
   return {
     ...issueScopeWritesPostgres(db),
+    recordActivities: (activities) => appendPostgresIssueActivities(db, activities),
     rows: (organisationId, issueId) =>
       db
         .select()
@@ -66,11 +68,12 @@ export function postgresTodoStore(db: Db): TodoStore {
       db
         .execute(shiftTodoPositionsStatement(todos, organisationId, issueId), "objects")
         .pipe(Effect.asVoid),
-    place: (organisationId, issueId, placement) =>
+    place: (organisationId, issueId, placements, member) =>
       db
-        .update(todos)
-        .set(todoPlacementValues(todos, placement, sql`now()`))
-        .where(todoRowScope(todos, organisationId, issueId, placement.todoId))
+        .execute(
+          placeTodosStatement(todos, organisationId, issueId, placements, member, sql`now()`),
+          "objects",
+        )
         .pipe(Effect.asVoid),
   };
 }

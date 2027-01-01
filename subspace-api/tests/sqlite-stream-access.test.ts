@@ -240,6 +240,13 @@ describe("the SQLite stream access", () => {
           data: { ...change, projectKey: "OTH", identifier: "OTH-1" },
         });
         expect(hidden.data).toBeNull();
+
+        const unrequested = yield* readAccess(db, viewer, new Set(), {
+          event: "issueChanged",
+          projectId: fixture.home.id,
+          data: change,
+        });
+        expect(unrequested.data).toBeNull();
       }),
     );
   });

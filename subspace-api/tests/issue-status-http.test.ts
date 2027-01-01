@@ -226,6 +226,22 @@ for (const engine of ["sqlite", "postgres"] as const) {
         ).toMatchObject(history);
       });
 
+      test("names the saved issue when its reply cannot be read", async () => {
+        const { projectId } = await createIssue("LOST");
+        const input = { projectId, title: "Saved", summary: "Only its reply is lost." };
+        await execute("alter table issue_todos rename to unread_todos");
+        try {
+          expect(await call(500, "/issues", admin, "POST", input)).toMatchObject({
+            type: "urn:subspace:problem:saved-not-read",
+            savedIssue: "LOST-3",
+            currentVersion: 1,
+          });
+        } finally {
+          await execute("alter table unread_todos rename to issue_todos");
+        }
+        expect(await call(200, "/issues/LOST-3")).toMatchObject({ title: "Saved", version: 1 });
+      });
+
       test("refuses forged or invalid sources and hides imports outside the project", async () => {
         const { issue, path, projectId } = await createIssue("PRIVATE");
         const provenance = { sourceSystem: "Archive", originalIdentifier: "OLD-2" };

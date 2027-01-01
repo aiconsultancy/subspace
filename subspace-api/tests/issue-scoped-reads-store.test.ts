@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -122,12 +122,21 @@ function fixture() {
       issue(ids.hiddenParent, "CLOSED", 3, ids.closedProject, ids.closedState, null),
       issue(ids.hiddenChild, "CLOSED", 4, ids.closedProject, ids.closedState, ids.visibleIssue),
     ],
-    relation: {
-      organisationId: ids.org,
-      sourceId: ids.visibleIssue,
-      targetId: ids.hiddenParent,
-      kind: "duplicateOf" as const,
-    },
+    relations: [
+      {
+        organisationId: ids.org,
+        sourceId: ids.visibleIssue,
+        targetId: ids.hiddenParent,
+        kind: "duplicateOf" as const,
+      },
+      // The only open blocker of a visible issue is hidden.
+      {
+        organisationId: ids.org,
+        sourceId: ids.hiddenChild,
+        targetId: ids.childOfHidden,
+        kind: "blocks" as const,
+      },
+    ],
     repositories: [
       { organisationId: ids.org, projectId: ids.openProject, repository: "example/open" },
       { organisationId: ids.org, projectId: ids.closedProject, repository: "example/closed" },
@@ -161,6 +170,7 @@ type Detail = {
   readonly parentId: string | null;
   readonly parent: unknown;
   readonly duplicateOf: unknown;
+  readonly blocked: boolean;
   readonly children: { readonly items: readonly unknown[] };
   readonly relations: { readonly items: readonly unknown[]; readonly nextCursor: string | null };
   readonly pullRequestSummary: { readonly total: number } | null;
@@ -256,7 +266,7 @@ function expectScopedReads(reads: Reads) {
     });
     expect((yield* reads.list()).toSorted()).toEqual(visibleIdentifiers);
     const child = yield* reads.detail(ids.childOfHidden);
-    expect(child.identifier).toBe("OPEN-2");
+    expect(child).toMatchObject({ identifier: "OPEN-2", blocked: false });
     expect({ parentId: child.parentId, parent: child.parent }).toEqual({
       parentId: null,
       parent: null,
@@ -288,7 +298,8 @@ function expectOrganisationReads(reads: Reads) {
     expect(yield* reads.count({ parent: ids.visibleIssue })).toBe(1);
     expect((yield* reads.list()).toSorted()).toEqual(allIdentifiers);
     const child = yield* reads.detail(ids.childOfHidden);
-    expect({ parentId: child.parentId, parent: child.parent }).toMatchObject({
+    expect(child).toMatchObject({
+      blocked: true,
       parentId: ids.hiddenParent,
       parent: { identifier: "CLOSED-3" },
     });
@@ -320,7 +331,7 @@ describe("scoped issue reads on SQLite", () => {
         yield* db
           .insert(sqlite.issues)
           .values(data.issues.map((row) => ({ ...row, ...issueTextValues(row) })));
-        yield* db.insert(sqlite.issueRelations).values(data.relation);
+        yield* db.insert(sqlite.issueRelations).values(data.relations);
         yield* db.insert(sqlite.projectRepositories).values(data.repositories);
         yield* db.insert(sqlite.pullRequests).values(data.pulls);
         yield* db
@@ -366,7 +377,12 @@ describe("scoped issue reads on SQLite", () => {
         yield* expectPopulatedRelations(reads);
         yield* db
           .delete(sqlite.issueRelations)
-          .where(eq(sqlite.issueRelations.targetId, ids.childOfHidden));
+          .where(
+            and(
+              eq(sqlite.issueRelations.sourceId, ids.visibleIssue),
+              eq(sqlite.issueRelations.targetId, ids.childOfHidden),
+            ),
+          );
         const summaryIds = [
           ids.childOfHidden,
           ids.hiddenParent,
@@ -434,7 +450,7 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
           yield* db.insert(postgres.projects).values(data.projects);
           yield* db.insert(postgres.states).values(data.states);
           yield* db.insert(postgres.issues).values(data.issues);
-          yield* db.insert(postgres.issueRelations).values(data.relation);
+          yield* db.insert(postgres.issueRelations).values(data.relations);
           yield* db.insert(postgres.projectRepositories).values(data.repositories);
           yield* db.insert(postgres.pullRequests).values(data.pulls);
           yield* db
@@ -477,7 +493,12 @@ describe.skipIf(!testDatabase)("scoped issue reads on PostgreSQL", () => {
           yield* expectPopulatedRelations(reads);
           yield* db
             .delete(postgres.issueRelations)
-            .where(eq(postgres.issueRelations.targetId, ids.childOfHidden));
+            .where(
+              and(
+                eq(postgres.issueRelations.sourceId, ids.visibleIssue),
+                eq(postgres.issueRelations.targetId, ids.childOfHidden),
+              ),
+            );
           yield* reads.setMode("organisation");
           yield* expectOrganisationReads(reads);
           yield* db.insert(postgres.issueRelations).values(visibleRelations);

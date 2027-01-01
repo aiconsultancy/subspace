@@ -13,7 +13,7 @@ import {
   type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
-import { issueDetailSqlite } from "../issue-detail/sqlite";
+import { issueWriteSqlite } from "../issue-detail/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { movePlanningSqlite } from "../move-planning/sqlite";
 import { sqliteTrackerRefreshStore } from "../tracker-refresh/sqlite";
@@ -101,26 +101,18 @@ function moveChangeValues(change: MoveChange) {
   };
 }
 
-/**
- * Moves an issue subtree and returns the moved issue's detail. The lock, the revalidated plan, the
- * rows, the activity and the detail share one BEGIN IMMEDIATE transaction. Published events go out
- * only after it commits; a failure rolls back every row and suppresses every event.
- */
 export function moveIssueSqlite(
   activity: SqliteIssueActivity,
   member: Member,
   reference: string,
   input: MoveRequest,
 ) {
-  return activity.withIssueActivity((tx, append) =>
-    Effect.gen(function* () {
-      const moved = yield* moveIssueWith(
-        moveWritesSqlite(tx, member, append, activity.publishAfterCommit),
-        member,
-        reference,
-        input,
-      );
-      return { issue: yield* issueDetailSqlite(tx, member, moved.id), moved: moved.moved };
-    }),
-  );
+  return issueWriteSqlite(activity, member, (tx, append) =>
+    moveIssueWith(
+      moveWritesSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      reference,
+      input,
+    ),
+  ).pipe(Effect.map(({ issue, result }) => ({ issue, moved: result.moved })));
 }

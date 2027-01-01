@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { asc, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -6,13 +6,11 @@ import type { Member } from "../../identity";
 import { readProjectForWriteSqlite, readProjectSqlite } from "../../projects";
 import { recordAuditSqlite } from "../audit/sqlite";
 import { readableIssueIdsSqlite, sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
-import { issueActivityInput } from "../issue-activity/activity";
 import {
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
-import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import type { CycleReads, CycleStore } from "./contract";
@@ -25,6 +23,7 @@ import {
   listCycleTrackersWith,
   reconcileCyclesWith,
 } from "./policy";
+import { lookupIssuesSqlite } from "../issue-lookup/sqlite";
 import { cycleQueries } from "./query";
 
 /** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
@@ -86,22 +85,8 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
             ),
           );
       }),
-    issue: (reference) =>
-      Effect.gen(function* () {
-        const row = yield* lookupIssueSqlite(tx, org, reference);
-        const policy = yield* scoped();
-        if (!row || !policy) return row;
-        const [visible] = yield* tx
-          .select({ id: sqlite.issues.id })
-          .from(sqlite.issues)
-          .where(
-            and(
-              eq(sqlite.issues.id, row.id),
-              inArray(sqlite.issues.id, readableIssueIdsSqlite(member, policy)),
-            ),
-          );
-        return visible ? row : undefined;
-      }),
+    issues: (references) =>
+      Effect.flatMap(scoped(), (policy) => lookupIssuesSqlite(tx, org, references, policy)),
     candidates: (ids, trackerIds) =>
       tx
         .select({ issue: sqlite.issues, state: sqlite.states, previous: sqlite.cycles })
@@ -130,6 +115,7 @@ export function cyclesSqlite(
   const query = cycleQueries(sqlite, org);
   return {
     ...cycleReadsSqlite(tx, member),
+    member,
     lockIssues: () => Effect.void,
     saveSettings: (projectId, cycleSettings, version) =>
       tx
@@ -179,20 +165,11 @@ export function cyclesSqlite(
         })
         .onConflictDoNothing()
         .pipe(Effect.asVoid),
-    assignIssue: (issue, cycleId, cycleJoinedAt) =>
+    assignIssues: (ids, cycleId, joinedAt) =>
       tx
-        .update(sqlite.issues)
-        .set({
-          cycleId,
-          cycleJoinedAt,
-          version: issue.version + 1,
-          updatedAt: sqlite.epochMilliseconds,
-          lastActivityAt: sqlite.epochMilliseconds,
-        })
-        .where(query.issue(issue.id))
+        .run(query.assignIssues(ids, cycleId, joinedAt, sqlite.epochMilliseconds))
         .pipe(Effect.asVoid),
-    recordActivity: (issueId, kind, data) =>
-      append(issueActivityInput(member, issueId, kind, data)).pipe(Effect.asVoid),
+    appendActivities: append,
     audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
   };
 }

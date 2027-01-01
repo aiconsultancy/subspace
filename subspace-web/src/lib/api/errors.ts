@@ -31,7 +31,9 @@ export type ApiErrorKind =
   | "gone"
   /** 503 or 429: try again shortly. */
   | "unavailable"
-  /** 5xx. */
+  /** A 500 after the save: its message says what was saved, and to open it. */
+  | "savedNotRead"
+  /** Any other 5xx. */
   | "server"
   | "unknown";
 
@@ -47,6 +49,8 @@ export interface Problem {
   readonly correlationId: string | null;
   readonly errors: Readonly<Record<string, readonly string[]>>;
   readonly currentVersion: number | null;
+  /** The issue that was saved, for `savedNotRead`. */
+  readonly savedIssue?: string | null;
 }
 
 interface ApiErrorInit {
@@ -79,7 +83,7 @@ export class ApiError extends Error {
     return this.problem?.errors ?? {};
   }
 
-  /** The record's version now, for `versionConflict`; null otherwise. */
+  /** The record's version now for `versionConflict`, or the saved one for `savedNotRead`. */
   public get currentVersion() {
     return this.problem?.currentVersion ?? null;
   }
@@ -118,7 +122,8 @@ function readErrors(value: unknown) {
 export function readProblem(body: unknown, status: number): Problem | null {
   if (!isRecord(body)) return null;
 
-  const { type, title, detail, correlationId, currentVersion } = body;
+  const { type, title, detail, correlationId, currentVersion, savedIssue } =
+    body;
 
   if (typeof detail !== "string" && typeof title !== "string") return null;
 
@@ -133,6 +138,7 @@ export function readProblem(body: unknown, status: number): Problem | null {
       typeof currentVersion === "number" && Number.isInteger(currentVersion)
         ? currentVersion
         : null,
+    savedIssue: typeof savedIssue === "string" ? savedIssue : null,
   };
 }
 
@@ -186,6 +192,9 @@ function kindOf(status: number, problem: Problem | null): ApiErrorKind {
 
   if (status === 429 || status === 503) return "unavailable";
 
+  if (problem?.type === "urn:subspace:problem:saved-not-read")
+    return "savedNotRead";
+
   if (status >= 500) return "server";
 
   return "unknown";
@@ -229,7 +238,13 @@ export function toApiError(error: unknown) {
 
 /** The change may have been saved all the same: only its answer was lost. */
 export function mayHaveSaved({ kind }: ApiError) {
-  return ["network", "unavailable", "server", "unknown"].includes(kind);
+  return [
+    "network",
+    "unavailable",
+    "savedNotRead",
+    "server",
+    "unknown",
+  ].includes(kind);
 }
 
 /**
