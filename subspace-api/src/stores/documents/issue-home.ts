@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 
@@ -15,6 +15,13 @@ export function issueDocumentJoin({ documents, issueDocuments }: IssueDocumentTa
     isNotNull(documents.homeIssueId),
   );
 }
+
+/** A scoped reader needs both the project that the document began in and the issue it belongs to now. */
+export const issueDocumentVisible = (
+  { issueDocuments }: Pick<IssueDocumentTables, "issueDocuments">,
+  projects: SQL,
+  homeIssueReadable: SQL,
+) => and(inArray(issueDocuments.originalProjectId, projects), homeIssueReadable);
 
 /** The home of a row that `issueDocumentJoin` accepted, so never null. */
 export const homeIssueId = ({ documents }: Pick<IssueDocumentTables, "documents">) =>

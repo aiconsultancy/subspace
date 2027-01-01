@@ -123,13 +123,9 @@ export function createServices(options: ServicesOptions = {}): Services {
   live.subscribe((event) => {
     if (event.type === "accessChanged") accessResets.run();
 
-    if (event.type === "issueChanged")
-      refreshReferences(queryClient, event.change.identifier);
+    refreshReferences(queryClient, event);
 
-    if (event.type === "ready" && event.reconnected) {
-      refreshReferences(queryClient);
-      cache.refreshWorkScope();
-    }
+    if (event.type === "ready" && event.reconnected) cache.refreshWorkScope();
   });
 
   // Records and their key tiles are forgotten with the access they were read under.

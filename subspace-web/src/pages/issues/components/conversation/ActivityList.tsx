@@ -3,6 +3,8 @@ import { Avatar } from "@/components/patterns/Avatar.tsx";
 import { DateText } from "@/components/patterns/DateText.tsx";
 import { textLinkClass } from "@/components/patterns/classes.ts";
 
+import { DecisionText } from "./DecisionText.tsx";
+
 import type { ActivityLine } from "@/pages/issues/activity.ts";
 
 export interface ActivityListProps {
@@ -31,7 +33,11 @@ export function ActivityList({ lines, more }: ActivityListProps) {
             />
             <span className="min-w-0 flex-1">
               <strong className="font-semibold">{line.actorName}</strong>{" "}
-              <RefText text={line.text} />
+              {line.decision === null ? (
+                <RefText text={line.text} />
+              ) : (
+                <DecisionText decision={line.decision} text={line.text} />
+              )}
               {line.pullRequest === null ? null : (
                 <>
                   {" "}

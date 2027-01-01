@@ -4,7 +4,7 @@
  * changed; a state is named from the project's workflow, and a document
  * or a decision by its key. Comment events are left out (the page shows
  * them as threads), except resolving and reopening a thread. Lines are
- * plain text and may mention keys or end with a pull request link.
+ * plain text and may mention keys or end with a decision or a pull request.
  */
 import { humanise } from "@/lib/format/statuses.ts";
 import { isRecord } from "@/lib/is-record.ts";
@@ -20,6 +20,8 @@ export interface ActivityLine {
   readonly actorName: string;
   readonly agent: boolean;
   readonly text: string;
+  /** The decision's ID and what happened to it, for a line that can name it. */
+  readonly decision: { readonly id: string; readonly action: string } | null;
   readonly pullRequest: { readonly url: string; readonly label: string } | null;
   readonly at: string;
 }
@@ -29,8 +31,6 @@ export interface ActivityContext {
   readonly issueType: IssueType;
   /** The project's workflow, to name states. */
   readonly states?: readonly WorkflowState[] | undefined;
-  /** Decision keys by id, for "logged D-00042-PLAT". */
-  readonly decisionKeys?: ReadonlyMap<string, string>;
 }
 
 const fieldWords: Readonly<Record<string, string>> = {
@@ -119,6 +119,12 @@ const pullRequestActions = new Map([
   ["pull-request.unlinked", "GitHub: unlinked a"],
 ]);
 
+const decisionActions = new Map([
+  ["decision.logged", "logged"],
+  ["decision.status-changed", "changed the status of"],
+  ["decision.updated", "updated"],
+]);
+
 const fixedWords: Readonly<Record<string, string>> = {
   "issue.archived": "archived this",
   "issue.unarchived": "restored this from the archive",
@@ -169,14 +175,6 @@ function describeDocument(
   return `${verb} ${reference ?? "a document"}`;
 }
 
-/** A decision the entry names, by its key when known. */
-function decisionName(
-  data: Readonly<Record<string, unknown>>,
-  context: ActivityContext,
-) {
-  return context.decisionKeys?.get(stringOf(data["decisionId"]) ?? "");
-}
-
 /**
  * The sentence for an entry, or null for comment events. A thread's
  * resolution shows when `resolved` says which way it went.
@@ -203,6 +201,10 @@ export function describeEntry(
   const action = pullRequestActions.get(kind);
 
   if (action !== undefined) return `${action} pull request`;
+
+  const decisionAction = decisionActions.get(kind);
+
+  if (decisionAction !== undefined) return `${decisionAction} a decision`;
 
   const fixed = fixedWords[kind];
 
@@ -243,26 +245,6 @@ export function describeEntry(
         : `moved this here from ${old}`;
     }
 
-    case "decision.logged": {
-      const key = decisionName(data, context);
-
-      return key === undefined ? "logged a decision" : `logged ${key}`;
-    }
-
-    case "decision.status-changed": {
-      const key = decisionName(data, context);
-
-      return key === undefined
-        ? "changed the status of a decision"
-        : `changed the status of ${key}`;
-    }
-
-    case "decision.updated": {
-      const key = decisionName(data, context);
-
-      return key === undefined ? "updated a decision" : `updated ${key}`;
-    }
-
     default: {
       if (kind.startsWith("item.") || kind.startsWith("list."))
         return "updated the to-dos";
@@ -276,20 +258,11 @@ export function describeEntry(
   }
 }
 
-/** The decision ids that entries mention, to look their keys up. */
-export function loggedDecisionIds(entries: readonly ActivityEntry[]) {
-  return [
-    ...new Set(
-      entries.flatMap((entry) => {
-        if (!entry.kind.startsWith("decision.") || !isRecord(entry.data))
-          return [];
+function decisionOf({ kind, data }: ActivityEntry) {
+  const action = decisionActions.get(kind);
+  const id = isRecord(data) ? stringOf(data["decisionId"]) : null;
 
-        const id = stringOf(entry.data["decisionId"]);
-
-        return id === null ? [] : [id];
-      }),
-    ),
-  ];
+  return action === undefined || id === null ? null : { id, action };
 }
 
 /** Who did it: the person, the integration's label, else "Subspace" or "Someone". */
@@ -370,6 +343,7 @@ export function describeActivity(
           actorName: actorNameOf(actor),
           agent: actor.type === "agent",
           text: pullRequest && action !== undefined ? action : text,
+          decision: decisionOf(entry),
           pullRequest,
           at: entry.displayAt === "" ? entry.occurredAt : entry.displayAt,
         },

@@ -1,13 +1,32 @@
-import { QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { identityQuery } from "@/integrations/identity/queries.ts";
 import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
+import { issueKeys } from "@/integrations/issues/keys.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
-import { liveCacheOptions } from "./live-cache.ts";
+import { liveCacheOptions, refreshReferences } from "./live-cache.ts";
+
+describe("an issue change", () => {
+  it("gives whoever waits for a first read the one after the change", async () => {
+    const client = new QueryClient();
+    const before = Promise.withResolvers<string>();
+    const answers = [before.promise, Promise.resolve("After")];
+
+    const waiting = client.query({
+      queryKey: issueKeys.detail("PLAT-3"),
+      queryFn: async () => answers.shift(),
+    });
+
+    refreshReferences(client, { type: "ready", reconnected: true });
+    before.resolve("Before");
+
+    await expect(waiting).resolves.toBe("After");
+  });
+});
 
 describe("live workspace directory", () => {
   it("invalidates a pre-reconnect read that finishes during identity refresh", async () => {
