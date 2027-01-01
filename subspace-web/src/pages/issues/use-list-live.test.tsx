@@ -1,11 +1,10 @@
-import { waitFor } from "@testing-library/react";
 import { QueryObserver } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { liveTestTransport } from "@/test/live-transport.ts";
+import { openSession } from "@/test/live-session.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createTestServices } from "@/test/services.ts";
 
 import { useListLive } from "./use-list-live.ts";
 
@@ -21,38 +20,36 @@ function Harness() {
 
 describe("useListLive", () => {
   it("reads the rows, trackers and counts once for changes that arrive together", async () => {
-    const live = liveTestTransport();
-    const services = createTestServices({ transport: live.transport });
+    const { show, stream, ...services } = await openSession();
+    const { queryClient } = services;
     const reads: QueryKey[] = [];
 
-    const leave = listReads.map((queryKey) => {
-      services.queryClient.setQueryData(queryKey, []);
+    for (const queryKey of listReads) {
+      queryClient.setQueryData(queryKey, []);
+      show(
+        new QueryObserver(queryClient, {
+          queryKey,
+          queryFn: () => {
+            reads.push(queryKey);
 
-      return new QueryObserver(services.queryClient, {
-        queryKey,
-        queryFn: () => {
-          reads.push(queryKey);
+            return [];
+          },
+        }),
+      );
+    }
 
-          return [];
-        },
-      }).subscribe(() => {});
-    });
-
-    services.live.start();
     renderWithProviders(<Harness />, services);
     await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-      expect(services.queryClient.isFetching()).toBe(0);
+      expect(queryClient.isFetching()).toBe(0);
     });
     reads.length = 0;
 
-    for (let i = 0; i < 10; i++) live.change("PLAT", `issue-${i}`, `PLAT-${i}`);
+    for (let i = 0; i < 10; i++)
+      stream.change("PLAT", `issue-${i}`, `PLAT-${i}`);
 
     await waitFor(() => {
       expect(reads).not.toHaveLength(0);
     });
     expect(reads).toStrictEqual(listReads);
-
-    for (const stop of leave) stop();
   });
 });

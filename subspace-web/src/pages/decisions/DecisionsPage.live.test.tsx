@@ -1,8 +1,9 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { dropRefreshes } from "@/integrations/live/refresh.ts";
+import { issueIdOf } from "@/mocks/fixtures/issues.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -25,11 +26,14 @@ async function openLog() {
   return page;
 }
 
-/** Puts one more proposal, a copy of the first, in the log and its count. */
+/**
+ * Puts one more proposal, a copy of the first, in the log and its count. The
+ * returned function changes that same proposal on the server.
+ */
 async function logElsewhere(change: Partial<Decision> = {}) {
   const { body } = await call<DecisionPage>("/decisions?status=proposed");
 
-  const added = body.items.slice(0, 1).map((item) => ({
+  let added = body.items.slice(0, 1).map((item) => ({
     ...item,
     id: "logged-elsewhere",
     identifier: "D-90001-PLAT",
@@ -50,10 +54,27 @@ async function logElsewhere(change: Partial<Decision> = {}) {
       }),
     ),
   );
+
+  return (next: Partial<Decision>) => {
+    added = added.map((item) => ({ ...item, ...next }));
+  };
 }
 
 const newRow = async () =>
   screen.findByRole("link", { name: /^D-90001-PLAT: /u });
+
+/** The row of the proposal that was logged elsewhere: the first, and the only one of it. */
+async function loggedRow() {
+  await newRow();
+  const list = within(screen.getByRole("list", { name: "Decisions" }));
+  const [row] = list.getAllByRole("listitem");
+
+  if (!row) throw new Error("The log is empty.");
+
+  await within(row).findByRole("link", { name: /^D-90001-PLAT: /u });
+
+  return within(row);
+}
 
 describe("the decisions log while the stream is open", () => {
   it("adds a decision logged elsewhere to the list and to its tab's count, and reads nothing for a comment", async () => {
@@ -113,27 +134,34 @@ describe("the decisions log while the stream is open", () => {
   });
 
   it("says that a proposal has no primary issue once that issue moves away", async () => {
-    const ordinary = { hasChoices: false, primaryIssueId: "issue-1" };
+    const id = issueIdOf("PLAT-12");
 
-    await logElsewhere(ordinary);
+    const change = await logElsewhere({
+      hasChoices: false,
+      primaryIssueId: id,
+      issues: {
+        count: 1,
+        items: [{ id, identifier: "PLAT-12", title: "Linked" }],
+      },
+    });
+
     const { live, services } = await renderLive("/decisions");
 
-    await newRow();
+    const before = await loggedRow();
 
+    expect(before.queryByText("No primary issue")).toBeNull();
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
       expect(services.queryClient.isFetching()).toBe(0);
     });
-    const labels = () => screen.queryAllByText("No primary issue").length;
-    const before = labels();
 
-    await logElsewhere({ ...ordinary, primaryIssueId: null });
+    change({ primaryIssueId: null, issues: { count: 0, items: [] } });
     act(() => {
-      live.change("PLAT", "issue-1", "MOB-77", "issueMoved");
+      live.change("PLAT", id, "MOB-77", "issueMoved");
     });
 
-    await waitFor(() => {
-      expect(labels()).toBe(before + 1);
+    await waitFor(async () => {
+      expect((await loggedRow()).getByText("No primary issue")).toBeVisible();
     });
   });
 });
