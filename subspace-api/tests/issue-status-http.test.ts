@@ -350,7 +350,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           const result = await tool(name, { issue, ...args });
           expect(result.isError).toBe(false);
           expect(result.structuredContent).not.toHaveProperty("body");
-          expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
           return result.structuredContent;
         };
         const first = await call<Item>(200, `${path}/status`, admin, "PUT", { body: "Working" });

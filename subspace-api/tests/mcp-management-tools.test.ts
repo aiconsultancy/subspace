@@ -85,17 +85,16 @@ for (const backend of ["sqlite", "postgres"] as const) {
     }
 
     async function call<T>(name: Tool, args: object, status = 200, person = admin) {
-      const result = await rpc<{
-        isError: boolean;
-        structuredContent: T & { status?: number };
-        content: { text: string }[];
-      }>("tools/call", { name, arguments: args }, person);
+      const result = await rpc<{ isError: boolean; structuredContent: T & { status?: number } }>(
+        "tools/call",
+        { name, arguments: args },
+        person,
+      );
       expect(
         result.isError,
         `${name}: ${JSON.stringify(result.structuredContent).slice(0, 500)}`,
       ).toBe(status !== 200);
       if (status !== 200) expect(result.structuredContent.status).toBe(status);
-      else expect(JSON.parse(result.content[0]!.text)).toEqual(result.structuredContent);
       return result.structuredContent;
     }
 

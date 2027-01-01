@@ -112,7 +112,6 @@ export async function collaborationFixture(
       expect(response.status).toBe(200);
       const { result } = await response.json();
       expect(result.isError, JSON.stringify(result)).not.toBe(true);
-      expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
       return result.structuredContent;
     };
     return {

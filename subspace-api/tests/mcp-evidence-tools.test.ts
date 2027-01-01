@@ -1138,6 +1138,8 @@ for (const engine of ["sqlite", "postgres"] as const) {
         addUploads: entry.media.map(() => reference),
       };
       const before = await activity(id);
+      const entries = await list(issue, captain);
+      const author = entries.items[0]!.createdBy.userId;
       const blobs = await api.blobNames();
       const put = api.store.put;
       const writes = spyOn(api.store, "put")
@@ -1155,8 +1157,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(failed.isError).toBe(true);
       expect(writes).toHaveBeenCalledTimes(2);
       writes.mockRestore();
-      const [unchanged] = (await list(issue, captain)).items;
-      expect(unchanged).toMatchObject({ ...entry, title: "Full entry", note: null });
+      expect(await list(issue, captain)).toEqual(entries);
       expect(await activity(id)).toEqual(before);
       expect(await api.blobNames()).toEqual(blobs);
 
@@ -1193,13 +1194,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
           expect.objectContaining({ data: { evidenceId: entry.id, relayedCrew } }),
           ...removals.map((removedMediaId) =>
             expect.objectContaining({
-              actor: expect.objectContaining({ userId: unchanged!.createdBy.userId }),
+              actor: expect.objectContaining({ userId: author }),
               data: { evidenceId: entry.id, relayedCrew, removedMediaId },
             }),
           ),
           ...added.map(({ id: addedMediaId }) =>
             expect.objectContaining({
-              actor: expect.objectContaining({ userId: unchanged!.createdBy.userId }),
+              actor: expect.objectContaining({ userId: author }),
               data: { evidenceId: entry.id, relayedCrew, addedMediaId },
             }),
           ),
