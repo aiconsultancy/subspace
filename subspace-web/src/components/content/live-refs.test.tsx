@@ -1,13 +1,11 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { keepSharedReads } from "@/app/shared-reads.ts";
 import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
 import { ActivityList } from "@/pages/issues/components/conversation/ActivityList.tsx";
-import { liveTestTransport } from "@/test/live-transport.ts";
+import { openSession } from "@/test/live-session.ts";
 import { answerCalls } from "@/test/reference-cards.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createPageServices } from "@/test/services.ts";
 
 import { Markdown, RefText } from "./index.ts";
 
@@ -43,12 +41,9 @@ describe("live reference tiles", () => {
   ])(
     "follow a decision whose project nothing else in the $text names",
     async ({ content, without }) => {
-      const live = liveTestTransport();
-      const services = await createPageServices({ transport: live.transport });
+      const { stream: live, ...services } = await openSession([]);
 
       answerCalls({ title: "Shown" });
-      keepSharedReads(services);
-      services.live.start();
       renderWithProviders(content, services);
 
       await screen.findByRole("link", { name });
