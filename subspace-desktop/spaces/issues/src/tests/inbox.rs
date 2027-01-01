@@ -4,6 +4,7 @@
 mod comments;
 mod documents;
 mod fixture;
+mod opening;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,7 +15,7 @@ use gpui_kit::{Entity, Modifiers, Subscription, TestAppContext, VisualTestContex
 use serde_json::{Value, json};
 use subspace_framework::contracts::decisions::{OpenDecision, comment_link, link};
 use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration};
-use subspace_framework::dashboard::{BoardNavigation, Dashboard as _, DashboardEvent, Toast};
+use subspace_framework::dashboard::{Dashboard as _, DashboardEvent, Toast};
 use subspace_issues_core::inbox::Chip;
 
 use super::offline::{Offline, board_with_hub, offline_with, settle_board};
@@ -139,13 +140,24 @@ pub(super) fn toasts(
     board: &Entity<Issues>,
     cx: &mut VisualTestContext,
 ) -> (Rc<RefCell<Vec<Toast>>>, Subscription) {
+    let toast = |event: &DashboardEvent| match event {
+        DashboardEvent::Toast(toast) => Some(toast.clone()),
+        _ => None,
+    };
+    emitted(board, toast, cx)
+}
+
+/// What the board emits from now on, as far as `pick` takes it.
+fn emitted<T: 'static>(
+    board: &Entity<Issues>,
+    pick: impl Fn(&DashboardEvent) -> Option<T> + 'static,
+    cx: &mut VisualTestContext,
+) -> (Rc<RefCell<Vec<T>>>, Subscription) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let sink = seen.clone();
     let subscription = cx.update(|_, cx| {
         cx.subscribe(board, move |_, event, _| {
-            if let DashboardEvent::Toast(toast) = event {
-                sink.borrow_mut().push(toast.clone());
-            }
+            sink.borrow_mut().extend(pick(event));
         })
     });
     (seen, subscription)
@@ -250,64 +262,4 @@ fn a_narrow_pane_folds_the_chips_into_a_types_menu_that_stays_open(cx: &mut Test
     cx.update(|w, cx| crate::tests::click_id(w, ("menu-option", 0_usize), cx));
     render(cx);
     cx.update(|_, cx| assert!(board.read(cx).inbox.filter.chips.is_empty()));
-}
-
-#[gpui_kit::test]
-fn a_decision_notification_opens_its_decision(cx: &mut TestAppContext) {
-    let answering = ("fixture-decisions", DECISIONS);
-    assert_eq!(
-        opens(&fixture(), DECISION_COMMENT, answering, cx),
-        link(DECISION)
-    );
-}
-
-#[gpui_kit::test]
-fn a_decision_notification_opens_its_comment_and_returns_to_the_inbox(cx: &mut TestAppContext) {
-    assert_eq!(
-        opens(
-            &comments::comments(),
-            DECISION_COMMENT,
-            ("fixture-decisions", DECISIONS),
-            cx
-        ),
-        comment_link(DECISION, "q")
-    );
-}
-
-/// Where a double click on `row` leads, while a Space answers as `answering`
-/// does. Its way back leads to this account's Inbox only.
-fn opens(
-    offline: &Offline,
-    row: &'static str,
-    answering: (&'static str, BoardContracts),
-    cx: &mut TestAppContext,
-) -> Option<String> {
-    let (board, cx) = opened(offline, cx);
-    cx.update(|_, cx| {
-        contracts::install(vec![(crate::ID, Issues::contracts()), answering], cx);
-    });
-    let navigations: Rc<RefCell<Vec<BoardNavigation>>> = Rc::default();
-    let sink = navigations.clone();
-    let _subscription = cx.update(|_, cx| {
-        cx.subscribe(&board, move |_, event, _| {
-            if let DashboardEvent::Navigate(navigation) = event {
-                sink.borrow_mut().push(navigation.clone());
-            }
-        })
-    });
-    cx.update(|window, cx| window.double_click(row, cx));
-    render(cx);
-    let opened = navigations
-        .borrow()
-        .last()
-        .map(|navigation| navigation.url.to_string());
-    let origin = navigations.borrow().last().unwrap().origin.clone().unwrap();
-    cx.update(|window, cx| {
-        board.update(cx, |board, cx| {
-            assert!(board.return_to(&origin.key, window, cx));
-            board.reset_inbox(cx);
-            assert!(!board.return_to(&origin.key, window, cx));
-        });
-    });
-    opened
 }

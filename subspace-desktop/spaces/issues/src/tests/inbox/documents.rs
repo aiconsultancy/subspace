@@ -79,7 +79,7 @@ fn a_document_notification_opens_the_document_at_its_comment(cx: &mut TestAppCon
         (AGENT_COMMENT, Some("root")),
         (DECISION_COMMENT, None),
     ] {
-        let opened = opens(&documents(), row, ("fixture-projects", DOCUMENTS), cx);
+        let opened = opening::opens(&documents(), row, ("fixture-projects", DOCUMENTS), cx);
         assert_eq!(
             opened.as_deref().and_then(from_link),
             Some((DOCUMENT, comment))
