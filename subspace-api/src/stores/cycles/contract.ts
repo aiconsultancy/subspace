@@ -5,6 +5,7 @@ import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { cycleResults, cycles, issues, projects, states, stateTypes } from "../../schema";
 import type { AuditFields } from "../audit/contract";
+import type { IssueActivity } from "../issue-activity/activity";
 import type { issueSummariesInOrder } from "../issue-summary/summary";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
@@ -71,6 +72,7 @@ export type CycleReads = {
 
 /** The writes a cycle change makes. The caller's transaction supplies the locks and atomicity. */
 export type CycleWrites = {
+  readonly member: Member;
   readonly lockIssues: () => Query<void>;
   /** Sets the schedule and bumps the version, only from the version the caller checked. */
   readonly saveSettings: (
@@ -90,12 +92,13 @@ export type CycleWrites = {
   readonly deleteCycle: (projectId: string, cycleId: string) => Query<void>;
   readonly setLastCycleNumber: (projectId: string, number: number) => Query<void>;
   readonly insertResult: (row: CycleResultInput) => Query<void>;
-  /** Assigns the issues to a cycle, or clears it, and bumps their versions and records activity. */
+  /** Assigns the issues to a cycle, or clears it, and bumps their versions. */
   readonly assignIssues: (
-    issues: readonly IssueRow[],
+    ids: readonly string[],
     cycleId: string | null,
     cycleJoinedAt: Date | null,
   ) => Query<void>;
+  readonly appendActivities: (activities: readonly IssueActivity[]) => Query<void>;
   readonly audit: (fields: AuditFields) => Query<void>;
 };
 

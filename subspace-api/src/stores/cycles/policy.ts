@@ -5,6 +5,7 @@ import { problem } from "../../problems";
 import { type CycleSettings, projectDto } from "../../projects";
 import { cycleStartDays } from "../../schema";
 import { dateTimeOrNull, today } from "../../validation";
+import { issueActivityInput } from "../issue-activity/activity";
 import type {
   CycleOutcome,
   CycleReads,
@@ -136,14 +137,23 @@ function cycleAudit(
   });
 }
 
-function assignCycle(
-  store: Pick<CycleStore, "assignIssues">,
-  issue: IssueRow,
-  next: CycleRow | null,
-  joinedAt?: Date,
+const assignCycle = Effect.fnUntraced(function* (
+  store: CycleStore,
+  issues: readonly IssueRow[],
+  cycleId: string | null,
+  joinedAt: Date | null,
 ) {
-  return store.assignIssues([issue], next?.id ?? null, next ? (joinedAt ?? new Date()) : null);
-}
+  const ids = issues.map(({ id }) => id);
+  yield* store.assignIssues(ids, cycleId, joinedAt);
+  const activities = issues.map((issue) =>
+    issueActivityInput(store.member, issue.id, "issue.changed", {
+      fields: ["cycleId"],
+      previousCycleId: issue.cycleId,
+      cycleId,
+    }),
+  );
+  yield* store.appendActivities(activities);
+});
 
 function closeCycle(
   store: CycleStore,
@@ -181,9 +191,9 @@ function closeCycle(
       if (!closed) {
         yield* assignCycle(
           store,
-          issue,
-          carry || null,
-          carry ? new Date(carry.startDate) : undefined,
+          [issue],
+          carry ? carry.id : null,
+          carry ? new Date(carry.startDate) : null,
         );
         if (!carry) released++;
       }
@@ -204,7 +214,7 @@ function closeCycle(
 function removePending(store: CycleStore, cycle: CycleRow) {
   return Effect.gen(function* () {
     const enrolled = yield* store.enrolledIssues(cycle.id);
-    for (const issue of enrolled) yield* assignCycle(store, issue, null);
+    for (const issue of enrolled) yield* assignCycle(store, [issue], null, null);
     yield* store.deleteCycle(cycle.projectId, cycle.id);
     yield* cycleAudit(store, cycle, "cycleDeleted");
     return enrolled.length;
@@ -385,7 +395,7 @@ export function addCycleIssuesWith(store: CycleStore, id: string, references: re
     if (eligible.length > 500)
       return yield* Effect.fail(problem(400, "Add at most 500 issues at a time."));
     if (eligible.length) {
-      yield* store.assignIssues(eligible, cycle.id, new Date());
+      yield* assignCycle(store, eligible, cycle.id, new Date());
       yield* cycleAudit(store, cycle, "cycleIssuesAdded", {
         added: eligible.length,
         skipped: skipped.length,

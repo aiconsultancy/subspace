@@ -9,6 +9,7 @@ import { mintDevToken } from "../src/auth";
 import { addCycleIssues } from "../src/cycles";
 import { databaseLayer } from "../src/db";
 import { SelectedDatabase, type SelectedDatabaseValue } from "../src/db/selected";
+import { issueTextValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
 import { createIssue, editIssue, getIssue, issueTimeline } from "../src/issues";
@@ -29,11 +30,35 @@ const cycle = {
   organisationId: ids.org,
   projectId: ids.src,
   id: id(80),
-  number: 1,
+  number: 2,
   state: "upcoming" as const,
   startDate: "2026-01-05",
   endDate: "2026-01-11",
 };
+const closedCycle = {
+  ...cycle,
+  id: id(84),
+  state: "closed" as const,
+  number: 1,
+  startDate: "2025-12-29",
+  endDate: "2026-01-04",
+  finishedAt: new Date("2026-01-05T00:00:00Z"),
+};
+const batchIssues = Array.from({ length: 68 }, (_, index) => {
+  const number = 1000 + index;
+  return {
+    id: id(number),
+    organisationId: ids.org,
+    projectId: ids.src,
+    stateId: ids.srcBacklog,
+    createdById: ids.member,
+    number,
+    identifier: `SRC-${number}`,
+    title: "Work item",
+    summary: "A fixture issue.",
+    cycleId: index === 0 ? closedCycle.id : null,
+  };
+});
 const alias = { organisationId: ids.org, identifier: "OLD-2", issueId: ids.child };
 
 function checkWriteStatements(
@@ -62,7 +87,14 @@ function checkWriteStatements(
         title: "Updated work item",
       }),
     );
-    const enrolledIds = [ids.child, ids.standalone, created.result.id, child.result.id];
+    const batchIds = batchIssues.map(({ id }) => id);
+    const enrolledIds = [
+      ids.child,
+      ids.standalone,
+      created.result.id,
+      child.result.id,
+      ...batchIds,
+    ];
     const beforeEnrolment = published.length;
     const duplicate = yield* run(
       addCycleIssues(member, cycle.id, [alias.identifier, alias.issueId]).pipe(
@@ -78,9 +110,12 @@ function checkWriteStatements(
         ids.standalone,
         created.result.identifier,
         child.result.id,
+        ...batchIds,
       ]),
     );
     const cycleEvents = published.slice(beforeEnrolment);
+    const reassigned = yield* run(getIssue(member, batchIssues[0]!.id));
+    expect(reassigned.result).toMatchObject({ version: 2, cycleId: cycle.id });
     const added = yield* run(
       addTodos(member, child.result.id, {
         items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
@@ -94,9 +129,11 @@ function checkWriteStatements(
       queries.filter((sql) => pattern.test(sql)).length;
     // The edit loads the issue and checks its parent once, so older trackers can still recover.
     expect(count(edited.queries, /^select .* from "issues" where/i)).toBe(2);
-    expect(enrolled.result.added).toBe(4);
+    expect(enrolled.result.added).toBe(72);
     expect(count(enrolled.queries, /^update "issues"/i)).toBe(1);
-    expect(count(enrolled.queries, /^insert into "issue_activity"/i)).toBe(1);
+    expect(count(enrolled.queries, /^insert into "issue_activity"/i)).toBe(
+      selected.backend === "sqlite" ? 2 : 1,
+    );
     expect(count(enrolled.queries, /from "issue_identifier_aliases"/i)).toBe(1);
     expect(count(added.queries, /update "issues"/i)).toBe(1);
     expect(count(added.queries, /^insert into "issue_activity"/i)).toBe(1);
@@ -117,14 +154,19 @@ function checkHiddenCycleIssue(
 ) {
   return Effect.gen(function* () {
     const before = published.length;
-    statements.length = 0;
-    const outcome = yield* addCycleIssues(member, cycle.id, ["SRC-1", hiddenAlias]).pipe(
-      Effect.provideService(SelectedDatabase, selected),
-      Effect.match({ onFailure: (error) => error, onSuccess: (result) => result }),
-    );
-    expect(outcome).toMatchObject({ status: 404, detail: "Issue not found." });
-    expect(statements.filter((query) => /^(update|insert|delete)\b/i.test(query))).toEqual([]);
-    expect(published).toHaveLength(before);
+    for (const references of [
+      ["SRC-1", hiddenAlias],
+      [ids.root, "DST-9"],
+    ]) {
+      statements.length = 0;
+      const outcome = yield* addCycleIssues(member, cycle.id, references).pipe(
+        Effect.provideService(SelectedDatabase, selected),
+        Effect.match({ onFailure: (error) => error, onSuccess: (result) => result }),
+      );
+      expect(outcome).toMatchObject({ status: 404, detail: "Issue not found." });
+      expect(statements.filter((query) => /^(update|insert|delete)\b/i.test(query))).toEqual([]);
+      expect(published).toHaveLength(before);
+    }
   });
 }
 
@@ -154,9 +196,13 @@ function checkCycleActivity(
 ) {
   const activities = activityRows.filter(({ data }) => data.cycleId === cycle.id);
   expect(activities.map(({ issueId }) => issueId).sort()).toEqual(enrolledIds.toSorted());
-  for (const { kind, data } of activities) {
+  for (const { issueId, kind, data } of activities) {
     expect(kind).toBe("issue.changed");
-    expect(data).toMatchObject({ fields: ["cycleId"], previousCycleId: null, cycleId: cycle.id });
+    expect(data).toMatchObject({
+      fields: ["cycleId"],
+      previousCycleId: issueId === batchIssues[0]!.id ? closedCycle.id : null,
+      cycleId: cycle.id,
+    });
   }
   const audits = auditRows.filter(({ changes }) => changes.cycleId === cycle.id);
   expect(
@@ -316,9 +362,6 @@ async function checkLegacyCursors(
         ids: remaining.map(({ id }) => id),
       });
     }
-    expect(traversals.map(({ ids }) => ids.filter((id) => id === anchor!.id).length)).toEqual([
-      0, 0,
-    ]);
     expect(traversals).toEqual(expected);
   } finally {
     await api.close();
@@ -339,7 +382,10 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
         Effect.provideService(SqliteClient, connection.$client),
       );
       yield* seedSqlite(db);
-      yield* db.insert(sqlite.cycles).values(cycle);
+      yield* db.insert(sqlite.cycles).values([closedCycle, cycle]);
+      yield* db
+        .insert(sqlite.issues)
+        .values(batchIssues.map((row) => ({ ...row, ...issueTextValues(row) })));
       yield* db.insert(sqlite.issueAliases).values(alias);
       const [row] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.member));
       const published: string[] = [];
@@ -439,7 +485,8 @@ test.skipIf(!testDatabase)(
             Effect.provide(PgDrizzle.DefaultServices),
           );
           yield* seedPostgres(db);
-          yield* db.insert(postgres.cycles).values(cycle);
+          yield* db.insert(postgres.cycles).values([closedCycle, cycle]);
+          yield* db.insert(postgres.issues).values(batchIssues);
           yield* db.insert(postgres.issueAliases).values(alias);
           const [row] = yield* db
             .select()

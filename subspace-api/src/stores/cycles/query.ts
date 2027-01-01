@@ -1,9 +1,7 @@
 import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
-import { issueActivityInput } from "../issue-activity/activity";
-import type { Member } from "../../identity";
-import type { CycleDates, CycleFinish, IssueRow } from "./contract";
+import type { CycleDates, CycleFinish } from "./contract";
 
 type CycleTables = Pick<
   typeof postgres | typeof sqlite,
@@ -27,8 +25,6 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
     cycle: (id: string) => and(eq(cycles.organisationId, organisationId), eq(cycles.id, id)),
     projectCycles: projectScope,
     project,
-    issues: (ids: readonly string[]) =>
-      and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)),
     issueStateJoin: and(
       eq(states.organisationId, organisationId),
       eq(states.id, issues.stateId),
@@ -79,12 +75,15 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
       update ${projects} set ${sql.identifier(projects.lastCycleNumber.name)} = ${sql.param(number, projects.lastCycleNumber)}
       where ${project(projectId)}
     `,
+    assignIssues: (
+      ids: readonly string[],
+      cycleId: string | null,
+      joinedAt: Date | null,
+      clock: SQL,
+    ) => sql`update ${issues} set cycle_id = ${cycleId},
+        cycle_joined_at = ${sql.param(joinedAt, issues.cycleJoinedAt)},
+        version = ${issues.version} + 1, updated_at = ${clock}, last_activity_at = ${clock}
+      where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, ids))}
+    `,
   };
 }
-
-export const cycleAssignmentActivity = (member: Member, issue: IssueRow, cycleId: string | null) =>
-  issueActivityInput(member, issue.id, "issue.changed", {
-    fields: ["cycleId"],
-    previousCycleId: issue.cycleId,
-    cycleId,
-  });

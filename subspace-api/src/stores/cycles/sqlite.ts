@@ -1,4 +1,4 @@
-import { asc, inArray, sql } from "drizzle-orm";
+import { asc, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -24,7 +24,7 @@ import {
   reconcileCyclesWith,
 } from "./policy";
 import { lookupIssuesSqlite } from "../issue-lookup/sqlite";
-import { cycleAssignmentActivity, cycleQueries } from "./query";
+import { cycleQueries } from "./query";
 
 /** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
 export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): CycleReads {
@@ -115,6 +115,7 @@ export function cyclesSqlite(
   const query = cycleQueries(sqlite, org);
   return {
     ...cycleReadsSqlite(tx, member),
+    member,
     lockIssues: () => Effect.void,
     saveSettings: (projectId, cycleSettings, version) =>
       tx
@@ -164,21 +165,11 @@ export function cyclesSqlite(
         })
         .onConflictDoNothing()
         .pipe(Effect.asVoid),
-    assignIssues: (rows, cycleId, cycleJoinedAt) =>
-      Effect.gen(function* () {
-        yield* tx
-          .update(sqlite.issues)
-          .set({
-            cycleId,
-            cycleJoinedAt,
-            version: sql`${sqlite.issues.version} + 1`,
-            updatedAt: sqlite.epochMilliseconds,
-            lastActivityAt: sqlite.epochMilliseconds,
-          })
-          .where(query.issues(rows.map((issue) => issue.id)));
-        const activities = rows.map((issue) => cycleAssignmentActivity(member, issue, cycleId));
-        yield* append(activities);
-      }),
+    assignIssues: (ids, cycleId, joinedAt) =>
+      tx
+        .run(query.assignIssues(ids, cycleId, joinedAt, sqlite.epochMilliseconds))
+        .pipe(Effect.asVoid),
+    appendActivities: append,
     audit: (fields) => recordAuditSqlite(tx, member, fields).pipe(Effect.asVoid),
   };
 }

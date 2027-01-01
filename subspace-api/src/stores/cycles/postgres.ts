@@ -12,7 +12,7 @@ import { recordAuditPostgres } from "../audit/postgres";
 import { appendPostgresIssueActivities } from "../issue-activity/postgres";
 import type { CycleStore } from "./contract";
 import { lookupIssuesPostgres } from "../issue-lookup/postgres";
-import { cycleAssignmentActivity, cycleQueries } from "./query";
+import { cycleQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 
@@ -22,6 +22,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
   const query = cycleQueries({ cycles, cycleResults, issues, projects, states }, org);
   const scoped = () => postgresInitiativeAuthorisation(db).scoped(member);
   return {
+    member,
     lockIssues: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
     project: (reference) => readProject(db, member, reference),
     requireProjectWrite: (reference) => readProjectForWrite(db, member, reference),
@@ -113,21 +114,11 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .values({ organisationId: org, ...row })
         .onConflictDoNothing()
         .pipe(Effect.asVoid),
-    assignIssues: (rows, cycleId, cycleJoinedAt) =>
-      Effect.gen(function* () {
-        yield* db
-          .update(issues)
-          .set({
-            cycleId,
-            cycleJoinedAt,
-            version: sql`${issues.version} + 1`,
-            updatedAt: sql`now()`,
-            lastActivityAt: sql`now()`,
-          })
-          .where(query.issues(rows.map((issue) => issue.id)));
-        const activities = rows.map((issue) => cycleAssignmentActivity(member, issue, cycleId));
-        yield* appendPostgresIssueActivities(db, activities);
-      }),
+    assignIssues: (ids, cycleId, joinedAt) =>
+      db
+        .execute(query.assignIssues(ids, cycleId, joinedAt, sql`now()`), "objects")
+        .pipe(Effect.asVoid),
+    appendActivities: (activities) => appendPostgresIssueActivities(db, activities),
     audit: (fields) => recordAuditPostgres(db, member, fields).pipe(Effect.asVoid),
   };
 }
