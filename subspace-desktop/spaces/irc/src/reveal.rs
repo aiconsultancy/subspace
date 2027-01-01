@@ -3,21 +3,23 @@
 //! what was restored, is asked for around its time first.
 
 use gpui_kit::Context;
-use subspace_client_irc::{BufferKey, ThreadRoots};
+use subspace_client_irc::BufferKey;
 use subspace_framework::dashboard::full_text::{Hit, ReadPermit};
 use subspace_framework::dashboard::{DashboardEvent, Toast, full_text_service};
 
-use crate::{Irc, dock, store, view};
+use crate::{Irc, store, view};
 
 const GONE: &str = "This message is no longer on the server.";
 const JOIN_REFUSED: &str = "Could not join the linked thread's channel.";
 
+mod held;
 mod request;
 mod thread_link;
 
+use held::settled;
 pub(crate) use request::reply;
 pub(crate) use thread_link::open_thread;
-use thread_link::{request_thread, show_conversation};
+use thread_link::{open_retained_replies, request_thread};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loading {
@@ -69,13 +71,6 @@ pub(crate) fn open(board: &mut Irc, hit: &Hit, permit: &ReadPermit, cx: &mut Con
     if !settled(board, cx) {
         hub.update(cx, |hub, _| hub.load_around(&navigation));
     }
-}
-
-fn supports_threads(board: &Irc, buffer: &BufferKey, cx: &Context<Irc>) -> bool {
-    board.hub.as_ref().is_some_and(|hub| {
-        let roster = hub.read(cx).roster(&buffer.network, cx);
-        crate::thread::has_tab(&roster, buffer)
-    })
 }
 
 /// The navigation of `hit`, when its permit holds and it is this app's IRC
@@ -147,79 +142,4 @@ fn finish(board: &mut Irc, pending: &Pending, cx: &mut Context<Irc>) {
         GONE
     };
     cx.emit(DashboardEvent::Toast(Toast::info(message)));
-}
-
-/// Scrolls to the waiting line when its buffer holds it. True when it did.
-fn settled(board: &mut Irc, cx: &mut Context<Irc>) -> bool {
-    let Some(pending) = board.reveal.clone() else {
-        return true;
-    };
-    let Some((seq, id, reply)) = board.hub.as_ref().and_then(|hub| {
-        let line = hub
-            .read(cx)
-            .state
-            .buffer(&pending.buffer)?
-            .entries
-            .iter()
-            .find(|entry| {
-                if pending.thread {
-                    entry.line.id.as_deref() == Some(pending.id.as_str())
-                } else {
-                    store::document_id(&entry.line) == pending.id
-                }
-            })?;
-        Some((line.seq, line.line.id.clone(), line.line.reply_to.is_some()))
-    }) else {
-        return false;
-    };
-    board.reveal = None;
-    if pending.reply.is_some() {
-        request::deliver(board, pending, true, cx);
-        return true;
-    }
-    let in_thread = pending.thread || reply && supports_threads(board, &pending.buffer, cx);
-    dock::with_window(board, cx, move |board, window, cx| {
-        if in_thread && let Some(id) = id {
-            if pending.open_after_load {
-                show_conversation(board, &pending.buffer, window, cx);
-            }
-            if board.dock.focused.as_ref() == Some(&pending.buffer) {
-                if let Some(view) = board.dock.open.get(&pending.buffer) {
-                    view.entity.update(cx, |v, cx| v.show_messages(cx));
-                }
-                crate::thread::open(board, &pending.buffer, id, window, cx);
-            }
-        } else if let Some(hosted) = board.dock.open.get(&pending.buffer) {
-            hosted
-                .entity
-                .update(cx, |conversation, cx| conversation.reveal(seq, cx));
-        }
-    });
-    true
-}
-
-/// The original expired or the server couldn't load it. Its retained replies
-/// can still open together using one of their message IDs.
-fn open_retained_replies(board: &mut Irc, pending: &Pending, cx: &mut Context<Irc>) -> bool {
-    let Some(id) = board.hub.as_ref().and_then(|hub| {
-        let held = hub.read(cx).state.buffer(&pending.buffer)?;
-        let lines = held.entries.iter().map(|entry| &entry.line);
-        let roots = ThreadRoots::new(&pending.buffer, lines.clone());
-        lines
-            .filter(|line| roots.root(line) == Some(pending.id.as_str()))
-            .find_map(|line| line.id.clone())
-    }) else {
-        return false;
-    };
-    let buffer = pending.buffer.clone();
-    let open_after_load = pending.open_after_load;
-    dock::with_window(board, cx, move |board, window, cx| {
-        if open_after_load {
-            show_conversation(board, &buffer, window, cx);
-        }
-        if board.dock.focused.as_ref() == Some(&buffer) {
-            crate::thread::open(board, &buffer, id, window, cx);
-        }
-    });
-    true
 }

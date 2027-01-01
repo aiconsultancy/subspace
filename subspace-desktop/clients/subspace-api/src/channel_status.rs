@@ -1,7 +1,12 @@
 //! Read a single fleet snapshot or page through one channel's previous briefings.
 //! Keep these personal responses in the signed-in session only.
 use crate::{Backend, Client, Error};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+
+mod updates;
+pub use crate::live::ASK_AGAIN;
+pub use updates::{ChannelUpdate, ChannelUpdates};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +17,10 @@ pub struct ChannelStatus {
     /// Absent on servers that only generate a tracker summary.
     #[serde(default)]
     pub confirmed: bool,
+    /// When the officer last renewed it. An officer that stops is overdue
+    /// after three minutes, and nothing announces that. Older servers omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<DateTime<Utc>>,
     pub current: Option<Briefing>,
     pub actions: Vec<Action>,
     #[serde(default)]

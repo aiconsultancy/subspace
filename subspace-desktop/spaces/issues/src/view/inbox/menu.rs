@@ -10,8 +10,8 @@ use subspace_framework::dashboard::row_menu::{GroupedMenu, MenuCommand, MenuGrou
 use subspace_framework::lucide::IconName;
 
 use crate::Issues;
+use crate::inbox::Target;
 use crate::inbox::keys::{ToggleCheck, ToggleRead};
-use crate::inbox::{Record, Target};
 
 /// Builds the row's menu as it opens, from the board as it is then.
 pub(super) fn builder(
@@ -111,27 +111,30 @@ fn open(issues: &Issues, id: &str, weak: &WeakEntity<Issues>) -> MenuCommand {
 }
 
 /// Follow or Unfollow a row's issue: what it says, its glyph, the issue and
-/// whether it follows.
+/// whether it follows, if its detail says by now.
 pub(super) struct FollowChoice {
     pub(super) label: String,
     pub(super) icon: IconName,
     pub(super) issue: String,
-    pub(super) follow: bool,
+    pub(super) follow: Option<bool>,
 }
 
-/// Follow or Unfollow the row's issue, once its detail says which applies.
+/// Follow or Unfollow the row's issue, as its detail says. A menu keeps the
+/// words it opened with, so while the detail is on its way it offers both,
+/// and choosing it finds out which applies.
 pub(super) fn follow_for(issues: &Issues, id: &str) -> Option<FollowChoice> {
     let item = issues.inbox.notification(id)?;
-    let Some(Target::Issue(issue)) = Target::of(item) else {
+    let Some(target @ Target::Issue(issue)) = &Target::of(item) else {
         return None;
     };
-    let (verb, icon, follow) = super::follow_choice(issues, &issue)?;
-    let reference = issues
-        .inbox
-        .records
-        .get(&Target::Issue(issue.clone()))
-        .and_then(Record::identifier)
-        .unwrap_or_default();
+    let records = &issues.inbox.records;
+    let coming = item.record_identifier.is_some() && records.get(target).is_none();
+    let (verb, icon, follow) = match super::follow_choice(issues, issue) {
+        Some((verb, icon, follow)) => (verb, icon, Some(follow)),
+        None if coming => ("Follow or unfollow", IconName::Bell, None),
+        None => return None,
+    };
+    let (reference, issue) = (records.reference(item), issue.clone());
     Some(FollowChoice {
         label: format!("{verb} {reference}").trim_end().to_owned(),
         icon,

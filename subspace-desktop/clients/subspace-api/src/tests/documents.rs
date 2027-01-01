@@ -9,7 +9,7 @@ use subspace_framework::client_test_support::Mock;
 use crate::{Client, documents::NewProjectDocument};
 
 mod comments;
-mod core;
+pub(super) mod core;
 mod drafts;
 mod favourites;
 mod issues;
@@ -23,7 +23,7 @@ mod writes;
 
 const ORG: &str = "00000000-0000-4000-8000-000000000001";
 const PROJECT: &str = "00000000-0000-4000-8000-000000000002";
-const DOCUMENT: &str = "00000000-0000-4000-8000-000000000003";
+pub(super) const DOCUMENT: &str = "00000000-0000-4000-8000-000000000003";
 const TYPE: &str = "00000000-0000-4000-8000-000000000004";
 const ISSUE: &str = "00000000-0000-4000-8000-000000000005";
 const TITLE: &str = "Release & review";

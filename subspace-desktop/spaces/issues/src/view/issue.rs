@@ -104,7 +104,7 @@ fn open_tabs(issues: &Issues, open: &IssueSnapshot, cx: &mut Context<Issues>) ->
     let title = header::tab_title(open.detail().map(|detail| detail.fields.title.as_str()));
     let list = tabs::tab(TabSpec::new(view.label(), view.icon()))
         .on_click(cx.listener(|this, _, window, cx| this.back_to_list(window, cx)));
-    let key = open.identifier().to_owned();
+    let key = open.key().to_owned();
     // The key, then the title once it has loaded.
     let spec = match loaded_title(title) {
         Some(title) => TabSpec::new(title, IconName::CircleDot).key(key),

@@ -24,7 +24,7 @@ async fn a_decision_hint_reads_as_a_typed_record() {
     peer.decision_hint(HINT);
     peer.decision_hint(&HINT.replace("comment.created", "decision.archived"));
     peer.decision_hint(r#"{"identifier":"D-0042"}"#);
-    assert!(matches!(stream.next().await, Ok(Record::Ready)));
+    assert!(matches!(stream.next().await, Ok(Record::Ready { .. })));
     let Ok(Record::DecisionChanged(hint)) = stream.next().await else {
         panic!("expected a decision hint");
     };

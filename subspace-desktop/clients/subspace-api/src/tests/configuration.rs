@@ -82,6 +82,7 @@ fn loopback_agent_disables_proxies_and_production_keeps_the_shared_configuration
     }
     let production = crate::transport::agent_for(
         &url::Url::parse("https://api.fixture.example.test/api").unwrap(),
+        &Default::default(),
     );
     let shared = subspace_framework::core::http::agent();
     assert_eq!(

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{Client, Error, PageRequest, backend::Feature, model::Page, transport::PAGE_SIZE};
 
-const FEATURE: Option<Feature> = Some(Feature::DocumentFavourites);
+const FEATURES: &[Feature] = &[Feature::DocumentFavourites];
 
 // qual:allow(coupling, oi) reason: "Favourites use the account-scoped document transport and the same rows and positions as pages."
 impl Client {
@@ -21,7 +21,7 @@ impl Client {
         self.read_documents(Request {
             path: vec!["me", "document-favourites"],
             query: page.parameters(PAGE_SIZE)?,
-            feature: FEATURE,
+            features: FEATURES,
             ..Default::default()
         })
     }
@@ -38,7 +38,7 @@ impl Client {
             Request {
                 path: vec!["me", "document-favourites", document],
                 body,
-                feature: FEATURE,
+                features: FEATURES,
                 ..Default::default()
             },
             WriteMethod::Put,
@@ -49,7 +49,7 @@ impl Client {
         self.write_document_empty(
             Request {
                 path: vec!["me", "document-favourites", document],
-                feature: FEATURE,
+                features: FEATURES,
                 ..Default::default()
             },
             WriteMethod::Delete,

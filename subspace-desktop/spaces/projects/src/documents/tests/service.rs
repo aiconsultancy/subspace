@@ -18,7 +18,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use subspace_api_client::Client;
+use subspace_api_client::{Client, OpenStream};
 use subspace_framework::client_test_support::Mock;
 
 pub(crate) use self::{
@@ -179,6 +179,25 @@ impl Service {
 
     pub(crate) fn record(&self) -> MutexGuard<'_, Stored> {
         self.record.lock().unwrap()
+    }
+
+    /// From here on the Space's client follows live updates, as the app's
+    /// does. The service has none, so the answer stands in for an open stream.
+    pub(crate) fn follow_updates(&self) -> OpenStream {
+        let api = format!("{}/api", self.mock.base_url());
+        let client = Client::loopback(&api, None).unwrap();
+        let stream = client.open_stream();
+        STAND_IN.set(Some(client));
+        stream
+    }
+
+    /// How many times it was asked who is signed in.
+    pub(crate) fn asked_who(&self) -> usize {
+        let requests = self.mock.requests();
+        requests
+            .iter()
+            .filter(|seen| route(&seen.path) == "/me")
+            .count()
     }
 
     /// How many requests it was sent.

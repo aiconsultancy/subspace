@@ -7,6 +7,9 @@ use subspace_client_irc::{BufferKey, Line};
 use crate::markup::{PrRef, Ref};
 use crate::{Irc, comms::Summary, hub::Hub};
 
+/// The longest thread root ID the API accepts, in bytes.
+const MAX_THREAD_ROOT_ID: usize = 128;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Request {
     pub fleet: String,
@@ -35,7 +38,7 @@ pub(crate) fn channel_reply(action: &Action) -> bool {
 pub(crate) fn thread_root(action: &Action) -> Option<&str> {
     let root = action.thread_root_id.as_deref()?;
     (channel_reply(action)
-        && (1..=128).contains(&root.len())
+        && (1..=MAX_THREAD_ROOT_ID).contains(&root.len())
         && root
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))

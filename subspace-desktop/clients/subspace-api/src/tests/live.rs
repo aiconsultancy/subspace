@@ -1,10 +1,15 @@
 //! The desktop issue feed against loopback HTTP: authentication, event
 //! framing, reconnection, project scope and the reads that hints trigger.
+mod access;
 mod catalogue;
+mod channel_statuses;
 mod decisions;
 mod documents;
 mod during_load;
+mod features;
+mod gate;
 mod hints;
+mod limited_access;
 mod logging;
 mod refresh;
 mod scope;
@@ -146,6 +151,11 @@ async fn missing_refused_and_invalid_streams_are_classified() {
     assert_eq!(connect(&denied).await.err(), Some(LiveError::Refused));
     let json = Server::new(|_| (200, "{}".into()));
     assert_eq!(connect(&json).await.err(), Some(LiveError::Refused));
+    for passing in [429, 500, 502, 503, 504] {
+        let failing = Server::new(move |_| (passing, "{}".into()));
+        let error = connect(&failing).await.err();
+        assert_eq!(error, Some(LiveError::Network), "{passing}");
+    }
 }
 
 #[tokio::test]
@@ -163,7 +173,7 @@ async fn reads_fragmented_events_and_multiple_events_in_one_chunk() {
         .as_bytes(),
     );
     peer.close();
-    assert!(matches!(stream.next().await, Ok(Record::Ready)));
+    assert!(matches!(stream.next().await, Ok(Record::Ready { .. })));
     assert!(matches!(stream.next().await, Ok(Record::Other)));
     assert!(matches!(stream.next().await, Ok(Record::AccessChanged)));
     assert!(matches!(stream.next().await, Ok(Record::Changed(hint)) if hint.version == 2));
@@ -177,7 +187,7 @@ async fn malformed_hint_ends_the_stream() {
     let mut peer = server.peer();
     peer.ready();
     peer.chunk(b"event: issueChanged\ndata: {broken}\n\n");
-    assert!(matches!(stream.next().await, Ok(Record::Ready)));
+    assert!(matches!(stream.next().await, Ok(Record::Ready { .. })));
     assert_eq!(stream.next().await.err(), Some(LiveError::Protocol));
 }
 

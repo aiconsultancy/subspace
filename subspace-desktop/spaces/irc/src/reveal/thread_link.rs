@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use gpui_kit::{Context, Window};
-use subspace_client_irc::{BufferKey, Command, NetworkId, Target};
+use subspace_client_irc::{BufferKey, Command, NetworkId, Target, ThreadRoots};
 use subspace_framework::dashboard::{DashboardEvent, Toast};
 
 use super::{JOIN_REFUSED, Loading, Pending, settle};
@@ -131,4 +131,34 @@ pub(super) fn request_thread(hub: &mut crate::hub::Hub, pending: &Pending) {
         time: chrono::Utc::now(),
         from: None,
     });
+}
+
+/// The original expired or the server couldn't load it. Its retained replies
+/// can still open together using one of their message IDs.
+pub(super) fn open_retained_replies(
+    board: &mut Irc,
+    pending: &Pending,
+    cx: &mut Context<Irc>,
+) -> bool {
+    let Some(id) = board.hub.as_ref().and_then(|hub| {
+        let held = hub.read(cx).state.buffer(&pending.buffer)?;
+        let lines = held.entries.iter().map(|entry| &entry.line);
+        let roots = ThreadRoots::new(&pending.buffer, lines.clone());
+        lines
+            .filter(|line| roots.root(line) == Some(pending.id.as_str()))
+            .find_map(|line| line.id.clone())
+    }) else {
+        return false;
+    };
+    let buffer = pending.buffer.clone();
+    let open_after_load = pending.open_after_load;
+    dock::with_window(board, cx, move |board, window, cx| {
+        if open_after_load {
+            show_conversation(board, &buffer, window, cx);
+        }
+        if board.dock.focused.as_ref() == Some(&buffer) {
+            crate::thread::open(board, &buffer, id, window, cx);
+        }
+    });
+    true
 }
