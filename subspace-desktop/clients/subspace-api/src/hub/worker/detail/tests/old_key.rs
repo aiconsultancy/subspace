@@ -1,5 +1,5 @@
-//! An issue that was opened by the key it had before it moved. The API finds
-//! the issue and all that is under it by that key, but lists no decisions.
+//! An issue that was opened by the key it had before it moved. An older API
+//! finds the issue and all under it by that key, but lists no decisions.
 use crate::hub::{Hub, live::reread_issue, lock};
 use crate::tests::{common_path, connected, decisions::row, page, wait};
 use subspace_framework::client_test_support::Mock;

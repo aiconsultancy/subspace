@@ -3,11 +3,18 @@ import { approvalDecision } from "../decision-access/query";
 import type * as postgres from "../../schema";
 import type * as sqlite from "../../db/sqlite-schema";
 import { isUuid } from "../../validation";
+import { issueByReference } from "../issue-lookup/query";
 import type { DecisionFilterPlan, DecisionScope } from "./contract";
 
 type Tables = Pick<
   typeof postgres | typeof sqlite,
-  "decisions" | "decisionRevisions" | "projects" | "users" | "issues" | "decisionIssues"
+  | "decisions"
+  | "decisionRevisions"
+  | "projects"
+  | "users"
+  | "issues"
+  | "issueAliases"
+  | "decisionIssues"
 >;
 
 /**
@@ -65,9 +72,7 @@ export function decisionQueries(
                 eq(decisionIssues.decisionId, decisions.id),
                 issuesHidden,
                 visibleIssue,
-                "id" in issue
-                  ? eq(issues.id, issue.id.toLowerCase())
-                  : eq(issues.identifier, issue.identifier),
+                issueByReference(tables, organisationId, issue),
               )})`)
           : undefined,
       ),

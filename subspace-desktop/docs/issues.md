@@ -700,8 +700,8 @@ issue's own Back destination, including the original channel if you arrived
 from one. Opening a linked issue keeps that first destination too.
 
 The hub requests `GET /v1/decisions?issue=<identifier>&limit=50` only after
-the tab is selected. The identifier is the one that the issue has now: the API
-finds an issue by the keys it had before it moved, but lists no decisions for
+the tab is selected. The identifier is the one that the issue has now: an older
+API finds an issue by the keys it had before it moved, but lists no decisions for
 them. The hub follows opaque cursors and removes duplicate IDs
 without reordering. A repeated cursor ends **Show more** and keeps the rows
 already loaded. Issue refresh starts a fresh cursor chain and reads to
