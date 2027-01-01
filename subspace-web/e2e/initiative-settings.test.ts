@@ -19,6 +19,10 @@ test("archives an initiative and restores it before editing its child", async ({
   ).toBeVisible();
 
   await page.getByRole("link", { name: /Payments ·/u }).click();
+  // Its parent's page, with a settings button of its own, stays until then.
+  await expect(
+    page.getByRole("heading", { level: 1, name: "Payments" }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Initiative settings" }).click();
   await expect(
     page.getByText("Restore the archived parent before making changes."),
