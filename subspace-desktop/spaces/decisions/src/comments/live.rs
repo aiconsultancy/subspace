@@ -1,8 +1,8 @@
 //! Changes made elsewhere to the open decision: its project's update
 //! stream says what changed, and the decision with its comments, or only
 //! its comments, are read again while what shows stays in place. A
-//! reconnected stream reads the decision again, since hints sent meanwhile
-//! were missed. The stream belongs to the account it was opened for and
+//! stream that opens reads the decision again, since hints sent before were
+//! missed. The stream belongs to the account it was opened for and
 //! closes with the page.
 
 use gpui_kit::{AppContext as _, Context, Task};
@@ -66,7 +66,7 @@ impl Decisions {
             DecisionUpdate::Changed(hint) if hint.decision_id != open => {}
             DecisionUpdate::Changed(hint) if hint.touches_comments() => self.read_comments(cx),
             // A page read reads the comments again too.
-            DecisionUpdate::Changed(_) | DecisionUpdate::Resumed => self.read_page(cx),
+            DecisionUpdate::Changed(_) | DecisionUpdate::Opened => self.read_page(cx),
         }
     }
 }

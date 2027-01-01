@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Task};
 use subspace_api_client::hub::{Hub, IrcSnapshot, ReferenceCard};
+use subspace_api_client::initiatives::Catalog;
 use subspace_framework::contracts::issues::{
     Changed, CurrentScope, IssueScope, IssueState, IssueSummary, Refresh, Resolution,
     ResolutionState, Resolve, StateType,
@@ -29,6 +30,7 @@ const POLL: Duration = Duration::from_millis(100);
 pub(crate) struct Responder {
     pub(crate) hub: Hub,
     seen: (u64, u64),
+    directory: u64,
     _poll: Task<()>,
 }
 
@@ -66,6 +68,7 @@ impl Responder {
     fn new(hub: Hub, cx: &mut Context<Self>) -> Self {
         Self {
             seen: (hub.reference_version(), hub.hints()),
+            directory: hub.directory_changes(),
             hub,
             _poll: cx.spawn(async move |this, cx| {
                 loop {
@@ -98,6 +101,11 @@ impl Responder {
         if self.seen != version {
             self.seen = version;
             announce(cx);
+        }
+        let directory = self.hub.directory_changes();
+        if std::mem::replace(&mut self.directory, directory) != directory {
+            // A fleet may have another name, or an initiative another fleet.
+            Catalog::shared(cx).update(cx, Catalog::refresh_after_edit);
         }
         // The visible view observes this same timer for list/detail updates.
         cx.notify();
@@ -194,20 +202,89 @@ fn base_summary(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSummary {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
-    use subspace_framework::contracts::issues::ResolutionState;
-    use subspace_framework::dashboard::Dashboard as _;
+    use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
+    use subspace_api_client::{hub::Hub, initiatives::Catalog};
+    use subspace_framework::contracts::issues::{Changed, ResolutionState};
+    use subspace_framework::dashboard::{
+        Dashboard as _,
+        contracts::{self, BoardContracts, Declaration},
+    };
 
-    use crate::tests::offline::{board_with_hub, offline, settle_board, wait_for};
+    use crate::tests::{
+        offline::{Offline, board_with_hub, offline, settle_board, wait_for},
+        renewal::{QUIET, streaming},
+    };
+
+    fn listed<'a>(
+        fixture: &Offline,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<crate::Issues>, Hub, &'a mut VisualTestContext) {
+        let (board, cx) = board_with_hub(fixture, cx);
+        settle_board(&board, cx, |board| board.issue("issue:1").is_some());
+        let hub = cx.update(|_, cx| board.read(cx).hub.clone().unwrap());
+        (board, hub, cx)
+    }
+
+    #[gpui_kit::test]
+    fn a_changed_directory_reads_the_fleets_and_initiatives_again(cx: &mut TestAppContext) {
+        let fixture = offline();
+        let (_board, hub, cx) = listed(&fixture, cx);
+        let catalog = cx.update(|_, cx| Catalog::shared(cx));
+        let responder = cx.new(|cx| super::Responder::new(hub.clone(), cx));
+        let reads = |cx: &mut VisualTestContext| {
+            responder.update(cx, |responder, cx| responder.poll(cx));
+            catalog.read_with(cx, |catalog, _| catalog.reading())
+        };
+        cx.run_until_parked();
+        assert!(!reads(cx));
+        hub.announce_directory_for_test();
+        assert!(reads(cx));
+        cx.run_until_parked();
+        assert!(!reads(cx), "once");
+        hub.stop();
+    }
+
+    #[gpui_kit::test]
+    fn other_spaces_hear_of_a_hint_and_not_of_a_stream_that_goes_on(cx: &mut TestAppContext) {
+        const LISTENER: BoardContracts =
+            BoardContracts::new(&[Declaration::subscribes::<Changed>()]);
+        const HINT: &str = concat!(
+            "event: issueChanged\ndata: {\"projectKey\":\"SUB\",\"issueId\":\"1\",",
+            "\"identifier\":\"SUB-1\",\"version\":2}\n",
+        );
+        let (streams, _fixture, hub) = streaming(|_| None);
+        let (responder, heard) = cx.update(|cx| {
+            let boards = [
+                (crate::ID, crate::Issues::contracts()),
+                ("listener", LISTENER),
+            ];
+            contracts::install(boards.into(), cx);
+            let heard = cx.new(|_| 0);
+            let hear = |heard: &mut i32, _: &Changed, _: &mut Context<i32>| *heard += 1;
+            contracts::subscribe("listener", &heard, hear, cx).unwrap();
+            (super::attach(hub.clone(), cx), heard)
+        });
+        let mut told = || {
+            responder.update(cx, |responder, cx| responder.poll(cx));
+            heard.read_with(cx, |heard, _| *heard)
+        };
+        let (before, hints) = (told(), hub.hints());
+        streams.send(HINT).unwrap();
+        wait_for(|| hub.hints() == hints + 2);
+        let (after, inbox) = (told(), hub.inbox_hints());
+        assert!(after > before);
+        streams.send(QUIET).unwrap();
+        wait_for(|| hub.inbox_hints() > inbox);
+        assert_eq!(told(), after);
+        hub.stop();
+    }
 
     #[gpui_kit::test]
     fn channels_navigation_round_trips_a_responder_summary_into_issue_detail(
         cx: &mut TestAppContext,
     ) {
         let fixture = offline();
-        let (board, cx) = board_with_hub(&fixture, cx);
-        settle_board(&board, cx, |board| board.issue("issue:1").is_some());
-        let hub = cx.update(|_, cx| board.read(cx).hub.clone().unwrap());
+        let (board, hub, cx) = listed(&fixture, cx);
         hub.resolve_references(&["SUB-1"], "subspace-api");
         wait_for(|| !hub.irc_snapshot().cards().is_empty());
         let snapshot = hub.irc_snapshot();

@@ -80,7 +80,10 @@ fn listen(cx: &mut Context<Hub>) -> Task<()> {
     })
 }
 
-fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>) {
+pub(super) fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>) {
+    if update == ChannelUpdate::Resumed {
+        count(hub, client, cx);
+    }
     if !hub.briefings.hear(update, Instant::now()) {
         return;
     }
@@ -88,8 +91,23 @@ fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>
     let read = cx.background_spawn(async move { client.announced_fleets() });
     hub.briefings.pace.roles = Some(cx.spawn(async move |this, cx| {
         // Without an answer every fleet stays on the clock.
-        let operated = read.await.unwrap_or_default();
+        let operated = read.await.ok();
         _ = this.update(cx, |hub, _| hub.briefings.pace.operated = operated);
+    }));
+}
+
+/// A request that comes from the tracker is announced when its officer next
+/// renews the status, which one that has stopped does not do. So each stream
+/// that resumes has the requests counted, in one call for all fleets.
+fn count(hub: &mut Hub, client: &Client, cx: &Context<Hub>) {
+    let client = client.clone();
+    let read = cx.background_spawn(async move { client.channel_request_counts() });
+    hub.briefings.pace.counts = Some(cx.spawn(async move |this, cx| {
+        let counts = read.await;
+        _ = this.update(cx, |hub, _| match counts {
+            Ok(counts) => hub.briefings.compare(&counts),
+            Err(_) => hub.briefings.source_changed(),
+        });
     }));
 }
 

@@ -33,9 +33,10 @@ pub(super) struct Shown {
     /// Linked pull requests.
     linked: AtomicI64,
     title: Mutex<String>,
+    pub(super) relations: Mutex<Vec<serde_json::Value>>,
     delay_ms: AtomicU64,
     /// My open issues, as the count read answers.
-    mine: AtomicU64,
+    pub(super) mine: AtomicU64,
     active: AtomicUsize,
     peak: AtomicUsize,
 }
@@ -64,6 +65,7 @@ impl Shown {
         issue["version"] = self.version.load(Ordering::SeqCst).into();
         issue["title"] = self.title().into();
         issue["commentCount"] = self.comments.load(Ordering::SeqCst).into();
+        issue["relations"]["items"] = self.relations.lock().unwrap().clone().into();
         self.active.fetch_sub(1, Ordering::SeqCst);
         issue.to_string()
     }
@@ -110,7 +112,7 @@ impl Shown {
         page(rows, None)
     }
 
-    fn answer(&self, seen: &Seen) -> (u16, String) {
+    pub(super) fn answer(&self, seen: &Seen) -> (u16, String) {
         match seen.path.split('?').next().unwrap() {
             UPDATES => sse(seen),
             DETAIL => (200, self.detail()),

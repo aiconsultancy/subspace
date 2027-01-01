@@ -299,6 +299,7 @@ impl Client {
         }
         let url = transport::endpoint(&self.base, path, query)?;
         transport::get(&self.agent, &url, self.access_jwt.as_ref())
+            .inspect_err(|error| self.features.missed(*error))
     }
 
     fn get_pages<T: DeserializeOwned>(

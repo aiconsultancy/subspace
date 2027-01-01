@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Client,
     hub::{ScopeGeneration, Shared, lock},
-    live::{self, EventStream, IssueChanged, LiveError, Record},
+    live::{self, DecisionChanged, EventStream, IssueChanged, LiveError, Position, Record},
 };
 use std::{collections::BTreeSet, sync::Weak, time::Instant};
 use tokio::time::{Interval, MissedTickBehavior, interval};
@@ -18,10 +18,15 @@ pub(in crate::hub) struct Hints {
     pub(in crate::hub) all: u64,
     /// Those of a stream that follows projects.
     pub(in crate::hub) followed: u64,
+    /// Those that the projects, initiatives or fleets changed.
+    pub(in crate::hub) directory: u64,
 }
 
+/// What one stream leaves to the next of the same account and access: where it
+/// ended, and the reads that its last hints asked for.
 pub(super) struct Session {
-    generation: ScopeGeneration,
+    pub(super) generation: ScopeGeneration,
+    position: Position,
     /// Whether the stream follows projects, or the person alone.
     follows: bool,
     /// Whether it says itself when the person's notifications changed.
@@ -38,6 +43,7 @@ impl Session {
     pub(super) fn new(generation: ScopeGeneration) -> Self {
         Self {
             generation,
+            position: Position::default(),
             follows: false,
             badges: false,
             issue: Due::new(ISSUE_SPACING),
@@ -66,17 +72,22 @@ impl Session {
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {
         self.follows = !projects.is_empty();
-        let mut stream = live::connect(http, client, projects).await?;
+        self.live_since = None;
+        let badges = client.service() == crate::Backend::Subspace;
+        let after = self.position.after(projects);
+        let mut stream = live::connect(http, client, projects, badges, after).await?;
         self.badges = stream.ready().await?;
-        if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
-            return Ok(());
-        }
         let Some(shared) = weak.upgrade() else {
             return Ok(());
         };
-        self.note_ready(&mut lock(&shared.state));
+        let all = self.note_ready(&shared, projects, &stream);
         drop(shared);
-        super::catalogue::request(weak, self.generation, super::catalogue::Reason::Opened);
+        if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
+            return Ok(());
+        }
+        if all {
+            super::catalogue::request(weak, self.generation, super::catalogue::Reason::Opened);
+        }
         self.forward(weak, &mut stream).await
     }
 
@@ -92,20 +103,38 @@ impl Session {
             let Some(shared) = weak.upgrade() else {
                 return Ok(());
             };
-            match record {
-                Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) if !self.badges => {
-                    self.count_hint(&shared)
-                }
-                Some(Record::NotificationsChanged) => self.count_hint(&shared),
-                Some(Record::AccessChanged) => access_changed(&shared, self.generation),
-                Some(_) => {}
-                None => self.apply(&shared),
+            let Some(record) = record else {
+                self.apply(&shared);
+                continue;
+            };
+            if let Record::DecisionChanged(hint) = &record {
+                self.decision(&shared, hint);
             }
+            match record {
+                Record::AccessChanged => access_changed(&shared, self.generation),
+                Record::DirectoryChanged => directory_changed(weak, &shared, self.generation),
+                Record::Changed(event) => self.hint(&shared, &event),
+                Record::DecisionChanged(_) | Record::DocumentChanged(_)
+                    if self.follows || !self.badges =>
+                {
+                    self.count_hint(&shared, self.follows);
+                }
+                Record::NotificationsChanged => self.count_hint(&shared, false),
+                _ => {}
+            }
+            self.position.advance(stream);
         }
     }
 
-    fn note_ready(&mut self, state: &mut crate::hub::State) {
+    /// Returns whether everything is read again. Otherwise the API has said
+    /// that what shows is as it was.
+    fn note_ready(
+        &mut self,
+        shared: &Shared,
+        projects: &BTreeSet<String>,
+        stream: &EventStream,
+    ) -> bool {
+        let state = &mut *lock(&shared.state);
         #[cfg(test)]
         {
             state.live_reads.latest_ready += 1;
@@ -114,29 +143,33 @@ impl Session {
         state.live_reads.follows = self.follows;
         let now = Instant::now();
         self.live_since = Some(now);
+        if !state.current(self.generation) {
+            return false;
+        }
+        let covers = hints::covers(state, projects);
+        if !self.position.open(projects, stream, covers) {
+            hints::reread_detail(shared, state);
+            confirm(shared, state, now);
+            return false;
+        }
         self.issue.note(state.issue_key(), now);
         self.list.note(state.list_key(), now);
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
-        self.count(state);
-    }
-
-    /// One more hint in this scope. What the person's own stream tells can
-    /// change their notifications, but no record that others follow here.
-    fn count(&self, state: &mut crate::hub::State) {
-        let hints = &mut state.snapshot.hints;
-        hints.all = hints.all.wrapping_add(1);
-        if self.follows {
-            hints.followed = hints.followed.wrapping_add(1);
+        count(state, self.follows);
+        // So are the initiatives and fleets, as a read of them may have failed.
+        if self.badges {
+            state.snapshot.hints.directory += 1;
         }
+        true
     }
 
     /// Notifications changed, or a decision or a document did, which can bring
     /// some: readers of the counts read again.
-    fn count_hint(&self, shared: &Shared) {
+    fn count_hint(&self, shared: &Shared, followed: bool) {
         let mut state = lock(&shared.state);
         if state.current(self.generation) {
-            self.count(&mut state);
+            count(&mut state, followed);
         }
     }
 
@@ -145,7 +178,7 @@ impl Session {
         if !state.current(self.generation) {
             return;
         }
-        self.count(&mut state);
+        count(&mut state, self.follows);
         let (issue, list) = hints::affects(&state, event);
         let now = Instant::now();
         if issue {
@@ -156,10 +189,21 @@ impl Session {
         }
     }
 
+    fn decision(&self, shared: &Shared, hint: &DecisionChanged) {
+        let mut state = lock(&shared.state);
+        if state.current(self.generation) && !hint.touches_comments() {
+            crate::hub::decisions::changed(shared, &mut state, &hint.decision_id);
+        }
+    }
+
     fn apply(&mut self, shared: &Shared) {
         let now = Instant::now();
         let mut state = lock(&shared.state);
         if !state.current(self.generation) {
+            return;
+        }
+        #[cfg(test)]
+        if state.live_reads.hints_held {
             return;
         }
         if self.issue.take(state.issue_key(), now) {
@@ -176,6 +220,31 @@ impl Session {
             state.live_reads.caught_up_ready = ready;
         }
     }
+}
+
+/// The API has said that the list is as it was read. It says nothing of other
+/// projects, where the person may have issues too.
+fn confirm(shared: &Shared, state: &mut crate::hub::State, now: Instant) {
+    state.snapshot.updated_at = state.snapshot.updated_at.map(|_| now);
+    if state.snapshot.selected_project.is_some() {
+        super::enqueue(shared, state, crate::hub::worker::Task::MyCount);
+    }
+    state.changed();
+}
+
+/// One more hint in this scope. A change of the person's notifications is no
+/// change of a record that others `followed` here.
+fn count(state: &mut crate::hub::State, followed: bool) {
+    let hints = &mut state.snapshot.hints;
+    hints.all = hints.all.wrapping_add(1);
+    if followed {
+        hints.followed = hints.followed.wrapping_add(1);
+    }
+}
+
+fn directory_changed(weak: &Weak<Shared>, shared: &Shared, generation: ScopeGeneration) {
+    lock(&shared.state).snapshot.hints.directory += 1;
+    super::catalogue::request(weak, generation, super::catalogue::Reason::Opened);
 }
 
 fn access_changed(shared: &Shared, generation: ScopeGeneration) {

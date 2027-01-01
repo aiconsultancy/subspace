@@ -32,6 +32,7 @@ pub struct IssueSnapshot {
     pub(in crate::hub) milestone_name: Option<String>,
     pub(in crate::hub) milestone_loading: bool,
     pub(in crate::hub) updated_at: Option<Instant>,
+    pub(in crate::hub) confirmed_at: Option<Instant>,
     pub(in crate::hub) children_loading: bool,
     pub(in crate::hub) children_failed: bool,
     pub(in crate::hub) relations_loading: bool,
@@ -114,6 +115,7 @@ impl IssueSnapshot {
             milestone_name: None,
             milestone_loading: false,
             updated_at: None,
+            confirmed_at: None,
             children_loading: false,
             children_failed: false,
             relations_loading: false,
@@ -161,6 +163,12 @@ impl IssueSnapshot {
     // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
     pub fn updated_at(&self) -> Option<Instant> {
         self.updated_at
+    }
+    /// When what shows was last known to be current: read, or confirmed by the
+    /// API without a read.
+    pub fn current_at(&self) -> Option<Instant> {
+        self.updated_at
+            .max(self.confirmed_at.filter(|_| self.updated_at.is_some()))
     }
     // qual:api — consumed by the issue board in slice 3b.
     pub fn age(&self, now: Instant) -> Option<Duration> {

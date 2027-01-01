@@ -2,11 +2,13 @@
 mod answer;
 mod backoff;
 mod follow;
+mod position;
 mod protocol;
 
 pub(crate) use backoff::{Backoff, STABLE};
 pub use follow::Updates;
 pub(crate) use follow::{News, follow_updates};
+pub(crate) use position::Position;
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
@@ -194,31 +196,33 @@ async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, Li
     }
 }
 
-/// Opens the stream of `projects`. Without any, it is the person's own
-/// stream: their access, and the badge counts an API that has them announces.
+/// Opens the stream of `projects`, going on from `after`. Without any project
+/// it is the person's own stream, of their access. With `badges` an API that
+/// has them also tells of the person's notifications and channel statuses.
 pub(crate) async fn connect(
     http: &Http,
     client: &Client,
     projects: &BTreeSet<String>,
+    badges: bool,
+    after: Option<String>,
 ) -> Result<EventStream, LiveError> {
-    if (projects.is_empty() && client.backend == crate::Backend::Nett)
-        || projects.len() > MAX_PROJECTS
-    {
+    let own = projects.is_empty();
+    if (own && client.backend == crate::Backend::Nett) || projects.len() > MAX_PROJECTS {
         return Err(LiveError::Refused);
     }
-    let query: Vec<_> = if projects.is_empty() {
-        vec![("badges".to_owned(), "true".to_owned())]
-    } else {
-        projects
-            .iter()
-            .map(|key| ("project".to_owned(), key.clone()))
-            .collect()
-    };
+    let projects = projects
+        .iter()
+        .map(|key| ("project".to_owned(), key.clone()));
+    let badges = badges.then(|| ("badges".to_owned(), "true".to_owned()));
+    let query: Vec<_> = projects.chain(badges).collect();
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static(MEDIA_TYPE));
+    if let Some(after) = after.and_then(|after| HeaderValue::from_str(&after).ok()) {
+        headers.insert("last-event-id", after);
+    }
     if client.backend == crate::Backend::Nett {
         // NETT serves the same stream; project keys are its team keys, which
         // are unique only inside the organisation the header names.
@@ -246,10 +250,12 @@ pub(crate) async fn connect(
     }
     client.features.heed(response.status());
     let nett = client.backend == crate::Backend::Nett;
-    answer::check(&response, projects.is_empty(), nett)?;
+    answer::check(&response, own, nett)?;
     Ok(EventStream {
         features: client.features.clone(),
         watch: None,
+        resumed: false,
+        position: None,
         response,
         records: Records::default(),
     })
@@ -271,6 +277,10 @@ pub(crate) struct EventStream {
     features: Features,
     /// From `ready` on, when the stream has begun to tell of changes.
     watch: Option<features::Watch>,
+    /// Whether the stream goes on from the position that was sent.
+    resumed: bool,
+    /// The ID of the last event read.
+    position: Option<String>,
     response: Response,
     records: Records,
 }
@@ -281,14 +291,17 @@ impl EventStream {
         tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 match self.next().await? {
-                    Record::Ready { badges } => return Ok(badges),
+                    Record::Ready(ready) => return Ok(ready.badges),
                     Record::Changed(_)
                     | Record::DecisionChanged(_)
                     | Record::DocumentChanged(_)
                     | Record::ChannelStatusChanged(_) => {
                         return Err(LiveError::Protocol);
                     }
-                    Record::AccessChanged | Record::NotificationsChanged | Record::Other => {}
+                    Record::AccessChanged
+                    | Record::DirectoryChanged
+                    | Record::NotificationsChanged
+                    | Record::Other => {}
                 }
             }
         })
@@ -301,9 +314,13 @@ impl EventStream {
             let chunk = chunk(&mut self.response).await?.ok_or(LiveError::Closed)?;
             self.records.push(&chunk)?;
         }
-        let record = self.records.ready.pop_front().ok_or(LiveError::Protocol)?;
+        let (record, id) = self.records.ready.pop_front().ok_or(LiveError::Protocol)?;
+        self.position = id.or(self.position.take());
         match record {
-            Record::Ready { .. } => self.watch = Some(self.features.watch()),
+            Record::Ready(ready) => {
+                self.resumed = ready.resumed;
+                self.watch = Some(self.features.watch(ready.resumed));
+            }
             Record::AccessChanged => self.features.retire(),
             _ => {}
         }

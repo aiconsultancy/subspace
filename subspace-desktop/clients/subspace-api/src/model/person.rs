@@ -41,6 +41,11 @@ impl Me {
                 .any(|name| name == "initiativeMembershipRoles")
     }
 
+    /// Whether another project is nothing new in what they may see.
+    pub(crate) fn sees_every_project(&self) -> bool {
+        self.is_admin || self.scoped_access().is_none()
+    }
+
     pub fn scoped_access(&self) -> Option<ScopedAccess> {
         (self.initiative_access_mode.as_deref() == Some("scoped")).then_some(
             if self.access_status.as_deref() == Some("waitingForInitiative") {

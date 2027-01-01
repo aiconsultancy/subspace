@@ -26,6 +26,7 @@ mod live_reread;
 pub(crate) mod offline;
 mod peek;
 mod reads;
+pub(crate) mod renewal;
 mod search;
 mod storage;
 mod timeline;

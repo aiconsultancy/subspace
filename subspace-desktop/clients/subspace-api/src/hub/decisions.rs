@@ -143,6 +143,20 @@ pub(super) fn refresh(shared: &Shared, state: &mut State) {
     }
 }
 
+/// Reads them again if the decision `id` is among them. The issue has no hint
+/// of its own when one that it is not linked to supersedes it.
+pub(super) fn changed(shared: &Shared, state: &mut State, id: &str) {
+    let mut listed = state
+        .snapshot
+        .issue
+        .iter()
+        .filter_map(IssueSnapshot::decisions)
+        .flat_map(|page| &page.items);
+    if listed.any(|decision| decision.id == id) {
+        refresh(shared, state);
+    }
+}
+
 pub(super) fn current(state: &State, request: &DecisionsRequest) -> bool {
     state.snapshot.issue.as_ref().is_some_and(|issue| {
         issue.status == IssueStatus::Loaded && issue.decisions.epoch == request.epoch

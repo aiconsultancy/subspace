@@ -185,3 +185,18 @@ pub struct ReferenceFacts {
     /// Whether the issue is flagged Ready for agents; `None` when unknown.
     pub ready_for_agents: Option<bool>,
 }
+
+impl super::State {
+    /// Moves when another Space may get another answer: with the access, the
+    /// projects and the references that were read. Nothing else here is their
+    /// concern, least of all a stream that is opened again.
+    pub fn reference_version(&mut self, now: std::time::Instant) -> u64 {
+        let held = self.references.cards(now).count();
+        let scope = (self.snapshot.generation, self.references_live(), held);
+        if std::mem::replace(&mut self.reference_scope, scope) != scope {
+            self.reference_revision += 1;
+            self.changed();
+        }
+        self.reference_revision
+    }
+}

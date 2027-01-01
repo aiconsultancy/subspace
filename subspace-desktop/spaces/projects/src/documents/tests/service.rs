@@ -14,6 +14,7 @@ use std::{
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU32, Ordering},
+        mpsc::Receiver,
     },
 };
 
@@ -90,6 +91,8 @@ pub(crate) struct Stored {
     pub(crate) offline: bool,
     /// Drops the connection of the next publication or comment once it is done.
     pub(crate) loses_reply: bool,
+    /// Opens the stream of updates once the test says so. There is none without.
+    pub(crate) updates: Option<Receiver<()>>,
     /// `None` for a service without comments on documents.
     pub(crate) comments: Option<ServiceComments>,
     /// How many writes changed a comment.
@@ -132,6 +135,7 @@ impl Stored {
             refusal: None,
             offline: false,
             loses_reply: false,
+            updates: None,
             comments: None,
             commented: 0,
         }
@@ -144,6 +148,14 @@ impl Service {
         let replies = record.clone();
         let mock = Mock::with_headers(move |request| {
             let mut record = replies.lock().unwrap();
+            if request.path.contains("/updates?")
+                && let Some(opens) = record.updates.take()
+            {
+                drop(record);
+                _ = opens.recv();
+                let headers = vec![("content-type".into(), "text/event-stream".into())];
+                return (200, headers, "event: ready\ndata: null\n\n".into());
+            }
             if record.offline {
                 return (0, Vec::new(), String::new());
             }

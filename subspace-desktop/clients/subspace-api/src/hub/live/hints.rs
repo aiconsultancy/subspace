@@ -1,18 +1,18 @@
 //! What a hint touches in the shown state, and the reads it leads to.
 use super::{Shared, Task, enqueue};
-use crate::{hub::IssueStatus, hub::State, live::IssueChanged};
+use crate::{hub::IssueStatus, hub::State, live::IssueChanged, model::IssueDetail};
 use std::{collections::BTreeSet, time::Instant};
 
-/// The selected project and the open issue's project. All projects also
-/// follows the catalogue so a project can send hints before it has any rows.
-pub(super) fn wanted(state: &State) -> BTreeSet<String> {
+/// The projects of what shows: the selected one or those of the rows, and the
+/// open issue's.
+fn shown(state: &State) -> BTreeSet<String> {
     let open = state
         .snapshot
         .issue
         .as_ref()
         .and_then(|issue| issue.detail.as_ref())
         .map(|detail| detail.fields.project_key.clone());
-    let shown: BTreeSet<String> = match &state.snapshot.selected_project {
+    let mut projects: BTreeSet<String> = match &state.snapshot.selected_project {
         Some(project) => BTreeSet::from([project.clone()]),
         None => state
             .snapshot
@@ -23,15 +23,27 @@ pub(super) fn wanted(state: &State) -> BTreeSet<String> {
             .map(|row| row.fields.project_key.clone())
             .collect(),
     };
+    projects.extend(open);
+    projects
+}
+
+/// Whether the stream of `projects` tells of everything that shows. It tells
+/// nothing of an archived project, and leaves out those that exceed its limit.
+pub(super) fn covers(state: &State, projects: &BTreeSet<String>) -> bool {
+    shown(state).is_subset(projects) && wanted(state).is_subset(projects)
+}
+
+/// The projects to follow. All projects also follows the catalogue so a
+/// project can send hints before it has any rows.
+pub(super) fn wanted(state: &State) -> BTreeSet<String> {
     let catalog = state
         .snapshot
         .projects
         .iter()
         .filter(|_| state.query.is_some() && state.snapshot.selected_project.is_none())
         .map(|project| project.key.clone());
-    shown
+    shown(state)
         .into_iter()
-        .chain(open)
         .chain(catalog)
         .filter(|key| !archived_project(state, key))
         .collect()
@@ -75,20 +87,18 @@ fn open_issue(state: &State, event: &IssueChanged) -> bool {
         .parent_identifier
         .as_deref()
         .is_some_and(|parent| parent.eq_ignore_ascii_case(identifier));
-    parent || same(id, identifier, event) || shown_child(issue, event)
+    let mut beside = issue.detail.iter().flat_map(beside);
+    parent || same(id, identifier, event) || beside.any(|(id, name)| same(id, name, event))
 }
 
-fn shown_child(issue: &crate::hub::IssueSnapshot, event: &IssueChanged) -> bool {
-    issue
-        .detail
-        .as_ref()
-        .and_then(|detail| detail.children.as_ref())
-        .is_some_and(|children| {
-            children
-                .items
-                .iter()
-                .any(|row| same(&row.fields.id, &row.fields.identifier, event))
-        })
+/// The issues that an open one shows beside itself, as ID and identifier.
+fn beside(detail: &IssueDetail) -> impl Iterator<Item = (&str, &str)> {
+    let children = detail.children.iter().flat_map(|page| &page.items);
+    let relations = detail.relations.iter().flat_map(|page| &page.items);
+    let rows = children.chain(relations.map(|relation| &relation.issue));
+    let parent = detail.parent.iter();
+    rows.map(|row| (row.fields.id.as_str(), row.fields.identifier.as_str()))
+        .chain(parent.map(|parent| (parent.id.as_str(), parent.identifier.as_str())))
 }
 
 fn list(state: &State, event: &IssueChanged) -> bool {
@@ -123,6 +133,21 @@ pub(super) fn update_issue(shared: &Shared, state: &mut State) {
 /// Reads the open issue again when it is loaded, keeping what is shown.
 /// While a read is out, one trailing read is owed instead.
 pub(in crate::hub) fn reread_issue(shared: &Shared, state: &mut State) {
+    reread(shared, state, Task::Recheck);
+}
+
+/// The same for its detail alone. Not every change in what it shows of other
+/// issues is told: a relation that was added from the other side is not, nor
+/// is a sub-issue in a project that the stream does not follow. A read that is
+/// out will do, as the next stream asks again.
+pub(super) fn reread_detail(shared: &Shared, state: &mut State) {
+    let key = state.issue_key();
+    if !state.live_reads.issue.out(key, Instant::now()) {
+        reread(shared, state, Task::RecheckDetail);
+    }
+}
+
+fn reread(shared: &Shared, state: &mut State, task: fn(String) -> Task) {
     let identifier = state
         .snapshot
         .issue
@@ -135,7 +160,7 @@ pub(in crate::hub) fn reread_issue(shared: &Shared, state: &mut State) {
     if let Some(identifier) = identifier
         && state.live_reads.issue.begin(key, Instant::now())
     {
-        enqueue(shared, state, Task::Recheck(identifier));
+        enqueue(shared, state, task(identifier));
     }
 }
 
@@ -180,20 +205,41 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_reparented_child_hint_touches_the_previous_tracker_when_its_row_is_shown() {
+    /// Shows SUB-1 with a sub-issue, a blocker and a parent in other projects.
+    fn among_others() -> State {
         let mut state = State::new("http://127.0.0.1/api", "Fixture");
+        let other = |id: &str, identifier: &str| {
+            let mut row = crate::tests::row(id);
+            row["identifier"] = identifier.into();
+            row["kind"] = "blockedBy".into();
+            row
+        };
         let mut detail = crate::tests::detail("1");
-        detail["children"]["items"] = json!([crate::tests::row("2")]);
-        let mut tracker = IssueSnapshot::new("SUB-1", crate::PROFILE_ID, IssueStatus::Loaded);
-        tracker.detail = Some(serde_json::from_value(detail).unwrap());
-        state.snapshot.issue = Some(tracker);
-        let event = serde_json::from_value(json!({
-            "projectKey":"OPS", "issueId":"2", "identifier":"OPS-4",
-            "parentIdentifier":"OPS-2", "version":4,
-        }))
-        .unwrap();
-        assert!(open_issue(&state, &event));
+        detail["children"]["items"] = json!([other("2", "WEB-2")]);
+        detail["relations"]["items"] = json!([other("3", "NAV-3")]);
+        detail["parent"] = json!({"id":"4","identifier":"OPS-4","title":"Parent","summary":null,
+            "type":"tracker","state":detail["state"],"archived":false});
+        let mut issue = IssueSnapshot::new("SUB-1", crate::PROFILE_ID, IssueStatus::Loaded);
+        issue.detail = Some(serde_json::from_value(detail).unwrap());
+        state.snapshot.issue = Some(issue);
+        state
+    }
+
+    #[test]
+    fn a_hint_for_any_issue_that_the_open_one_shows_touches_it() {
+        let state = among_others();
+        let touches = |id: &str, identifier: &str, parent: Option<&str>| {
+            let event = json!({"projectKey":"OPS","issueId":id,"identifier":identifier,
+                "parentIdentifier":parent,"version":4});
+            open_issue(&state, &serde_json::from_value(event).unwrap())
+        };
+        assert!(touches("1", "SUB-1", None));
+        assert!(touches("9", "OPS-9", Some("SUB-1")), "a new sub-issue");
+        // One that moved to another parent and project keeps its ID.
+        assert!(touches("2", "OPS-7", Some("OPS-5")));
+        assert!(touches("3", "NAV-3", None), "what blocks it");
+        assert!(touches("4", "OPS-4", None), "its parent");
+        assert!(!touches("9", "OPS-9", Some("OPS-5")));
     }
 }
 
@@ -224,7 +270,7 @@ pub(super) fn bounded(projects: BTreeSet<String>, state: &State) -> BTreeSet<Str
 
 #[cfg(test)]
 mod bounds_tests {
-    use super::bounded;
+    use super::{bounded, covers, wanted};
     use std::collections::BTreeSet;
 
     #[test]
@@ -241,5 +287,21 @@ mod bounds_tests {
         );
         let few: BTreeSet<String> = ["OPS".into(), "WEB".into()].into();
         assert_eq!(bounded(few.clone(), &state), few);
+    }
+
+    #[test]
+    fn a_stream_tells_of_as_many_projects_as_it_can_follow_and_not_of_one_more() {
+        let mut state = crate::hub::State::new("http://127.0.0.1:9/api", "Fixture");
+        state.query = Some(crate::ListQuery::default());
+        for (count, told) in [(64, true), (65, false)] {
+            let project = |n| {
+                serde_json::json!({"id":format!("{n}"),"key":format!("P{n}"),"name":"Example",
+                    "defaultStateId":"1"})
+            };
+            let projects = (0..count).map(project).collect();
+            state.install_projects(serde_json::from_value(projects).unwrap());
+            let followed = bounded(wanted(&state), &state);
+            assert_eq!(covers(&state, &followed), told, "{count}");
+        }
     }
 }

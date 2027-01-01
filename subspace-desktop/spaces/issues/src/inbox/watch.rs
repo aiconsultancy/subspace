@@ -18,8 +18,7 @@ use crate::link::{self, Link};
 /// elsewhere while Issues is hidden.
 const WATCH: Duration = Duration::from_secs(5);
 /// How often the Inbox reads again on its own, unless a saved interval
-/// says otherwise. The update stream follows the Issues project scope while
-/// the Inbox covers every project.
+/// says otherwise, as an older API's update stream tells of no notification.
 const RECONCILE: Duration = Duration::from_secs(180);
 
 /// What the Inbox reads under: the hub's scope generation, which moves when

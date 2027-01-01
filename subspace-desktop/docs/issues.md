@@ -155,16 +155,15 @@ rows, the inspector and the context menu. See the
   update stream moves it whenever it ends, reads the rows again in place.
   Every record may have changed while the stream was down and is due again:
   it is read when it is shown, as above.
-- **Following changes.** The API tells of a notification only on the
-  person's own stream, which is followed while Issues follows no project.
+- **Following changes.** The API tells of a notification on the hub's stream,
+  whatever projects it follows.
   The counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the
-  Issues update stream for the same account reports any issue or decision
-  change or becomes ready after a reconnect (`Hub::inbox_hints`), and every three
-  minutes, since the stream follows only the Issues project scope while
-  the Inbox covers every project. The three-minute read runs only while
-  `refresh::enabled` holds (Settings › General › Load and refresh Spaces
-  automatically). A read again covers every listed row,
+  Issues update stream for the same account reports a notification or any issue
+  or decision change, or becomes ready without resuming (`Hub::inbox_hints`),
+  and every three minutes, for an API that does not tell of notifications. The
+  three-minute read runs only while `refresh::enabled` holds (Settings ›
+  General › Load and refresh Spaces automatically). A read again covers every listed row,
   through the service's cursors past its 200-row pages, keeps the
   selection and keeps what shows until it lands. Opening the Inbox again
   (`open_inbox`) reads that way (`PageRead::Follow`) once it has been read
@@ -335,13 +334,70 @@ organisation ID.
 ## Live updates
 
 The Issues client opens one authenticated HTTP event stream at
-`GET {api}/v1/updates?project=SUB` once it reads `/me` and has a project to
-follow. Each connection uses the native account's current Subspace API token.
-It subscribes to the selected project or the projects shown in the
+`GET {api}/v1/updates?project=SUB&badges=true` once it reads `/me` and has a
+project to follow. Each connection uses the native account's current Subspace
+API token. It subscribes to the selected project or the projects shown in the
 All projects list, and includes the open issue's project. On a scope change
 it cancels the old stream and opens a new one for the settled scope. The
 `ready` event confirms the subscription. The open issue and list head are
-then read again, including on reconnect.
+then read again, unless the stream resumes.
+
+**Resuming.** The API ends a stream after three minutes, so a new one is
+routine. Each event has an ID. The next stream sends the last one in
+`Last-Event-ID`, and when `ready` says `"resumed":true` the API sends what was
+missed. The client then reads nothing that the stream tells of: no list, access,
+features, Inbox or fleet status. The list counts as current from then on.
+`Position` (`live/position.rs`) holds the ID for the hub and for the streams of
+Channels, Decisions and Documents. A stream goes on without reading only if all
+of this holds. Otherwise everything is read, as with the first one.
+
+- The API resumed it. It does not from another process, after a restart or too
+  many events, and an older API never does.
+- It follows no project that the last one did not. A change to an added project
+  may be missing from what was read, so the ID is sent with an empty one before
+  it (`,<last>`). The API then compares the access and resumes nothing.
+- It is for the same account and access (`ScopeGeneration`). Any other starts
+  without an ID, also when access was taken and given back in between.
+- No read of the sign-in has failed since the last stream opened. An answer that
+  broke off has failed too. The list of a project's evidence does not count, as
+  that view has a refresh of its own.
+- It is not the fifth in a row, which comes about every 15 minutes. Names, new
+  people, a project's new lead and uploads send no event and are that old at
+  most. So is the progress of a tracker in the list whose sub-issues are in
+  another project and, for a person with limited access, the initiative of a
+  project that moved to another where they may do the same. Workflow choices that
+  were loaded stay as they are until the app connects anew or the project's
+  default is not among them.
+- It follows the projects of the open issue and of every row, and for the All
+  projects list every project. It cannot follow an archived one, or more than 64.
+
+Three things are read with each stream, as it does not tell of them:
+
+- The number of the person's open issues, which are in any project, while the
+  stream follows one.
+- The detail of the open issue, with its sub-issues and relations as far as they
+  were paged in (`Task::RecheckDetail`), unless it is being read. The API tells
+  the issue of a link that was made or removed from the other side, which an
+  older one does not. Nothing tells of a change to a sub-issue, relation or
+  parent itself in a project that the stream does not follow. Either shows
+  within three minutes. This read moves `current_at`, which the views show, and
+  not `updated_at`, at which the issue's documents and evidence are read again.
+- How many requests wait in each fleet, for Channels, as an officer that has
+  stopped announces none.
+
+`directoryChanged` comes to people who see every project when a project or an
+initiative was added, moved or archived, a fleet was renamed or somebody else's
+access changed. The access is then read again as below, which replaces the
+projects in place and keeps unsaved edits, and so are the initiatives with their
+fleets. Both are also read whenever everything is, in case one of these reads
+failed.
+
+**Other Spaces.** The responder publishes `changed` when another Space may get
+another answer (`Hub::reference_version`: another access, other project keys, a
+reference that was read or has expired) and on each hint of a stream that
+follows projects (`Hub::hints`). Channels reads every fleet then, so nothing
+else in Issues is announced, neither a list that was read nor a stream that
+resumed.
 
 Until there is a project to follow, as before Issues first opens, the client
 follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
@@ -350,18 +406,18 @@ follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
 refuses it outside scoped access. The client then reads the access every 30 s
 and asks for the stream again after five minutes.
 
-Each stream that opens has the access read again, `/me` first and then the
-projects, since a change may have come while none was open. The API ends a
-stream after three minutes, so this is routine. If the projects cannot be read
-for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
+Each stream that opens without resuming has the access read again, `/me` first
+and then the projects, since a change may have come while none was open. If the
+projects cannot be read for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
 person and the same kind of access, everything stays, unsaved edits too, and
-the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403,
-another person or other projects start the scope again at once, without waiting
-for the rest of the read. So does a `/me` that cannot be read, for a person with
-limited access.
+the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403 or
+another person starts the scope again at once, without waiting for the rest of
+the read. For a person with limited access so do other projects and a `/me` that
+cannot be read. Whoever sees every project gets the new list in place.
 
-An `issueChanged` hint queues `Task::Recheck` for the open issue (when it or
-its parent matches) and `Task::ListHead` for the list (when it holds that row
+An `issueChanged` hint queues `Task::Recheck` for the open issue (when it is
+about that issue, its parent, a sub-issue or a relation, or names it as the
+parent) and `Task::ListHead` for the list (when it holds that row
 or shows that project), whatever the hint's `version`: the API keeps the
 version for comments, threads, attachments, pull-request links, summaries,
 documents and reviews. Bursts coalesce for 300 ms; issue reads are at least
@@ -373,7 +429,9 @@ relation rows while the fresh first page starts the same way, reads the pull
 request head, merges the timeline head and reads the attachments and images
 again. A media scan that reaches its last page retires items it did not see
 and takes their new metadata; a failed scan keeps what is shown.
-Continuations (list groups, sub-issues, relations, pull requests) apply only
+A `decisionChanged` hint for a decision that the open issue lists reads the
+issue's decisions again, unless only a comment changed. Continuations (list
+groups, sub-issues, relations, pull requests) apply only
 to the cursor they read from. `ListHead` installs the fresh first pages and
 their cursors as a new list installation, so rows paged in before are paged
 in again, and reads the My issues and hidden sub-issue counts again. Failures

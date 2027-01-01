@@ -170,6 +170,16 @@ impl Hub {
             && !reads.list.pending()
             && self.0.queue.idle()
     }
+    /// Reads the open issue no more on the clock while the stream is away.
+    #[cfg(test)]
+    pub(crate) fn stop_clock(&self) {
+        lock(&self.0.state).live_reads.clock_stopped = true;
+    }
+    /// Keeps what hints ask for waiting, or lets it go.
+    #[cfg(test)]
+    pub(crate) fn hold_hints(&self, held: bool) {
+        lock(&self.0.state).live_reads.hints_held = held;
+    }
     /// Whether no read is queued or out, so a test can wait for what a step
     /// set going to finish before it counts requests.
     #[cfg(test)]

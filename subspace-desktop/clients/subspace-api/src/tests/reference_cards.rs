@@ -142,6 +142,27 @@ fn a_server_without_cards_is_asked_for_each_record() {
 }
 
 #[test]
+fn other_spaces_are_told_of_a_reference_when_it_is_there_and_not_before() {
+    let (gate, hold) = Gate::new();
+    let mock = Mock::new(move |request| {
+        if request.path == "/api/v1/issues/SUB-1" {
+            hold.pass();
+        }
+        common(request)
+    });
+    let hub = connected(&mock);
+    let told = hub.reference_version();
+    hub.resolve_references(&["SUB-1"], crate::PROFILE_ID);
+    // It has found out that there are no cards, and reads the record.
+    gate.holds(1);
+    assert_eq!(hub.reference_version(), told);
+    drop(gate);
+    wait(&hub, |_| hub.reference_version() != told);
+    assert_eq!(hub.irc_snapshot().cards().len(), 1);
+    hub.stop();
+}
+
+#[test]
 fn a_server_of_an_earlier_build_is_asked_for_each_record() {
     // One whose cards lacked what a hover card shows.
     let short = |key: &str| {

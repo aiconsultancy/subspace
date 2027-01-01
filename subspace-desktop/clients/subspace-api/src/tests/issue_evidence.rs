@@ -67,6 +67,11 @@ fn list_reads_all_pages_and_fences_the_issue_identity() {
     ));
 }
 
+/// Whether the evidence cannot be read and the next stream makes up for it.
+fn fails_and_counts(client: &Client) -> bool {
+    client.issue_evidence("1", || true).is_err() && client.features.failures() == 1
+}
+
 #[test]
 fn absent_statuses_and_the_other_backend_hide_evidence() {
     for status in [405, 501] {
@@ -76,8 +81,10 @@ fn absent_statuses_and_the_other_backend_hide_evidence() {
             Ok(IssueEvidenceRead::Unsupported)
         ));
     }
+    let mock = Mock::new(|_| (200, "{\"items\":".into()));
+    assert!(fails_and_counts(&client(&mock)));
     let mock = Mock::new(|_| (503, "{}".into()));
-    assert!(client(&mock).issue_evidence("1", || true).is_err());
+    assert!(fails_and_counts(&client(&mock)));
     let nett = nett_client(&mock);
     assert!(matches!(
         nett.issue_evidence("1", || true),

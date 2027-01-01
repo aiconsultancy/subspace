@@ -26,8 +26,9 @@ pub(super) struct Pace {
     /// Whether the stream announces changes at the moment. An older API's
     /// never does.
     announcing: bool,
-    /// The fleets that it announces to this person.
-    pub(super) operated: BTreeSet<String>,
+    /// The fleets that it announces to this person, which can be none, once
+    /// that is known.
+    pub(super) operated: Option<BTreeSet<String>>,
     /// When it stopped announcing each of them. It opens again within seconds,
     /// so their clock starts here and not at their last read, which may be
     /// long ago.
@@ -41,6 +42,8 @@ pub(super) struct Pace {
     pub(super) stream: Option<Task<()>>,
     /// The read of the operated fleets.
     pub(super) roles: Option<Task<()>>,
+    /// The read of how many requests wait.
+    pub(super) counts: Option<Task<()>>,
 }
 
 /// How long a read at `now` holds without a word from the API: until the
@@ -121,8 +124,27 @@ impl Feed {
             }
             ChannelUpdate::Changed(fleet) => self.fleet_changed(fleet),
             ChannelUpdate::Lost => self.stop_announcing(now),
+            ChannelUpdate::Resumed => {
+                self.pace.announcing = true;
+                self.pace.lost.clear();
+                // A read of them that failed is tried again.
+                return self.pace.operated.is_none();
+            }
         }
         false
+    }
+
+    /// Reads a fleet again that shows another number of requests than `counts`.
+    pub(super) fn compare(&mut self, counts: &BTreeMap<String, usize>) {
+        let shown = self.actions();
+        let shown = |fleet: &str| shown.iter().filter(|(id, _)| *id == fleet).count();
+        let differ = counts
+            .iter()
+            .filter(|(fleet, count)| shown(fleet) != **count);
+        let differ: Vec<_> = differ.map(|(fleet, _)| fleet.clone()).collect();
+        for fleet in differ {
+            self.fleet_changed(fleet);
+        }
     }
 
     fn fleet_changed(&mut self, fleet: String) {
@@ -148,7 +170,10 @@ impl Feed {
     /// Whether the API would have said so, had `fleet` changed since its read.
     pub(super) fn announced(&self, fleet: &str) -> bool {
         let pace = &self.pace;
-        pace.announcing && pace.operated.contains(fleet) && !self.failed_reads.contains(fleet)
+        let operated = pace.operated.as_ref();
+        pace.announcing
+            && operated.is_some_and(|fleets| fleets.contains(fleet))
+            && !self.failed_reads.contains(fleet)
     }
 
     /// The fleets to read now.

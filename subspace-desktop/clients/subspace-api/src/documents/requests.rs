@@ -257,11 +257,16 @@ impl Client {
     ) -> Result<T, DocumentWriteError> {
         self.current()?;
         let url = self.endpoint(path, &[])?;
-        let response = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())?;
+        let result = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())
+            .and_then(served)
+            .map_err(DocumentWriteError::from)
+            .and_then(|response| confirm_response(response, StatusCode::OK))
+            .and_then(|response| Ok(transport::read_json(response)?));
+        if let Err(DocumentWriteError::Read(error)) = &result {
+            self.features.missed(*error);
+        }
         self.current()?;
-        let result = transport::read_json(confirm_response(served(response)?, StatusCode::OK)?);
-        self.current()?;
-        Ok(result?)
+        result
     }
 
     /// Writes to a route that a service with documents may still lack.

@@ -13,8 +13,8 @@ pub use crate::live::DocumentChanged;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentUpdate {
     Changed(DocumentChanged),
-    /// Updates may have been missed while the stream was closed.
-    Resumed,
+    /// The stream is open. Updates from before may have been missed.
+    Opened,
     /// Recheck access to the open document and visible lists.
     AccessChanged,
 }
@@ -44,7 +44,7 @@ impl Client {
 
 fn document_update(news: News) -> Option<DocumentUpdate> {
     match news {
-        News::Open { resumed: true, .. } => Some(DocumentUpdate::Resumed),
+        News::Open { .. } => Some(DocumentUpdate::Opened),
         News::Hint(Record::DocumentChanged(hint)) => Some(DocumentUpdate::Changed(hint)),
         News::Hint(Record::AccessChanged) => Some(DocumentUpdate::AccessChanged),
         _ => None,

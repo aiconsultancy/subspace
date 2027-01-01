@@ -82,6 +82,11 @@ impl Server {
         self.next_peer(|path| !path.contains("project="))
     }
 
+    /// The next stream, whatever it follows.
+    pub(crate) fn own_or_any_peer(&self) -> Peer {
+        self.next_peer(|_| true)
+    }
+
     fn next_peer(&self, wanted: impl Fn(&str) -> bool) -> Peer {
         loop {
             let peer = self
@@ -220,6 +225,18 @@ impl Peer {
         self.chunk(b"event: ready\ndata: {\"badges\":true}\n\n");
     }
 
+    /// Ready at the position `id`, which `resumed` says is all that happened
+    /// since the one that the client sent.
+    pub(crate) fn ready_at(&mut self, id: &str, resumed: bool) {
+        let data = serde_json::json!({"badges": true, "resumed": resumed});
+        self.at(id, &format!("event: ready\ndata: {data}\n"));
+    }
+
+    /// An `event`, or none, that takes the client to the position `id`.
+    pub(crate) fn at(&mut self, id: &str, event: &str) {
+        self.chunk(format!("{event}id: {id}\n\n").as_bytes());
+    }
+
     pub(crate) fn close(mut self) {
         self.chunk(b"");
     }
@@ -237,6 +254,11 @@ impl Peer {
     pub(crate) fn decision_hint(&mut self, data: &str) {
         self.chunk(format!("event: decisionChanged\ndata: {data}\n\n").as_bytes());
     }
+}
+
+/// The position that the client of `peer` went on from.
+pub(crate) fn after(peer: &Peer) -> Option<&str> {
+    peer.seen.header("last-event-id")
 }
 
 pub(crate) fn payload(identifier: &str, version: i64, action: &str) -> String {

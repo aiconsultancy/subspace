@@ -181,6 +181,11 @@ impl Issues {
 }
 
 impl IssueDocuments {
+    #[cfg(test)]
+    pub(crate) fn has_more(&self) -> bool {
+        self.next.is_some()
+    }
+
     pub(crate) fn has_rows(&self) -> bool {
         !self.rows.is_empty()
     }

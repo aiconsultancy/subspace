@@ -144,8 +144,8 @@ impl Discussions {
                         });
                     }
                 }
-                // A disconnected reader may have missed both comments and a revision.
-                DocumentUpdate::Resumed
+                // A stream that opens may have missed both comments and a revision.
+                DocumentUpdate::Opened
                 | DocumentUpdate::AccessChanged
                 | DocumentUpdate::Changed(_) => {
                     _ = known.update(cx, |_, cx| cx.emit(Wrote));

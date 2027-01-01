@@ -92,9 +92,14 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
 
 async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
+    let mut session = Session::new(super::ScopeGeneration::default());
     while let Some(scope) = settled_scope(weak).await {
         let own = scope.projects.is_empty();
-        let mut session = Session::new(scope.generation);
+        // What is known of another account or access says nothing of this one,
+        // even if the access was taken and given back.
+        if session.generation != scope.generation {
+            session = Session::new(scope.generation);
+        }
         let result = tokio::select! {
             biased;
             () = wait_for_scope_change(weak, &scope) => {
@@ -230,8 +235,7 @@ fn poll(weak: &Weak<Shared>) {
         let generation = state.snapshot.generation;
         let retry = state.project_refresh.retry_due(Instant::now());
         let mut reread = retry.then_some(Reason::Failed);
-        // The person's own stream, which follows none, tells of no issue.
-        if state.snapshot.live == LiveStatus::Live && state.live_reads.follows {
+        if state.live_reads.told(state.snapshot.live) {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();

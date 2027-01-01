@@ -20,7 +20,10 @@ struct Held {
     /// Moves when the answer may have changed. One asked for before is not
     /// used.
     revision: u64,
+    /// Kept after the last stream ended, for one that goes on from there.
     names: Option<Vec<String>>,
+    /// How many reads have failed for a reason that may pass.
+    failures: u64,
 }
 
 impl Held {
@@ -68,17 +71,34 @@ impl Features {
         }
     }
 
-    /// Notes a stream that has opened, perhaps to another server, and tells of
-    /// changes until it is dropped.
-    pub(crate) fn watch(&self) -> Watch {
+    /// Notes a read that failed, be it halfway through the answer. What it was
+    /// to bring may still show as it was, so the next stream reads everything.
+    pub(crate) fn missed(&self, error: Error) {
+        if error.is_transient() || matches!(error, Error::SignInNeeded | Error::InvalidResponse) {
+            lock(&self.0).failures += 1;
+        }
+    }
+
+    /// How many reads have failed until now.
+    pub(crate) fn failures(&self) -> u64 {
+        lock(&self.0).failures
+    }
+
+    /// Notes a stream that has opened and tells of changes until it is dropped.
+    /// Unless it `resumed`, it may be another server's, and changes may have
+    /// been missed.
+    pub(crate) fn watch(&self, resumed: bool) -> Watch {
         let mut held = lock(&self.0);
         held.streams += 1;
-        held.retire();
+        if !resumed {
+            held.retire();
+        }
         Watch(self.clone())
     }
 
     fn names(&self) -> Option<Vec<String>> {
-        lock(&self.0).names.clone()
+        let held = lock(&self.0);
+        held.names.clone().filter(|_| held.streams > 0)
     }
 
     fn revision(&self) -> u64 {
@@ -102,9 +122,7 @@ pub struct Watch(Features);
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        let mut held = lock(&self.0.0);
-        held.streams -= 1;
-        held.retire();
+        lock(&self.0.0).streams -= 1;
     }
 }
 
@@ -135,7 +153,7 @@ impl Client {
     // qual:test_helper
     #[must_use]
     pub fn open_stream(&self) -> Watch {
-        self.features.watch()
+        self.features.watch(false)
     }
 }
 

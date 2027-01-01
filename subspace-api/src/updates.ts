@@ -23,6 +23,11 @@ import { readableDocumentExists } from "./stores/documents/access";
 import { readMyFleets } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
 import {
+  canEditProjectWork,
+  projectGrant,
+  type ProjectScopeTarget,
+} from "./stores/initiative-access/policy";
+import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "./stores/initiative-access/sqlite";
@@ -391,8 +396,8 @@ function organisationAccess(actor: Member, fleets: MyFleets, update?: Update): M
 
 function scopedAccess<E, R>(
   actor: Member,
-  policy: Pick<InitiativePolicy, "grants" | "projectGrants">,
-  readable: readonly string[],
+  policy: InitiativePolicy,
+  readable: readonly ProjectScopeTarget[],
   fleets: MyFleets,
   update: Update | undefined,
   visibleUpdate: (
@@ -402,7 +407,7 @@ function scopedAccess<E, R>(
   documentVisible: (documentId: string) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<MemberAccess, E, R> {
   return Effect.gen(function* () {
-    const ids = [...readable].sort();
+    const ids = readable.map(({ id }) => id);
     const readableProjects = new Set(ids);
     const admin = isAdministrator(actor);
     // An administrator sees every project and initiative: another one is a change of the directory.
@@ -412,6 +417,15 @@ function scopedAccess<E, R>(
     const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
+    // Whether they may edit it too, which its move between two of their initiatives can change alone.
+    const abilities =
+      admin ||
+      readable
+        .map(
+          (project) =>
+            `${project.id} ${canEditProjectWork({ archivedAt: null }, policy, projectGrant(policy, project))}`,
+        )
+        .sort();
     let data: Access["data"] = null;
     if (update && update !== "accessChanged" && concerns(readableProjects, update)) {
       switch (update.event) {
@@ -440,7 +454,7 @@ function scopedAccess<E, R>(
         actor.role,
         grants,
         direct,
-        admin || ids,
+        abilities,
         fleetRights(fleets),
       ),
       readableProjects,
@@ -460,7 +474,7 @@ function postgresMemberAccess(db: Db, member: Member, update?: Update) {
         if (mode === "organisation") return organisationAccess(actor, fleets, update);
         const policy = yield* loadInitiativePolicy(tx, actor, undefined, mode);
         const rows = yield* tx
-          .select({ id: projects.id })
+          .select({ id: projects.id, initiativeId: projects.initiativeId })
           .from(projects)
           .where(
             and(
@@ -474,7 +488,7 @@ function postgresMemberAccess(db: Db, member: Member, update?: Update) {
         return yield* scopedAccess(
           actor,
           policy,
-          rows.map(({ id }) => id),
+          rows,
           fleets,
           update,
           (change, visible) =>
@@ -531,7 +545,7 @@ function sqliteMemberAccess(
         }
         const policy = yield* reads.load(actor, undefined, mode);
         const rows = yield* tx
-          .select({ id: sqlite.projects.id })
+          .select({ id: sqlite.projects.id, initiativeId: sqlite.projects.initiativeId })
           .from(sqlite.projects)
           .where(
             and(
@@ -545,7 +559,7 @@ function sqliteMemberAccess(
         const access = yield* scopedAccess(
           actor,
           policy,
-          rows.map(({ id }) => id),
+          rows,
           fleets,
           update,
           (change, visible) =>

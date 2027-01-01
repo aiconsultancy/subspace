@@ -2,7 +2,7 @@
 //! opens the stream again after a drop and stops when refused.
 use std::time::Duration;
 
-use super::server::Server;
+use super::server::{Server, after};
 use super::{client, connect, sse};
 use crate::decision_updates::{DecisionAction, DecisionUpdate, DecisionUpdates};
 use crate::live::{LiveError, Record};
@@ -41,7 +41,7 @@ async fn a_decision_hint_reads_as_a_typed_record() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_follower_forwards_hints_and_resumes_after_a_drop() {
+async fn the_follower_forwards_hints_and_has_the_decision_read_with_each_stream() {
     let server = Server::new(sse);
     let mut updates = client(&server).follow_decisions("SUB").unwrap();
     let mut peer = server.peer();
@@ -49,14 +49,34 @@ async fn the_follower_forwards_hints_and_resumes_after_a_drop() {
     peer.ready();
     peer.changed("SUB-1", 2);
     peer.decision_hint(HINT);
+    // It was first read before the stream opened, and may have changed since.
+    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Opened));
     let Some(DecisionUpdate::Changed(hint)) = next(&mut updates).await else {
         panic!("expected the hint");
     };
-    assert_eq!(hint.identifier, "D-0042", "the first ready is not a resume");
+    assert_eq!(hint.identifier, "D-0042");
     peer.close();
     let mut again = server.peer();
     again.ready();
-    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Resumed));
+    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Opened));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_missed_nothing_reads_again_only_when_the_access_changes() {
+    let server = Server::new(sse);
+    let mut updates = client(&server).follow_decisions("SUB").unwrap();
+    let mut peer = server.peer();
+    peer.ready_at("a.1", false);
+    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Opened));
+    peer.close();
+    let mut again = server.peer();
+    assert_eq!(after(&again), Some("a.1"));
+    again.ready_at("a.1", true);
+    again.at("a.2", &format!("event: decisionChanged\ndata: {HINT}\n"));
+    let first = next(&mut updates).await;
+    assert!(matches!(first, Some(DecisionUpdate::Changed(_))));
+    again.at("a.3", "event: accessChanged\ndata: null\n");
+    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Opened));
 }
 
 #[tokio::test(flavor = "multi_thread")]

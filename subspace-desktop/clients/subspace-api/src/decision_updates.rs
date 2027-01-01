@@ -16,9 +16,9 @@ pub use crate::live::{DecisionAction, DecisionChanged};
 pub enum DecisionUpdate {
     /// A decision in the project changed.
     Changed(DecisionChanged),
-    /// The stream is open again after a drop: hints sent meanwhile were
-    /// missed, so what is shown should be read again.
-    Resumed,
+    /// The stream is open, and a hint from before may have been missed: what
+    /// is shown should be read again.
+    Opened,
 }
 
 /// The hints of one project's decisions while it lives. Dropping it stops
@@ -40,7 +40,8 @@ impl Client {
 
 fn decision_update(news: News) -> Option<DecisionUpdate> {
     match news {
-        News::Open { resumed: true, .. } => Some(DecisionUpdate::Resumed),
+        // What may no longer be read should not stay on screen.
+        News::Open { .. } | News::Hint(Record::AccessChanged) => Some(DecisionUpdate::Opened),
         News::Hint(Record::DecisionChanged(hint)) => Some(DecisionUpdate::Changed(hint)),
         _ => None,
     }

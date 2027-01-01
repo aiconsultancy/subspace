@@ -61,7 +61,7 @@ impl IssueView {
 
     fn loaded_at(&self) -> Option<Instant> {
         let issue = self.snapshot.as_ref()?;
-        (*issue.status() == IssueStatus::Loaded).then(|| issue.updated_at())?
+        (*issue.status() == IssueStatus::Loaded).then(|| issue.current_at())?
     }
 
     #[cfg(test)]

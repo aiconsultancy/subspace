@@ -18,12 +18,16 @@ pub(in crate::hub) struct Flight {
 }
 
 impl Flight {
+    /// Whether a read for `key` is out.
+    pub(in crate::hub) fn out(&self, key: ReadKey, now: Instant) -> bool {
+        self.busy.is_some_and(|(held, since)| {
+            held == key && now.saturating_duration_since(since) < STUCK
+        })
+    }
+
     /// True when a read may start now; otherwise one trailing read is owed.
     pub(in crate::hub) fn begin(&mut self, key: ReadKey, now: Instant) -> bool {
-        let busy = self.busy.is_some_and(|(held, since)| {
-            held == key && now.saturating_duration_since(since) < STUCK
-        });
-        if busy {
+        if self.out(key, now) {
             self.again = true;
             return false;
         }
@@ -59,6 +63,8 @@ pub(in crate::hub) struct LiveReads {
     pub follows: bool,
     pub issue: Flight,
     pub list: Flight,
+    /// The reads of the number of the person's issues that have begun.
+    pub my_count: u64,
     // A normal first load may still have an older response in flight.
     pub issue_after_load: Option<ReadKey>,
     pub list_after_load: Option<ReadKey>,
@@ -70,6 +76,24 @@ pub(in crate::hub) struct LiveReads {
     pub latest_ready: u64,
     #[cfg(test)]
     pub caught_up_ready: u64,
+    /// Nothing is read on the clock, for a test that counts every request.
+    #[cfg(test)]
+    pub clock_stopped: bool,
+    /// What hints asked for waits, for a test that ends the stream before.
+    #[cfg(test)]
+    pub hints_held: bool,
+}
+
+impl LiveReads {
+    /// Whether a stream with this status tells of the open issue, so that no
+    /// clock need read it. The person's own, which follows no project, does not.
+    pub fn told(&self, live: crate::hub::LiveStatus) -> bool {
+        #[cfg(test)]
+        if self.clock_stopped {
+            return true;
+        }
+        self.follows && live == crate::hub::LiveStatus::Live
+    }
 }
 
 #[cfg(test)]

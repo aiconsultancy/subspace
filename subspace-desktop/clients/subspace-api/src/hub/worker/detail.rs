@@ -123,6 +123,28 @@ fn follow_loaded(shared: &Shared, state: &mut crate::hub::state::State, identifi
     }
 }
 
+/// Reads again what an issue has beside its detail.
+pub(super) fn queue_rest(shared: &Shared, state: &mut crate::hub::State, identifier: &str) {
+    milestone::queue(shared, state);
+    crate::hub::todos::queue(shared, state);
+    state.refresh_media(identifier);
+    crate::hub::decisions::refresh(shared, state);
+    for task in [
+        super::Task::Refresh(identifier.into()),
+        // Links and unlinks keep the issue's version: read the head again.
+        super::Task::PullRequests(
+            identifier.into(),
+            PageRequest {
+                limit: crate::hub::pull_requests::PAGE_SIZE,
+                cursor: None,
+            },
+            0,
+        ),
+    ] {
+        shared.enqueue(state, task, crate::hub::ReadPriority::Visible);
+    }
+}
+
 fn loaded(issue: &mut crate::hub::IssueSnapshot, detail: crate::model::IssueDetail) {
     if issue
         .detail

@@ -76,6 +76,10 @@ pub(super) fn head(shared: &Shared, job: &Job, query: &ListQuery) {
     if read {
         counts(shared, job, query);
     }
+    if let Some(project) = query.selected_project() {
+        // The rows do not wait for the choices of the workflow.
+        _ = super::connection::ensure_states(shared, job, project);
+    }
     land_head(shared, job, &mut lock(&shared.state));
 }
 
@@ -223,11 +227,6 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
         return;
     }
     let hidden = hidden_count(shared, query);
-    let mine = shared
-        .client
-        .count_groups(&ListQuery::my_count_parameters())
-        .ok()
-        .map(|groups| groups.groups.iter().map(|group| group.count).sum::<u32>());
     let mut state = lock(&shared.state);
     if !job.current(&state) {
         return;
@@ -240,8 +239,25 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
     state.snapshot.hidden_subissues_count = hidden
         .zip(shown)
         .map(|((all, roots), shown)| all.saturating_sub(roots.unwrap_or(shown)));
-    state.snapshot.my_issues_count = mine;
     state.changed();
+    drop(state);
+    my_count(shared, job);
+}
+
+/// Reads how many open issues the person has, in whichever project. Two reads
+/// can be out at once, and only the one that began last counts.
+pub(super) fn my_count(shared: &Shared, job: &Job) {
+    let read = {
+        let mut state = lock(&shared.state);
+        state.live_reads.my_count += 1;
+        state.live_reads.my_count
+    };
+    let mine = count_groups(shared, &ListQuery::my_count_parameters());
+    let mut state = lock(&shared.state);
+    if job.current(&state) && state.live_reads.my_count == read && mine.is_some() {
+        state.snapshot.my_issues_count = mine;
+        state.changed();
+    }
 }
 
 fn hidden_count(shared: &Shared, query: &ListQuery) -> Option<(u32, Option<u32>)> {

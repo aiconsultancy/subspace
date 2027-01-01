@@ -125,19 +125,23 @@ pub(crate) struct ChannelStatusChanged {
     pub(crate) fleet_id: String,
 }
 
-/// What `ready` says, which is nothing on an API without badges.
-#[derive(Default, Deserialize)]
-struct Ready {
-    #[serde(default)]
-    badges: bool,
+/// What `ready` says, which is nothing on an older API.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub(crate) struct Ready {
+    /// Changes of the person's notifications and channel statuses are told.
+    pub(crate) badges: bool,
+    /// Whatever was missed since the position that was sent follows.
+    pub(crate) resumed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Record {
-    Ready {
-        badges: bool,
-    },
+    Ready(Ready),
     AccessChanged,
+    /// The projects, initiatives or fleets changed for somebody who sees them
+    /// all, and not what they may see.
+    DirectoryChanged,
     /// The person's own notifications changed.
     NotificationsChanged,
     Changed(IssueChanged),
@@ -149,9 +153,11 @@ pub(crate) enum Record {
 
 #[derive(Default)]
 pub(super) struct Records {
-    pub(super) ready: VecDeque<Record>,
+    /// Each with the position that it takes the reader to.
+    pub(super) ready: VecDeque<(Record, Option<String>)>,
     line: Vec<u8>,
     name: String,
+    id: Option<String>,
     data: Vec<u8>,
     /// CR already ended the line. Consume an LF if the next chunk starts with one.
     skip_lf: bool,
@@ -185,8 +191,10 @@ impl Records {
             line = line.trim_start_matches('\u{feff}');
         }
         if line.is_empty() {
-            if let Some(record) = self.record()? {
-                self.ready.push_back(record);
+            let (record, id) = (self.record()?, self.id.take());
+            // A position without an event: something that is not for this reader.
+            if let Some(record) = record.or(id.as_ref().map(|_| Record::Other)) {
+                self.ready.push_back((record, id));
             }
             self.size = 0;
             self.name.clear();
@@ -203,6 +211,7 @@ impl Records {
                     self.data.extend_from_slice(value.as_bytes());
                     self.data.push(b'\n');
                 }
+                "id" => self.id = Some(value.to_owned()),
                 _ => {}
             }
         }
@@ -217,10 +226,10 @@ impl Records {
         match self.name.as_str() {
             "ready" => {
                 let ready: Option<Ready> = serde_json::from_slice(data).unwrap_or_default();
-                let badges = ready.unwrap_or_default().badges;
-                Ok(Some(Record::Ready { badges }))
+                Ok(Some(Record::Ready(ready.unwrap_or_default())))
             }
             "accessChanged" => Ok(Some(Record::AccessChanged)),
+            "directoryChanged" => Ok(Some(Record::DirectoryChanged)),
             "notificationsChanged" => Ok(Some(Record::NotificationsChanged)),
             "issueChanged" => serde_json::from_slice(data)
                 .map(|hint| Some(Record::Changed(hint)))
