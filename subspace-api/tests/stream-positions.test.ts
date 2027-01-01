@@ -386,31 +386,87 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       }
     });
 
-    test("an administrator with scoped access hears of another project, and not that access changed", async () => {
-      const stream = updateEvents(await api.updates("NAV", api.admin));
-      expect(await stream.next()).toMatchObject({ event: "ready" });
-      await api.project("ADA", work);
-      expect(await stream.next()).toEqual(directoryChanged);
-      const before = stream.position();
-      await stream.close();
+    const newFleet = (slug: string, name: string) =>
+      api.post<{ id: string }>(
+        "/fleets",
+        { slug, name, ircHost: "irc.example.com", ircPort: 6697, ircTls: true },
+        api.admin,
+        201,
+      );
+    const newInitiative = (name: string) =>
+      api.post("/initiatives", { name, ownerId: api.owner.id }, api.admin, 201);
 
-      await api.project("ADB", work);
-      const { received } = await events(2, "NAV", api.admin, before);
-      expect(received).toEqual([resumed, directoryChanged]);
-    });
+    test.each(["a project", "an initiative"])(
+      "an administrator with scoped access hears of %s that is new, and not that access changed",
+      async (kind) => {
+        const add = (key: string) =>
+          kind === "a project" ? api.project(key, work) : newInitiative(key);
+        const stream = updateEvents(await api.updates("NAV", api.admin));
+        expect(await stream.next()).toMatchObject({ event: "ready" });
+        await add("ADA");
+        expect(await stream.next()).toEqual(directoryChanged);
+        const before = stream.position();
+        await stream.close();
+
+        await add("ADB");
+        const { received } = await events(2, "NAV", api.admin, before);
+        expect(received).toEqual([resumed, directoryChanged]);
+      },
+    );
+
+    test.each(["scoped", "organisation"])(
+      "another name of a fleet is no change of access in %s mode, also between two streams",
+      async (mode) => {
+        // By name the other fleet is now the first and now the last.
+        const fleet = await newFleet(`renamed-${mode}`, "Middle fleet");
+        const beside = await newFleet(`beside-${mode}`, "Neighbour fleet");
+        const rename = (name: string) =>
+          api.call(200, `/fleets/${fleet.id}`, api.admin, "PATCH", { name });
+        for (const { id: fleetId } of [fleet, beside])
+          await api.run(`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+            values ('${api.organisationId}', '${fleetId}', '${api.contributor.id}', 'observer')`);
+        await setMode(mode);
+        try {
+          for (const by of [api.admin, api.contributor]) {
+            const hint = mode === "organisation" || by === api.admin ? [directoryChanged] : [];
+            const stream = updateEvents(await api.updates("NAV", by));
+            expect(await stream.next()).toMatchObject({ event: "ready" });
+            await rename("Zulu fleet");
+            const live = await change("NAV");
+            for (const expected of [...hint, issueChanged(live)])
+              expect(await stream.next()).toEqual(expected);
+            const before = stream.position();
+            await stream.close();
+
+            await rename("Alpha fleet");
+            const missed = await change("NAV");
+            const { received } = await events(2 + hint.length, "NAV", by, before);
+            expect(received).toEqual([resumed, ...hint, issueChanged(missed)]);
+          }
+        } finally {
+          await setMode("scoped");
+        }
+      },
+    );
 
     test("a client hears of a change of access that sent no notice", async () => {
-      const { position } = await events(1, "NAV", api.viewer, await startOf(api.viewer));
-      const fleetId = crypto.randomUUID();
+      const { id: fleetId } = await newFleet("example", "Example fleet");
+      let { position } = await events(1, "NAV", api.viewer, await startOf(api.viewer));
       const org = api.organisationId;
-      await api.run(`insert into fleets (id, organisation_id, slug, name)
-        values ('${fleetId}', '${org}', 'example', 'Example fleet')`);
-      await api.run(`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
-        values ('${org}', '${fleetId}', '${api.viewer.id}', 'admiral')`);
-      const told = await events(2, "NAV", api.viewer, position);
-      expect(told.received).toEqual([resumed, accessChanged]);
+      // The person gets a fleet, then another role there, and loses it.
+      for (const sql of [
+        `insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+          values ('${org}', '${fleetId}', '${api.viewer.id}', 'admiral')`,
+        `update fleet_access_grants set role = 'observer' where fleet_id = '${fleetId}'`,
+        `delete from fleet_access_grants where fleet_id = '${fleetId}'`,
+      ]) {
+        await api.run(sql);
+        const told = await events(2, "NAV", api.viewer, position);
+        expect(told.received).toEqual([resumed, accessChanged]);
+        ({ position } = told);
+      }
       const after = await change("NAV");
-      const { received } = await events(2, "NAV", api.viewer, told.position);
+      const { received } = await events(2, "NAV", api.viewer, position);
       expect(received).toEqual([resumed, issueChanged(after)]);
     });
   });

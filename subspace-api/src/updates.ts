@@ -366,6 +366,10 @@ const operatedIds = (fleets: MyFleets) =>
 
 type MyFleets = Effect.Success<ReturnType<typeof readMyFleets>>;
 
+/** By ID and without names: a fleet that gets another name leaves everybody's access as it was. */
+const fleetRights = ({ items }: MyFleets) =>
+  items.map(({ id, role, canMessage }) => `${id} ${role} ${canMessage}`).sort();
+
 /**
  * Short, as every event carries it in its position. Clients hold it across an upgrade: when what goes
  * in here changes, each of them hears once that its access changed.
@@ -379,7 +383,7 @@ function organisationAccess(actor: Member, fleets: MyFleets, update?: Update): M
     isAdmin: true,
     actor,
     operated: operatedIds(fleets),
-    fingerprint: fingerprintOf("organisation", actor.role, fleets),
+    fingerprint: fingerprintOf("organisation", actor.role, fleetRights(fleets)),
     readableProjects: new Set(),
     data: update && update !== "accessChanged" ? update.data : null,
   };
@@ -401,9 +405,10 @@ function scopedAccess<E, R>(
     const ids = [...readable].sort();
     const readableProjects = new Set(ids);
     const admin = isAdministrator(actor);
-    const grants = [...policy.grants.entries()].sort(([left], [right]) =>
-      left.localeCompare(right),
-    );
+    // An administrator sees every project and initiative: another one is a change of the directory.
+    const grants = [...policy.grants.entries()]
+      .filter(([, { source }]) => source !== "organisationAdmin")
+      .sort(([left], [right]) => left.localeCompare(right));
     const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
@@ -430,8 +435,14 @@ function scopedAccess<E, R>(
       isAdmin: admin,
       actor,
       operated: operatedIds(fleets),
-      // An administrator sees every project: another one is a change of the directory.
-      fingerprint: fingerprintOf("scoped", actor.role, grants, direct, admin || ids, fleets),
+      fingerprint: fingerprintOf(
+        "scoped",
+        actor.role,
+        grants,
+        direct,
+        admin || ids,
+        fleetRights(fleets),
+      ),
       readableProjects,
       data,
     };

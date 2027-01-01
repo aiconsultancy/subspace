@@ -135,7 +135,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
           });
           expect(await stream.next()).toEqual({ event: "accessChanged", data: null });
           await api.json(200, admin, `/fleets/${fleet}`, "PATCH", { name: "Renamed fleet" });
-          expect(await stream.next()).toEqual({ event: "accessChanged", data: null });
+          expect(await stream.next()).toEqual({ event: "directoryChanged", data: null });
           // An edit the fleet list does not show leaves the stream alone.
           await api.json(200, admin, `/fleets/${fleet}`, "PATCH", { ircHost: "chat.example.com" });
           const issue = await api.json<{ id: string }>(201, admin, "/issues", "POST", {

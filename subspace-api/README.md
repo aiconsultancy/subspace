@@ -3462,8 +3462,9 @@ alike, and so does every retry: a token is accepted once.
 - **Access and directories.** `accessChanged` means that the member's own access
   changed: forget what was read under the old access and read again. Someone who
   sees every project also gets `directoryChanged` when a project or an initiative
-  was added, moved or archived, or when somebody else's membership, role or fleet
-  access changed: read those lists again. A new name or a new person sends nothing.
+  was added, moved or archived, when a fleet got another name, or when somebody
+  else's membership, role or fleet access changed: read those lists again. Any other
+  new name or a new person sends nothing.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly
   signed, expired, replayed, or for another audience or kind, all with one detail
   and `type` `about:blank`. A device token that verifies but whose credential was
