@@ -210,10 +210,22 @@ export function useEditIssue(key: string, pageKey = key) {
     onError: async (error) => {
       if (!isApiError(error, "savedNotRead")) return;
 
-      // The issue, its activity and its relations have different keys here.
+      const shown = queryClient.getQueryData<IssueDetail>(
+        issueKeys.detail(pageKey),
+      );
+
+      void refreshAfterIssueWrite(queryClient, [projectOf(key)]);
+
+      for (const reference of new Set([key, pageKey, shown?.id ?? key]))
+        void queryClient.invalidateQueries({
+          queryKey: issueKeys.detail(reference),
+        });
+
       // The next edit needs the saved version, so wait until it was read.
-      await queryClient.invalidateQueries({ queryKey: issueKeys.details });
-      await refreshAfterIssueWrite(queryClient, [projectOf(key)]);
+      await queryClient.invalidateQueries(
+        { queryKey: issueKeys.detail(pageKey), exact: true },
+        { cancelRefetch: false },
+      );
     },
   });
 }
@@ -473,8 +485,8 @@ function patchListed(
  * Moves an issue to another state, sending the version it started from.
  * Every cached list shows the new state at once; a failure puts the old
  * one back (unless a newer version arrived meanwhile) and reads the issue
- * again. A move whose answer was lost was saved all the same. 409s and
- * refusals are left to the caller.
+ * again. A move whose answer was lost was saved all the same, in the
+ * version the error names. 409s and refusals are left to the caller.
  */
 export function useMoveIssue() {
   const { api, queryClient } = useServices();
@@ -482,12 +494,17 @@ export function useMoveIssue() {
   return useMutation({
     mutationFn: async ({ issue, state }: StateMove) => {
       try {
-        return await editIssue(api, issue.identifier, {
+        const detail = await editIssue(api, issue.identifier, {
           stateId: state.id,
           version: issue.version,
         });
+
+        const { version, updatedAt } = detail;
+
+        return { detail, moved: { state: detail.state, version, updatedAt } };
       } catch (error) {
-        if (isApiError(error, "savedNotRead")) return null;
+        if (isApiError(error, "savedNotRead") && error.currentVersion !== null)
+          return { moved: { state, version: error.currentVersion } };
 
         throw error;
       }
@@ -498,19 +515,11 @@ export function useMoveIssue() {
         row.version === issue.version ? { ...row, state } : row,
       );
     },
-    onSuccess: (saved: IssueDetail | null) => {
-      if (!saved) return;
+    onSuccess: ({ detail, moved }, { issue }) => {
+      if (detail) cacheSaved(queryClient, detail.identifier, detail);
 
-      cacheSaved(queryClient, saved.identifier, saved);
-      patchListed(queryClient, saved.id, (row) =>
-        row.version < saved.version
-          ? {
-              ...row,
-              state: saved.state,
-              version: saved.version,
-              updatedAt: saved.updatedAt,
-            }
-          : row,
+      patchListed(queryClient, issue.id, (row) =>
+        row.version < moved.version ? { ...row, ...moved } : row,
       );
     },
     onError: (_error, { issue }) => {

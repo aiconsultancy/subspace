@@ -1,6 +1,6 @@
 /** Queries and set-ups the issue pages' tests share. */
 import { screen } from "@testing-library/react";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 
 import { issueLabels } from "@/mocks/fixtures/issues.ts";
 import {
@@ -90,13 +90,18 @@ export function loseAnswer(
   return writes;
 }
 
-/** Makes each read of an issue take a moment, so that not waiting for it shows. */
-export function slowRead(key: string) {
+/** Holds the reads of an issue until `release`; `started` settles at the first one. */
+export function holdReads(key: string) {
+  const { promise: started, resolve: start } = Promise.withResolvers<void>();
+  const { promise: held, resolve: release } = Promise.withResolvers<void>();
   server.use(
     http.get(`*/issues/${key}`, async () => {
-      await delay(200);
+      start();
+      await held;
     }),
   );
+
+  return { started, release };
 }
 
 /** The groups' names, in order, without their counts. */

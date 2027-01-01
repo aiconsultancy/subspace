@@ -104,9 +104,14 @@ function slowList(project: string) {
   });
 }
 
-function problem(status: number, detail: string, type = "about:blank") {
+function problem(
+  status: number,
+  detail: string,
+  type = "about:blank",
+  currentVersion?: number,
+) {
   return HttpResponse.json(
-    { type, title: "Refused", status, detail },
+    { type, title: "Refused", status, detail, currentVersion },
     { status, headers: { "content-type": "application/problem+json" } },
   );
 }
@@ -490,6 +495,7 @@ describe("the issue board", () => {
           500,
           "PLAT-21 was saved, but it could not be read back.",
           "urn:subspace:problem:saved-not-read",
+          issueRecord("PLAT-21").version + 1,
         ),
       ),
     );

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
 import { projectEvidenceKeys } from "@/integrations/project-evidence/keys.ts";
-import { holdEdits, loseAnswer, slowRead } from "@/test/issues.ts";
+import { holdEdits, holdReads, loseAnswer } from "@/test/issues.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
 import { issueKeys } from "./keys.ts";
@@ -48,7 +48,7 @@ describe("issue edits", () => {
     for (const read of shown) queryClient.setQueryData(read, []);
     queryClient.setQueryData(evidence, { pages: [], pageParams: [] });
     loseAnswer("patch", issue.identifier, issue.version + 1);
-    slowRead(issue.identifier);
+    const { started, release } = holdReads(issue.identifier);
 
     const { result } = renderHook(
       () => {
@@ -60,15 +60,18 @@ describe("issue edits", () => {
     );
 
     await act(async () => {
-      await expect(
-        result.current.mutateAsync({
-          version: issue.version,
-          title: "Saved",
-        }),
-      ).rejects.toMatchObject({ kind: "savedNotRead" });
+      const edit = result.current.mutateAsync({
+        version: issue.version,
+        title: "Saved",
+      });
+
+      await started;
+      // The next edit starts from the saved version, so this one waits for it.
+      expect(queryClient.isMutating()).toBe(1);
+      release();
+      await expect(edit).rejects.toMatchObject({ kind: "savedNotRead" });
     });
 
-    // The next edit starts from this version.
     expect(
       queryClient.getQueryData(issueKeys.detail(issue.identifier)),
     ).toMatchObject({ version: issue.version + 1 });
@@ -77,6 +80,21 @@ describe("issue edits", () => {
         (read) => queryClient.getQueryState(read)?.isInvalidated,
       ),
     ).toStrictEqual([true, true, true, true, true]);
+  });
+
+  it("keeps the saved version of a board move whose answer was lost", async () => {
+    const { issue, queryClient, wrapper } = await setup();
+    const state = { ...issue.state, id: "state-next", name: "Next" };
+    queryClient.setQueryData(issueKeys.list({}), [issue]);
+    loseAnswer("patch", issue.identifier, 2);
+    const { result } = renderHook(() => useMoveIssue(), { wrapper });
+
+    await act(async () => result.current.mutateAsync({ issue, state }));
+
+    // The list cannot be newer, and the next move has to send this version.
+    expect(queryClient.getQueryData(issueKeys.list({}))).toStrictEqual([
+      { ...issue, state, version: 2 },
+    ]);
   });
 
   it("keeps a newer issue that was read before the answer to a board move", async () => {

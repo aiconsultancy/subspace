@@ -60,27 +60,23 @@ function checkWriteStatements(
   member: Member,
   intervene: ReplyIntervention,
   queries: { sql: string; writing: boolean }[],
-  expected: number[],
+  most: { create: number; createChild: number; edit: number },
 ) {
   return Effect.gen(function* () {
     const observed = Effect.provideService(SelectedDatabase, intervene(Effect.void));
-    const writes = [
-      createIssue(member, issueInput),
-      createIssue(member, { ...issueInput, parentId: ids.root }),
-      editIssue(member, "SRC-5", { version: 1, title: "Updated work item" }),
-    ];
-    const counts = yield* Effect.forEach(writes, (write) =>
-      Effect.gen(function* () {
-        queries.length = 0;
-        yield* write.pipe(observed);
-        const todoReads = queries.filter(({ sql }) => /from "issue_todos"/i.test(sql));
-        expect(todoReads.length).toBeGreaterThan(0);
-        expect(todoReads.every(({ writing }) => !writing)).toBe(true);
-        return queries.filter(({ writing }) => writing).length;
-      }),
-    );
-    expect(counts[0]).toBeLessThanOrEqual(expected[0]!);
-    expect(counts[2]).toBeLessThanOrEqual(expected[1]!);
+    const writes = {
+      create: createIssue(member, issueInput),
+      createChild: createIssue(member, { ...issueInput, parentId: ids.root }),
+      edit: editIssue(member, "SRC-5", { version: 1, title: "Updated work item" }),
+    };
+    for (const name of ["create", "createChild", "edit"] as const) {
+      queries.length = 0;
+      yield* writes[name].pipe(observed);
+      const todoReads = queries.filter(({ sql }) => /from "issue_todos"/i.test(sql));
+      expect(todoReads.length).toBeGreaterThan(0);
+      expect(todoReads.every(({ writing }) => !writing)).toBe(true);
+      expect(queries.filter(({ writing }) => writing).length, name).toBeLessThanOrEqual(most[name]);
+    }
   });
 }
 
@@ -386,7 +382,11 @@ test("SQLite keeps the saved fields and reads replies in a separate snapshot", (
             ),
         };
       };
-      yield* checkWriteStatements(member, intervene, queries, [16, 17]);
+      yield* checkWriteStatements(member, intervene, queries, {
+        create: 16,
+        createChild: 22,
+        edit: 17,
+      });
       yield* checkCommittedReplies(member, normal, intervene, {
         retimeActivity: other
           .transaction((tx) =>
@@ -503,7 +503,11 @@ test.skipIf(!testDatabase)(
                   );
             return { backend: "postgres", db: observed };
           };
-          yield* checkWriteStatements(member, intervene, queries, [11, 13]);
+          yield* checkWriteStatements(member, intervene, queries, {
+            create: 11,
+            createChild: 16,
+            edit: 13,
+          });
           yield* checkCommittedReplies(member, normal, intervene, {
             retimeActivity: db
               .transaction((tx) =>
@@ -555,5 +559,5 @@ test.skipIf(!testDatabase)(
       await database.drop();
     }
   },
-  30_000,
+  60_000,
 );

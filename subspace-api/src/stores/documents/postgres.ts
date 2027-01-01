@@ -285,15 +285,6 @@ export const projectDocumentEditsPostgres = (tx: Db, actor: Member) =>
   );
 
 export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
-  const withActor = <A, E>(
-    tx: Db,
-    member: Member,
-    work: (edits: ProjectDocumentEdits) => Effect.Effect<A, E>,
-  ) =>
-    Effect.gen(function* () {
-      const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
-      return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
-    });
   return {
     reads: (member, work) =>
       db.transaction(
@@ -305,9 +296,11 @@ export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
       ),
     transaction: (member, work) =>
       db.transaction((tx) =>
-        lockInitiativeWrites(tx, member.organisationId).pipe(
-          Effect.andThen(withActor(tx, member, work)),
-        ),
+        Effect.gen(function* () {
+          yield* lockInitiativeWrites(tx, member.organisationId);
+          const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
+          return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
+        }),
       ),
     favouritesTransaction: (member, work) =>
       db.transaction((tx) =>
