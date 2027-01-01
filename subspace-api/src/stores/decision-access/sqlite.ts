@@ -1,35 +1,27 @@
+import { sqliteRows } from "../fleet-reads/queries";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { and, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { approvalCandidateReadsSqlite } from "../approval-approvers/sqlite";
 import { approvalCandidatesWith } from "../approval-approvers/policy";
 import type { SqliteDatabase } from "../../db/sqlite";
-import { documents, issueDocuments, issues, users } from "../../db/sqlite-schema";
+import { documents, issueDocuments, issues, projects, users } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type { InitiativePolicy } from "../initiative-access/policy";
-import { readableIssueExistsSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
-import { issueDocumentVisible } from "../documents/issue-home";
-import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
-import type { ApprovalDocument, ApprovalReads } from "./policy";
+import type { ApprovalDocument } from "./policy";
+import {
+  approvalTargetQueries,
+  targetKey,
+  type ApprovalTargetRef,
+  type CachedApprovalReads,
+} from "./query";
 
-const target = approvalTargetQueries({ documents, issueDocuments, issues });
+const target = approvalTargetQueries({ documents, issueDocuments, issues, projects });
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 function stored<T extends ApprovalTargetRef>(ref: T): T {
   return { ...ref, documentId: ref.documentId.toLowerCase(), issueId: ref.issueId.toLowerCase() };
 }
-
-const targetKey = (ref: ApprovalTargetRef) =>
-  `${ref.documentId.toLowerCase()}:${ref.issueId.toLowerCase()}`;
-
-export type CachedApprovalReads = ApprovalReads & {
-  readonly preloadMembers: (ids: readonly string[]) => Effect.Effect<void, unknown>;
-  readonly preloadDocumentTypes: (
-    refs: readonly ApprovalTargetRef[],
-  ) => Effect.Effect<void, unknown>;
-  readonly preloadPlacements: (initiativeIds: readonly string[]) => Effect.Effect<void, unknown>;
-};
 
 export function decisionApprovalReadsSqlite(
   db: Pick<SqliteDatabase, "all" | "select">,
@@ -42,9 +34,9 @@ export function decisionApprovalReadsSqlite(
     string,
     Pick<ApprovalDocument, "type" | "documentTypeId"> | undefined
   >();
-  const canReadTargetCache = new WeakMap<InitiativePolicy, Map<string, boolean>>();
   const candidateCache = new Map<string, boolean>();
   return {
+    ...target.reads(sqliteRows(db), "sqlite", member),
     preloadPlacements: (initiativeIds) => candidateReads.preloadPlacements(initiativeIds),
     preloadMembers: (ids) => {
       const missing = [...new Set(ids.map((id) => id.toLowerCase()))].filter(
@@ -94,44 +86,6 @@ export function decisionApprovalReadsSqlite(
     },
     hasDesignEvidence: (ref, lock) =>
       hasDesignApprovalEvidenceWith(humanApprovalReadsSqlite(db, member), stored(ref), lock),
-    currentDocument: (projectId, { target: ref, field }) =>
-      db
-        .select({ reference: target.reference, ...target.type })
-        .from(documents)
-        .innerJoin(issueDocuments, target.metadataJoin)
-        .innerJoin(issues, target.issueJoin)
-        .where(target.current(org, projectId, stored(ref), field))
-        .pipe(Effect.map(([row]) => row)),
-    canReadTarget: (policy, ref) => {
-      const key = targetKey(ref);
-      let policyCache = canReadTargetCache.get(policy);
-      if (policyCache?.has(key)) return Effect.succeed(policyCache.get(key)!);
-      return db
-        .select({ id: documents.id })
-        .from(documents)
-        .innerJoin(issueDocuments, target.metadataJoin)
-        .where(
-          and(
-            target.scope(org, stored(ref)),
-            issueDocumentVisible(
-              { issueDocuments },
-              readableProjectIdsSqlite(member, policy),
-              readableIssueExistsSqlite(member, policy, documents.homeIssueId),
-            ),
-          ),
-        )
-        .pipe(
-          Effect.map(([row]) => {
-            const readable = Boolean(row);
-            if (!policyCache) {
-              policyCache = new Map();
-              canReadTargetCache.set(policy, policyCache);
-            }
-            policyCache.set(key, readable);
-            return readable;
-          }),
-        );
-    },
     isCandidate: (initiativeId, userId, projectId) => {
       const key = `${initiativeId?.toLowerCase() ?? ""}:${userId.toLowerCase()}:${projectId.toLowerCase()}`;
       if (candidateCache.has(key)) return Effect.succeed(candidateCache.get(key)!);

@@ -6149,6 +6149,48 @@ export interface components {
             state: components["schemas"]["StateSummary"];
             archived: boolean;
         };
+        RootComment: {
+            /** @enum {string} */
+            kind: "comment" | "update" | "status";
+            needsAttention: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            issueId: string;
+            parentCommentId: string | null;
+            body: string;
+            version: number;
+            actualAuthor: components["schemas"]["Person"];
+            createdAt: string;
+            displayCreatedAt: string;
+            editedAt: string | null;
+            deletedAt: string | null;
+            resolved: boolean;
+            resolvedBy: components["schemas"]["Person"] | null;
+            resolvedAt: string | null;
+            archivedAt?: string | null;
+            replyCount: number;
+            hasReplies: boolean;
+            provenance: components["schemas"]["CommentProvenance"] | null;
+            relayedCrew: {
+                name: string;
+                model: string;
+            } | null;
+            media: components["schemas"]["Attachment"][];
+            mentions: {
+                /** Format: uuid */
+                userId: string;
+                /** @enum {string} */
+                status: "canRead" | "notMember";
+                displayName: string | null;
+                role: string | null;
+                reason: string | null;
+            }[];
+            replies?: {
+                items: components["schemas"]["Comment"][];
+                nextCursor: string | null;
+            };
+        };
         /** @description Choose one neighbour by issue key or UUID, or one end of the list. */
         IssuePosition: {
             before: string;
@@ -17686,6 +17728,7 @@ export interface operations {
                 limit?: string;
                 cursor?: string;
                 archived?: "true" | "false";
+                replies?: string;
                 from?: "people" | "agents";
                 kind?: string | string[];
             };
@@ -17704,7 +17747,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
-                        items: components["schemas"]["Comment"][];
+                        items: components["schemas"]["RootComment"][];
                         nextCursor: string | null;
                     };
                 };

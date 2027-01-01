@@ -26,7 +26,7 @@ export function issueDetailDto<Todo>(
       readonly items: readonly (typeof Relation.Type)[];
       readonly nextCursor: string | null;
     };
-    readonly subscription: typeof IssueSubscriptionState.Type | undefined;
+    readonly subscription: typeof IssueSubscriptionState.Type | null | undefined;
   },
 ) {
   const { issue } = row;

@@ -5,7 +5,7 @@ import type { LinkedRelationQuery } from "./selection";
 
 type LinkedRelationTables = Pick<typeof postgres | typeof sqlite, "issueRelations" | "issues">;
 
-/** The ID of the issue that a selected issue duplicates, as a column of its row. */
+/** The issue that each selected issue duplicates, as a column of a query on issues. */
 export const duplicateTarget = (
   { issueRelations, issues }: LinkedRelationTables,
   organisationId: string,
