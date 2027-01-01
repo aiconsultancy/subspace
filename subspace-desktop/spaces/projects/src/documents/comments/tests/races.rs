@@ -9,7 +9,7 @@ use crate::{
         comments::discussions::Discussions,
         tests::{
             open_served,
-            service::{DOCUMENT, SHARED},
+            service::{DOCUMENT, Kind, SHARED},
         },
     },
     view::tests::settle,
@@ -131,6 +131,35 @@ fn a_live_change_shows_without_closing_what_is_written(cx: &mut TestAppContext) 
         });
         let kept = typed(&board, &reply, view);
         assert_eq!(kept.as_deref(), Some("Today's"), "{kind:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_revision_from_between_the_first_read_and_the_stream_shows(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    cx.executor().allow_parking();
+    let service = serving(Kind::Subspace, |_| {});
+    let (open, opens) = std::sync::mpsc::channel();
+    service.record().updates = Some(opens);
+    let _features = service.follow_updates();
+    let (board, view) = opened(cx);
+    let mut title = || {
+        settle(view);
+        board.read_with(view, |board, _| {
+            board.documents.open.active().unwrap().title().to_owned()
+        })
+    };
+    assert_eq!(title(), "Runbook");
+    service
+        .record()
+        .publish("Revised", "Published meanwhile", "Mira");
+    assert_eq!(title(), "Runbook", "nothing tells of it");
+    open.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while title() != "Revised" {
+        assert!(Instant::now() < deadline, "it was not read again");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 

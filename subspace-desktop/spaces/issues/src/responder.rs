@@ -202,13 +202,19 @@ fn base_summary(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSummary {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
-    use subspace_api_client::hub::Hub;
-    use subspace_api_client::initiatives::Catalog;
-    use subspace_framework::contracts::issues::ResolutionState;
-    use subspace_framework::dashboard::Dashboard as _;
+    use std::sync::mpsc::Sender;
 
-    use crate::tests::offline::{Offline, board_with_hub, offline, settle_board, wait_for};
+    use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
+    use subspace_api_client::{Client, ListQuery, hub::Hub, initiatives::Catalog};
+    use subspace_framework::contracts::issues::{Changed, ResolutionState};
+    use subspace_framework::dashboard::{
+        Dashboard as _,
+        contracts::{self, BoardContracts, Declaration},
+    };
+
+    use crate::tests::offline::{
+        Offline, board_with_hub, offline, offline_with_headers, settle_board, wait_for,
+    };
 
     fn listed<'a>(
         fixture: &Offline,
@@ -236,6 +242,69 @@ mod tests {
         assert!(reads(cx));
         cx.run_until_parked();
         assert!(!reads(cx), "once");
+        hub.stop();
+    }
+
+    /// A hub that shows a list. Each of its streams ends at once, and the next
+    /// one waits for what the test sends.
+    fn streaming() -> (Sender<&'static str>, Offline, Hub) {
+        let (streams, next) = std::sync::mpsc::channel();
+        let next = std::sync::Mutex::new(next);
+        let fixture = offline_with_headers(move |request| {
+            let path = request.path.strip_prefix("/api/v1/updates?")?;
+            if !path.starts_with("project=") {
+                return Some((404, Vec::new(), "{}".into()));
+            }
+            let stream: &str = next.lock().unwrap().recv().unwrap_or_default();
+            let headers = vec![("content-type".into(), "text/event-stream".into())];
+            Some((200, headers, stream.into()))
+        });
+        let client = Client::loopback(&format!("{}/api", fixture.mock.base_url()), None).unwrap();
+        let hub = Hub::from_client(client, "Subspace API");
+        let list = ListQuery::default().project(Some("SUB"));
+        hub.activate(list).unwrap();
+        wait_for(|| hub.snapshot().list().is_some());
+        (streams, fixture, hub)
+    }
+
+    #[gpui_kit::test]
+    fn other_spaces_hear_of_a_hint_and_not_of_a_stream_that_goes_on(cx: &mut TestAppContext) {
+        const LISTENER: BoardContracts =
+            BoardContracts::new(&[Declaration::subscribes::<Changed>()]);
+        const HINT: &str = concat!(
+            "event: ready\ndata: {\"badges\":true,\"resumed\":false}\nid: a.1\n\n",
+            "event: issueChanged\ndata: {\"projectKey\":\"SUB\",\"issueId\":\"1\",",
+            "\"identifier\":\"SUB-1\",\"version\":2}\nid: a.2\n\n",
+        );
+        // The Inbox alone hears of a notification.
+        const QUIET: &str = concat!(
+            "event: ready\ndata: {\"badges\":true,\"resumed\":true}\nid: a.2\n\n",
+            "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\nid: a.3\n\n",
+        );
+        let (streams, _fixture, hub) = streaming();
+        let (responder, heard) = cx.update(|cx| {
+            let boards = [
+                (crate::ID, crate::Issues::contracts()),
+                ("listener", LISTENER),
+            ];
+            contracts::install(boards.into(), cx);
+            let heard = cx.new(|_| 0);
+            let hear = |heard: &mut i32, _: &Changed, _: &mut Context<i32>| *heard += 1;
+            contracts::subscribe("listener", &heard, hear, cx).unwrap();
+            (super::attach(hub.clone(), cx), heard)
+        });
+        let mut told = || {
+            responder.update(cx, |responder, cx| responder.poll(cx));
+            heard.read_with(cx, |heard, _| *heard)
+        };
+        let (before, hints) = (told(), hub.hints());
+        streams.send(HINT).unwrap();
+        wait_for(|| hub.hints() == hints + 2);
+        let (after, inbox) = (told(), hub.inbox_hints());
+        assert!(after > before);
+        streams.send(QUIET).unwrap();
+        wait_for(|| hub.inbox_hints() > inbox);
+        assert_eq!(told(), after);
         hub.stop();
     }
 

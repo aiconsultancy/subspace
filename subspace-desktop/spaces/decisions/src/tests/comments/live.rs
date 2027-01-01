@@ -4,12 +4,15 @@
 //! project for the account it was opened for until the page closes, and a
 //! thread opened again reads its replies again.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
+use subspace_api_client::Client;
 use subspace_api_client::decision_updates::{DecisionChanged, DecisionUpdate, DecisionUpdates};
+use subspace_framework::client_test_support::Mock;
 
 use super::{ALEX, Spec, comment, open, page, quiet, root};
 use crate::Decisions;
@@ -32,6 +35,8 @@ struct Reads {
     pages: Arc<AtomicUsize>,
     comments: Arc<AtomicUsize>,
     followed: Arc<Mutex<Vec<String>>>,
+    /// Whether somebody has added the comment c2.
+    added: Arc<AtomicBool>,
 }
 
 impl Reads {
@@ -51,10 +56,14 @@ fn following<'a>(
 ) -> (Entity<Decisions>, &'a mut VisualTestContext) {
     let stream = Mutex::new(Some(updates));
     let (comments, followed) = (reads.comments.clone(), reads.followed.clone());
+    let added = reads.added.clone();
     let service = Service {
         read: Arc::new(move |_, _| {
             comments.fetch_add(1, Ordering::SeqCst);
-            Ok(page(vec![root("c1", ALEX, 1, 0)]))
+            let added = added.load(Ordering::SeqCst);
+            let added = added.then(|| root("c2", ALEX, 1, 0));
+            let first = root("c1", ALEX, 1, 0);
+            Ok(page([first].into_iter().chain(added).collect()))
         }),
         follow: Arc::new(move |project, _| {
             followed.lock().unwrap().push(project.to_owned());
@@ -108,6 +117,32 @@ fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
         sender.send(hint("d1", "comment.created")).is_err(),
         "signing out closes the stream"
     );
+}
+
+#[gpui_kit::test]
+fn a_comment_from_between_the_first_read_and_the_stream_shows(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (open, opens) = std::sync::mpsc::channel::<()>();
+    let opens = Mutex::new(opens);
+    let mock = Mock::with_headers(move |_| {
+        _ = opens.lock().unwrap().recv();
+        let headers = vec![("content-type".into(), "text/event-stream".into())];
+        (200, headers, "event: ready\ndata: null\n\n".into())
+    });
+    let client = Client::loopback(&format!("{}/api", mock.base_url()), None).unwrap();
+    let reads = Reads::default();
+    let (_board, cx) = following(client.follow_decisions("WARP").unwrap(), &reads, cx);
+    reads.added.store(true, Ordering::SeqCst);
+    render(cx);
+    assert!(has(cx, "decisions-comment:c1"));
+    assert!(!has(cx, "decisions-comment:c2"), "nothing tells of it");
+    open.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !has(cx, "decisions-comment:c2") {
+        assert!(Instant::now() < deadline, "it was not read again");
+        std::thread::sleep(Duration::from_millis(10));
+        render(cx);
+    }
 }
 
 #[gpui_kit::test]
