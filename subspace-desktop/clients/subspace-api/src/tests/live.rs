@@ -7,6 +7,7 @@ mod decisions;
 mod documents;
 mod during_load;
 mod features;
+mod gate;
 mod hints;
 mod logging;
 mod refresh;

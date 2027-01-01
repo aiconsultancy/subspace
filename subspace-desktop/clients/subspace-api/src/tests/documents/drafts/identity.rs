@@ -24,7 +24,8 @@ fn a_sign_in_that_has_ended_opens_no_private_draft() {
             json!({"userId":"me", "kind":"human", "displayName":"Ada", "features":["documents"]});
         (200, me.to_string())
     });
-    let client = Service::Subspace.client(&mock).with_open_stream();
+    let client = Service::Subspace.client(&mock);
+    let _stream = client.open_stream();
     let directory = DraftDirectory::new();
     let open = || client.open_document_draft_at(&published(), None, directory.0.clone());
     assert!(client.supports_core_documents().unwrap());

@@ -68,9 +68,12 @@ impl Features {
         }
     }
 
-    /// Notes a stream that would tell of a change for as long as it is open.
+    /// Notes a stream that has opened, perhaps to another server, and tells of
+    /// changes until it is dropped.
     pub(crate) fn watch(&self) -> Watch {
-        lock(&self.0).streams += 1;
+        let mut held = lock(&self.0);
+        held.streams += 1;
+        held.retire();
         Watch(self.clone())
     }
 
@@ -92,14 +95,7 @@ impl Features {
 }
 
 /// An open update stream.
-pub(crate) struct Watch(Features);
-
-impl Watch {
-    /// The stream opened, perhaps to another server, or told of a change.
-    pub(crate) fn told(&self) {
-        self.0.retire();
-    }
-}
+pub struct Watch(Features);
 
 impl Drop for Watch {
     fn drop(&mut self) {
@@ -125,13 +121,13 @@ impl Client {
         }
     }
 
-    /// Keeps the features as if an update stream were open, for tests that
-    /// count requests.
+    /// Keeps the features as if an update stream were open, for as long as a
+    /// test that counts requests holds the answer.
     #[cfg(any(test, feature = "test-support"))]
     // qual:test_helper
-    pub fn with_open_stream(self) -> Self {
-        std::mem::forget(self.features.watch());
-        self
+    #[must_use]
+    pub fn open_stream(&self) -> Watch {
+        self.features.watch()
     }
 }
 

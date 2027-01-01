@@ -27,7 +27,7 @@ fn opening_a_document_asks_once_for_the_servers_features(cx: &mut TestAppContext
     let service = Service::start(Kind::Subspace);
     service.record().comments = Some(Default::default());
     service.record().features = vec!["documentNesting", "documentReviews", "documentFavourites"];
-    service.follow_updates();
+    let _stream = service.follow_updates();
     let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     assert!(shown_text(&board, view).starts_with("Check the build twice."));

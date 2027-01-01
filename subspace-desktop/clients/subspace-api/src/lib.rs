@@ -65,6 +65,8 @@ pub use embedded_proxy::{
     private_root_fingerprint, system_pairing_agent,
 };
 use features::Features;
+#[cfg(any(test, feature = "test-support"))]
+pub use features::Watch as OpenStream;
 pub use fixture::fixture_from_env;
 pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};

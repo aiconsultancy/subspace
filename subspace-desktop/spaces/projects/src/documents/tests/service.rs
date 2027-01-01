@@ -18,7 +18,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use subspace_api_client::Client;
+use subspace_api_client::{Client, OpenStream};
 use subspace_framework::client_test_support::Mock;
 
 pub(crate) use self::{
@@ -182,11 +182,13 @@ impl Service {
     }
 
     /// From here on the Space's client follows live updates, as the app's
-    /// does. The service has none.
-    pub(crate) fn follow_updates(&self) {
+    /// does. The service has none, so the answer stands in for an open stream.
+    pub(crate) fn follow_updates(&self) -> OpenStream {
         let api = format!("{}/api", self.mock.base_url());
         let client = Client::loopback(&api, None).unwrap();
-        STAND_IN.set(Some(client.with_open_stream()));
+        let stream = client.open_stream();
+        STAND_IN.set(Some(client));
+        stream
     }
 
     /// How many times it was asked who is signed in.

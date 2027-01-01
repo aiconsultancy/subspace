@@ -4,19 +4,23 @@ use super::{
     UPDATES,
     channel_statuses::next,
     client,
-    server::{Seen, Server, route},
+    gate::Gate,
+    server::{Server, route},
     sse,
 };
 use crate::{
     Client, Error,
     channel_status::{ChannelUpdate, ChannelUpdates},
     documents::DocumentWriteError,
+    live,
 };
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Duration,
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const ME: &str = "/api/v1/me";
@@ -85,6 +89,19 @@ async fn the_features_are_kept_only_while_a_stream_would_tell_of_a_change() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_stream_that_is_not_ready_yet_keeps_nothing() {
+    let (_, server) = refusing();
+    let client = client(&server);
+    let http = live::http_client(&client).unwrap();
+    let projects = BTreeSet::new();
+    let mut stream = live::connect(&http, &client, &projects).await.unwrap();
+    assert_eq!(asked(&client, &server), 2);
+    server.own_peer().announcing();
+    stream.ready().await.unwrap();
+    assert_eq!(asked(&client, &server), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_refused_request_or_stream_asks_again() {
     let (refused, server) = refusing();
     let client = client(&server);
@@ -110,30 +127,24 @@ async fn a_refused_request_or_stream_asks_again() {
 
 #[test]
 fn an_answer_overtaken_on_its_way_is_asked_for_again_by_each_who_waits() {
-    // The first two answers stay on their way until the test lets them go.
-    let held = Arc::new(Mutex::new(()));
-    let (gate, arrivals) = (held.clone(), Arc::new(Mutex::new(0)));
-    let server = Server::new(move |_: &Seen| {
-        let arrival = {
-            let mut arrivals = arrivals.lock().unwrap();
-            *arrivals += 1;
-            *arrivals
-        };
-        if arrival > 2 {
+    let (gate, hold) = Gate::new();
+    let asked = AtomicUsize::new(0);
+    let server = Server::new(move |_| {
+        if asked.fetch_add(1, Ordering::SeqCst) >= 2 {
             return me(&["documentComments"]);
         }
-        drop(gate.lock().unwrap());
+        hold.pass();
         me(&[])
     });
-    let client = client(&server).with_open_stream();
-    let on_its_way = held.lock().unwrap();
+    let client = client(&server);
+    let _stream = client.open_stream();
     std::thread::scope(|scope| {
         let waiting = [(); 2].map(|()| scope.spawn(|| client.supports_document_comments()));
-        while server.count("GET", ME) < 2 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // Moved here, it opens before the scope waits for the two.
+        let gate = gate;
+        gate.holds(2);
         client.features.retire();
-        drop(on_its_way);
+        drop(gate);
         for answer in waiting {
             assert_eq!(answer.join().unwrap(), Ok(true));
         }
@@ -143,7 +154,8 @@ fn an_answer_overtaken_on_its_way_is_asked_for_again_by_each_who_waits() {
 #[test]
 fn a_write_finds_out_that_the_service_is_gone_before_it_is_sent() {
     let (refused, server) = refusing();
-    let client = client(&server).with_open_stream();
+    let client = client(&server);
+    let _stream = client.open_stream();
     assert!(client.supports_document_favourites().unwrap());
     for (status, error) in [(401, Error::SignInNeeded), (0, Error::Network)] {
         refused.lock().unwrap().insert(ME, status);

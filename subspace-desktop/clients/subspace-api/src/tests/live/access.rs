@@ -1,12 +1,15 @@
 //! Until Issues follows a project the hub waits to be told that access
 //! changed, and asks on a clock only where the API cannot tell.
-use super::{UPDATES, client, server::Server, server::route, sse};
+use super::{UPDATES, client, gate::Gate, server::Server, server::route, sse};
 use crate::{
     hub::{Hub, LiveStatus},
     tests::wait,
 };
 use serde_json::json;
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
 
 const ME: &str = "/api/v1/me";
 
@@ -76,6 +79,38 @@ fn each_stream_that_opens_reads_the_access_whatever_the_profile_held_names() {
         peer.close();
         peer = server.own_peer();
     }
+    hub.stop();
+}
+
+#[test]
+fn a_stream_that_opens_during_a_read_of_the_access_has_it_read_once_more() {
+    let (gate, hold) = Gate::new();
+    let asked = AtomicUsize::new(0);
+    let server = Server::new(move |seen| match route(&seen.path) {
+        UPDATES => sse(seen),
+        ME => {
+            // Start-up asks first, and the first stream after it.
+            let old = asked.fetch_add(1, Ordering::SeqCst) == 1;
+            if old {
+                hold.pass();
+            }
+            crate::tests::common_path(&seen.path)
+        }
+        _ => crate::tests::common_path(&seen.path),
+    });
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    let mut first = server.own_peer();
+    first.ready();
+    gate.holds(1);
+    // The access changes now, while no stream is open to tell of it.
+    first.close();
+    let mut second = server.own_peer();
+    let opened = hub.inbox_hints();
+    second.ready();
+    wait(&hub, |_| hub.inbox_hints() > opened);
+    assert_eq!(server.count("GET", ME), 2);
+    drop(gate);
+    wait(&hub, |_| server.count("GET", ME) == 3);
     hub.stop();
 }
 

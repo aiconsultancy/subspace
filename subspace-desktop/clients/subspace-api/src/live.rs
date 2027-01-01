@@ -9,7 +9,7 @@ pub(crate) use follow::{News, follow_updates};
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
-use crate::{Client, Error, NativeLease, features, fixture, native, pacing, transport};
+use crate::{Client, Error, Features, NativeLease, features, fixture, native, pacing, transport};
 use protocol::Records;
 use reqwest::{
     StatusCode,
@@ -246,7 +246,8 @@ pub(crate) async fn connect(
     client.features.heed(response.status());
     check_response(&response, client.backend == crate::Backend::Nett)?;
     Ok(EventStream {
-        watch: client.features.watch(),
+        features: client.features.clone(),
+        watch: None,
         response,
         records: Records::default(),
     })
@@ -300,7 +301,9 @@ fn check_response(response: &Response, nett: bool) -> Result<(), LiveError> {
 }
 
 pub(crate) struct EventStream {
-    watch: features::Watch,
+    features: Features,
+    /// From `ready` on, when the stream has begun to tell of changes.
+    watch: Option<features::Watch>,
     response: Response,
     records: Records,
 }
@@ -332,8 +335,10 @@ impl EventStream {
             self.records.push(&chunk)?;
         }
         let record = self.records.ready.pop_front().ok_or(LiveError::Protocol)?;
-        if matches!(record, Record::Ready { .. } | Record::AccessChanged) {
-            self.watch.told();
+        match record {
+            Record::Ready { .. } => self.watch = Some(self.features.watch()),
+            Record::AccessChanged => self.features.retire(),
+            _ => {}
         }
         Ok(record)
     }

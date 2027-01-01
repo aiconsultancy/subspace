@@ -7,8 +7,8 @@ mod nett_stream;
 mod pace;
 mod session;
 
-pub(super) use catalogue::ProjectRefresh;
 use catalogue::Reason;
+pub(super) use catalogue::{ProjectRefresh, read_ended};
 pub(super) use flight::{LiveReads, ReadKey};
 pub(super) use hints::{reread_issue, reread_list};
 pub(super) use session::Hints;
