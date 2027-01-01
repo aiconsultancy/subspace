@@ -111,6 +111,7 @@ impl Session {
             state.live_reads.latest_ready += 1;
             self.ready_owed = Some(state.live_reads.latest_ready);
         }
+        state.live_reads.follows = self.follows;
         let now = Instant::now();
         self.live_since = Some(now);
         self.issue.note(state.issue_key(), now);

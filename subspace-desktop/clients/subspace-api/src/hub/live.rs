@@ -230,7 +230,8 @@ fn poll(weak: &Weak<Shared>) {
         let generation = state.snapshot.generation;
         let retry = state.project_refresh.retry_due(Instant::now());
         let mut reread = retry.then_some(Reason::Failed);
-        if hints::told_of_issues(&state) {
+        // The person's own stream, which follows none, tells of no issue.
+        if state.snapshot.live == LiveStatus::Live && state.live_reads.follows {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();

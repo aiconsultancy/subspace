@@ -37,12 +37,6 @@ pub(super) fn wanted(state: &State) -> BTreeSet<String> {
         .collect()
 }
 
-/// Whether the stream that is live carries issues. The person's own stream,
-/// while there is no project to follow, does not.
-pub(super) fn told_of_issues(state: &State) -> bool {
-    state.snapshot.live == super::LiveStatus::Live && !wanted(state).is_empty()
-}
-
 fn archived_project(state: &State, key: &str) -> bool {
     state
         .snapshot
