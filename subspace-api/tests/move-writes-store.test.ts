@@ -23,13 +23,13 @@ import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
-import { id, ids, seedPostgres, seedSqlite, seedSqlitePlanIssues } from "./issue-write-fixture";
+import { id, ids, seedPostgres, seedSqlite } from "./issue-write-fixture";
 
 // One move fixture, seeded into a migrated SQLite file and a migrated PostgreSQL database. Each
 // scenario gets a fresh database, so the same writes can be compared across the two engines.
 
 type Outcome<A> = { readonly value: A } | { readonly error: unknown };
-type Preview = { readonly token: string };
+type Preview = { readonly token: string; readonly issues: readonly Moved[] };
 type MoveQuery = { readonly destinationProjectId: string; readonly version: number };
 type WriteResult = {
   readonly issue: { readonly id: string; readonly identifier: string };
@@ -516,7 +516,7 @@ function scenarios(open: () => Promise<Backend>) {
       ]);
     }));
 
-  test("a stale plan is refused before any row changes", () =>
+  test("refuses a stale plan and a 501-issue move without changing rows", () =>
     withBackend(async (b) => {
       const token = await preview(b, ids.root, toDst);
       const before = await b.state();
@@ -530,6 +530,22 @@ function scenarios(open: () => Promise<Backend>) {
       expect(state.aliases).toEqual([]);
       expect(state.nextIssueNumber).toEqual({ SRC: 4, DST: 6 });
       expect(state.movedActivity).toBe(0);
+
+      await b.addDescendants(ids.src, 1000, 498);
+      const boundary = await b.preview(ids.root, toDst);
+      if (!("value" in boundary))
+        throw new Error(`The 500-issue preview failed: ${JSON.stringify(boundary.error)}`);
+      expect(boundary.value.issues).toHaveLength(500);
+      await b.addDescendants(ids.src, 1498, 1);
+      const oversized = await b.state();
+      expect(await b.write(ids.root, { ...toDst, token: boundary.value.token })).toEqual({
+        error: expect.objectContaining({
+          status: 409,
+          detail: "At most 500 issues can move in one request.",
+        }),
+      });
+      expect(await b.state()).toEqual(oversized);
+      expect(b.events).toEqual([]);
     }));
 
   test("a ready issue cannot move into a project that requires its unapproved specification", () =>
@@ -566,33 +582,6 @@ function scenarios(open: () => Promise<Backend>) {
       const state = await b.state();
       expect(state.movedActivity).toBe(winner.value.moved.length);
       expect(state.nextIssueNumber.DST).toBe(5 + winner.value.moved.length);
-    }));
-
-  test("moves exactly 500 issues and refuses 501 without changing rows", () =>
-    withBackend(async (b) => {
-      await b.addDescendants(ids.src, 1000, 498);
-      await b.setDestinationCounter(10);
-      const token = await preview(b, ids.root, toDst);
-      const moved = await b.write(ids.root, { ...toDst, token });
-      if (!("value" in moved))
-        throw new Error(`The 500-issue move failed: ${JSON.stringify(moved.error)}`);
-      expect(moved.value.moved).toHaveLength(500);
-      const afterMove = await b.state();
-      expect(
-        afterMove.issues.filter(({ projectId }) => projectId === ids.src).map(({ id }) => id),
-      ).toEqual([ids.standalone]);
-
-      const backToSrc = { destinationProjectId: ids.src, version: 4 };
-      const returnToken = await preview(b, ids.root, backToSrc);
-      await b.addDescendants(ids.dst, 1498, 1);
-      const before = await b.state();
-      expect(await b.write(ids.root, { ...backToSrc, token: returnToken })).toEqual({
-        error: expect.objectContaining({
-          status: 409,
-          detail: "At most 500 issues can move in one request.",
-        }),
-      });
-      expect(await b.state()).toEqual(before);
     }));
 
   test("a failure after related rows are written rolls them all back", () =>
@@ -637,11 +626,24 @@ describe.skipIf(!testDatabase)("the PostgreSQL move write", () => {
   scenarios(openPostgresBackend);
 });
 
-test("SQLite moves look up subtree issues by ID and cap each parent probe", () =>
+test("SQLite stops probing after a level fills the move limit", () =>
   withSqlite((connection) =>
     Effect.gen(function* () {
       yield* seedSqlite(connection);
-      yield* seedSqlitePlanIssues(connection, ids.root);
+      // The root has 501 children, including SRC-2, with one grandchild under each.
+      yield* connection.$client.unsafe(
+        `with recursive numbers(n) as (select 1000 union all select n + 1 from numbers where n < 2000)
+         insert into issues (
+           id, organisation_id, project_id, state_id, created_by_id, number, identifier,
+           title, title_key, summary, summary_key, parent_id
+         )
+         select printf('00000000-0000-4000-8000-%012x', n), ?, ?, ?, ?, n, 'SRC-' || n,
+           'Issue', 'issue', 'Fixture.', 'fixture.',
+           case when n < 1500 then ? when n = 1500 then ?
+             else printf('00000000-0000-4000-8000-%012x', n - 501) end
+         from numbers`,
+        [ids.org, ids.src, ids.srcBacklog, ids.member, ids.root, ids.child],
+      );
       const statements: { sql: string; params: unknown[] }[] = [];
       const db = yield* SqliteDrizzle.make().pipe(
         Effect.provide(
@@ -655,30 +657,34 @@ test("SQLite moves look up subtree issues by ID and cap each parent probe", () =
       yield* db.transaction((tx) =>
         Effect.gen(function* () {
           const planning = movePlanningSqlite(tx);
-          const leaf = yield* planning.subtree(ids.org, ids.standalone, false);
-          expect(leaf.map(({ id }) => id)).toEqual([ids.standalone]);
-          const { sql, params } = statements.at(-1)!;
-          const plan = yield* connection.$client.unsafe<{ detail: string }>(
-            `EXPLAIN QUERY PLAN ${sql}`,
-            params,
-          );
-          const accesses = plan
-            .map(({ detail }) => detail)
-            .filter((detail) => /^(SEARCH|SCAN) issues\b/.test(detail));
-          expect(
-            accesses.filter((detail) =>
-              /SEARCH issues USING .*\(organisation_id=\? AND id=\?\)/.test(detail),
-            ),
-          ).toHaveLength(2);
+          statements.length = 0;
           const oversized = yield* planning.subtree(ids.org, ids.root, false);
           expect(oversized).toHaveLength(501);
-          const busy = statements.at(-1)!;
-          const instructions = yield* connection.$client.unsafe<{ opcode: string }>(
-            `EXPLAIN ${busy.sql}`,
-            busy.params,
+          expect(statements).toHaveLength(2);
+          const [children, issues] = statements;
+          const accesses = yield* Effect.forEach([children!, issues!], ({ sql, params }) =>
+            Effect.map(
+              connection.$client.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params),
+              (plan) => plan.map(({ detail }) => detail).join("\n"),
+            ),
           );
-          // One counter stops the subtree output and another stops each indexed child lookup.
-          expect(instructions.filter(({ opcode }) => opcode === "DecrJumpZero")).toHaveLength(2);
+          expect(accesses[0]).toMatch(
+            /SEARCH issues USING COVERING INDEX issues_parent_order_idx \(organisation_id=\? AND parent_id=\?\)/,
+          );
+          expect(accesses[1]).toMatch(/SEARCH issues USING .*\(organisation_id=\? AND id=\?\)/);
+          const childRows = yield* connection.$client.unsafe<{ id: string }>(
+            children!.sql,
+            children!.params,
+          );
+          expect(childRows).toHaveLength(500);
+          const leaf = yield* planning.subtree(ids.org, ids.standalone, false);
+          expect(leaf.map(({ id }) => id)).toEqual([ids.standalone]);
+          yield* tx
+            .update(sqlite.issues)
+            .set({ parentId: ids.standalone })
+            .where(eq(sqlite.issues.id, ids.standalone));
+          const cyclic = yield* planning.subtree(ids.org, ids.standalone, false);
+          expect(cyclic.map(({ id }) => id)).toEqual([ids.standalone]);
         }),
       );
     }),
@@ -702,29 +708,28 @@ test.skipIf(!testDatabase)(
             ),
             Effect.provide(PgDrizzle.DefaultServices),
           );
-          const leaf = id(1000);
+          const leaf = id(11155);
           yield* Effect.promise(async () => {
             await database.client.query(
-              `insert into issues (id, organisation_id, project_id, state_id, created_by_id, number, identifier, title, summary)
+              `insert into issues (
+                 id, organisation_id, project_id, state_id, created_by_id, number, identifier,
+                 title, summary, parent_id
+               )
                select ('00000000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'))::uuid,
-                 $1, $2, $3, $4, n, 'SRC-' || n, 'Fixture issue', 'Plan fixture.'
-               from generate_series(1000, 11155) n`,
-              [ids.org, ids.src, ids.srcBacklog, ids.member],
+                 $1, $2, $3, $4, n, 'SRC-' || n, 'Fixture issue', 'Plan fixture.',
+                 case when n < 7000 then $5::uuid when n < 7050 then $6::uuid end
+               from generate_series(1000, 11155) n order by n`,
+              [ids.org, ids.src, ids.srcBacklog, ids.member, ids.standalone, id(1000)],
             );
             await database.client.query("analyze issues");
           });
-          for (const shape of ["flat", "busy parent"]) {
-            if (shape === "busy parent") {
-              yield* Effect.promise(async () => {
-                await database.client.query(
-                  "update issues set parent_id = $1 where number between 1000 and 6999",
-                  [ids.standalone],
-                );
-                await database.client.query("analyze issues");
-              });
-            }
-            const subtree = yield* movePlanningPostgres(logged).subtree(ids.org, leaf, true);
-            expect(subtree.map(({ id }) => id)).toEqual([leaf]);
+          for (const root of [ids.standalone, leaf]) {
+            const busy = root === ids.standalone;
+            statements.length = 0;
+            const subtree = yield* movePlanningPostgres(logged).subtree(ids.org, root, true);
+            if (busy) expect(subtree).toHaveLength(501);
+            else expect(subtree.map(({ id }) => id)).toEqual([leaf]);
+            expect(statements).toHaveLength(1);
             const query = statements.at(-1)!;
             const explained = yield* Effect.promise(() =>
               database.client.query<{ "QUERY PLAN": string }>(
@@ -733,7 +738,15 @@ test.skipIf(!testDatabase)(
               ),
             );
             const plan = explained.rows.map((row) => row["QUERY PLAN"]).join("\n");
-            expect(plan, shape).not.toMatch(/Seq Scan on issues\b/);
+            expect(plan).toMatch(
+              /Index Scan using \S+ on issues\b[^\n]*\n[^\n]*Index Cond: .*\bid = ANY /,
+            );
+            if (busy) {
+              expect(plan).toMatch(/Limit[^\n]*actual [^\n]*rows=500(?:\.00)? loops=1\)/);
+              expect(plan).toMatch(
+                /Index (?:Only )?Scan using issues_parent_order_idx on issues\b[^\n]*rows=500(?:\.00)? loops=1\)[^\n]*\n[^\n]*Index Cond: .*parent_id = subtree\.id/,
+              );
+            }
           }
           yield* db.execute("set lock_timeout = '2s'", "objects");
           const [row] = yield* db

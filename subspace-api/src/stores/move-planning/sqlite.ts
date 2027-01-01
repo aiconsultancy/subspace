@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -8,20 +8,10 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { canonicalId, sqliteScopes } from "../workflow/scopes";
 import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
-import { issueColumns, issueRow, subtreeIds } from "./issue-row";
+import { issueColumns, issueRow } from "./issue-row";
 import { type MoveQuery, planMoveWith } from "./policy";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-
-// One parent can already exceed the move limit. Cap each probe in index order.
-const joinChildren = (organisationId: string) => sql`
-  cross join issues child on child.rowid in (
-    select rowid from issues indexed by issues_parent_order_idx
-    where organisation_id = ${organisationId} and parent_id = subtree.id
-    order by sub_issue_rank, id
-    limit ${maximumMoveIssues + 1}
-  )
-`;
 
 const projectRow = (row: typeof sqlite.projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -53,20 +43,38 @@ export function movePlanningSqlite(tx: SqliteTransaction): MovePlanReads {
       Effect.map(lookupProjectSqlite(tx, canonicalId(organisationId), reference, policy), (found) =>
         found ? projectRow(found.project) : undefined,
       ),
-    subtree: (organisationId, rootId) => {
+    subtree: Effect.fnUntraced(function* (organisationId, rootId) {
       const org = canonicalId(organisationId);
-      const ids = subtreeIds(org, rootId, joinChildren(org));
-      return (
+      const { issues } = sqlite;
+      const ids = [rootId];
+      let level = [rootId];
+      while (level.length && ids.length <= maximumMoveIssues) {
+        // Each issue has one parent, so only the root can be reached twice.
+        const children = yield* tx
+          .select({ id: sql<string>`${issues.id}` })
+          .from(sql`${issues} indexed by issues_parent_order_idx`)
+          .where(
+            and(
+              eq(issues.organisationId, org),
+              inArray(issues.parentId, level),
+              ne(issues.id, rootId),
+            ),
+          )
+          .limit(maximumMoveIssues + 1 - ids.length);
+        level = children.map(({ id }) => id);
+        ids.push(...level);
+      }
+      const rows = yield* (
         tx
-          .select(issueColumns(sqlite.issues))
-          // Drive the join from the bounded subtree so each issue is looked up by ID.
-          .from(sql`${ids} as picked`)
-          .crossJoin(sqlite.issues)
-          .where(and(eq(sqlite.issues.organisationId, org), sql`${sqlite.issues.id} = picked.id`))
-          .orderBy(asc(sqlite.issues.identifier), asc(sqlite.issues.id))
-          .pipe(Effect.map((rows) => rows.map(issueRow)))
+          .select(issueColumns(issues))
+          // Drive the join from the bounded list to look up each issue by ID.
+          .from(sql`json_each(${JSON.stringify(ids)}) as picked`)
+          .crossJoin(issues)
+          .where(and(eq(issues.organisationId, org), sql`${issues.id} = picked.value`))
+          .orderBy(asc(issues.identifier), asc(issues.id))
       );
-    },
+      return rows.map(issueRow);
+    }),
     states: (organisationId, projectIds) =>
       tx
         .select({
