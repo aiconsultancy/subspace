@@ -189,6 +189,12 @@ impl Issues {
     fn adopt_page(&mut self, read: PageRead, page: Page<Notification>, cx: &mut Context<Self>) {
         let inbox = &mut self.inbox;
         let stale = read.stale(&inbox.rows, &page.items);
+        for item in &page.items {
+            let before = inbox.rows.get(&item.id);
+            if before.is_none_or(|row| row.record_identifier != item.record_identifier) {
+                inbox.records.rename(item);
+            }
+        }
         match read {
             PageRead::Start | PageRead::Refresh => inbox.rows.start(page.items),
             PageRead::Follow => inbox.rows.refresh(page.items),
@@ -198,27 +204,33 @@ impl Issues {
         inbox.failure = None;
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
-        self.read_inbox_records(&stale, cx);
-        self.preview_selection(read == PageRead::Refresh || !stale.is_empty(), cx);
+        let changed = read == PageRead::Refresh || !stale.is_empty();
+        inbox.records.expire(stale);
+        self.preview_selection(changed, cx);
         self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 
     /// Reads the records that the inspector shows now or after the next
     /// `j` or `k`, and those of rows that came without an identifier, where
-    /// they are not read, failed last time or are `stale`. The focused row's
-    /// record comes first, on its own.
-    pub(super) fn read_inbox_records(&mut self, stale: &HashSet<Target>, cx: &mut Context<Self>) {
+    /// they are not read, failed last time or are due again. The one that the
+    /// inspector shows comes first, on its own.
+    pub(super) fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
         let order = self.inbox.order(&now());
+        let chosen = self.chosen_inbox_ids();
         let inbox = &mut self.inbox;
+        // While rows are checked the focus may be away from the only one.
+        let shown = match chosen.as_slice() {
+            [id] => inbox.rows.get(id),
+            _ => None,
+        };
         let focus = inbox.selection.focus();
         let at = order.iter().position(|id| focus == Some(id)).unwrap_or(0);
         let near = order.iter().skip(at.saturating_sub(1)).take(NEAR);
         let near = near.filter_map(|id| inbox.rows.get(id));
         let unnamed = |item: &&Notification| item.record_identifier.is_none();
         let unnamed = inbox.rows.items().iter().filter(unnamed);
-        let focus = focus.and_then(|id| inbox.rows.get(id));
-        let first = inbox.records.take_wanted(focus, stale);
-        let rest = inbox.records.take_wanted(near.chain(unnamed), stale);
+        let first = inbox.records.take_wanted(shown);
+        let rest = inbox.records.take_wanted(near.chain(unnamed));
         for wanted in [first, rest] {
             self.spawn_record_reads(wanted, cx);
         }
@@ -229,7 +241,7 @@ impl Issues {
     pub(crate) fn reach_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
         let inbox = &mut self.inbox;
         let row = inbox.rows.get(id);
-        let wanted = inbox.records.take_wanted(row, &HashSet::new());
+        let wanted = inbox.records.take_wanted(row);
         self.spawn_record_reads(wanted, cx);
     }
 

@@ -115,7 +115,7 @@ impl Issues {
             ScopeMove::Same => {}
             ScopeMove::Reread => {
                 // Records may have changed while the stream was down too.
-                self.inbox.records.all_stale();
+                self.inbox.records.expire_all();
                 self.follow_inbox(cx);
             }
             ScopeMove::Reset => self.reset_inbox(cx),

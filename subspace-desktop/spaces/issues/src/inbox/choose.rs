@@ -1,8 +1,6 @@
 //! What the person does in the Inbox: clicks and keys that select rows and
 //! open their records, and the filters that choose what it lists.
 
-use std::collections::HashSet;
-
 use gpui_kit::{ClickEvent, Context, Window};
 use subspace_api_client::model::NotificationFrom;
 use subspace_framework::contracts::{
@@ -179,7 +177,7 @@ impl Issues {
                 false
             }
             (Target::Decision(_), None) => {
-                self.read_inbox_records(&HashSet::new(), cx);
+                self.read_inbox_records(cx);
                 cx.emit(DashboardEvent::Toast(Toast::info(
                     "Reading the decision. Open it again in a moment.",
                 )));

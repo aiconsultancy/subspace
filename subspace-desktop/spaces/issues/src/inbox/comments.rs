@@ -1,8 +1,6 @@
 //! Read only the selected notification's comment. A second selection or
 //! a change of account retires the first read, even for the same comment.
 
-use std::collections::HashSet;
-
 use gpui_kit::{AppContext as _, Context, Task};
 use subspace_api_client::{
     Backend, Client, Error, documents::DocumentHomeKind, model::Notification,
@@ -102,7 +100,7 @@ impl Issues {
     /// Reads what the inspector shows of the selected notification: its
     /// record and its comment.
     pub(crate) fn preview_selection(&mut self, refresh: bool, cx: &mut Context<Self>) {
-        self.read_inbox_records(&HashSet::new(), cx);
+        self.read_inbox_records(cx);
         let ids = self.chosen_inbox_ids();
         let source = match ids.as_slice() {
             [id] if subspace_api_client::backend() == Backend::Subspace => {

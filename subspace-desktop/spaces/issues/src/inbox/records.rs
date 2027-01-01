@@ -79,6 +79,9 @@ pub(crate) struct Records {
     pending: HashSet<Target>,
     /// Read again until a read lands; the old record shows meanwhile.
     stale: HashSet<Target>,
+    /// What the API confirmed while a record was being read, whose reply may
+    /// be from before it.
+    followed: HashMap<Target, IssueSubscription>,
 }
 
 impl Records {
@@ -100,33 +103,47 @@ impl Records {
     }
 
     /// The identifier a row shows for `notification`: its record's, or the
-    /// one it came with until the record is read and while it is due again.
-    /// From an older API it is empty until then.
+    /// one it came with until the record is read. From an older API it is
+    /// empty until then.
     pub(crate) fn reference<'a>(&'a self, notification: &'a Notification) -> &'a str {
         let sent = notification.record_identifier.as_ref();
-        let sent = sent.and_then(Option::as_deref);
         let read = self.of(notification).and_then(Record::identifier);
-        let due = Target::of(notification).is_some_and(|target| self.stale.contains(&target));
-        let identifier = if due { sent.or(read) } else { read.or(sent) };
-        identifier.unwrap_or_default()
+        read.or(sent.and_then(Option::as_deref)).unwrap_or_default()
+    }
+
+    /// The list has just brought `notification`, whose identifier is newer
+    /// than the one its record was read with.
+    pub(crate) fn rename(&mut self, notification: &Notification) {
+        let Some(Some(identifier)) = notification.record_identifier.clone() else {
+            return;
+        };
+        match Target::of(notification).and_then(|target| self.states.get_mut(&target)) {
+            Some(State::Read(Record::Issue(issue))) => issue.fields.identifier = identifier,
+            Some(State::Read(Record::Decision(decision))) => {
+                decision.item.identifier = Some(identifier);
+            }
+            _ => {}
+        }
+    }
+
+    /// The `targets` may have changed: each is due for another read.
+    pub(crate) fn expire(&mut self, targets: impl IntoIterator<Item = Target>) {
+        self.stale.extend(targets);
     }
 
     /// Every record read so far may have changed, as after a gap in the
-    /// update stream: each is read again as its row lists.
-    pub(crate) fn all_stale(&mut self) {
+    /// update stream.
+    pub(crate) fn expire_all(&mut self) {
         self.stale.extend(self.states.keys().cloned());
     }
 
     /// The targets of `items` to read, now marked as being read: those not
-    /// read, those whose read failed and those `stale` now or before whose
-    /// new read has not landed, leaving out any being read already. A stale
-    /// record shows until its new read lands.
+    /// read, those whose read failed and those due again, leaving out any
+    /// being read already. An old record shows until its new read lands.
     pub(crate) fn take_wanted<'a>(
         &mut self,
         items: impl IntoIterator<Item = &'a Notification>,
-        stale: &HashSet<Target>,
     ) -> Vec<Target> {
-        self.stale.extend(stale.iter().cloned());
         let mut wanted = Vec::new();
         for target in items.into_iter().filter_map(Target::of) {
             let read = matches!(self.states.get(&target), Some(State::Read(_)));
@@ -142,8 +159,14 @@ impl Records {
     pub(crate) fn finish(&mut self, reads: Vec<(Target, Result<Record, Error>)>) {
         for (target, read) in reads {
             self.pending.remove(&target);
+            let followed = self.followed.remove(&target);
             match read {
-                Ok(record) => {
+                Ok(mut record) => {
+                    if let Record::Issue(issue) = &mut record
+                        && followed.is_some()
+                    {
+                        issue.subscription = followed;
+                    }
                     self.stale.remove(&target);
                     self.states.insert(target, State::Read(record));
                 }
@@ -160,11 +183,14 @@ impl Records {
         }
     }
 
+    /// Takes in what the API confirmed, now and for a read on its way.
     pub(crate) fn set_following(&mut self, issue_id: &str, subscription: IssueSubscription) {
-        if let Some(State::Read(Record::Issue(issue))) =
-            self.states.get_mut(&Target::Issue(issue_id.to_owned()))
-        {
+        let target = Target::Issue(issue_id.to_owned());
+        if let Some(State::Read(Record::Issue(issue))) = self.states.get_mut(&target) {
             issue.subscription = Some(subscription);
+        }
+        if self.pending.contains(&target) {
+            self.followed.insert(target, subscription);
         }
     }
 }

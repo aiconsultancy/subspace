@@ -149,9 +149,9 @@ rows, the inspector and the context menu. See the
   service starts or stops naming an inbox, the Inbox starts again from
   nothing: rows, badge, records and the Undo of a mark go, and replies
   still on their way are dropped. A scope epoch that moves alone, as NETT's
-  update stream moves it whenever it ends, reads the rows and every record
-  again in place, since a record may have changed while the stream was
-  down.
+  update stream moves it whenever it ends, reads the rows again in place.
+  Every record may have changed while the stream was down and is due again:
+  it is read when it is shown, as above.
 - **Following changes.** The API tells of a notification only on the
   person's own stream, which is followed while Issues follows no project.
   The counts, and the listed rows while the Inbox shows, are read again when

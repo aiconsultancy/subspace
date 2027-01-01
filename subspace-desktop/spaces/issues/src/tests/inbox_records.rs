@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
+use subspace_api_client::model::{IssueDetail, IssueSubscription, Notification};
 
 use super::inbox::{DECISION_COMMENT, answer, notification, opened, toasts};
 use super::inbox_sync::{requested, settle_watch};
 use super::offline::{Offline, board_with_hub, offline_with, settle_board, settle_with};
 use super::{press, render};
 use crate::Issues;
-use crate::inbox::{Record, Target};
+use crate::inbox::{Record, Records, Target};
 
 const ISSUES: &str = "/api/v1/issues/issue-";
 const ISSUE: &str = "/api/v1/issues/issue-1";
@@ -62,13 +63,18 @@ fn changing(phase: Arc<AtomicUsize>) -> Offline {
 /// carries, as the API sends them now. The issues have moved since: all
 /// answer as SUB-1, to their old keys too, as the API does.
 fn named() -> Offline {
-    offline_with(|request| {
+    named_in(Arc::new(Mutex::new("SUB")))
+}
+
+/// The same, whose list names the project that `project` holds.
+fn named_in(project: Arc<Mutex<&'static str>>) -> Offline {
+    offline_with(move |request| {
         let route = request.path.split('?').next().unwrap_or_default();
         let value = if route == "/api/v1/notifications" {
             let about = |row: i64| {
                 let about = json!({
                     "issueId": format!("issue-{row}"),
-                    "recordIdentifier": format!("SUB-{row}"),
+                    "recordIdentifier": format!("{}-{row}", project.lock().unwrap()),
                 });
                 notification(&format!("n-{row}"), "mentioned", GRACE, row + 1, about)
             };
@@ -107,13 +113,76 @@ fn listed<'a>(
     (board, cx)
 }
 
+fn label(row: &'static str, cx: &mut VisualTestContext) -> String {
+    render(cx);
+    cx.update(|window, _| window.find(row).label().unwrap_or_default().to_owned())
+}
+
+fn refresh(offline: &Offline, board: &Entity<Issues>, cx: &mut VisualTestContext) {
+    let before = requested(offline, "GET", "/api/v1/notifications");
+    board.update(cx, |board, cx| board.refresh_inbox(cx));
+    settle_board(board, cx, |board| {
+        requested(offline, "GET", "/api/v1/notifications") > before && !board.inbox.loading
+    });
+}
+
+#[gpui_kit::test]
+fn a_row_keeps_the_key_of_its_record_until_the_list_brings_a_newer_one(cx: &mut TestAppContext) {
+    let project = Arc::new(Mutex::new("SUB"));
+    let offline = named_in(project.clone());
+    let (board, cx) = listed(&offline, cx);
+    cx.update(|window, cx| window.hover(SEVENTH, cx));
+    settle_board(&board, cx, is_read(7));
+    cx.update(|window, cx| window.hover("issues-inbox-row:n-0", cx));
+    assert!(label(SEVENTH, cx).starts_with("SUB-1, "));
+    // Away from the focus and the pointer the record is not read again.
+    refresh(&offline, &board, cx);
+    assert!(label(SEVENTH, cx).starts_with("SUB-1, "));
+    *project.lock().unwrap() = "OPS";
+    refresh(&offline, &board, cx);
+    assert!(label(SEVENTH, cx).starts_with("OPS-7, "));
+    assert_eq!(requested(&offline, "GET", "/api/v1/issues/issue-7"), 1);
+}
+
+#[gpui_kit::test]
+fn a_refresh_reads_the_only_checked_row_with_the_focus_elsewhere(cx: &mut TestAppContext) {
+    let offline = named();
+    let (board, cx) = listed(&offline, cx);
+    for key in ["j", "x", "j", "j", "j"] {
+        press(cx, key);
+    }
+    settle_board(&board, cx, is_read(4));
+    cx.update(|_, cx| {
+        assert_eq!(board.read(cx).chosen_inbox_ids(), ["n-0"]);
+        assert_eq!(board.read(cx).inbox.selection.focus(), Some("n-3"));
+    });
+    let shown = || requested(&offline, "GET", "/api/v1/issues/issue-0");
+    let before = shown();
+    refresh(&offline, &board, cx);
+    settle_board(&board, cx, |_| shown() > before);
+    assert_eq!(shown(), before + 1);
+}
+
+#[test]
+fn a_read_from_before_a_follow_does_not_undo_it() {
+    let about = json!({"issueId": "issue-1", "recordIdentifier": "SUB-1"});
+    let row = notification("n-1", "mentioned", GRACE, 1, about);
+    let row: Notification = serde_json::from_value(row).unwrap();
+    let old: IssueDetail = serde_json::from_value(answer("GET", ISSUE).unwrap()).unwrap();
+    assert!(old.subscription.is_some_and(|now| now.subscribed));
+    let mut records = Records::default();
+    let wanted = records.take_wanted([&row]);
+    records.set_following("issue-1", IssueSubscription::default());
+    for target in wanted {
+        records.finish(vec![(target, Ok(Record::Issue(Box::new(old.clone()))))]);
+    }
+    assert_eq!(records.following("issue-1"), Some(false));
+}
+
 #[gpui_kit::test]
 fn rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed(cx: &mut TestAppContext) {
     let offline = named();
     let (board, cx) = listed(&offline, cx);
-    let label = |row: &'static str, cx: &mut VisualTestContext| {
-        cx.update(|window, _| window.find(row).label().unwrap_or_default().to_owned())
-    };
     assert!(label(SEVENTH, cx).starts_with("SUB-7, "));
     // A record that is read knows of a move that the list may have missed.
     assert!(label("issues-inbox-row:n-2", cx).starts_with("SUB-1, "));
