@@ -53,8 +53,10 @@ describe("live reference tiles", () => {
 
       await screen.findByRole("link", { name });
       // The API sends a decision's events only to those who watch its project.
+      // The stream opens again for it, and the tiles are read once more then.
       await waitFor(() => {
         expect(live.watched()).toStrictEqual(["MOB"]);
+        expect(services.queryClient.isFetching()).toBe(0);
       });
       answerCalls({ title: null });
       act(() => {
