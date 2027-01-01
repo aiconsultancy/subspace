@@ -202,6 +202,13 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await propose(nav, "Design from elsewhere", approve(hiddenDesign), captain),
       ];
       await move(leaving.identifier, hidden);
+      // The decision still asks for the first revision.
+      await stack.put(`/documents/${design.reference}`, {
+        title: "Shown design, second edition",
+        type: "design",
+        content: "Second edition.",
+        baseRevision: 1,
+      });
 
       const references = {
         issue: [
@@ -247,6 +254,11 @@ for (const engine of ["sqlite", "postgres"] as const) {
         seen[name] = wanted.filter(({ status }) => status === "available").length;
       }
       expect(seen).toEqual({ admin: 23, viewer: 16, waiting: 0, captain: 16 });
+      const [revised, proposal] = await resolve([design.reference, decisions[2]!.id], viewer);
+      expect(revised).toMatchObject({
+        document: { title: "Shown design, second edition", revision: 2 },
+      });
+      expect(proposal).toMatchObject({ decision: { designApproval: { documentRevision: 1 } } });
       const [issue, decision, document] = await resolve(
         [arrivedAt, decisions[5]!.identifier, hiddenDesign.reference],
         viewer,
@@ -255,6 +267,25 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(decision).toMatchObject({ status: "available", decision: { designApproval: null } });
       expect(document).toMatchObject({ status: "missing" });
     }, 30_000);
+
+    test.skipIf(engine === "sqlite")("resolve an issue that moves while it is read", async () => {
+      const { id, identifier } = await createIssue(nav, "Moves meanwhile");
+      const spans: Tracer.Span[] = (traced = []);
+      // The reader looks up the aliases, and then waits here for the issues.
+      await stack.run("begin; lock table issues in access exclusive mode");
+      const cards = resolve([identifier]).finally(() => (traced = null));
+      const waits = () =>
+        spans.some(({ attributes }) =>
+          String(attributes.get("db.query.text")).includes('from "issues" as issue'),
+        );
+      while (!waits()) await Bun.sleep(5);
+      await stack.run(`update issues set identifier = 'NAV-9000' where id = '${id}';
+        insert into issue_identifier_aliases (organisation_id, identifier, issue_id)
+          values ('${stack.organisationId}', '${identifier}', '${id}');
+        commit`);
+      expect(await cards).toMatchObject([{ reference: identifier, issue: { identifier } }]);
+      expect(await resolve([identifier])).toMatchObject([{ issue: { identifier: "NAV-9000" } }]);
+    });
 
     test("apply the chat upload rule to every upload in a batch", async () => {
       const shown = await createIssue(nav, "Upload source");
