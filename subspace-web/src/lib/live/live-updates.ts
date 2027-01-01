@@ -311,20 +311,20 @@ export class LiveUpdates {
   }
 
   #keysChanged() {
-    const union = new Set<string>();
-
-    for (const keys of this.#watchers.values())
-      for (const key of keys) union.add(key);
+    // Should there be too many, a page of one project comes before what
+    // follows them all, such as a count.
+    const union = new Set(
+      [...this.#watchers.values()]
+        .toSorted((one, other) => one.length - other.length)
+        .flat(),
+    );
 
     this.#unreadable = new Set(
       [...this.#unreadable].filter((key) => union.has(key)),
     );
 
-    const wanted = [...union]
-      .filter((key) => !this.#unreadable.has(key))
-      .toSorted();
-
-    const next = wanted.slice(0, maxWatchedProjects);
+    const wanted = [...union].filter((key) => !this.#unreadable.has(key));
+    const next = wanted.slice(0, maxWatchedProjects).toSorted();
 
     if (wanted.length > maxWatchedProjects)
       console.warn(

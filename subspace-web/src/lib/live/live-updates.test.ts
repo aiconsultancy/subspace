@@ -549,6 +549,19 @@ describe("LiveUpdates", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it("covers a page of one project before what follows too many", async () => {
+    const { live, streams } = setup();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    live.start();
+    live.watch(Array.from({ length: 70 }, (_, index) => `A${String(index)}`));
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    expect(streams[0]?.request.projectKeys).toHaveLength(64);
+    expect(streams[0]?.request.projectKeys).toContain("PLAT");
+  });
+
   it("closes when the last holder lets go", async () => {
     const { live, streams } = setup();
     const release = live.start();

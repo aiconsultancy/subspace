@@ -173,6 +173,37 @@ describe("the bottom bar", () => {
     });
   });
 
+  it("leaves the open project on the stream when there are too many to follow", async () => {
+    const { body } = await call<{ items: readonly object[] }>("/projects");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const more = body.items.slice(0, 1).flatMap((project) =>
+      Array.from({ length: 70 }, (_, index) => ({
+        ...project,
+        id: `project-${String(index)}`,
+        key: `A${String(index)}`,
+      })),
+    );
+
+    serveCounts(() => 2);
+    server.use(
+      http.get("*/api/v1/projects", () =>
+        HttpResponse.json({
+          items: [...more, ...body.items],
+          nextCursor: null,
+        }),
+      ),
+    );
+    const { live } = await renderLive("/projects/PLAT");
+
+    await (await findBar()).findByText("waiting for you");
+    await waitFor(() => {
+      expect(live.watched()).toHaveLength(64);
+    });
+    expect(live.watched()).toContain("PLAT");
+    warn.mockRestore();
+  });
+
   it("says on the Decisions page what its count is of, and shows just those", async () => {
     const user = userEvent.setup();
 
