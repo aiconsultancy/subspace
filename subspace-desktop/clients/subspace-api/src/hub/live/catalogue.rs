@@ -71,6 +71,12 @@ impl ProjectRefresh {
         self.retry = Some(now + self.backoff.next(rand::random_range(0.0..=1.0)));
     }
 
+    /// Whether a read that failed is still to be tried again.
+    #[cfg(test)]
+    pub(in crate::hub) fn owed(&self) -> bool {
+        self.retry.is_some()
+    }
+
     pub(super) fn retry_due(&self, now: Instant) -> bool {
         self.retry.is_some_and(|at| now >= at)
     }

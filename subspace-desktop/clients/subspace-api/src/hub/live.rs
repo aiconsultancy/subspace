@@ -249,7 +249,7 @@ fn poll(weak: &Weak<Shared>) {
 }
 
 /// Reads the access as when a stream opens.
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 // qual:test_helper
 pub(super) fn recheck_access(shared: &Arc<Shared>) {
     let generation = lock(&shared.state).snapshot.generation;

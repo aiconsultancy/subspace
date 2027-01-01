@@ -3,8 +3,8 @@
 use super::{issue_edit_route, open_editor, patch_bodies};
 use crate::Issues;
 use crate::tests::inbox_sync::requested;
-use crate::tests::offline::{Offline, offline_with, settle_board};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use crate::tests::offline::{Offline, offline_with, settle_board, settle_with};
+use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use std::sync::{
     Arc, Mutex,
@@ -58,14 +58,16 @@ fn writing<'a>(
     (board, cx)
 }
 
-/// Has the hub read the access twice. The second read starts once the first
-/// has been acted on.
+/// Has the hub read the access until a second read starts, which it does once
+/// the first has been acted on. One asked for while another is out joins it.
 fn recheck(fixture: &Offline, board: &Entity<Issues>, cx: &mut VisualTestContext) {
     let hub = cx.update(|_, cx| board.read(cx).inbox.hub()).unwrap();
     let before = requested(fixture, "GET", PROJECTS);
-    hub.recheck_access_for_test();
-    hub.recheck_access_for_test();
-    settle_board(board, cx, |_| {
+    let ask = |board: &mut Issues, cx: &mut Context<Issues>| {
+        hub.recheck_access_for_test();
+        board.poll_hub(cx);
+    };
+    settle_with(board, cx, ask, |_| {
         requested(fixture, "GET", PROJECTS) >= before + 2
     });
 }

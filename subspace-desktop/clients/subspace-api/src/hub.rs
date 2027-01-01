@@ -176,6 +176,11 @@ impl Hub {
     pub(crate) fn idle(&self) -> bool {
         self.0.queue.idle()
     }
+    /// Whether a read of the access that failed is still to be tried again.
+    #[cfg(test)]
+    pub(crate) fn owes_access(&self) -> bool {
+        lock(&self.0.state).project_refresh.owed()
+    }
     /// A hub's data and queued requests belong to its original account.
     pub fn account_changed(&self) -> bool {
         self.0.client.account_changed()

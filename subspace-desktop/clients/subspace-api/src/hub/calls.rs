@@ -44,7 +44,7 @@ impl Hub {
     }
 
     /// Reads the access again, as the hub does each time a stream opens.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     // qual:test_helper
     pub fn recheck_access_for_test(&self) {
         super::live::recheck_access(&self.0);
