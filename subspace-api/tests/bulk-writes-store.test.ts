@@ -44,6 +44,7 @@ const closedCycle = {
   endDate: "2026-01-04",
   finishedAt: new Date("2026-01-05T00:00:00Z"),
 };
+const longAgo = new Date("2026-01-01T00:00:00Z");
 const batchIssues = Array.from({ length: 68 }, (_, index) => {
   const number = 1000 + index;
   return {
@@ -57,6 +58,8 @@ const batchIssues = Array.from({ length: 68 }, (_, index) => {
     title: "Work item",
     summary: "A fixture issue.",
     cycleId: index === 0 ? closedCycle.id : null,
+    updatedAt: longAgo,
+    lastActivityAt: longAgo,
   };
 });
 const alias = { organisationId: ids.org, identifier: "OLD-2", issueId: ids.child };
@@ -122,8 +125,14 @@ function checkWriteStatements(
         items: ["One", "Two", "Three", "Four"].map((text) => ({ text })),
       }),
     );
+    yield* Effect.sleep("5 millis");
+    const reorderedFrom = Date.now();
     const reordered = yield* run(
-      reorder(member, child.result.id, added.result.items.map(({ id }) => id).reverse()),
+      reorder(
+        member,
+        child.result.id,
+        [0, 3, 2, 1].map((index) => added.result.items[index]!.id),
+      ),
     );
 
     const count = (queries: readonly string[], pattern: RegExp) =>
@@ -138,7 +147,17 @@ function checkWriteStatements(
     expect(count(enrolled.queries, /from "issue_identifier_aliases"/i)).toBe(1);
     expect(count(added.queries, /update "issues"/i)).toBe(1);
     expect(count(added.queries, /^insert into "issue_activity"/i)).toBe(1);
-    expect(reordered.result.items.map(({ text }) => text)).toEqual(["Four", "Three", "Two", "One"]);
+    expect(reordered.result.items.map(({ text }) => text)).toEqual(["One", "Four", "Three", "Two"]);
+    // The first and the third keep their places, and with them their versions, editors and times.
+    const moved = [2, ids.member, true];
+    const kept = [1, null, false];
+    expect(
+      reordered.result.items.map(({ version, updatedBy, updatedAt }) => [
+        version,
+        updatedBy?.userId ?? null,
+        Date.parse(updatedAt) >= reorderedFrom,
+      ]),
+    ).toEqual([kept, moved, kept, moved]);
     expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
     return { enrolledIds, enrolledFrom, cycleEvents };
   });
@@ -180,10 +199,22 @@ const scopedCycleFixture = [
       values (${ids.org}, ${hiddenAlias}, ${ids.blocker})`,
 ];
 
-/** A missing or older time would count the issues as planned from the start of the cycle. */
-function checkJoinedNow(enrolled: readonly { cycleJoinedAt: Date | null }[], from: Date) {
+function checkEnrolled(
+  enrolled: readonly {
+    id: string;
+    version: number;
+    cycleJoinedAt: Date | null;
+    updatedAt: Date;
+    lastActivityAt: Date;
+  }[],
+  from: Date,
+) {
   expect(enrolled).toHaveLength(72);
-  expect(enrolled.filter(({ cycleJoinedAt: at }) => at === null || at < from)).toEqual([]);
+  for (const issue of enrolled)
+    for (const time of [issue.cycleJoinedAt, issue.updatedAt, issue.lastActivityAt])
+      expect(time?.getTime(), issue.id).toBeGreaterThanOrEqual(from.getTime());
+  const batch = new Set(batchIssues.map(({ id }) => id));
+  expect(enrolled.filter(({ id, version }) => batch.has(id) && version !== 2)).toEqual([]);
 }
 
 function checkCycleActivity(
@@ -409,7 +440,7 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
         statements,
         published,
       );
-      checkJoinedNow(
+      checkEnrolled(
         yield* db.select().from(sqlite.issues).where(eq(sqlite.issues.cycleId, cycle.id)),
         enrolledFrom,
       );
@@ -510,7 +541,7 @@ test.skipIf(!testDatabase)(
             selected,
             statements,
           );
-          checkJoinedNow(
+          checkEnrolled(
             yield* db.select().from(postgres.issues).where(eq(postgres.issues.cycleId, cycle.id)),
             enrolledFrom,
           );
