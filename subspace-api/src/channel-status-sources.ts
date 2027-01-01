@@ -16,7 +16,7 @@ import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite
 import { visibleProject, type InitiativePolicy } from "./stores/initiative-access/policy";
 import { decisionApprovalReadsPostgres } from "./stores/decision-access/postgres";
 import { decisionApprovalReadsSqlite } from "./stores/decision-access/sqlite";
-import { canAnswerDecisionWith, type ApprovalReads } from "./stores/decision-access/policy";
+import { canAnswerDecisionWith } from "./stores/decision-access/policy";
 import { rowData } from "./stores/decision-reads/postgres";
 import { rowDataSqlite } from "./stores/decision-reads/sqlite";
 
@@ -295,24 +295,18 @@ function requests(
       : rowDataSqlite(tx.db, actor, decisionIds, undefined, policy);
     const targets = data.flatMap(({ decision, project }) => {
       const approval = approvalTarget(decision.choices);
-      return approval ? [{ decisionId: decision.id, projectId: project.id, approval }] : [];
+      return approval ? [{ projectId: project.id, approval }] : [];
     });
     // Decision detail uses unrestricted action policy in organisation mode.
     const actionPolicy = policy.mode === "scoped" ? policy : null;
-    const answers = yield* approvals.answerTargets(actionPolicy, targets);
+    yield* approvals.preloadTargets(actionPolicy, targets);
     const byId = new Map(data.map((row) => [row.decision.id, row] as const));
     for (const candidate of candidates) {
       const row = byId.get(candidate.id);
       if (!row) continue;
-      const answer = answers.get(candidate.id);
-      const reads: ApprovalReads = answer
-        ? {
-            ...approvals,
-            canReadTarget: () => Effect.succeed(answer.readable),
-            currentDocument: () => Effect.succeed(answer.document),
-          }
-        : approvals;
-      if (!(yield* canAnswerDecisionWith(reads, actor, actionPolicy, row.decision, row.project)))
+      if (
+        !(yield* canAnswerDecisionWith(approvals, actor, actionPolicy, row.decision, row.project))
+      )
         continue;
       const d = row.decision;
       result.push({
