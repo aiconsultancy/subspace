@@ -25,6 +25,7 @@ use std::{
 
 const ME: &str = "/api/v1/me";
 const ISSUE: &str = "/api/v1/issues/SUB-1";
+const FAVOURITE: &str = "/api/v1/me/document-favourites/document";
 
 fn me(features: &[&str]) -> (u16, String) {
     let me = json!({"userId":"me","kind":"human","displayName":"Ada Fixture","features":features});
@@ -152,6 +153,40 @@ fn an_answer_overtaken_on_its_way_is_asked_for_again_by_each_who_waits() {
 }
 
 #[test]
+fn a_write_does_not_go_by_an_answer_that_another_reader_got() {
+    let (gate, hold) = Gate::new();
+    let asked = AtomicUsize::new(0);
+    let server = Server::new(move |seen| {
+        if route(&seen.path) != ME {
+            return (200, "{}".into());
+        }
+        match asked.fetch_add(1, Ordering::SeqCst) {
+            0 => hold.pass(),
+            1 => {}
+            _ => return (401, "{}".into()),
+        }
+        me(&["documentFavourites"])
+    });
+    let client = client(&server);
+    let _stream = client.open_stream();
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| client.set_document_favourite("document", None));
+        // Moved here, it opens before the scope waits for the write.
+        let gate = gate;
+        gate.holds(1);
+        // The write has to ask again, and a reader asks before it does.
+        client.features.retire();
+        assert!(client.supports_document_favourites().unwrap());
+        drop(gate);
+        assert!(matches!(
+            write.join().unwrap(),
+            Err(DocumentWriteError::Read(Error::SignInNeeded))
+        ));
+    });
+    assert_eq!(server.count("PUT", FAVOURITE), 0);
+}
+
+#[test]
 fn a_write_finds_out_that_the_service_is_gone_before_it_is_sent() {
     let (refused, server) = refusing();
     let client = client(&server);
@@ -164,8 +199,5 @@ fn a_write_finds_out_that_the_service_is_gone_before_it_is_sent() {
             Err(DocumentWriteError::Read(found)) if found == error
         ));
     }
-    assert_eq!(
-        server.count("PUT", "/api/v1/me/document-favourites/document"),
-        0
-    );
+    assert_eq!(server.count("PUT", FAVOURITE), 0);
 }

@@ -77,9 +77,12 @@ impl Features {
         Watch(self.clone())
     }
 
-    fn held(&self) -> (u64, Option<Vec<String>>) {
-        let held = lock(&self.0);
-        (held.revision, held.names.clone())
+    fn names(&self) -> Option<Vec<String>> {
+        lock(&self.0).names.clone()
+    }
+
+    fn revision(&self) -> u64 {
+        lock(&self.0).revision
     }
 
     /// Keeps `names`, asked for at `revision`, while a stream is open.
@@ -108,15 +111,27 @@ impl Drop for Watch {
 impl Client {
     /// Whether the server has `feature` for the signed-in account.
     pub(crate) fn server_has(&self, feature: &str) -> Result<bool, Error> {
-        let has = |names: &[String]| names.iter().any(|name| name == feature);
+        let names = match self.features.names() {
+            Some(names) => names,
+            None => self.ask_features()?,
+        };
+        Ok(names.iter().any(|name| name == feature))
+    }
+
+    /// The same as the server says now, whatever it told another part of the
+    /// app before.
+    pub(crate) fn server_has_now(&self, feature: &str) -> Result<bool, Error> {
+        let names = self.ask_features()?;
+        Ok(names.iter().any(|name| name == feature))
+    }
+
+    /// Asks the server, and again when something overtakes its answer.
+    fn ask_features(&self) -> Result<Vec<String>, Error> {
         loop {
-            let (revision, held) = self.features.held();
-            if let Some(names) = held {
-                return Ok(has(&names));
-            }
+            let revision = self.features.revision();
             let names = self.me()?.features;
             if self.features.keep(revision, &names) {
-                return Ok(has(&names));
+                return Ok(names);
             }
         }
     }
