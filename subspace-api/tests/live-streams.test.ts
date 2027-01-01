@@ -155,6 +155,48 @@ function expectComment(frame: string, notice: string) {
   expect(frame).toContain(`"auditId":"${auditId}"`);
 }
 
+/** Hears of the home project, so that a test can wait until the hub has handled a notice. */
+const observeHome = (fixture: Fixture) =>
+  Effect.gen(function* () {
+    const hub = yield* UpdateHub;
+    const queue = yield* Queue.dropping<Notice, Done>(8);
+    const observer: Subscriber = {
+      organisationId: fixture.org,
+      memberId: "observer",
+      projects: new Set([fixture.home.id]),
+      accessRevision: 0,
+      queue,
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => expect(hub.subscribe(observer)).toMatchObject({ resumed: false })),
+      () => Effect.sync(() => hub.remove(observer)),
+    );
+    return queue;
+  });
+
+/** Opens a stream of the home project and holds it in its opening snapshot. Returns what lets it go on to two events. */
+const holdAdmission = (member: LiveMember, fixture: Fixture) =>
+  Effect.gen(function* () {
+    const opening = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const admission = yield* liveFrames(member, fixture.home).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        // The stream has joined the hub and its opening snapshot has begun when its fleets are read.
+        statement.compile()[0].includes("all_members_observer")
+          ? Deferred.succeed(opening, void 0).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.as(statement),
+            )
+          : Effect.succeed(statement),
+      ),
+      Effect.flatMap((frames) => frames.pipe(Stream.take(2), Stream.runCollect)),
+      Effect.scoped,
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(opening);
+    return Deferred.succeed(resume, void 0).pipe(Effect.andThen(Fiber.join(admission)));
+  });
+
 const checkLiveAdmission = (
   fixture: Fixture,
   notices: Queue.Queue<string>,
@@ -163,37 +205,8 @@ const checkLiveAdmission = (
   withLiveHub((deliver) =>
     Effect.gen(function* () {
       const { author } = yield* liveMembers(fixture);
-      const hub = yield* UpdateHub;
-      const observerQueue = yield* Queue.dropping<Notice, Done>(8);
-      const observer: Subscriber = {
-        organisationId: fixture.org,
-        memberId: "observer",
-        projects: new Set([fixture.home.id]),
-        accessRevision: 0,
-        queue: observerQueue,
-      };
-      yield* Effect.acquireRelease(
-        Effect.sync(() => expect(hub.subscribe(observer)).toMatchObject({ resumed: false })),
-        () => Effect.sync(() => hub.remove(observer)),
-      );
-
-      const opening = yield* Deferred.make<void>();
-      const resume = yield* Deferred.make<void>();
-      const admission = yield* liveFrames(author, fixture.home).pipe(
-        Effect.provideService(Statement.CurrentTransformer, (statement) =>
-          // The stream has joined the hub and its opening snapshot has begun when fleets are read.
-          statement.compile()[0].includes("fleets")
-            ? Deferred.succeed(opening, void 0).pipe(
-                Effect.andThen(Deferred.await(resume)),
-                Effect.as(statement),
-              )
-            : Effect.succeed(statement),
-        ),
-        Effect.flatMap((frames) => frames.pipe(Stream.take(2), Stream.runCollect)),
-        Effect.scoped,
-        Effect.forkScoped,
-      );
-      yield* Deferred.await(opening);
+      const observed = yield* observeHome(fixture);
+      const admit = yield* holdAdmission(author, fixture);
       yield* createComment(author, fixture.issue, { body: "A comment during admission" }).pipe(
         Effect.provideService(SelectedDatabase, writer),
       );
@@ -205,13 +218,37 @@ const checkLiveAdmission = (
         );
       yield* deliver(notice);
       // The hub handled every notice while the opening snapshot was paused.
-      expect(yield* Queue.take(observerQueue)).toMatchObject({
+      expect(yield* Queue.take(observed)).toMatchObject({
         update: { projectId: fixture.home.id },
       });
-      yield* Deferred.succeed(resume, void 0);
-      const [ready, frame] = yield* Fiber.join(admission);
+      const [ready, frame] = yield* admit;
       expect(ready).toBe(liveReady);
       expectComment(frame!, notice);
+    }).pipe(Effect.scoped),
+  );
+
+const checkRevokedAdmission = (
+  fixture: Fixture,
+  notices: Queue.Queue<string>,
+  writer: SelectedDatabaseValue,
+) =>
+  withLiveHub((deliver) =>
+    Effect.gen(function* () {
+      const { author, viewer } = yield* liveMembers(fixture);
+      yield* seedFleetRequest(fixture, author, viewer);
+      const observed = yield* observeHome(fixture);
+      const admit = yield* holdAdmission(viewer, fixture);
+      yield* createComment(author, fixture.issue, { body: "A comment during admission" }).pipe(
+        Effect.provideService(SelectedDatabase, writer),
+      );
+      yield* deliver(yield* nextComment(notices, fixture));
+      const write = writer.backend === "postgres" ? postgresRows(writer.db) : sqliteRows(writer.db);
+      yield* write(sql`delete from initiative_memberships where user_id = ${viewer.id}`);
+      yield* deliver(JSON.stringify({ organisationId: fixture.org, accessChanged: true }));
+      // The hub handled both notices while the opening snapshot still had the old access.
+      yield* Queue.take(observed);
+      expect(yield* Queue.take(observed)).toMatchObject({ update: "accessChanged" });
+      expect(yield* Effect.flip(admit)).toMatchObject({ status: 404 });
     }).pipe(Effect.scoped),
   );
 
@@ -222,6 +259,18 @@ test("a stream opening in a busy SQLite organisation keeps its own project's eve
       const notices = yield* Queue.unbounded<string>();
       const writer = sqliteLiveDatabase(yield* openSqlite(path), notices);
       yield* checkLiveAdmission(fixture, notices, writer).pipe(
+        Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)),
+      );
+    }),
+  ));
+
+test("a stream whose member loses access on SQLite while it opens sends nothing", () =>
+  withSqlite((db, path) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      const writer = sqliteLiveDatabase(yield* openSqlite(path), notices);
+      yield* checkRevokedAdmission(fixture, notices, writer).pipe(
         Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)),
       );
     }),
@@ -461,6 +510,11 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
   test("a stream opening in a busy PostgreSQL organisation keeps its own project's event", () =>
     withPostgresLive((fixture, notices) =>
       Effect.flatMap(SelectedDatabase, (writer) => checkLiveAdmission(fixture, notices, writer)),
+    ));
+
+  test("a stream whose member loses access on PostgreSQL while it opens sends nothing", () =>
+    withPostgresLive((fixture, notices) =>
+      Effect.flatMap(SelectedDatabase, (writer) => checkRevokedAdmission(fixture, notices, writer)),
     ));
 
   test("streams of one member signed in with different grants do not share an event", () =>
