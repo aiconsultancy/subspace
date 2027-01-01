@@ -50,7 +50,10 @@ pub(super) enum Task {
     Recheck(String),
     /// A live hint: the list's first pages again, keeping paged rows.
     ListHead(ListQuery),
+    /// What a reference's label shows, in one call with all that wait.
     Reference(crate::resolution_cache::ResolutionRead),
+    /// The whole record of a reference that a person looks at.
+    ReferenceInFull(crate::resolution_cache::ResolutionRead),
     Discussion(super::comments::DraftKey),
     /// The open issue's to-do lists and their items.
     Todos(String),
@@ -158,6 +161,10 @@ impl Queue {
             pending.jobs.push(priority, job);
             self.ready.notify_one();
         }
+    }
+    /// Takes up to `most` of the references that wait.
+    pub fn references(&self, most: usize) -> Vec<Job> {
+        lock(&self.pending).jobs.references(most)
     }
     fn next(&self) -> Option<Job> {
         let mut pending = lock(&self.pending);
@@ -285,6 +292,7 @@ fn dispatch(shared: &Shared, job: Job) {
         Task::Discussion(key) => super::comments::check(shared, &job, key),
         Task::Todos(identifier) => super::todos::load(shared, &job, identifier),
         Task::Reference(_) => super::reference::resolve(shared, job),
+        Task::ReferenceInFull(_) => super::reference::read_in_full(shared, job),
     }
 }
 

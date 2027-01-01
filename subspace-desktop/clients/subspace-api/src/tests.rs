@@ -33,6 +33,7 @@ mod project_evidence;
 mod projects;
 pub(crate) mod pull_requests;
 mod recovery;
+pub(crate) mod reference_cards;
 mod summary;
 mod timeline;
 mod transport;

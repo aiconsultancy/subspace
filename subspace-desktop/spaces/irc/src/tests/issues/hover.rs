@@ -185,11 +185,8 @@ fn inline_hover_keeps_notes_and_updates_to_the_card_in_place(cx: &mut TestAppCon
 #[gpui_kit::test]
 fn keyboard_reference_focus_uses_the_same_passive_card(cx: &mut TestAppContext) {
     let (board, _, tracker, cx) = open_board(cx, true, "TST-12");
-    answer(
-        &tracker.unwrap(),
-        ResolutionState::Available(summary(true)),
-        cx,
-    );
+    let tracker = tracker.unwrap();
+    answer(&tracker, ResolutionState::Available(summary(true)), cx);
     cx.update(|window, cx| {
         subspace_framework::dashboard::chat_input::bind_keys(cx);
         crate::conversation::bind_keys(cx);
@@ -202,7 +199,37 @@ fn keyboard_reference_focus_uses_the_same_passive_card(cx: &mut TestAppContext) 
     settle(cx);
     assert!(visible_text(cx).contains("3 of 7 done"));
     assert_card(cx);
+    tracker.read_with(cx, |tracker, _| assert_eq!(tracker.in_full, ["TST-12"]));
     cx.simulate_keystrokes("escape");
     settle(cx);
     cx.update(|window, _| assert!(window.find_all(TOOLTIP).is_empty()));
+}
+
+#[gpui_kit::test]
+fn the_pointer_asks_for_every_fact_before_the_card_is_due(cx: &mut TestAppContext) {
+    let (_, _, tracker, cx) = open_board(cx, true, "TST-12");
+    let tracker = tracker.unwrap();
+    // A label has no priority to show.
+    let label = || {
+        let mut label = summary(false).with_priority(None);
+        label.partial = true;
+        label
+    };
+    let available = ResolutionState::Available;
+    answer(&tracker, available(label()), cx);
+    let in_full = |cx: &mut VisualTestContext| tracker.read_with(cx, |it, _| it.in_full.clone());
+    assert!(in_full(cx).is_empty(), "the message shows only the label");
+    cx.update(|window, cx| window.hover(INLINE, cx));
+    cx.run_until_parked();
+    assert_eq!(in_full(cx), ["TST-12"]);
+    cx.update(|window, _| assert!(window.find_all(TOOLTIP).is_empty()));
+
+    answer(&tracker, available(summary(false)), cx);
+    assert!(visible_text(cx).contains("High"));
+    // The label read again takes nothing from the card, unless it changed.
+    answer(&tracker, available(label()), cx);
+    assert!(visible_text(cx).contains("High"));
+    answer(&tracker, available(label().with_assignee(Some("Ada"))), cx);
+    let text = visible_text(cx);
+    assert!(text.contains("Ada") && !text.contains("High"), "{text}");
 }

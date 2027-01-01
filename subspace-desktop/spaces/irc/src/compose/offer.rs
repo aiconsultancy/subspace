@@ -3,6 +3,7 @@
 //! keys or a click choose from it.
 
 use gpui_kit::{App, Context, Entity, Window};
+use subspace_framework::contracts::issues::ResolutionState::Available;
 use subspace_framework::dashboard::chat_input::CompletionKey;
 use subspace_framework::dashboard::chat_input::completion::{CompletionEvent, CompletionList};
 
@@ -11,6 +12,15 @@ use crate::conversation::Conversation;
 
 /// Offers the choices for the text as it is now, or closes the list.
 pub(super) fn refresh(conversation: &mut Conversation, cx: &mut Context<Conversation>) {
+    let text = conversation.draft.entity.read(cx).text(cx);
+    if let Some(issue) = typed_issue(&text) {
+        // Whether the command can run is not on the label.
+        conversation.hub.clone().update(cx, |hub, cx| {
+            if matches!(hub.issues.state(&issue), Some(Available(held)) if held.partial) {
+                crate::issues::want_in_full(hub, issue, cx);
+            }
+        });
+    }
     let offer = current(conversation, cx);
     show(conversation, offer, cx);
 }

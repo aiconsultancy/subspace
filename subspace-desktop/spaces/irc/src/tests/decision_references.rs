@@ -14,7 +14,7 @@ use subspace_framework::dashboard::contracts::{self, BoardContracts, Declaration
 use subspace_framework::dashboard::{BoardNavigation, Dashboard as _, DashboardEvent};
 
 use super::{open_with_message, pull_requests::chips, settings, tooltip_text};
-use crate::fixtures::channel;
+use crate::fixtures::{channel, message};
 use crate::{Irc, back, hub};
 
 const ID: &str = "D-00042-EXA";
@@ -35,6 +35,11 @@ fn detail() -> String {
         "recordedBy": {"userId": "fixture-operator", "displayName": "Fixture operator",
                        "available": true, "kind": "human"}
     }).to_string()
+}
+
+fn me(features: &[&str]) -> (u16, String) {
+    let me = json!({"userId": "me", "kind": "human", "displayName": "Ada", "features": features});
+    (200, me.to_string())
 }
 
 fn install(mock: &Mock, cx: &mut gpui_kit::App) -> (gpui_kit::Entity<hub::Hub>, ()) {
@@ -75,12 +80,10 @@ fn a_legacy_api_leaves_the_reference_as_text(cx: &mut TestAppContext) {
 fn the_chip_previews_and_opens_the_decision_with_its_conversation_return_point(
     cx: &mut TestAppContext,
 ) {
-    let mock = Mock::new(|request| {
-        if request.path.ends_with(ID) {
-            (200, detail())
-        } else {
-            (200, json!({"items": [{"identifier": ID}]}).to_string())
-        }
+    let mock = Mock::new(|request| match request.path.as_str() {
+        "/api/v1/me" => me(&[]),
+        path if path.ends_with(ID) => (200, detail()),
+        _ => (200, json!({"items": [{"identifier": ID}]}).to_string()),
     });
     let (board, _, (), cx) = open_with_message(cx, |cx| install(&mock, cx), TEXT);
 
@@ -113,4 +116,50 @@ fn the_chip_previews_and_opens_the_decision_with_its_conversation_return_point(
         assert!(back::show(board, &origin.key, cx));
         assert_eq!(back::location(board), Some(origin));
     });
+}
+
+#[gpui_kit::test]
+fn all_decisions_on_screen_take_one_call(cx: &mut TestAppContext) {
+    let mock = Mock::new(|request| match request.path.as_str() {
+        "/api/v1/me" => me(&["referenceCards"]),
+        "/api/v1/resolve" => {
+            let asked: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            let asked = asked["references"].as_array().unwrap().iter();
+            let card = |id: &serde_json::Value| {
+                json!({"reference": id, "kind": "decision", "status": "available", "decision": {
+                    "identifier": id, "title": TITLE, "status": "accepted",
+                    "decidedOn": "2026-11-24", "madeBy": null, "madeByAgentName": null,
+                    "designApproval": null}})
+            };
+            let items: Vec<_> = asked.map(card).collect();
+            (200, json!({ "items": items }).to_string())
+        }
+        _ => (200, json!({"items": [{"identifier": ID}]}).to_string()),
+    });
+    let text = (1..=20).map(|number| format!("D-{number:05}-EXA"));
+    let text = text.collect::<Vec<_>>().join(" ");
+    let (_, hub, (), cx) = open_with_message(cx, |cx| install(&mock, cx), &text);
+    render(cx);
+    // Another message is another row of the same frame.
+    let room = channel("#subspace");
+    let line = |at| subspace_client_irc::Event::Line(message(&room, "bob", TEXT, at));
+    super::inject(&hub, vec![line(50), line(51)], cx);
+    render(cx);
+    let paths: Vec<_> = mock.requests().into_iter().map(|it| it.path).collect();
+    let called = |lead: &str| paths.iter().filter(|it| it.starts_with(lead)).count();
+    assert_eq!(
+        called("/api/v1/resolve"),
+        2,
+        "one for each frame: {paths:?}"
+    );
+    assert_eq!(called("/api/v1/decisions/"), 0);
+
+    let chip: SharedString = chips(cx).into_iter().next().expect("decision chip").into();
+    cx.update(|window, cx| window.hover(chip, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    render(cx);
+    let text = tooltip_text(TOOLTIP, cx);
+    for expected in ["-EXA", TITLE, "Accepted"] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
 }

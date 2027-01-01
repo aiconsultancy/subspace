@@ -99,6 +99,7 @@ pub(super) fn handlers(
     let answers = context.hub.clone();
     let source = context.conversation.clone();
     let preview_source = source.clone();
+    let approached = context.hub.clone();
     RefHandlers {
         reply_link: context.reply_link.clone().filter(|_| thread_only),
         look: Arc::new(move |found, cx| {
@@ -111,6 +112,12 @@ pub(super) fn handlers(
             look_of(hub.read(cx), found)
         }),
         open: claim,
+        approach: Arc::new(move |found, cx| {
+            if let (Ref::Issue(identifier), Some(hub)) = (found, approached.upgrade()) {
+                let identifier = identifier.clone();
+                hub.update(cx, |hub, cx| issues::want_in_full(hub, identifier, cx));
+            }
+        }),
         tooltip: Arc::new(move |found, window, cx| match found {
             Ref::Decision(identifier) => {
                 let hub = hub.upgrade()?;

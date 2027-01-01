@@ -23,7 +23,7 @@ use subspace_framework::search::{
 
 use crate::{Client, Error, NativeLease, signed_in_generation};
 
-pub(crate) use documents::{decision, issue, milestone, planning_project};
+pub(crate) use documents::{decision, issue, issue_card, milestone, planning_project};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -291,6 +291,16 @@ impl Cache {
         for chunk in batch.chunks(WRITE_BATCH_SIZE) {
             let _ = self.service.upsert_leased(&self.lease, chunk);
         }
+    }
+
+    /// Adds the records of which nothing is held yet. An entry from a short
+    /// card never replaces one that says more.
+    pub(crate) fn add_absent(&self, entries: impl IntoIterator<Item = documents::Entry>) {
+        let absent = |entry: &documents::Entry| {
+            matches!(self.service.read(&self.target(&entry.id)), Ok(None))
+        };
+        let absent = entries.into_iter().filter(absent);
+        self.publish(absent.map(|entry| (entry, None::<()>)));
     }
 
     pub(crate) fn remove_missing(&self, id: &str, error: &Error) {

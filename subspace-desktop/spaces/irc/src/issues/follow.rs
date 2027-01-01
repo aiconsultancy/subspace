@@ -44,9 +44,21 @@ fn refresh_scope(hub: &mut Hub, cx: &mut Context<Hub>) {
 /// one request for all of them until the frame is drawn.
 pub(crate) fn want(hub: &mut Hub, identifiers: Vec<String>, cx: &mut Context<Hub>) {
     if hub.issues.want(identifiers) {
-        let hub = cx.weak_entity();
-        cx.defer(move |cx| _ = hub.update(cx, resolve_wanted));
+        ask_after_frame(cx);
     }
+}
+
+/// Asks for every fact of `identifier`, which a person is about to look at:
+/// a hover card and a tracker command need more than a label shows.
+pub(crate) fn want_in_full(hub: &mut Hub, identifier: String, cx: &mut Context<Hub>) {
+    if hub.issues.want_in_full(identifier) {
+        ask_after_frame(cx);
+    }
+}
+
+fn ask_after_frame(cx: &mut Context<Hub>) {
+    let hub = cx.weak_entity();
+    cx.defer(move |cx| _ = hub.update(cx, resolve_wanted));
 }
 
 /// Asks the answering Space to read `identifier` again after Channels

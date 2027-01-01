@@ -60,10 +60,24 @@ pub(crate) type ReplyLink = Arc<ThreadLinks>;
 pub(crate) struct RefHandlers {
     pub reply_link: Option<ReplyLink>,
     pub open: Claim,
+    /// The pointer has reached a reference, a moment before its tooltip.
+    pub approach: Arc<dyn Fn(&Ref, &mut App) + Send + Sync>,
     pub tooltip: RefTooltip,
     /// The answered state a reference's chip shows.
     pub look: RefLook,
     pub styled: Option<Styled>,
+}
+
+impl RefHandlers {
+    /// Lets what a tooltip shows be read before the tooltip is due.
+    fn approached(&self, found: Opens) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let approach = self.approach.clone();
+        move |hovered, _, cx| {
+            if let (true, Opens::Ref(found)) = (*hovered, &found) {
+                approach(found, cx);
+            }
+        }
+    }
 }
 
 /// `styled` as literal Markdown, with mIRC colours as tints.

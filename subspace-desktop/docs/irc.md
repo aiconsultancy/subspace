@@ -1614,6 +1614,9 @@ IRC shows issue references through the `issues` contract
   round; `changed` starts a new round, keeps the old answers on screen until
   they are asked again, and forgets them when the profile, API origin or
   project keys change. A refused `resolve` drops the scope until the next `changed`.
+  This reads what a label shows. `want_in_full` asks for every fact of the issue
+  that a person looks at: when the pointer or the keyboard reaches its reference,
+  and when a tracker command names it.
 - **Looks** (`text/references.rs`, `transcript/line/marks.rs`): references are accent on
   a tint, as `#channel` references are; `Unavailable` is muted and
   underlined; the keyboard's reference is accent on a strong tint. An

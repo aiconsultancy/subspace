@@ -2,7 +2,8 @@
 //! that answers it: the hub asks for the scope when it starts and after each
 //! `changed`, the transcript recognises references with that scope, and the
 //! hub asks for summaries of the references on screen, the distinct ones a
-//! frame shows in one request of at most 50. With no answering board, both
+//! frame shows in one request of at most 50. That reads what a label shows;
+//! the one a person looks at is asked for in full. With no answering board, both
 //! requests are unavailable, nothing is recognised and links stay links.
 //! Scope and summaries live in memory only, never in IRC's store or search.
 
@@ -16,13 +17,14 @@ use subspace_client_fleet::navigation::{OpenCrewDiff, OpenSessionFlowThread};
 use subspace_framework::contracts::decisions::OpenDecision;
 use subspace_framework::contracts::github;
 use subspace_framework::contracts::issues::{
-    Changed, CurrentScope, IssueScope, MAX_RESOLVE, Refresh, Resolution, ResolutionState, Resolve,
+    Changed, CurrentScope, IssueScope, IssueSummary, MAX_RESOLVE, Refresh, Resolution,
+    ResolutionState, Resolve,
 };
 use subspace_framework::dashboard::contracts::{BoardContracts, ContractError, Declaration};
 
 use crate::markup::IssueKeys;
 
-pub(crate) use follow::{attach, open, open_document, refresh, want};
+pub(crate) use follow::{attach, open, open_document, refresh, want, want_in_full};
 pub(crate) use tile::relative;
 pub(crate) use tooltip::tooltip;
 
@@ -57,7 +59,9 @@ pub(crate) struct IssueReferences {
     answers: HashMap<String, Answer>,
     /// Shown identifiers to ask about, in the order they were shown.
     wanted: Vec<String>,
-    /// Whether a request for `wanted` is already deferred.
+    /// Identifiers to ask about in full.
+    wanted_in_full: Vec<String>,
+    /// Whether a request for either is already deferred.
     scheduled: bool,
     /// Counts `changed` events; an answer from an earlier round is asked again.
     round: u64,
@@ -104,6 +108,7 @@ impl IssueReferences {
         self.scope = scope;
         self.answers.clear();
         self.wanted.clear();
+        self.wanted_in_full.clear();
         true
     }
 
@@ -127,22 +132,39 @@ impl IssueReferences {
                 self.wanted.push(identifier);
             }
         }
-        let schedule = !self.wanted.is_empty() && !self.scheduled;
-        self.scheduled |= schedule;
-        schedule
+        !self.wanted.is_empty() && self.schedule()
+    }
+
+    /// Notes an identifier that a person looks at, whatever is held of it:
+    /// the answering board knows whether anything is left to read. True when
+    /// a request has to be scheduled for it.
+    pub fn want_in_full(&mut self, identifier: String) -> bool {
+        if self.scope.is_none() {
+            return false;
+        }
+        if !self.wanted_in_full.contains(&identifier) {
+            self.wanted_in_full.push(identifier);
+        }
+        self.schedule()
+    }
+
+    fn schedule(&mut self) -> bool {
+        !std::mem::replace(&mut self.scheduled, true)
     }
 
     /// The wanted identifiers as requests of at most [`MAX_RESOLVE`] each.
     pub fn take_requests(&mut self) -> Vec<Resolve> {
         self.scheduled = false;
-        let wanted = std::mem::take(&mut self.wanted);
+        let in_full = std::mem::take(&mut self.wanted_in_full);
+        let mut wanted = std::mem::take(&mut self.wanted);
+        wanted.retain(|identifier| !in_full.contains(identifier));
         let Some(scope) = &self.scope else {
             return Vec::new();
         };
-        wanted
-            .chunks(MAX_RESOLVE)
-            .map(|chunk| Resolve::new(&scope.profile_id, chunk.iter().cloned()))
-            .collect()
+        let request = |chunk: &[String]| Resolve::new(&scope.profile_id, chunk.iter().cloned());
+        let labels = wanted.chunks(MAX_RESOLVE).map(request);
+        let in_full = in_full.chunks(MAX_RESOLVE).map(request);
+        labels.chain(in_full.map(Resolve::in_full)).collect()
     }
 
     /// Records `answers` in this round. True when what a row shows changed.
@@ -168,7 +190,8 @@ impl IssueReferences {
                 answer.state,
                 ResolutionState::Available(_) | ResolutionState::Unavailable
             );
-            if answer.state != resolution.state && !(transient && settled) {
+            let covered = covers(&answer.state, &resolution.state);
+            if answer.state != resolution.state && !(transient && settled) && !covered {
                 answer.state = resolution.state;
                 changed = true;
             }
@@ -192,6 +215,22 @@ impl IssueReferences {
         }
         changed
     }
+}
+
+/// Whether `held` has every fact of an issue and the label in `answer` is
+/// still its own, so that a hover card keeps what it shows.
+fn covers(held: &ResolutionState, answer: &ResolutionState) -> bool {
+    let (ResolutionState::Available(held), ResolutionState::Available(answer)) = (held, answer)
+    else {
+        return false;
+    };
+    let label = |issue: &IssueSummary| {
+        let markers = (issue.tracker, issue.archived);
+        let text = [&issue.title, &issue.url, &issue.state.name].map(String::clone);
+        let optional = [&issue.summary, &issue.assignee].map(Option::clone);
+        (text, optional, issue.state.kind, markers)
+    };
+    answer.partial && !held.partial && label(held) == label(answer)
 }
 
 #[cfg(test)]

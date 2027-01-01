@@ -43,6 +43,7 @@ pub struct ResolutionRead {
     scope: ResolutionScope,
     identifier: String,
     serial: u64,
+    in_full: bool,
 }
 
 impl ResolutionRead {
@@ -51,6 +52,10 @@ impl ResolutionRead {
     }
     pub fn generation(&self) -> u64 {
         self.scope.generation
+    }
+    /// Whether the whole record is wanted and not only what a label shows.
+    pub fn in_full(&self) -> bool {
+        self.in_full
     }
 }
 
@@ -85,6 +90,7 @@ pub struct ResolutionCache<C> {
 struct PendingRead {
     started: Instant,
     serial: u64,
+    in_full: bool,
 }
 
 struct Entry<C> {
@@ -201,7 +207,20 @@ impl<C> ResolutionCache<C> {
         if self.pending.contains_key(identifier) {
             return ResolutionLookup::Pending;
         }
-        ResolutionLookup::Start(self.ticket(identifier, now))
+        ResolutionLookup::Start(self.ticket(identifier, false, now))
+    }
+
+    /// Starts a read of the whole record, in place of a shorter one that is on
+    /// its way. None while the whole record is already being read.
+    pub fn request_in_full(&mut self, identifier: &str, now: Instant) -> Option<ResolutionRead> {
+        self.expire(now);
+        (!self.reads_in_full(identifier)).then(|| self.ticket(identifier, true, now))
+    }
+
+    fn reads_in_full(&self, identifier: &str) -> bool {
+        self.pending
+            .get(identifier)
+            .is_some_and(|pending| pending.in_full)
     }
 
     /// Starts a fresh read of `identifier` because it changed, such as after
@@ -210,22 +229,24 @@ impl<C> ResolutionCache<C> {
     /// replaces it.
     pub fn refresh(&mut self, identifier: &str, now: Instant) -> ResolutionRead {
         self.expire(now);
-        self.ticket(identifier, now)
+        self.ticket(identifier, self.reads_in_full(identifier), now)
     }
 
-    fn ticket(&mut self, identifier: &str, now: Instant) -> ResolutionRead {
+    fn ticket(&mut self, identifier: &str, in_full: bool, now: Instant) -> ResolutionRead {
         self.next_serial = self.next_serial.wrapping_add(1);
         self.pending.insert(
             identifier.into(),
             PendingRead {
                 started: now,
                 serial: self.next_serial,
+                in_full,
             },
         );
         ResolutionRead {
             scope: self.scope.clone(),
             identifier: identifier.into(),
             serial: self.next_serial,
+            in_full,
         }
     }
 
