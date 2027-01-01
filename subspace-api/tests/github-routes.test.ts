@@ -63,9 +63,13 @@ test("a silent connection ends its turn and is logged, and the next event has it
       );
       const slow = yield* save(() => Effect.as(Effect.sleep("5 minutes"), "saved"));
       yield* Effect.forkChild(Fiber.interrupt(silent), { startImmediately: true });
-      yield* TestClock.adjust("11 minutes");
+      yield* TestClock.adjust("10 minutes");
+      // The save may use all of its statement's ten minutes.
+      const early = logs.length;
+      yield* TestClock.adjust("1 minute");
       yield* TestClock.adjust("5 minutes");
       expect<unknown>(yield* Fiber.join(slow)).toBe("saved");
+      expect(early).toBe(0);
       expect(logs).toEqual([["Database operation failed", { category: "UnexpectedError" }]]);
       expect(late).toEqual([]);
     }).pipe(

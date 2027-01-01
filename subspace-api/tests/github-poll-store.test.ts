@@ -375,6 +375,25 @@ test("a failed pull save keeps the checkpoint and does not mark GitHub offline",
     }),
   ));
 
+test("a repository with more pages than one pass reads is offline and keeps its checkpoint", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      const { org } = yield* seedSqlite(db);
+      const store = sqliteGithubPollStore(db);
+      const checkpoint = new Date(Date.now() - hour);
+      yield* store.advanceCheckpoint(org, "example/one", checkpoint);
+      const state = pollState(org);
+      yield* pollGitHubPass(state, org, {
+        pulls: async (repository) => ({ rows: [], next: repository === "example/one" }),
+      }).pipe(Effect.provideService(SelectedDatabase, selectedSqlite(db)));
+      expect(state.lastErrors.get(org)).toBe(1);
+      expect(yield* store.checkpoint(org, "example/one")).toEqual(checkpoint);
+      expect(yield* db.select().from(sqlite.githubPollFailures)).toMatchObject([
+        { repository: "example/one", failure: "offline" },
+      ]);
+    }),
+  ));
+
 function sqliteHarness(path: string): Harness {
   const withDb = <A>(use: (db: SqliteDatabase) => Effect.Effect<A, unknown>) =>
     Effect.runPromise(Effect.scoped(Effect.flatMap(openSqlite(path), use)));
