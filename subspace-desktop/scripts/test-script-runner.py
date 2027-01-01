@@ -497,6 +497,7 @@ class ScriptRunnerSignalTests(unittest.TestCase):
         marker = base / "waiting"
         real_grep = shutil.which("grep")
         real_sleep = shutil.which("sleep")
+        real_python = shutil.which("python3")
         uname = wrappers / "uname"
         uname.write_text("#!/bin/sh\necho Darwin\n")
         uname.chmod(0o755)
@@ -514,6 +515,19 @@ class ScriptRunnerSignalTests(unittest.TestCase):
             f'exec {shlex.quote(real_grep)} "$@"\n'
         )
         grep.chmod(0o755)
+        # Hold the interrupted helper's bootout until the fixture has stopped
+        # the job, and note a folder removed while the helper still uses it.
+        removed_early = base / "removed-early"
+        python = wrappers / "python3"
+        python.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$2" = "bootout" ] && [ -e {shlex.quote(str(marker))} ]; then\n'
+            f"\t{shlex.quote(real_sleep)} 0.3\n"
+            f'\t[ -d "$FIXTURE" ] || : >{shlex.quote(str(removed_early))}\n'
+            "fi\n"
+            f'exec {shlex.quote(real_python)} "$@"\n'
+        )
+        python.chmod(0o755)
         env = os.environ.copy()
         env["PATH"] = f"{wrappers}{os.pathsep}{env['PATH']}"
         env["TMPDIR"] = str(tmp)
@@ -576,6 +590,7 @@ class ScriptRunnerSignalTests(unittest.TestCase):
                             "stopped desktop-session mock survived outer runner interruption")
             self.assertTrue(process_alive(unrelated.pid), "fixture signalled an unrelated process")
             self.assertTrue(group_alive(unrelated.pid))
+            self.assertFalse(removed_early.exists(), "fixture removed its folder under a running helper")
             self.assertFalse(fixture_dir.exists(), "fixture folder was not removed")
             self.assertEqual(list(tmp.glob("subspace-script-tests.*")), [], "runner left logs behind")
         finally:

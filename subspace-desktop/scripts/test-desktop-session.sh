@@ -53,9 +53,14 @@ stop_jobs() {
 	# shellcheck disable=SC2086
 	wait_jobs_gone $pids || true
 }
+caller=""
 # shellcheck disable=SC2329 # Called by the EXIT trap.
 cleanup() {
 	stop_jobs
+	# A helper that is still stopping logs its bootout in the folder, and rm
+	# fails when that comes while it empties the folder. The helper ends by
+	# itself once its job is gone.
+	[[ -z "$caller" ]] || wait "$caller" 2>/dev/null || true
 	rm -rf "${fixture:?}"
 }
 trap cleanup EXIT
