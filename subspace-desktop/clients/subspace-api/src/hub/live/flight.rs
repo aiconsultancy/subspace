@@ -59,6 +59,8 @@ pub(in crate::hub) struct LiveReads {
     pub follows: bool,
     pub issue: Flight,
     pub list: Flight,
+    /// The reads of the number of the person's issues that have begun.
+    pub my_count: u64,
     // A normal first load may still have an older response in flight.
     pub issue_after_load: Option<ReadKey>,
     pub list_after_load: Option<ReadKey>,

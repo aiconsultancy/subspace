@@ -153,8 +153,8 @@ fn finish(shared: &Shared, generation: ScopeGeneration, resolved: Vec<Resolved>)
             }
         };
         state.references.finish(read, outcome, Instant::now());
+        state.reference_revision += 1;
     }
-    state.reference_revision += 1;
     state.changed();
 }
 

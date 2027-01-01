@@ -2,9 +2,11 @@
 //! tells of is read then, and everything as before when something may have been
 //! missed.
 mod beside;
+mod reads;
 
 use super::{
     Client, Hub, ListQuery, LiveStatus, Peer, Server, client,
+    gate::Hold,
     refresh::Shown,
     server::{after, payload, route},
     wait,
@@ -20,13 +22,15 @@ const ACCESS: &str = "event: accessChanged\ndata: null\n";
 const DIRECTORY: &str = "event: directoryChanged\ndata: null\n";
 const NOTIFICATIONS: &str = "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n";
 
-/// What the API says of the person and the projects, and of the list if that
-/// fails.
+/// What the API says of the person and the projects, and the route that it
+/// fails to answer.
 struct Api {
     shown: Arc<Shown>,
     me: Mutex<Value>,
     projects: Mutex<Vec<Value>>,
-    list: Mutex<Option<(u16, &'static str)>>,
+    failing: Mutex<Option<(&'static str, u16, &'static str)>>,
+    /// Keeps the next answer on its way that counts the person's issues.
+    hold: Mutex<Option<Hold>>,
 }
 
 fn project(key: &str, archived: bool) -> Value {
@@ -68,17 +72,29 @@ impl Fixture {
             shown: Shown::new(),
             me: Mutex::new(person("ada", access)),
             projects: Mutex::new(vec![project("SUB", false), project("OPS", false)]),
-            list: Mutex::new(None),
+            failing: Mutex::default(),
+            hold: Mutex::default(),
         });
         let serving = api.clone();
         let server = Server::new(move |seen| match route(&seen.path) {
+            path if serving
+                .failing
+                .lock()
+                .unwrap()
+                .is_some_and(|it| it.0 == path) =>
+            {
+                let (_, status, body) = serving.failing.lock().unwrap().unwrap();
+                (status, body.into())
+            }
             ME => (200, serving.me.lock().unwrap().to_string()),
             "/api/v1/me/initiatives" => (200, page(vec![], None)),
             PROJECTS => (200, page(serving.projects.lock().unwrap().clone(), None)),
-            GROUPS => match *serving.list.lock().unwrap() {
-                Some((status, body)) => (status, body.into()),
-                None => serving.shown.answer(seen),
-            },
+            GROUPS if seen.path.contains("assignee=me") => {
+                let answer = serving.shown.answer(seen);
+                let hold = serving.hold.lock().unwrap().take();
+                hold.iter().for_each(Hold::pass);
+                answer
+            }
             path if path.contains("/workflow-states") => {
                 common_path("/api/v1/projects/SUB/workflow-states")
             }
@@ -189,15 +205,15 @@ fn a_hint_that_came_just_before_the_end_is_read_on_the_next_stream() {
 
 #[test]
 fn a_read_that_failed_or_broke_off_is_made_up_for_by_the_next_stream() {
-    for failure in [(503, "{}"), (200, "{\"groupBy\":")] {
+    for failure in [(GROUPS, 503, "{}"), (GROUPS, 200, "{\"groupBy\":")] {
         let (fixture, mut peer) = Fixture::live("organisation");
-        *fixture.api.list.lock().unwrap() = Some(failure);
+        *fixture.api.failing.lock().unwrap() = Some(failure);
         let before = fixture.reads()[2];
         let hint = payload("SUB-1", 2, "issue.changed");
         peer.at("a.2", &format!("event: issueChanged\ndata: {hint}\n"));
         wait(&fixture.hub, |_| fixture.reads()[2] > before);
         wait(&fixture.hub, |_| fixture.hub.idle());
-        *fixture.api.list.lock().unwrap() = None;
+        *fixture.api.failing.lock().unwrap() = None;
         let (peer, _, reads) = fixture.renew(peer, "a.2", true);
         assert_eq!(reads, ALL, "{failure:?}");
         assert_eq!(fixture.renew(peer, "a.2", true).2, COUNT);

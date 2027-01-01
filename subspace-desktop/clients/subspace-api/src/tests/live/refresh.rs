@@ -36,7 +36,7 @@ pub(super) struct Shown {
     pub(super) relations: Mutex<Vec<serde_json::Value>>,
     delay_ms: AtomicU64,
     /// My open issues, as the count read answers.
-    mine: AtomicU64,
+    pub(super) mine: AtomicU64,
     active: AtomicUsize,
     peak: AtomicUsize,
 }

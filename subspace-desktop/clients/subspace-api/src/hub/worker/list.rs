@@ -50,10 +50,8 @@ pub(super) fn load(shared: &Shared, job: &Job, query: &ListQuery) {
 pub(super) fn head(shared: &Shared, job: &Job, query: &ListQuery) {
     let shown = Shown::of(&lock(&shared.state));
     let sent = Instant::now();
-    let result = shared
-        .client
-        .issue_groups(query)
-        .and_then(|fresh| repage(shared, query, fresh, &shown));
+    let result =
+        read_list(shared, job, query).and_then(|fresh| repage(shared, query, fresh, &shown));
     let read = result.is_ok();
     // NETT: access went, so the rows shown go too, unless a token refused
     // before it expired was renewed and the list is read again. Subspace
@@ -223,7 +221,6 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
         return;
     }
     let hidden = hidden_count(shared, query);
-    let mine = count_groups(shared, &ListQuery::my_count_parameters());
     let mut state = lock(&shared.state);
     if !job.current(&state) {
         return;
@@ -236,15 +233,22 @@ pub(super) fn counts(shared: &Shared, job: &Job, query: &ListQuery) {
     state.snapshot.hidden_subissues_count = hidden
         .zip(shown)
         .map(|((all, roots), shown)| all.saturating_sub(roots.unwrap_or(shown)));
-    state.snapshot.my_issues_count = mine;
     state.changed();
+    drop(state);
+    my_count(shared, job);
 }
 
-/// Reads how many open issues the person has, in whichever project.
+/// Reads how many open issues the person has, in whichever project. Two reads
+/// can be out at once, and only the one that began last counts.
 pub(super) fn my_count(shared: &Shared, job: &Job) {
+    let read = {
+        let mut state = lock(&shared.state);
+        state.live_reads.my_count += 1;
+        state.live_reads.my_count
+    };
     let mine = count_groups(shared, &ListQuery::my_count_parameters());
     let mut state = lock(&shared.state);
-    if job.current(&state) && mine.is_some() && state.snapshot.my_issues_count != mine {
+    if job.current(&state) && state.live_reads.my_count == read && mine.is_some() {
         state.snapshot.my_issues_count = mine;
         state.changed();
     }

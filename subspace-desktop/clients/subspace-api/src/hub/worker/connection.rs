@@ -283,7 +283,7 @@ pub(super) fn ensure_states(shared: &Shared, job: &Job, project: &str) -> Result
         .snapshot
         .projects
         .iter()
-        .any(|p| p.key == project && !p.states.is_empty())
+        .any(|p| p.key == project && p.states.iter().any(|it| it.id == p.default_state_id))
     {
         return Ok(());
     }
