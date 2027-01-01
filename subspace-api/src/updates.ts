@@ -407,7 +407,7 @@ function scopedAccess<E, R>(
   documentVisible: (documentId: string) => Effect.Effect<boolean, E, R>,
 ): Effect.Effect<MemberAccess, E, R> {
   return Effect.gen(function* () {
-    const ids = readable.map(({ id }) => id).sort();
+    const ids = readable.map(({ id }) => id);
     const readableProjects = new Set(ids);
     const admin = isAdministrator(actor);
     // An administrator sees every project and initiative: another one is a change of the directory.
@@ -418,10 +418,14 @@ function scopedAccess<E, R>(
       left.localeCompare(right),
     );
     // Whether they may edit it too, which its move between two of their initiatives can change alone.
-    const abilities = readable.map(
-      (project) =>
-        `${project.id} ${canEditProjectWork({ archivedAt: null }, policy, projectGrant(policy, project))}`,
-    );
+    const abilities =
+      admin ||
+      readable
+        .map(
+          (project) =>
+            `${project.id} ${canEditProjectWork({ archivedAt: null }, policy, projectGrant(policy, project))}`,
+        )
+        .sort();
     let data: Access["data"] = null;
     if (update && update !== "accessChanged" && concerns(readableProjects, update)) {
       switch (update.event) {
@@ -450,7 +454,7 @@ function scopedAccess<E, R>(
         actor.role,
         grants,
         direct,
-        admin || abilities.sort(),
+        abilities,
         fleetRights(fleets),
       ),
       readableProjects,
