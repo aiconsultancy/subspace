@@ -8,7 +8,7 @@ import {
 } from "@/integrations/live/hooks.ts";
 import { refreshReads } from "@/integrations/live/refresh.ts";
 
-import { changedReads } from "./changed-reads.ts";
+import { changedReads, shownIssues } from "./changed-reads.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
@@ -32,7 +32,14 @@ export function useIssueLive(
       });
   });
 
-  useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
+  // The rows can be of other projects.
+  const shown = issue ? [issue, ...shownIssues(queryClient, issue)] : [];
+
+  const projects = new Set(
+    shown.map(({ identifier }) => identifier.replace(/-\d+$/u, "")),
+  );
+
+  useLiveRefresh([...projects], (change) => {
     if (!issue) return;
 
     const reads = change ? changedReads(queryClient, change, issue) : "all";

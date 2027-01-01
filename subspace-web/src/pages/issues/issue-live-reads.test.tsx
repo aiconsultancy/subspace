@@ -176,6 +176,24 @@ describe("what an open issue reads again", () => {
     ).resolves.toStrictEqual({ issue: 1, activity: 1 });
   });
 
+  it("follows its rows into other projects", async () => {
+    const { body } = await call<IssueDetail>("/issues/PLAT-31");
+    const { body: parent } = await call<IssueDetail>("/issues/MOB-1");
+
+    server.use(
+      http.get(`*${issuePath}`, () => HttpResponse.json({ ...body, parent })),
+    );
+
+    const { live } = await openIssue();
+    const read = countRequests(server.events, issuePath);
+
+    expect(live.watched()).toStrictEqual(["MOB", "PLAT"]);
+    act(() => {
+      live.change("MOB", parent.id, parent.identifier);
+    });
+    await waitFor(() => expect(read()).toBe(1));
+  });
+
   it("finishes a slow read of the issue, and reads it once more for what came meanwhile", async () => {
     const { live, services } = await openIssue();
     const { body } = await call<IssueDetail>("/issues/PLAT-31");
