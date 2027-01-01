@@ -19,7 +19,7 @@ pub(super) fn from_card(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSu
                 .filter(|priority| *priority <= LOW_PRIORITY),
         )
         .with_owner(facts.owner.as_ref().map(person))
-        .with_assignee_id(assignee.and_then(id))
+        .with_assignee_id(assignee.map(|person| person.user_id.as_str()))
         .with_assignee_kind(assignee.map(|person| person.kind.as_str()))
         .with_assignee_rank(
             assignee
@@ -46,10 +46,6 @@ pub(super) fn from_card(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSu
         .with_ready_for_agents(facts.ready_for_agents)
 }
 
-/// None for a person from a short card.
-fn id(person: &Person) -> Option<&str> {
-    Some(person.user_id.as_str()).filter(|id| !id.is_empty())
-}
 fn count(value: i32) -> u32 {
     value.max(0) as u32
 }

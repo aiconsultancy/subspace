@@ -1,5 +1,4 @@
 use crate::model::{IssueDetail, LastActivity, Person, Progress, PullRequestSummary, StateSummary};
-use crate::reference_cards::{CardPerson, IssueCard};
 
 /// Minimal in-memory tooltip data. Deliberately has no Debug or Serialize.
 #[derive(Clone, PartialEq, Eq)]
@@ -12,7 +11,6 @@ pub struct ReferenceCard {
     archived: bool,
     assignee: Option<String>,
     facts: ReferenceFacts,
-    partial: bool,
 }
 
 impl ReferenceCard {
@@ -39,53 +37,7 @@ impl ReferenceCard {
                 latest_activity: fields.last_activity,
                 ready_for_agents: fields.ready_for_agents,
             },
-            partial: false,
         }
-    }
-    /// What a short card says: all that a label shows, and as many of the
-    /// other facts as it has.
-    pub(in crate::hub) fn from_card(card: Box<IssueCard>) -> Self {
-        let progress = card.progress();
-        let person = |person: CardPerson| Person {
-            user_id: String::new(),
-            display_name: person.display_name,
-            is_former_member: false,
-            kind: person.kind,
-            agent: None,
-            on_behalf_of: None,
-        };
-        Self {
-            identifier: card.identifier,
-            title: card.title,
-            summary: card.summary,
-            kind: card.kind,
-            state: StateSummary {
-                id: String::new(),
-                name: card.state.name,
-                kind: card.state.kind,
-            },
-            archived: card.archived_at.is_some(),
-            assignee: card
-                .assignee
-                .as_ref()
-                .map(|person| person.display_name.clone()),
-            facts: ReferenceFacts {
-                priority: 0,
-                owner: card.owner.map(person),
-                assignee: card.assignee.map(person),
-                progress,
-                pull_requests: None,
-                due_date: None,
-                latest_activity: None,
-                ready_for_agents: None,
-            },
-            partial: true,
-        }
-    }
-    /// Whether the issue's other facts are still to be read.
-    // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
-    pub fn partial(&self) -> bool {
-        self.partial
     }
     // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
     pub fn identifier(&self) -> &str {
@@ -188,7 +140,6 @@ impl IrcSnapshot {
 }
 
 /// Only the optional facts needed by a reference tile; no description, comments or persistence.
-/// A person from a short card has no ID.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ReferenceFacts {

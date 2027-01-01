@@ -40,18 +40,3 @@ fn a_refresh_refused_for_sign_in_or_permission_drops_the_card() {
     assert!(cache.finish(denied, ResolutionOutcome::Denied, now));
     assert_eq!(cache.peek("SUB-1", now), None, "no longer shown");
 }
-
-#[test]
-fn a_read_in_full_is_not_replaced_by_one_of_the_label() {
-    let now = Instant::now();
-    let mut cache = cache();
-    let label = start(&mut cache, "SUB-1", now);
-    let whole = cache.request_in_full("SUB-1", now).unwrap();
-    assert!(whole.in_full() && !label.in_full());
-    assert!(!cache.finish(label, ResolutionOutcome::Available("label"), now));
-    assert!(cache.request_in_full("SUB-1", now).is_none(), "on its way");
-    let again = cache.refresh("SUB-1", now);
-    assert!(again.in_full(), "a person still looks at it");
-    assert!(cache.finish(again, ResolutionOutcome::Available("whole"), now));
-    assert!(!cache.refresh("SUB-1", now).in_full());
-}

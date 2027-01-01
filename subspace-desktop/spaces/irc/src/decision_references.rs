@@ -11,7 +11,6 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, rems,
 };
 use subspace_api_client::model::DecisionStatus;
-use subspace_api_client::reference_cards::DecisionCard;
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::BufferKey;
 use subspace_framework::contracts::decisions::{self, OpenDecision};
@@ -31,26 +30,8 @@ pub(crate) use cache::want;
 /// One observation belongs to the account and origin that read it.
 struct Observation {
     client: Option<Client>,
-    /// None while the API is not known to support decision references.
-    reader: Option<Reader>,
+    supported: bool,
     checked: Instant,
-}
-
-/// What the API said of itself.
-#[derive(Clone, Copy)]
-pub(crate) struct Reader {
-    /// Whether it answers references with cards.
-    pub cards: bool,
-}
-
-impl Reader {
-    fn read(client: &Client) -> Option<Self> {
-        let supported = client.supports_decision_identifiers() == Ok(true);
-        let me = supported.then(|| client.me().ok()).flatten()?;
-        Some(Self {
-            cards: client.serves_reference_cards(&me),
-        })
-    }
 }
 
 #[derive(Default)]
@@ -62,13 +43,12 @@ pub(crate) struct Support {
 
 impl Support {
     pub(crate) fn client(&self) -> Option<&Client> {
-        self.reader().map(|(client, _)| client)
-    }
-
-    pub(crate) fn reader(&self) -> Option<(&Client, Reader)> {
-        let observed = self.observed.as_ref()?;
-        let client = observed.client.as_ref()?;
-        (!client.account_changed()).then_some((client, observed.reader?))
+        self.observed
+            .as_ref()
+            .filter(|observed| observed.supported)?
+            .client
+            .as_ref()
+            .filter(|client| !client.account_changed())
     }
 
     pub(crate) fn probe(
@@ -91,9 +71,12 @@ impl Support {
         }
         let read = cx.background_spawn(async move {
             let client = connect().ok();
+            let supported = client
+                .as_ref()
+                .is_some_and(|client| client.supports_decision_identifiers() == Ok(true));
             Observation {
-                reader: client.as_ref().and_then(Reader::read),
                 client,
+                supported,
                 checked: Instant::now(),
             }
         });
@@ -115,7 +98,7 @@ impl Support {
                 .as_ref()
                 .is_some_and(Client::account_changed);
             !account_changed
-                && (observed.reader.is_some() || observed.checked.elapsed() < CAPABILITY_RETRY)
+                && (observed.supported || observed.checked.elapsed() < CAPABILITY_RETRY)
         })
     }
 }
@@ -145,6 +128,12 @@ pub(crate) fn open(
     }
 }
 
+struct Loaded {
+    identifier: String,
+    title: String,
+    status: DecisionStatus,
+}
+
 struct Preview {
     identifier: String,
     hub: WeakEntity<Hub>,
@@ -166,6 +155,18 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
         hub,
     })
     .into()
+}
+
+fn read_preview(client: &Client, identifier: &str) -> Result<Loaded, Error> {
+    let detail = client.decision(identifier)?;
+    Ok(Loaded {
+        identifier: detail
+            .item
+            .identifier
+            .unwrap_or_else(|| identifier.to_owned()),
+        title: detail.item.title,
+        status: detail.item.status,
+    })
 }
 
 impl Render for Preview {
@@ -196,7 +197,7 @@ impl Render for Preview {
     }
 }
 
-fn card(detail: &DecisionCard, tokens: &Tokens, cx: &App) -> gpui_kit::Div {
+fn card(detail: &Loaded, tokens: &Tokens, cx: &App) -> gpui_kit::Div {
     let (label, icon, tone) = status(detail.status);
     let identifier = detail.identifier.clone();
     v_flex()

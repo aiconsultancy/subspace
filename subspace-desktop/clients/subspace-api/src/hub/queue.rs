@@ -22,11 +22,6 @@ impl<T> PriorityQueue<T> {
     pub(super) fn push(&mut self, priority: ReadPriority, value: T) {
         self.tiers[priority as usize].push_back(value);
     }
-    /// Takes up to `most` of the references that wait.
-    pub(super) fn references(&mut self, most: usize) -> Vec<T> {
-        let waiting = &mut self.tiers[ReadPriority::Reference as usize];
-        waiting.drain(..waiting.len().min(most)).collect()
-    }
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
         self.tiers.iter().all(VecDeque::is_empty)

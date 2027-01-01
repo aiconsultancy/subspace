@@ -51,35 +51,3 @@ fn secondary_click_copies_the_displayed_issue_text_and_primary_click_opens_issue
     );
     assert!(cx.opened_url().is_none());
 }
-
-#[gpui_kit::test]
-fn a_command_asks_for_every_fact_of_an_issue_known_by_its_label(cx: &mut TestAppContext) {
-    use crate::tests::completion::focused_composer;
-    use subspace_framework::contracts::issues::ResolutionState;
-
-    let (board, hub, tracker, cx) = open_board(cx, true, "TST-12 and TST-18");
-    let ResolutionState::Available(mut label) = super::summary("TST-12", "A newer title") else {
-        unreachable!()
-    };
-    label.partial = true;
-    let label = ResolutionState::Available(label);
-    super::answer(tracker.as_ref().unwrap(), "TST-12", label, cx);
-    cx.run_until_parked();
-    cx.update(|window, cx| window.render_frame(cx));
-    cx.run_until_parked();
-    hub.read_with(cx, |hub, _| {
-        let held = hub.issues.state("TST-12");
-        assert!(matches!(held, Some(ResolutionState::Available(held)) if held.partial));
-    });
-    let room = crate::fixtures::channel("#subspace");
-    let conversation = board.read_with(cx, |board, _| board.dock.open[&room].entity.clone());
-    focused_composer(&conversation, cx);
-    // Whether an issue is ready for agents is not on its label.
-    for issue in ["TST-18", "TST-12", "TST-30"] {
-        cx.simulate_keystrokes("cmd-a backspace");
-        cx.simulate_input(&format!("/ready {issue}"));
-    }
-    cx.run_until_parked();
-    let in_full = tracker.unwrap().read_with(cx, |it, _| it.in_full.clone());
-    assert!(!in_full.is_empty() && in_full.iter().all(|it| it == "TST-12"));
-}

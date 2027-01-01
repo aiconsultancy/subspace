@@ -22,7 +22,7 @@ fn resolved() -> subspace_framework::contracts::issues::IssueSummary {
     });
     let (hub, _) = fixture_hub(&fixture);
     wait_for(|| !hub.irc_snapshot().project_keys().is_empty());
-    hub.resolve_references(&["SUB-1"], "subspace-api");
+    hub.resolve_reference("SUB-1", "subspace-api");
     wait_for(|| !hub.irc_snapshot().cards().is_empty());
     let snapshot = hub.irc_snapshot();
     let summary = super::from_card(&snapshot, snapshot.cards()[0].card().unwrap());

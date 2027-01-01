@@ -37,22 +37,11 @@ pub(super) struct Tracker {
     scope: Option<IssueScope>,
     answers: HashMap<String, ResolutionState>,
     asked: Vec<Vec<String>>,
-    /// The identifiers asked for in full.
-    in_full: Vec<String>,
 }
-
-/// The board runs for as long as the app, also when a test does not hold it.
-struct Running {
-    _tracker: Entity<Tracker>,
-}
-impl gpui_kit::Global for Running {}
 
 impl Tracker {
     fn resolve(&mut self, request: &Resolve) -> Vec<Resolution> {
         self.asked.push(request.identifiers().to_vec());
-        if request.in_full {
-            self.in_full.extend_from_slice(request.identifiers());
-        }
         request
             .identifiers()
             .iter()
@@ -119,7 +108,6 @@ fn attach_tracker(cx: &mut App) -> Entity<Tracker> {
             ("TST-18".to_owned(), summary("TST-18", "A longer issue title that wraps inside a narrow transcript beside the member and channel lists")),
         ]),
         asked: Vec::new(),
-        in_full: Vec::new(),
     });
     let scoped = contracts::respond(
         TRACKER,
@@ -134,9 +122,6 @@ fn attach_tracker(cx: &mut App) -> Entity<Tracker> {
         cx,
     );
     assert!(scoped.is_ok() && resolves.is_ok());
-    cx.set_global(Running {
-        _tracker: tracker.clone(),
-    });
     tracker
 }
 

@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::Error;
-use subspace_api_client::reference_cards::{DecisionCard, MAX_REFERENCES};
 
+use super::{Loaded, read_preview};
 use crate::hub::Hub;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -14,27 +14,23 @@ const MAX_CARDS: usize = 256;
 const PRELOAD_CONCURRENCY: usize = 6;
 
 #[derive(Default)]
-pub(super) struct Cards {
-    held: HashMap<String, Card>,
-    /// What the rows of this frame show, to be asked for together.
-    wanted: Vec<String>,
-}
+pub(super) struct Cards(HashMap<String, Card>);
 
 struct Card {
     requested: Instant,
     pending: bool,
-    preview: Option<DecisionCard>,
+    preview: Option<Loaded>,
 }
 
 pub(super) enum State<'a> {
-    Loaded(&'a DecisionCard),
+    Loaded(&'a Loaded),
     Loading,
     Unavailable,
 }
 
 impl Cards {
     pub(super) fn state(&self, identifier: &str) -> Option<State<'_>> {
-        let card = self.held.get(identifier)?;
+        let card = self.0.get(identifier)?;
         Some(match &card.preview {
             Some(loaded) => State::Loaded(loaded),
             None if card.pending => State::Loading,
@@ -43,7 +39,7 @@ impl Cards {
     }
 
     fn start(&mut self, identifier: &str, now: Instant) -> bool {
-        if let Some(card) = self.held.get_mut(identifier) {
+        if let Some(card) = self.0.get_mut(identifier) {
             if card.pending || now.duration_since(card.requested) < REFRESH_INTERVAL {
                 return false;
             }
@@ -51,9 +47,9 @@ impl Cards {
             card.requested = now;
             return true;
         }
-        if self.held.len() >= MAX_CARDS {
+        if self.0.len() >= MAX_CARDS {
             let Some(oldest) = self
-                .held
+                .0
                 .iter()
                 .filter(|(_, card)| !card.pending)
                 .min_by_key(|(_, card)| card.requested)
@@ -61,9 +57,9 @@ impl Cards {
             else {
                 return false;
             };
-            self.held.remove(&oldest);
+            self.0.remove(&oldest);
         }
-        self.held.insert(
+        self.0.insert(
             identifier.to_owned(),
             Card {
                 requested: now,
@@ -74,8 +70,8 @@ impl Cards {
         true
     }
 
-    fn finish(&mut self, key: &str, result: Result<DecisionCard, Error>) {
-        let Some(card) = self.held.get_mut(key) else {
+    fn finish(&mut self, key: &str, result: Result<Loaded, Error>) {
+        let Some(card) = self.0.get_mut(key) else {
             return;
         };
         card.pending = false;
@@ -90,25 +86,14 @@ impl Cards {
 }
 
 pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
-    let wanted = &mut hub.decision_support.cards.wanted;
-    let first = wanted.is_empty();
-    wanted.extend(keys);
-    if first && !wanted.is_empty() {
-        let hub = cx.weak_entity();
-        cx.defer(move |cx| _ = hub.update(cx, preload));
-    }
-}
-
-fn preload(hub: &mut Hub, cx: &mut Context<Hub>) {
-    let support = &mut hub.decision_support;
-    let wanted = std::mem::take(&mut support.cards.wanted);
-    let slots = if support.reader().is_some_and(|(_, reader)| reader.cards) {
-        wanted.len()
-    } else {
-        let pending = support.cards.held.values().filter(|card| card.pending);
-        PRELOAD_CONCURRENCY.saturating_sub(pending.count())
-    };
-    read(hub, wanted, slots, cx);
+    let pending = hub
+        .decision_support
+        .cards
+        .0
+        .values()
+        .filter(|card| card.pending)
+        .count();
+    read(hub, keys, PRELOAD_CONCURRENCY.saturating_sub(pending), cx);
 }
 
 pub(super) fn read(
@@ -118,10 +103,9 @@ pub(super) fn read(
     cx: &mut Context<Hub>,
 ) {
     let support = &mut hub.decision_support;
-    let Some((client, reader)) = support.reader() else {
+    let Some(client) = support.client().cloned() else {
         return;
     };
-    let client = client.clone();
     let Some(scope) = support
         .observed
         .as_ref()
@@ -132,19 +116,16 @@ pub(super) fn read(
     let now = Instant::now();
     // Only mark reads that can start. Hovering a later card can request it
     // immediately while earlier background requests are still in flight.
-    let keys: Vec<_> = keys
+    for key in keys
         .into_iter()
         .filter(|id| support.cards.start(id, now))
         .take(slots)
-        .collect();
-    for keys in keys.chunks(if reader.cards { MAX_REFERENCES } else { 1 }) {
-        let (client, keys) = (client.clone(), keys.to_vec());
+    {
+        let client = client.clone();
         cx.spawn(async move |hub, cx| {
-            let (request_client, asked) = (client.clone(), keys.clone());
-            let results = cx
-                .background_spawn(
-                    async move { request_client.decision_labels(&asked, reader.cards) },
-                )
+            let (request_client, identifier) = (client.clone(), key.clone());
+            let result = cx
+                .background_spawn(async move { read_preview(&request_client, &identifier) })
                 .await;
             _ = hub.update(cx, |hub, cx| {
                 let support = &mut hub.decision_support;
@@ -156,9 +137,7 @@ pub(super) fn read(
                 {
                     return;
                 }
-                for (key, result) in keys.iter().zip(results) {
-                    support.cards.finish(key, result);
-                }
+                support.cards.finish(&key, result);
                 cx.notify();
             });
         })

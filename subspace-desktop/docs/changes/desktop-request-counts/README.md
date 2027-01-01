@@ -102,38 +102,6 @@ which reads it first.
 `rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed`
 counts them for ten rows.
 
-## Labels of references
-
-Each issue mentioned in a transcript, and each decision, was read as a whole
-record for its label. Labels now come from `POST /api/v1/resolve`, one call for
-all that a frame shows, when `referenceCards` is in the features of
-`GET /api/v1/me`. An older API is read as before, and so is a reference that
-gets no card from it in the middle of an upgrade. An open thread, which asks
-again every 30 seconds for all that it mentions, takes one call as well.
-
-| A transcript with 20 references | Before | After |
-|---|---:|---:|
-| Issues | 20 | 1 |
-| Decisions | 20 | 1 |
-
-`twenty_references_take_one_call_and_the_one_looked_at_a_read_of_its_own` and
-`all_decisions_on_screen_take_one_call` count them.
-
-These show more than a card carries and keep a read of their own:
-
-- An issue's hover card shows its priority, due date and pull requests, and its
-  assignee's rank. The issue is read when the pointer reaches the reference,
-  half a second before the card is due, or as the keyboard does. The card then
-  keeps those facts for as long as the label still says the same.
-- `/ready` and `/assign` check the Ready for agents flag and the assignee's ID.
-  The issue is read once the command names it.
-- The preview of a document shows the start of its text.
-
-Such an issue is asked for with `Resolve::in_full` in the `issues` contract. A
-label that says less is marked `IssueSummary::partial`. An issue that was only
-mentioned enters the local search index with its title and summary, without its
-description.
-
 ## Screenshots
 
 The menu of a row whose issue has not been read yet. Before, every listed issue

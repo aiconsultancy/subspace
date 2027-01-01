@@ -145,8 +145,7 @@ impl MarkdownPlugin for References {
             .test_support()
             .child(div().child(self.hover(&found, styled)).test_text(label))
             .on_mouse_down(MouseButton::Right, self.mark_link(copied_link(&found, url)))
-            .on_click(self.activation(found.clone()))
-            .on_hover(self.handlers.approached(found.clone()));
+            .on_click(self.activation(found.clone()));
         let inline = self.inline(trigger, text, chip(&found));
         Some(keyboard::reveal(id, inline, scroll))
     }
@@ -477,7 +476,6 @@ mod tests {
                 let refs = References::new(RefHandlers {
                     reply_link: None,
                     open: Arc::new(|_, _, _| {}),
-                    approach: Arc::new(|_, _| {}),
                     tooltip: Arc::new(|_, _, _| None),
                     look: Arc::new(|_, _| None),
                     styled: Some(styled),
@@ -513,7 +511,6 @@ mod tests {
         let refs = References::new(RefHandlers {
             reply_link: None,
             open: Arc::new(|_, _, _| {}),
-            approach: Arc::new(|_, _| {}),
             tooltip: Arc::new(|_, _, _| None),
             look: Arc::new(|_, _| None),
             styled: Some(styled),

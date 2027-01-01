@@ -46,7 +46,6 @@ pub mod projects;
 mod query;
 mod reads;
 pub mod reference;
-pub mod reference_cards;
 pub mod resolution_cache;
 mod route;
 pub mod search_cache;

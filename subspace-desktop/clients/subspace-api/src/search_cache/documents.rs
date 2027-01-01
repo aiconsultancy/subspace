@@ -4,7 +4,6 @@ use subspace_framework::search::{Document, bounded_text};
 
 use crate::model::{DecisionDetail, DecisionListItem, IssueFields};
 use crate::projects::{Milestone, PlanningProject};
-use crate::reference_cards::IssueCard;
 
 const TITLE_BYTES: usize = 1024;
 const SEARCHABLE_BODY_BYTES: usize = 8192;
@@ -43,19 +42,6 @@ pub(crate) fn issue(fields: &IssueFields, description: Option<&str>) -> Entry {
         stamp: fields.updated_at.clone(),
         kind: "issue",
         parent: fields.parent_id.clone(),
-    }
-}
-
-/// The entry of an issue that is only mentioned so far. Any other read of the
-/// issue replaces it.
-pub(crate) fn issue_card(card: &IssueCard) -> Entry {
-    Entry {
-        id: card.identifier.to_ascii_uppercase(),
-        title: format!("{} · {}", card.identifier, card.title),
-        body: card.summary.clone().unwrap_or_default(),
-        stamp: String::new(),
-        kind: "issue",
-        parent: None,
     }
 }
 
