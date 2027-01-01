@@ -347,7 +347,7 @@ export function editIssueWith(
       updated.parentId === issue.parentId ? null : issue.parentId,
     ]);
     const parents = updated.parentId === issue.parentId ? [] : [issue.parentId, updated.parentId];
-    yield* store.hintIssues(untoldIssues(ancestry, [project.id], parents, related?.changed));
+    yield* store.hintIssues(untoldIssues(ancestry, [project.id], parents, related?.otherIds));
     if (
       (issue.type === "tracker" || updated.type === "tracker") &&
       (issue.title !== updated.title || issue.type !== updated.type)

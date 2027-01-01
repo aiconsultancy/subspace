@@ -1,4 +1,4 @@
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { issueRelations, issues, states } from "../../schema";
@@ -17,10 +17,6 @@ export function issueRelationWritesPostgres(
   organisationId: string,
 ): IssueRelationWriteStore {
   const mutations = relationMutations(issueRelations, organisationId);
-  const targets = (statement: SQL) =>
-    db
-      .execute<{ targetId: string }>(statement, "objects")
-      .pipe(Effect.map((rows) => rows.map(({ targetId }) => targetId)));
   return {
     issue: (reference) => lookupIssuePostgres(db, organisationId, reference),
     ...projectAccessPostgres(db),
@@ -50,10 +46,12 @@ export function issueRelationWritesPostgres(
             eq(issueRelations.kind, "duplicateOf"),
           ),
         ),
-    deleteEdge: (edge) =>
-      Effect.map(targets(mutations.deleteEdge(edge)), ({ length }) => length > 0),
-    addEdge: (edge) => Effect.map(targets(mutations.addEdge(edge)), ({ length }) => length > 0),
-    deleteDuplicateEdges: (issueId) => targets(mutations.deleteDuplicateEdges(issueId)),
+    deleteEdge: (edge) => db.execute(mutations.deleteEdge(edge), "objects").pipe(Effect.asVoid),
+    addEdge: (edge) => db.execute(mutations.addEdge(edge), "objects").pipe(Effect.asVoid),
+    deleteDuplicateEdges: (issueId) =>
+      db
+        .execute<{ targetId: string }>(mutations.deleteDuplicateEdges(issueId), "objects")
+        .pipe(Effect.map((rows) => rows.map(({ targetId }) => targetId))),
     addDuplicateEdge: (sourceId, targetId) =>
       db.execute(mutations.addDuplicateEdge(sourceId, targetId), "objects").pipe(Effect.asVoid),
     setState: (issueId, stateId) =>

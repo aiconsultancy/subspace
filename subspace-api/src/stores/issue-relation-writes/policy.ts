@@ -44,7 +44,6 @@ function writeEdges(
   issue: RelationIssue,
   references: RelationReferences | null | undefined,
   creating: boolean,
-  changed: Set<string>,
 ) {
   return Effect.gen(function* () {
     const touched: string[] = [];
@@ -55,7 +54,8 @@ function writeEdges(
         if (other.id === issue.id || (creating && other.archivedAt))
           return yield* Effect.fail(problem(400, "Relate this issue to a different active issue."));
         const edge = relationEdge(kind, issue.id, other.id);
-        if (yield* creating ? store.addEdge(edge) : store.deleteEdge(edge)) changed.add(other.id);
+        if (creating) yield* store.addEdge(edge);
+        else yield* store.deleteEdge(edge);
         touched.push(other.id);
       }
     return touched;
@@ -83,7 +83,7 @@ function requireAcyclicDuplicate(
 /**
  * Replaces an issue's relations inside the caller's write transaction. `duplicateOf` is `undefined`
  * when the change leaves duplicates alone, `null` to remove the duplicate link, or a reference to
- * set it. Returns what the issue's activity says of it, and the other issues whose relations changed.
+ * set it. Returns what the issue's activity says of it, and the issues at the other ends.
  */
 export function replaceIssueRelationsWith(
   store: IssueRelationWriteStore,
@@ -94,21 +94,20 @@ export function replaceIssueRelationsWith(
   duplicateOf?: string | null,
 ) {
   return Effect.gen(function* () {
-    const changed = new Set<string>();
-    const removed = yield* writeEdges(store, member, issue, remove, false, changed);
-    const added = yield* writeEdges(store, member, issue, add, true, changed);
+    const removed = yield* writeEdges(store, member, issue, remove, false);
+    const added = yield* writeEdges(store, member, issue, add, true);
     const linked = new Set(added);
+    let duplicated: readonly string[] = [];
     // Activity describes the targets named by this write, not the current relation graph.
     const result = () => ({
       activity: {
         ...(linked.size && { relatedIssueIds: [...linked] }),
         ...(removed.length && { removedIssueIds: [...new Set(removed)] }),
       },
-      changed,
+      otherIds: [...linked, ...removed, ...duplicated],
     });
     if (duplicateOf === undefined) return result();
-    const duplicated = yield* store.deleteDuplicateEdges(issue.id);
-    for (const id of duplicated) changed.add(id);
+    duplicated = yield* store.deleteDuplicateEdges(issue.id);
     const { project } = yield* readProjectWith(store, member, issue.projectId);
     if (duplicateOf === null) {
       const state = yield* store.stateOf(project.id, issue.stateId);
@@ -128,7 +127,6 @@ export function replaceIssueRelationsWith(
     yield* store.addDuplicateEdge(issue.id, target.id);
     yield* store.setState(issue.id, duplicateState.id);
     linked.add(target.id);
-    changed.add(target.id);
     return result();
   });
 }

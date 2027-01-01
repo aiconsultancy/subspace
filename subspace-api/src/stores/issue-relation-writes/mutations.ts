@@ -10,7 +10,6 @@ export function relationMutations(
   organisationId: string,
 ) {
   const org = canonicalId(organisationId);
-  const targetId = sql`${sql.identifier(table.targetId.name)} as "targetId"`;
   const duplicateScope = (issueId: string) =>
     and(
       eq(table.organisationId, org),
@@ -36,12 +35,11 @@ export function relationMutations(
         eq(table.sourceId, canonicalId(edge.sourceId)),
         eq(table.targetId, canonicalId(edge.targetId)),
       )}
-      returning ${targetId}
     `,
-    addEdge: (edge: RelationEdge) =>
-      sql`${insertEdge(edge)} on conflict do nothing returning ${targetId}`,
+    addEdge: (edge: RelationEdge) => sql`${insertEdge(edge)} on conflict do nothing`,
     deleteDuplicateEdges: (issueId: string) =>
-      sql`delete from ${table} where ${duplicateScope(issueId)} returning ${targetId}`,
+      sql`delete from ${table} where ${duplicateScope(issueId)}
+        returning ${sql.identifier(table.targetId.name)} as "targetId"`,
     addDuplicateEdge: (sourceId: string, targetId: string) =>
       insertEdge({ kind: "duplicateOf", sourceId, targetId }),
   };
