@@ -19,6 +19,9 @@ import type { ChannelStatus } from "./types.ts";
 /** How long the last good statuses stay on screen while refreshes fail. */
 const retentionMs = 10 * 60_000;
 
+/** An officer's lease, and five seconds as the local clock can be a little ahead. */
+const leaseMs = 185_000;
+
 /** How soon a history without the channel's last status is read again. */
 const catchUpMs = 5000;
 
@@ -76,7 +79,6 @@ function keepResult({
 export function channelRequestCountsQuery(api: ApiClient) {
   return queryOptions({
     queryKey: channelKeys.counts,
-    meta: { live: true },
     networkMode: "always",
     queryFn: async ({ signal }) => {
       const { items } = await api.unwrap(
@@ -152,11 +154,13 @@ export function statusInterval(
   for (const item of items ?? []) {
     if (!item.checkedAt || item.freshness === "unverified") continue;
 
-    // Five seconds more, as the local clock can be a little ahead of the server's.
-    const remaining = Date.parse(item.checkedAt) + 185_000 - readAt;
+    const remaining = Date.parse(item.checkedAt) + leaseMs - readAt;
 
     // A server-confirmed lease already past the local clock indicates clock skew.
-    if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
+    delay = Math.min(
+      delay,
+      remaining > 0 ? Math.max(15_000, remaining) : leaseMs,
+    );
   }
 
   return Math.max(1000, readAt + delay - Date.now());

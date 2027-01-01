@@ -187,25 +187,15 @@ describe("live badges", () => {
         expect(client.isFetching()).toBe(0);
       });
 
-      const check = async (times: number) => {
-        act(() => {
-          vi.advanceTimersByTime(badgeRecoveryMs);
-        });
-        await vi.waitFor(() => {
-          expect(counts()).toBe(times);
-          expect(client.isFetching()).toBe(0);
-        });
-
-        return fleets.map(({ statuses }) => statuses());
-      };
-
-      await expect(check(1)).resolves.toStrictEqual([1, 1]);
       // The stream lost the event of a new request in one fleet.
       client.setQueryData(channelKeys.statuses(exampleFleet.id), []);
-      await check(2);
-      await vi.waitFor(() =>
-        expect(fleets.map(({ statuses }) => statuses())).toStrictEqual([2, 1]),
-      );
+      act(() => {
+        vi.advanceTimersByTime(badgeRecoveryMs);
+      });
+      await vi.waitFor(() => {
+        expect(counts()).toBe(1);
+        expect(fleets.map(({ statuses }) => statuses())).toStrictEqual([2, 1]);
+      });
     },
   );
 
