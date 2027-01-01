@@ -48,6 +48,30 @@ describe("the shared reads", () => {
     );
   });
 
+  it("mark the changed decision's own reads stale by either name, and no other decision's", async () => {
+    const { queryClient, stream } = await openSession();
+    const id = "abcdef00-0000-4000-8000-000000000042";
+
+    const reads = [
+      decisionKeys.detail(id),
+      decisionKeys.detail("D-00042-PLAT"),
+      decisionKeys.revisions(id),
+      decisionKeys.detail("D-00041-PLAT"),
+    ];
+
+    const stale = () =>
+      reads.map(
+        (queryKey) => queryClient.getQueryState(queryKey)?.isInvalidated,
+      );
+
+    for (const queryKey of reads) queryClient.setQueryData(queryKey, "cached");
+
+    stream.decisionChanged(id, "D-00042-PLAT", "comment.created");
+    expect(stale()).toStrictEqual([false, false, false, false]);
+    stream.decisionChanged(id, "D-00042-PLAT");
+    expect(stale()).toStrictEqual([true, true, true, false]);
+  });
+
   it("read an issue again after a reconnection, and no project's workflow", async () => {
     const { queryClient, show, stream } = await openSession();
 

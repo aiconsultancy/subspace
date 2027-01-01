@@ -16,8 +16,8 @@ const isDetail = ({ queryKey }: Query) =>
 const inCapitals = (name: unknown) => String(name).toUpperCase();
 
 /**
- * Refreshes what every page shares: the tiles, the issue details, and the
- * decision lists and counts. Other issue reads are only marked stale
+ * Refreshes what every page shares: the tiles, the issue and decision details,
+ * and the decision lists and counts. Other issue reads are only marked stale
  * when nothing shows them, as the stream stays open without their page.
  */
 function refreshShared(client: QueryClient, event: LiveEvent) {
@@ -54,8 +54,22 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
       ? event
       : null;
 
-  if (decision)
-    refreshDecisionCards(client, [decision.decisionId, decision.identifier]);
+  if (decision) {
+    const { decisionId, identifier } = decision;
+
+    refreshDecisionCards(client, [decisionId, identifier]);
+
+    // Its page reads it by either name, and can be opened again from the list.
+    for (const name of [decisionId, identifier])
+      if (name !== null)
+        refreshReads(client, { queryKey: decisionKeys.detail(name) });
+
+    if (decisionId !== null)
+      refreshReads(client, { queryKey: decisionKeys.revisions(decisionId) });
+  }
+
+  if (missed)
+    refreshReads(client, { queryKey: decisionKeys.all, type: "inactive" });
 
   // A decision no longer shows a primary issue that moved to another project.
   if (missed || decision || change?.action === "issueMoved")
@@ -80,5 +94,6 @@ export function keepSharedReads({
   return () => {
     unsubscribe();
     unregister();
+    dropRefreshes(queryClient);
   };
 }
