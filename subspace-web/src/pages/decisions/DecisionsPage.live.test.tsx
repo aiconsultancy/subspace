@@ -2,9 +2,11 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
+import { dropRefreshes } from "@/integrations/live/refresh.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+import { told } from "@/test/told.ts";
 
 import type { Decision, DecisionPage } from "@/integrations/decisions/types.ts";
 
@@ -17,6 +19,8 @@ async function openLog() {
     expect(page.live.watched()).toContain("PLAT");
     expect(page.services.queryClient.isFetching()).toBe(0);
   });
+  // The stream that opened has just refreshed it all.
+  dropRefreshes(page.services.queryClient);
 
   return page;
 }
@@ -52,15 +56,24 @@ const newRow = async () =>
   screen.findByRole("link", { name: /^D-90001-PLAT: /u });
 
 describe("the decisions log while the stream is open", () => {
-  it("adds a decision logged elsewhere to the list and to its tab's count", async () => {
-    const { live } = await openLog();
+  it("adds a decision logged elsewhere to the list and to its tab's count, and reads nothing for a comment", async () => {
+    const { live, services } = await openLog();
 
     await logElsewhere();
     const lists = countRequests(server.events, "/api/v1/decisions");
     const counts = countRequests(server.events, "/api/v1/decisions/counts");
 
     act(() => {
-      live.decisionChanged("logged-elsewhere");
+      live.decisionChanged("logged-elsewhere", "comment.created");
+    });
+    await act(told);
+    await waitFor(() => {
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect([lists(), counts()]).toStrictEqual([0, 0]);
+
+    act(() => {
+      live.decisionChanged("logged-elsewhere", "decision.logged");
     });
 
     await expect(newRow()).resolves.toBeVisible();

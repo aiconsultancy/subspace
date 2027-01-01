@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { useServices } from "@/app/services-context.ts";
 
+import { changesDecision } from "./decision-actions.ts";
 import { useWatchProjects } from "./hooks.ts";
 import { changedPart } from "./issue-actions.ts";
 import { refreshReads } from "./refresh.ts";
@@ -25,7 +26,7 @@ export const affectsInbox: Affects = ({ type }, badges) =>
  * only with a new report.
  */
 export const affectsChannelStatuses: Affects = (event) =>
-  event.type === "decisionChanged" ||
+  changesDecision(event) ||
   (event.type === "issueChanged" &&
     changedPart(event.change.action) === "issue");
 

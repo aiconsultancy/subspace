@@ -1,5 +1,6 @@
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
+import { changesDecision } from "@/integrations/live/decision-actions.ts";
 import {
   dropRefreshes,
   refreshReads,
@@ -55,11 +56,7 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
   }
 
   // A decision no longer shows a primary issue that moved to another project.
-  if (
-    missed ||
-    event.type === "decisionChanged" ||
-    change?.action === "issueMoved"
-  )
+  if (missed || changesDecision(event) || change?.action === "issueMoved")
     for (const queryKey of [decisionKeys.lists, decisionKeys.allCounts])
       refreshReads(client, { queryKey });
 }

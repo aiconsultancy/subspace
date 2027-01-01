@@ -7,6 +7,7 @@ import {
   useLiveRefresh,
   useOnAccessChange,
 } from "@/integrations/live/hooks.ts";
+import { changedPart } from "@/integrations/live/issue-actions.ts";
 import { refreshReads } from "@/integrations/live/refresh.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
@@ -27,7 +28,10 @@ export function useProjectRefresh(projectKey: string, live: boolean) {
 
   const queryKeys = [...ownKeys, decisionKeys.list(openDecisions(projectKey))];
 
-  useLiveRefresh(live ? [projectKey] : [], () => {
+  useLiveRefresh(live ? [projectKey] : [], (change) => {
+    // The overview shows nothing that a comment or a to-do changes.
+    if (change && changedPart(change.action) !== "issue") return;
+
     for (const queryKey of ownKeys) refreshReads(queryClient, { queryKey });
   });
 

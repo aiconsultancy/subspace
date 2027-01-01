@@ -18,6 +18,12 @@ const issue = (action: string): LiveEvent => ({
   },
 });
 
+const decision = (action: string | null): LiveEvent => ({
+  type: "decisionChanged",
+  decisionId: "decision-1",
+  action,
+});
+
 const reads = {
   inbox: affectsInbox,
   statuses: affectsChannelStatuses,
@@ -25,11 +31,10 @@ const reads = {
 
 describe("what a live event reads again", () => {
   it.each<[string, LiveEvent, readonly string[]]>([
-    [
-      "a decision",
-      { type: "decisionChanged", decisionId: "decision-1" },
-      ["statuses"],
-    ],
+    ["a decision", decision("decision.updated"), ["statuses"]],
+    ["a decision, without an action", decision(null), ["statuses"]],
+    ["a new action on a decision", decision("comment.invented"), ["statuses"]],
+    ["a comment on a decision", decision("comment.created"), []],
     ["an issue", issue("issueUpdated"), ["statuses"]],
     ["a new action", issue("issueInvented"), ["statuses"]],
     ["a pull request", issue("pullRequestUpdated"), ["statuses"]],

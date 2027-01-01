@@ -243,6 +243,23 @@ describe("LiveUpdates", () => {
     ]);
   });
 
+  it("says what happened to a decision, where the API does", async () => {
+    const { live, streams, events } = setup();
+    const decisionId = "decision-1";
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    for (const change of [{ decisionId, action: "comment.created" }, {}])
+      streams[0]?.send("decisionChanged", JSON.stringify(change));
+
+    expect(events).toStrictEqual([
+      { type: "decisionChanged", decisionId, action: "comment.created" },
+      { type: "decisionChanged", decisionId: null, action: null },
+    ]);
+  });
+
   it("backs off after a failure", async () => {
     const { live, streams } = setup();
 
