@@ -1,12 +1,16 @@
+import { QueryObserver } from "@tanstack/react-query";
 import { waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { issueKeys } from "@/integrations/issues/keys.ts";
-import { liveTestTransport } from "@/test/live-transport.ts";
+import { openSession } from "@/test/live-session.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createTestServices } from "@/test/services.ts";
 
 import { useListLive } from "./use-list-live.ts";
+
+import type { QueryKey } from "@tanstack/react-query";
+
+const listReads = [issueKeys.lists, issueKeys.allTrackers, issueKeys.counts];
 
 function Harness() {
   useListLive(["PLAT"], () => {});
@@ -15,105 +19,37 @@ function Harness() {
 }
 
 describe("useListLive", () => {
-  it("coalesces a rapid burst of SSE events into a single batched invalidation", async () => {
-    const live = liveTestTransport();
-    const services = createTestServices({ transport: live.transport });
-    const spy = vi.spyOn(services.queryClient, "invalidateQueries");
+  it("reads the rows, trackers and counts once for changes that arrive together", async () => {
+    const { show, stream, ...services } = await openSession();
+    const { queryClient } = services;
+    const reads: QueryKey[] = [];
 
-    services.live.start();
-    renderWithProviders(<Harness />, services);
-
-    await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-    });
-
-    for (let i = 0; i < 10; i++) {
-      live.change("PLAT", `issue-${i}`, `PLAT-${i}`);
-    }
-
-    await waitFor(() => {
-      expect(spy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
-    });
-
-    // Count only invalidations that can fetch active issue lists.
-    const keys = spy.mock.calls
-      .filter(([filter]) => filter?.refetchType !== "none")
-      .map(([filter]) => filter?.queryKey)
-      .filter((key) => key?.[0] === "issues");
-
-    expect(keys).toStrictEqual([
-      issueKeys.lists,
-      issueKeys.allTrackers,
-      issueKeys.counts,
-    ]);
-  });
-
-  it("marks inactive lists stale while another page keeps the stream open", async () => {
-    const live = liveTestTransport();
-
-    const { queryClient, live: stream } = createTestServices({
-      transport: live.transport,
-    });
-
-    const stop = stream.start();
-    const leave = stream.watch(["PLAT"]);
-
-    try {
-      await waitFor(() => {
-        expect(live.watched()).toContain("PLAT");
-      });
-      const lists = [issueKeys.lists, issueKeys.counts, issueKeys.allTrackers];
-
-      for (const queryKey of lists) queryClient.setQueryData(queryKey, []);
-      live.change("PLAT", "issue-1", "PLAT-1");
-
-      for (const queryKey of lists)
-        expect(queryClient.getQueryState(queryKey)).toMatchObject({
-          isInvalidated: true,
-          fetchStatus: "idle",
-        });
-    } finally {
-      leave();
-      stop();
-    }
-  });
-
-  it("cancels in-flight refetches and marks queries stale when unmounted with pending cooldown changes", async () => {
-    const live = liveTestTransport();
-    const services = createTestServices({ transport: live.transport });
-    const cancelSpy = vi.spyOn(services.queryClient, "cancelQueries");
-    const invalidateSpy = vi.spyOn(services.queryClient, "invalidateQueries");
-
-    services.live.start();
-    const { unmount } = renderWithProviders(<Harness />, services);
-
-    await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-    });
-
-    // Trigger leading invalidation and enter the cooldown window.
-    live.change("PLAT", "issue-1", "PLAT-1");
-
-    await waitFor(() => {
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: issueKeys.lists });
-    });
-
-    // Second event arrives during cooldown (marks dirty), then component unmounts.
-    live.change("PLAT", "issue-2", "PLAT-2");
-    unmount();
-
-    await waitFor(() => {
-      for (const queryKey of [
-        issueKeys.lists,
-        issueKeys.allTrackers,
-        issueKeys.counts,
-      ]) {
-        expect(cancelSpy).toHaveBeenCalledWith({ queryKey });
-        expect(invalidateSpy).toHaveBeenCalledWith({
+    for (const queryKey of listReads) {
+      queryClient.setQueryData(queryKey, []);
+      show(
+        new QueryObserver(queryClient, {
           queryKey,
-          refetchType: "none",
-        });
-      }
+          queryFn: () => {
+            reads.push(queryKey);
+
+            return [];
+          },
+        }),
+      );
+    }
+
+    renderWithProviders(<Harness />, services);
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
     });
+    reads.length = 0;
+
+    for (let i = 0; i < 10; i++)
+      stream.change("PLAT", `issue-${i}`, `PLAT-${i}`);
+
+    await waitFor(() => {
+      expect(reads).not.toHaveLength(0);
+    });
+    expect(reads).toStrictEqual(listReads);
   });
 });

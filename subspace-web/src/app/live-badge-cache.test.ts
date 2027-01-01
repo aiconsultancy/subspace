@@ -1,20 +1,36 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
+import { burstMs, dropRefreshes } from "@/integrations/live/refresh.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 
 import { applyBadge } from "./live-badges.ts";
 
+/** A client whose waiting refreshes end with the test. */
+function badgeClient() {
+  const client = new QueryClient();
+
+  onTestFinished(() => {
+    dropRefreshes(client);
+  });
+
+  return client;
+}
+
 describe("live badge cache", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it.each(
     [
       channelKeys.counts,
       channelKeys.statuses("a"),
       notificationKeys.list({}, false),
     ].map((queryKey) => ({ queryKey })),
-  )("discards the older first response for $queryKey", async ({ queryKey }) => {
-    const client = new QueryClient();
+  )("replaces the older first response for $queryKey", async ({ queryKey }) => {
+    const client = badgeClient();
     const old = Promise.withResolvers<string>();
 
     const queryFn = vi
@@ -39,8 +55,44 @@ describe("live badge cache", () => {
     client.clear();
   });
 
+  it("lets a slow read of a fleet finish while its officers keep reporting", async () => {
+    vi.useFakeTimers();
+    const client = badgeClient();
+    const queryKey = channelKeys.statuses("a");
+    const slow = Promise.withResolvers<string>();
+
+    const queryFn = vi
+      .fn<() => Promise<string>>()
+      .mockReturnValueOnce(slow.promise)
+      .mockResolvedValue("fresh");
+
+    client.setQueryData(queryKey, "cached");
+
+    const stop = new QueryObserver(client, {
+      queryKey,
+      queryFn,
+      staleTime: Infinity,
+    }).subscribe(() => {});
+
+    for (let report = 0; report < 4; report += 1) {
+      applyBadge(client, {
+        type: "channelStatusChanged",
+        data: { fleetId: "a", count: report },
+      });
+      await vi.advanceTimersByTimeAsync(burstMs);
+    }
+
+    expect(queryFn).toHaveBeenCalledTimes(1);
+    slow.resolve("older");
+    await vi.advanceTimersByTimeAsync(burstMs * 5);
+    expect(queryFn).toHaveBeenCalledTimes(2);
+    expect(client.getQueryData(queryKey)).toBe("fresh");
+    stop();
+    client.clear();
+  });
+
   it("keeps a newer full fleet read ahead of an older directory when another fleet changes", () => {
-    const client = new QueryClient();
+    const client = badgeClient();
 
     const updatedAt = Date.now() - 10;
 
@@ -67,7 +119,7 @@ describe("live badge cache", () => {
   });
 
   it("keeps the last full read time when one fleet sends updates", () => {
-    const client = new QueryClient();
+    const client = badgeClient();
     const updatedAt = Date.now() - 60_000;
 
     client.setQueryData(channelKeys.counts, [{ fleetId: "a", count: 1 }], {

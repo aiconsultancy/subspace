@@ -16,4 +16,6 @@ export const decisionKeys = {
     [...decisionReads, reference.toUpperCase()] as const,
   revisions: (decisionId: string) =>
     ["decisions", "revisions", decisionId] as const,
+  comments: (decisionId: string) =>
+    ["decisions", "comments", decisionId] as const,
 };

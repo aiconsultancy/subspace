@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 
+import { showSaved } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 
 import {
@@ -39,8 +40,8 @@ function storeDecision(
   reference: string,
   decision: DecisionDetail,
 ) {
-  queryClient.setQueryData(decisionKeys.detail(reference), decision);
-  queryClient.setQueryData(decisionKeys.detail(decision.identifier), decision);
+  for (const key of new Set([reference, decision.identifier]))
+    showSaved(queryClient, decisionKeys.detail(key), decision);
 }
 
 /** `POST /decisions`: log a decision a person made. */

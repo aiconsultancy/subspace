@@ -7,7 +7,10 @@ import {
   fleetDirectoryQuery,
   operatedFleetsQuery,
 } from "@/integrations/fleets/queries.ts";
-import { useActivityRefresh } from "@/integrations/live/activity.ts";
+import {
+  affectsChannelStatuses,
+  useActivityRefresh,
+} from "@/integrations/live/activity.ts";
 import { operatedChannels } from "@/pages/channels/channels.ts";
 import { fleetRequests } from "@/pages/channels/use-channels.ts";
 
@@ -38,7 +41,7 @@ export function useFleetRequests(leftAt: ReadonlyMap<string, number>) {
   const statuses = useChannelStatuses(operatedIds, refreshMs);
 
   // The menu does the same, but its entry loads later than this page.
-  useActivityRefresh(channelKeys.allStatuses);
+  useActivityRefresh(channelKeys.allStatuses, affectsChannelStatuses);
 
   const fleets = operatedChannels(
     directory.data ?? [],

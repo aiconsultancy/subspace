@@ -3,14 +3,13 @@ import { describe, expect, it } from "vitest";
 
 import { decisionId } from "@/mocks/fixtures/decision-seeds.ts";
 import { issueIdOf } from "@/mocks/fixtures/issues.ts";
-import { liveTestTransport } from "@/test/live-transport.ts";
+import { openSession } from "@/test/live-session.ts";
 import {
   answerCalls,
   answerDetails,
   withoutReferenceCards,
 } from "@/test/reference-cards.ts";
 import { renderWithProviders } from "@/test/render.tsx";
-import { createPageServices } from "@/test/services.ts";
 
 import { refKeys } from "./keys.ts";
 import { useResolvedRef } from "./queries.ts";
@@ -42,14 +41,9 @@ function Tiles({ shown, logged }: TilesProps) {
 }
 
 async function renderTiles(shown = decisionKey) {
-  const live = liveTestTransport();
-  const services = await createPageServices({ transport: live.transport });
+  const { stream: live, ...services } = await openSession();
   const id = decisionId(35);
 
-  services.live.start();
-  await waitFor(() => {
-    expect(services.live.getStatus()).toBe("live");
-  });
   renderWithProviders(<Tiles shown={shown} logged={id} />, services);
 
   return { live, services, id };

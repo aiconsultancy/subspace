@@ -5,8 +5,11 @@ import { useState } from "react";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionCountsQuery } from "@/integrations/decisions/queries.ts";
-import { useActivityRefresh } from "@/integrations/live/activity.ts";
-import { useOnAccessChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnAccessChange,
+  useWatchProjects,
+} from "@/integrations/live/hooks.ts";
+import { liveProjectKeys } from "@/integrations/projects/directory.ts";
 import { usePhone } from "@/lib/hooks/use-phone.ts";
 
 import { readFilters } from "./filters.ts";
@@ -15,7 +18,11 @@ const assignedToMe = readFilters({ assignedToMe: true });
 const { status: _status, ...counted } = assignedToMe;
 const countsKey = decisionKeys.counts(counted);
 
-/** How many proposed decisions are assigned to the person; 0 when not `shown`. */
+/**
+ * How many proposed decisions are assigned to the person; 0 when not `shown`.
+ * It counts in every project of the work filter, so it follows them all, also
+ * on the page of one.
+ */
 function useWaitingDecisions(shown: boolean) {
   const { api } = useServices();
 
@@ -28,6 +35,8 @@ function useWaitingDecisions(shown: boolean) {
       }
     : assignedToMe;
 
+  useWatchProjects(shown ? [...liveProjectKeys(directory.data ?? [])] : []);
+
   const { data } = useQuery({
     ...decisionCountsQuery(api, filters),
     enabled: shown && filters.projectIds?.length !== 0,
@@ -36,11 +45,10 @@ function useWaitingDecisions(shown: boolean) {
   return shown ? (data?.proposed ?? 0) : 0;
 }
 
-/** The bottom bar's count, kept current, and cleared when the person's access changes. */
+/** The bottom bar's count, cleared when the person's access changes. */
 export function useLiveWaitingDecisions() {
   const { queryClient } = useServices();
 
-  useActivityRefresh(countsKey);
   useOnAccessChange(() => {
     void queryClient.resetQueries({ queryKey: countsKey });
   });

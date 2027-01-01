@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { readLatest } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useMoveIssue } from "@/integrations/issues/mutations.ts";
@@ -82,7 +83,7 @@ export function useBoardMoves() {
   /** The issue as it is now, or null when it cannot be read. */
   async function readIssue(key: string) {
     try {
-      return await queryClient.query(issueQuery(api, key));
+      return await readLatest(queryClient, issueQuery(api, key));
     } catch {
       return null;
     }

@@ -9,6 +9,7 @@ import { useLatestUpdate } from "@/integrations/project-updates/queries.ts";
 import { useProgress, useProject } from "@/integrations/projects/queries.ts";
 import { unlessGone } from "@/lib/api/errors.ts";
 
+import { useHubProject } from "./use-hub-project.ts";
 import { useProjectRefresh } from "./use-project-refresh.ts";
 import { useProjectWork } from "./use-project-work.ts";
 
@@ -29,9 +30,12 @@ export function useProjectOverview(projectKey: string) {
   const progress = useProgress(projectKey);
   const initiatives = useInitiatives();
 
+  // The directory has the project before its record is there.
+  const { project: listed } = useHubProject(project);
+
   const handleRetry = useProjectRefresh(
     projectKey,
-    record !== undefined && !record.archived,
+    listed !== undefined && !listed.archived,
   );
 
   const initiativeId = record?.initiativeId ?? null;

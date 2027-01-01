@@ -7,6 +7,7 @@ import {
 
 import { useCallback, useState } from "react";
 
+import { readLatest } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
 import { servesReferenceCards } from "@/integrations/refs/support.ts";
@@ -299,7 +300,8 @@ export function useLabels(enabled = true) {
 
 /**
  * Looks an issue up by its key on demand (a form checking a key), through
- * the issue's own cache entry. `lookUp` rejects with the API's error.
+ * the issue's own cache entry. `lookUp` rejects with the API's error. The form
+ * keeps the answer, so it is never from before a live change.
  */
 export function useIssueLookup() {
   const { api, queryClient } = useServices();
@@ -309,7 +311,7 @@ export function useIssueLookup() {
     async (key: string) => {
       setIsPending(true);
 
-      return queryClient.query(issueQuery(api, key)).finally(() => {
+      return readLatest(queryClient, issueQuery(api, key)).finally(() => {
         setIsPending(false);
       });
     },

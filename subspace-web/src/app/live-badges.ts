@@ -2,14 +2,11 @@ import { hashKey } from "@tanstack/react-query";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
 import { badgeRecoveryMs } from "@/integrations/live/hooks.ts";
+import { refreshReads } from "@/integrations/live/refresh.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { isRecord } from "@/lib/is-record.ts";
 
-import type {
-  QueryClient,
-  QueryFilters,
-  QueryKey,
-} from "@tanstack/react-query";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { operations } from "@/lib/api/generated/schema.d.ts";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 
@@ -23,12 +20,6 @@ const count = (value: unknown): value is number =>
 function replace(client: QueryClient, queryKey: QueryKey, value: unknown) {
   void client.cancelQueries({ queryKey, exact: true });
   client.setQueryData(queryKey, value);
-}
-
-// Invalidation alone joins a pending first read, even if it predates the event.
-function refresh(client: QueryClient, filters: QueryFilters) {
-  void client.cancelQueries(filters);
-  void client.invalidateQueries(filters);
 }
 
 function inbox(client: QueryClient, data: unknown) {
@@ -57,7 +48,7 @@ function inbox(client: QueryClient, data: unknown) {
   replace(client, all, data);
   // Only the server defines important and filtered counts. Refresh active
   // breakdowns and lists, leaving inactive pages stale for their next visit.
-  refresh(client, {
+  refreshReads(client, {
     queryKey: notificationKeys.all,
     predicate: (query) => query.queryHash !== hashKey(all),
   });
@@ -98,10 +89,10 @@ function channel(client: QueryClient, data: unknown) {
       { updatedAt: directory.dataUpdatedAt },
     );
   } else {
-    refresh(client, { queryKey });
+    refreshReads(client, { queryKey });
   }
 
-  refresh(client, { queryKey: channelKeys.statuses(fleetId) });
+  refreshReads(client, { queryKey: channelKeys.statuses(fleetId) });
 }
 
 export function applyBadge(client: QueryClient, event: LiveEvent) {

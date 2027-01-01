@@ -4,6 +4,10 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  cachedProjectDirectory,
+  liveProjectKeys,
+} from "@/integrations/projects/directory.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -13,6 +17,11 @@ import type { Me } from "@/integrations/identity/types.ts";
 async function findBar() {
   return within(await screen.findByRole("navigation", { name: "Shortcuts" }));
 }
+
+const projectsOf = ({
+  queryClient,
+}: Awaited<ReturnType<typeof renderLive>>["services"]) =>
+  liveProjectKeys(cachedProjectDirectory(queryClient) ?? []);
 
 /**
  * The open decisions the API counts for the person; it counts 500 for
@@ -150,6 +159,51 @@ describe("the bottom bar", () => {
     });
   });
 
+  it("follows every project that its count is of, on the page of one", async () => {
+    serveCounts(() => 2);
+    const { live, services } = await renderLive("/projects/PLAT");
+
+    await (await findBar()).findByText("waiting for you");
+
+    const counted = projectsOf(services);
+
+    expect(counted.size).toBeGreaterThan(1);
+    await waitFor(() => {
+      expect(new Set(live.watched())).toStrictEqual(counted);
+    });
+  });
+
+  it("leaves the open project on the stream when there are too many to follow", async () => {
+    const { body } = await call<{ items: readonly object[] }>("/projects");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const more = body.items.slice(0, 1).flatMap((project) =>
+      Array.from({ length: 70 }, (_, index) => ({
+        ...project,
+        id: `project-${String(index)}`,
+        key: `A${String(index)}`,
+      })),
+    );
+
+    serveCounts(() => 2);
+    server.use(
+      http.get("*/api/v1/projects", () =>
+        HttpResponse.json({
+          items: [...more, ...body.items],
+          nextCursor: null,
+        }),
+      ),
+    );
+    const { live } = await renderLive("/projects/PLAT");
+
+    await (await findBar()).findByText("waiting for you");
+    await waitFor(() => {
+      expect(live.watched()).toHaveLength(64);
+    });
+    expect(live.watched()).toContain("PLAT");
+    warn.mockRestore();
+  });
+
   it("says on the Decisions page what its count is of, and shows just those", async () => {
     const user = userEvent.setup();
 
@@ -265,7 +319,7 @@ describe("the bottom bar", () => {
     },
   );
 
-  it("asks again for its own count only", async () => {
+  it("asks again for its own count and the page's, once each", async () => {
     const asked = serveCounts(() => 3);
     const { live, services } = await renderLive("/decisions");
     const bar = await findBar();
@@ -292,7 +346,7 @@ describe("the bottom bar", () => {
     });
     await settled();
 
-    expect(asked.slice(before)).toStrictEqual(["me"]);
+    expect(asked.slice(before).toSorted()).toStrictEqual(["everyone", "me"]);
   });
 
   it("opens the one drawer and the one palette, and has focus back after", async () => {
