@@ -242,7 +242,7 @@ export function createIssueWith(
     });
     const ancestry = yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);
     yield* store.hintIssues(
-      untoldIssues(ancestry, [project.id], [issue.parentId], related?.otherIds),
+      untoldIssues(ancestry, project.id, [issue.parentId], related?.otherIds),
     );
     return issue.id;
   });

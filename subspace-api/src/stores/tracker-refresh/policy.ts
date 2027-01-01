@@ -70,18 +70,18 @@ export function refreshTrackerStates(
 
 /**
  * The other issues whose links a write changed and that nothing tells of it yet. A parent hears of a
- * sub-issue in the `projects` that the sub-issue's own event goes to, and a tracker whose state was
- * derived again has an event of its own.
+ * sub-issue by that one's own event if it is now in the parent's project, and a tracker whose state
+ * was derived again has an event of its own. One can be named twice: a hint goes to each once.
  */
 export function untoldIssues(
   ancestry: ReadonlyMap<string, Ancestor>,
-  projects: readonly string[],
+  projectId: string,
   parentIds: readonly (string | null)[],
-  relatedIds: Iterable<string> = [],
+  relatedIds: readonly string[] = [],
 ) {
   const parents = parentIds.flatMap((id) => {
     const parent = id && ancestry.get(id);
-    return parent && !projects.includes(parent.issue.projectId) ? [parent.issue.id] : [];
+    return parent && parent.issue.projectId !== projectId ? [parent.issue.id] : [];
   });
-  return [...new Set([...relatedIds, ...parents])].filter((id) => !ancestry.get(id)?.derived);
+  return [...relatedIds, ...parents].filter((id) => !ancestry.get(id)?.derived);
 }

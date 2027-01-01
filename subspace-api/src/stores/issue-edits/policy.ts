@@ -346,8 +346,9 @@ export function editIssueWith(
       updated.type === "tracker" ? updated.id : updated.parentId,
       updated.parentId === issue.parentId ? null : issue.parentId,
     ]);
-    const parents = updated.parentId === issue.parentId ? [] : [issue.parentId, updated.parentId];
-    yield* store.hintIssues(untoldIssues(ancestry, [project.id], parents, related?.otherIds));
+    // Another parent or another place under the same one comes with a new rank.
+    const parents = placement.subIssueRank === undefined ? [] : [issue.parentId, updated.parentId];
+    yield* store.hintIssues(untoldIssues(ancestry, project.id, parents, related?.otherIds));
     if (
       (issue.type === "tracker" || updated.type === "tracker") &&
       (issue.title !== updated.title || issue.type !== updated.type)

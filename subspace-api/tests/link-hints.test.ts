@@ -5,7 +5,13 @@ import { type Caller, documentsStack, type DocumentsStack, type Engine } from ".
 import { testDatabase } from "./entra-stack";
 import { statementTracer } from "./statement-tracer";
 
-type Issue = { id: string; identifier: string; version: number; updatedAt: string };
+type Issue = {
+  id: string;
+  identifier: string;
+  version: number;
+  updatedAt: string;
+  lastActivityAt: string;
+};
 type Hint = { identifier: string; parentIdentifier: string | null; version: number };
 
 for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
@@ -53,22 +59,32 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       two = await create("NAV");
     });
 
+    const move = (issue: Issue, key: string) => async () => {
+      const { version } = await read(issue);
+      const destination = { destinationProjectId: projects[key], version };
+      const path = `/issues/${issue.id}/move`;
+      const { token } = await api.post<{ token: string }>(`${path}-preview`, destination);
+      await api.post(path, { ...destination, token });
+    };
+
     /** What the project's stream says of issues while `write` runs, in any order. */
     async function heard(key: string, write: () => Promise<unknown>, by: Caller = api.admin) {
       const stream = updateEvents(await api.updates(key, by));
-      expect(await stream.next()).toMatchObject({ event: "ready" });
-      await write();
-      // Events come in the order of their commits, so this one ends what the write sent.
-      const last = await create(key);
-      const hints: Hint[] = [];
-      for (;;) {
-        const { event, data } = await stream.next();
-        if (event !== "issueChanged") continue;
-        if ((data as Hint).identifier === last.identifier) break;
-        hints.push(data as Hint);
+      try {
+        expect(await stream.next()).toMatchObject({ event: "ready" });
+        await write();
+        // Events come in the order of their commits, so this one ends what the write sent.
+        const last = await create(key);
+        const hints: Hint[] = [];
+        for (;;) {
+          const { event, data } = await stream.next();
+          if (event !== "issueChanged") continue;
+          if ((data as Hint).identifier === last.identifier) return hints;
+          hints.push(data as Hint);
+        }
+      } finally {
+        await stream.close();
       }
-      await stream.close();
-      return hints;
     }
     const named = (hints: readonly Hint[]) => hints.map(({ identifier }) => identifier).sort();
     const names = (...issues: Issue[]) => issues.map(({ identifier }) => identifier).sort();
@@ -86,10 +102,21 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         api.admin,
         201,
       );
+      const old = engine === "postgres" ? "'2026-01-01T00:00:00Z'" : Date.parse("2026-01-01");
+      await api.run(`update issues set last_activity_at = ${old} where id = '${one.id}'`);
       const keep = () => api.put(`/decisions/${id}`, { version: 1, issueIds: [two.id] });
       expect(named(await heard("NAV", keep))).toEqual(names(one, two));
       const { version, updatedAt } = one;
-      expect(await read(one)).toMatchObject({ version, updatedAt });
+      const now = await read(one);
+      expect(now).toMatchObject({ version, updatedAt });
+      // As for each issue that keeps its link, the decision is in its history.
+      expect(Date.parse(now.lastActivityAt)).toBeGreaterThan(Date.parse("2026-01-02"));
+      const history = `select kind from issue_activity where issue_id = '${one.id}' order by id`;
+      expect((await api.run(history)).map(({ kind }) => kind)).toEqual([
+        "issue.created",
+        "decision.logged",
+        "decision.updated",
+      ]);
     });
 
     test("a relation tells the issue at its other end when it comes, changes and goes", async () => {
@@ -121,16 +148,20 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       const rename = () => edit(child, { title: "Another title" });
       expect(named(await heard("NAV", rename))).toEqual([]);
 
-      const move = async () => {
-        const { version } = await read(child);
-        const destination = { destinationProjectId: projects.FAR, version };
-        const { token } = await api.post<{ token: string }>(
-          `/issues/${child.id}/move-preview`,
-          destination,
-        );
-        await api.post(`/issues/${child.id}/move`, { ...destination, token });
-      };
-      expect(named(await heard("NAV", move))).toEqual(names(two));
+      expect(named(await heard("NAV", move(child, "FAR")))).toEqual(names(two));
+    });
+
+    test("a parent in another project hears when its sub-issues change places", async () => {
+      const first = await create("OTH", { parentId: one.id });
+      const second = await create("OTH", { parentId: one.id });
+      const swap = () => edit(second, { subIssuePosition: { before: first.id } });
+      expect(named(await heard("NAV", swap))).toEqual(names(one));
+    });
+
+    test("a parent hears of a sub-issue that leaves its project, whoever reads that alone", async () => {
+      const child = await create("NAV", { parentId: one.id });
+      const hints = await heard("NAV", move(child, "OTH"), api.waiting);
+      expect(named(hints)).toEqual(names(one));
     });
 
     test("a tracker hears once, whether its state follows the sub-issue or not", async () => {
@@ -177,7 +208,9 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
           ].map((sql) => api.run(sql)),
         );
       const before = await state();
-      await create("OTH", { parentId: one.id, relations: { blocks: [one.id] } });
+      // As the parent and by a relation, and still told once.
+      const link = () => create("OTH", { parentId: one.id, relations: { blocks: [one.id] } });
+      expect(named(await heard("NAV", link))).toEqual(names(one));
       expect(await state()).toEqual(before);
     });
 

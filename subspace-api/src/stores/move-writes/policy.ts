@@ -52,8 +52,8 @@ export function moveIssueWith(
     yield* store.setNextIssueNumber(plan.destination.id, plan.firstNumber + plan.issues.length);
     if (before.parentId) {
       const ancestry = yield* refreshTrackerStates(store.trackers, [before.parentId]);
-      const projects = [plan.source.id, plan.destination.id];
-      yield* store.hintIssues(untoldIssues(ancestry, projects, [before.parentId]));
+      // Who reads the source project alone gets no event of an issue that left it.
+      yield* store.hintIssues(untoldIssues(ancestry, plan.destination.id, [before.parentId]));
     }
     return { id: plan.issues[0]!.id, moved };
   });
