@@ -22,11 +22,14 @@ export function identityQuery(api: ApiClient) {
       return fetchIdentity(api, signal, (items) => {
         // Leave an independent refresh or a later access reset in control.
         if (
-          !signal.aborted &&
-          previous?.fetchStatus !== "fetching" &&
-          client.getQueryState(initiativeArchiveKey) === previous
+          signal.aborted ||
+          previous?.fetchStatus === "fetching" ||
+          client.getQueryState(initiativeArchiveKey) !== previous
         )
-          client.setQueryData(initiativeArchiveKey, items);
+          return;
+
+        if (items) client.setQueryData(initiativeArchiveKey, items);
+        else void client.invalidateQueries({ queryKey: initiativeArchiveKey });
       });
     },
     staleTime: 60_000,

@@ -5,16 +5,28 @@
  */
 import { onTestFinished } from "vitest";
 
+import { livePosition } from "@/mocks/state.ts";
 import { renderApp } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
 import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
+import type { SseEvent } from "@/lib/live/sse-parser.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 import type { RenderAppOptions } from "@/test/render.tsx";
 
 export function liveTestTransport(badges = false, position = "first") {
   const streams: (UpdateRequest & { readonly end: () => void })[] = [];
   const server = { position };
+  const missed: SseEvent[] = [];
+
+  /** Sends an event now, or on the next connection while the client opens another. */
+  const send = (event: string, data: unknown) => {
+    const message = { event, data: JSON.stringify(data), id: null };
+    const stream = streams.at(-1);
+
+    if (stream && !stream.signal.aborted) stream.onEvent(message);
+    else missed.push(message);
+  };
 
   const transport: UpdateTransport = {
     open: async (request) => {
@@ -38,6 +50,8 @@ export function liveTestTransport(badges = false, position = "first") {
         id: server.position,
       });
 
+      for (const event of missed.splice(0)) request.onEvent(event);
+
       await promise;
     },
   };
@@ -60,44 +74,30 @@ export function liveTestTransport(badges = false, position = "first") {
       event: "notificationsChanged" | "channelStatusChanged",
       data: unknown,
     ) => {
-      streams.at(-1)?.onEvent({ event, data: JSON.stringify(data), id: null });
+      send(event, data);
     },
     reconnect: () => {
-      streams.at(-1)?.onEvent({ event: "ready", data: "{}", id: null });
+      send("ready", {});
     },
     accessChanged: () => {
-      streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
+      send("accessChanged", null);
     },
     directoryChanged: () => {
-      streams
-        .at(-1)
-        ?.onEvent({ event: "directoryChanged", data: "null", id: null });
+      send("directoryChanged", null);
     },
     decisionChanged: (
       decisionId?: string,
       identifier?: string,
       action = "decision.updated",
     ) => {
-      streams.at(-1)?.onEvent({
-        event: "decisionChanged",
-        data: JSON.stringify({ decisionId, identifier, action }),
-        id: null,
-      });
+      send("decisionChanged", { decisionId, identifier, action });
     },
     /** A new revision, or a change to the comment that is given. */
-    documentChanged: (documentId?: string, commentId: string | null = null) => {
-      streams.at(-1)?.onEvent({
-        event: "documentChanged",
-        data: JSON.stringify({ documentId, commentId }),
-        id: null,
-      });
+    documentChanged: (documentId: string, commentId: string | null = null) => {
+      send("documentChanged", { documentId, commentId });
     },
     evidenceChanged: (projectKey: string) => {
-      streams.at(-1)?.onEvent({
-        event: "projectEvidenceChanged",
-        data: JSON.stringify({ projectKey }),
-        id: null,
-      });
+      send("projectEvidenceChanged", { projectKey });
     },
     change: (
       projectKey: string,
@@ -106,19 +106,15 @@ export function liveTestTransport(badges = false, position = "first") {
       action: IssueChangeAction = "issueUpdated",
       parentIdentifier: string | null = null,
     ) => {
-      streams.at(-1)?.onEvent({
-        event: "issueChanged",
-        data: JSON.stringify({
-          projectKey,
-          issueId,
-          identifier,
-          parentIdentifier,
-          version: 2,
-          action,
-          actorType: "user",
-          occurredAt: "2026-12-04T09:00:00Z",
-        }),
-        id: null,
+      send("issueChanged", {
+        projectKey,
+        issueId,
+        identifier,
+        parentIdentifier,
+        version: 2,
+        action,
+        actorType: "user",
+        occurredAt: "2026-12-04T09:00:00Z",
       });
     },
   };
@@ -148,12 +144,12 @@ export function countRequests(
   return () => count;
 }
 
-/** Renders the app at `path` with a live stream the test drives. */
+/** Renders the app at `path` with a live stream the test drives. It goes on from the position of `/me`. */
 export async function renderLive(
   path: string,
-  options: RenderAppOptions & { badges?: boolean; position?: string } = {},
+  options: RenderAppOptions & { badges?: boolean } = {},
 ) {
-  const live = liveTestTransport(options.badges, options.position);
+  const live = liveTestTransport(options.badges, livePosition());
 
   const result = await renderApp(path, {
     ...options,

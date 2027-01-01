@@ -18,7 +18,7 @@ function RowsHarness() {
 }
 
 describe("useProjectRows", () => {
-  it("reads the progress of every project again after events were lost", async () => {
+  it("reads the progress of the project that changed", async () => {
     const live = liveTestTransport();
     const services = createTestServices({ transport: live.transport });
     const client = services.queryClient;
@@ -36,7 +36,7 @@ describe("useProjectRows", () => {
       expect(readAt()).toStrictEqual([1, 1]);
       expect(live.watched()).toHaveLength(2);
     });
-    live.reconnect();
-    await waitFor(() => expect(readAt()).toStrictEqual([2, 2]));
+    live.change("MOB", "issue-1", "MOB-1");
+    await waitFor(() => expect(readAt()).toStrictEqual([1, 2]));
   });
 });

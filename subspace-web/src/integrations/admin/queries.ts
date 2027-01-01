@@ -1,11 +1,6 @@
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import {
-  useOnDirectoryChange,
-  useRefreshReads,
-} from "@/integrations/live/hooks.ts";
-import { peopleKeys } from "@/integrations/people/keys.ts";
 
 import { fetchProjectRoster, fetchRoster } from "./api.ts";
 import { adminKeys } from "./keys.ts";
@@ -33,20 +28,6 @@ export function useRosters(initiativeIds: readonly string[]) {
 
   return useQueries({
     queries: initiativeIds.map((id) => rosterQuery(api, id)),
-  });
-}
-
-/**
- * Reads the rosters and the people again when one of them may have changed. The
- * shell does the same for initiatives, and for everything when the person's own
- * access changed.
- */
-export function useAdminLiveRefresh() {
-  const refreshReads = useRefreshReads();
-
-  useOnDirectoryChange(() => {
-    for (const queryKey of [adminKeys.all, peopleKeys.all])
-      refreshReads({ queryKey });
   });
 }
 

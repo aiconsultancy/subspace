@@ -66,19 +66,13 @@ function failReads() {
 }
 
 /**
- * Opens the overview and waits for the refresh that follows once the live
- * stream has opened again to watch the project. After that, only the
- * test's own event or click reads the decisions again.
+ * Opens the overview and waits until the live stream watches the project.
+ * After that, only the test's own event or click reads the decisions again.
  */
 async function openSettled() {
   const { live, services } = await renderLive("/projects/PLAT");
-  let reopened = false;
 
-  services.live.subscribe((event) => {
-    reopened ||= event.type === "ready" && event.reconnected;
-  });
   await waitFor(() => {
-    expect(reopened).toBe(true);
     expect(live.watched()).toContain("PLAT");
     expect(services.queryClient.isFetching()).toBe(0);
   });

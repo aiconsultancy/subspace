@@ -42,7 +42,7 @@ export function useIssueLive(
   useLiveRefresh([...projects], (change) => {
     if (!issue) return;
 
-    const reads = change ? changedReads(queryClient, change, issue) : "all";
+    const reads = changedReads(queryClient, change, issue);
 
     if (reads === null) return;
 

@@ -22,8 +22,8 @@ import type { RequestedRevision } from "./document-view.ts";
 
 /**
  * The issue document page's data and behaviour. It watches the issue's
- * project and re-reads in place when that issue changes (or after a
- * reconnection); an access change clears everything and reads again.
+ * project and re-reads in place when that issue changes; an access change
+ * clears everything and reads again.
  */
 export function useDocumentPage(
   reference: string,
@@ -46,7 +46,7 @@ export function useDocumentPage(
 
   useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
     // The issue itself is refreshed for every page.
-    if (change === null || change.issueId === issue?.id)
+    if (change.issueId === issue?.id)
       refreshReads({ queryKey: documentKeys.document(reference) });
   });
 

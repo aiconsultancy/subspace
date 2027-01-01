@@ -58,7 +58,7 @@ export function useLinkedDocuments(issueId: string) {
   const refreshReads = useRefreshReads();
 
   useOnDocumentChange((id) => {
-    if (id === null || query.data?.items.some((item) => item.id === id))
+    if (query.data?.items.some((item) => item.id === id))
       refreshReads({ queryKey });
   });
 
@@ -134,8 +134,7 @@ export function useDocumentUses(
   const refreshReads = useRefreshReads();
 
   useLiveRefresh(watched, (change) => {
-    if (change === null || linkActions.has(change.action))
-      refreshReads({ queryKey });
+    if (linkActions.has(change.action)) refreshReads({ queryKey });
   });
 
   return query;

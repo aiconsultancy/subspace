@@ -20,7 +20,7 @@ const research = { name: "Research" };
 const section = { name: "Fleet access" };
 const again = { name: "Try again" };
 const lastRead = /^Showing what was last read/u;
-const fleetAccessKey = ["fleets", exampleFleet.id, "access"];
+const fleetAccessKey = ["fleets", "directory", exampleFleet.id, "access"];
 const trainingAccess = `/fleets/${trainingFleet.id}/access`;
 
 describe("the fleets in a person's panel", () => {

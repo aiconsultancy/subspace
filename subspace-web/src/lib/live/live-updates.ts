@@ -79,10 +79,10 @@ export type LiveEvent =
       readonly action: string | null;
     }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
-  /** A comment on a project or initiative document, or without its ID a new revision of one. */
+  /** A comment on a project or initiative document, or without a comment's ID a new revision of one. */
   | {
       readonly type: "documentChanged";
-      readonly documentId: string | null;
+      readonly documentId: string;
       readonly commentId: string | null;
     }
   /** Access changed; identity is already reloaded. Refetch everything. */
@@ -105,9 +105,9 @@ const unauthorisedLimit = 3;
 export const readAheadMs = 120_000;
 
 /**
- * The longest that a page goes without reading everything again while the
- * stream resumes: the safety net for what has no event, such as names,
- * workflow states, uploads and new people.
+ * How long the stream resumes before its next renewal, up to three minutes
+ * later, reads everything again: the safety net for what has no event, such
+ * as names, workflow states, uploads and new people.
  */
 export const fullReadMs = 900_000;
 
@@ -587,17 +587,19 @@ export class LiveUpdates {
 
       case "documentChanged": {
         const { documentId, commentId } = data ?? {};
-        this.#emit({
-          type: "documentChanged",
-          documentId: typeof documentId === "string" ? documentId : null,
-          commentId: typeof commentId === "string" ? commentId : null,
-        });
+
+        if (typeof documentId === "string")
+          this.#emit({
+            type: "documentChanged",
+            documentId,
+            commentId: typeof commentId === "string" ? commentId : null,
+          });
 
         break;
       }
 
       case "accessChanged": {
-        void this.#accessChanged();
+        void this.#afterIdentity({ type: "accessChanged" });
 
         break;
       }
@@ -618,14 +620,14 @@ export class LiveUpdates {
    * Reloads identity, then emits: listeners see the new access. When the
    * reload fails the event still goes out, so pages refetch what they show.
    */
-  async #accessChanged() {
+  async #afterIdentity(event: LiveEvent) {
     try {
       await this.#options.reloadIdentity();
     } catch {
       // Identity keeps its last good value until the next reload.
     }
 
-    this.#emit({ type: "accessChanged" });
+    this.#emit(event);
   }
 
   #handleFailure(error: unknown, keys: readonly string[]) {

@@ -2,15 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useSearch } from "@tanstack/react-router";
 
 import { useServices } from "@/app/services-context.ts";
-import {
-  fleetAccessQuery,
-  fleetDirectoryQuery,
-} from "@/integrations/fleets/queries.ts";
+import { fleetAccessQuery } from "@/integrations/fleets/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import {
-  useOnDirectoryChange,
-  useRefreshReads,
-} from "@/integrations/live/hooks.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 
 import { fleetAccessLost } from "./fleet-access.ts";
@@ -42,16 +35,6 @@ export function useFleetAccess() {
 
     if (fleetId !== "") void access.refetch();
   }
-
-  const refreshReads = useRefreshReads();
-
-  useOnDirectoryChange(() => {
-    for (const { queryKey } of [
-      fleetDirectoryQuery(api),
-      fleetAccessQuery(api, fleetId),
-    ])
-      refreshReads({ queryKey });
-  });
 
   return {
     fleetId,

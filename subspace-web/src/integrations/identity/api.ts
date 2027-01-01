@@ -20,7 +20,9 @@ export async function fetchMe(api: ApiClient): Promise<Me> {
 export async function fetchIdentity(
   api: ApiClient,
   signal: AbortSignal | null = null,
-  prime?: (directory: NonNullable<Me["directory"]>["items"]) => void,
+  prime?: (
+    directory: NonNullable<Me["directory"]>["items"] | undefined,
+  ) => void,
 ): Promise<Identity> {
   const { directory, ...me } = await api.unwrap(
     api.client.GET("/api/v1/me", {
@@ -32,9 +34,10 @@ export async function fetchIdentity(
   if (me.accessStatus === "waitingForInitiative" && !me.isAdmin)
     return identityFrom(me, null);
 
+  prime?.(directory?.items);
+
   if (directory) {
     const members = new Set(directory.memberIds);
-    prime?.(directory.items);
 
     return identityFrom(
       me,

@@ -1,13 +1,7 @@
-import { useServices } from "@/app/services-context.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
 import {
   useInitiative,
   useInitiatives,
 } from "@/integrations/initiatives/queries.ts";
-import {
-  useOnDirectoryChange,
-  useRefreshReads,
-} from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
@@ -27,7 +21,6 @@ export function useInitiativePage(
   routeId: InitiativeRoute,
   tabTitle: string,
 ) {
-  const { api } = useServices();
   const directory = useProjectDirectory();
   const detail = useInitiative(initiativeId);
 
@@ -55,12 +48,6 @@ export function useInitiativePage(
   );
 
   const rowProgress = useProjectRows(projects);
-
-  const refreshReads = useRefreshReads();
-
-  useOnDirectoryChange(() => {
-    refreshReads({ queryKey: fleetDirectoryQuery(api).queryKey });
-  });
 
   useTabTitle(routeId, tabTitle, initiative?.name ?? "Projects");
 

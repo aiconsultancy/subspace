@@ -71,7 +71,7 @@ export const fleetActivityQuery = (
 /** Effective access for the signed-in person and grants if they can manage them. */
 export const fleetAccessQuery = (api: ApiClient, fleetId: string) =>
   queryOptions({
-    queryKey: ["fleets", fleetId, "access"],
+    queryKey: ["fleets", "directory", fleetId, "access"],
     enabled: fleetId !== "",
     staleTime: 0,
     queryFn: async () =>

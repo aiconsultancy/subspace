@@ -68,7 +68,7 @@ export function useProjectDocumentPage(
   const refreshReads = useRefreshReads();
 
   useOnDocumentChange((id) => {
-    if (id === null || id === documentId) refreshReads({ queryKey });
+    if (id === documentId) refreshReads({ queryKey });
   });
 
   useOnAccessChange(() => {

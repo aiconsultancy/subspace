@@ -115,7 +115,7 @@ export function useDocumentPlace(id: string, byId: boolean) {
   const refreshReads = useRefreshReads();
 
   useOnDocumentChange((changed) => {
-    if (changed === null || changed === query.data?.document.id)
+    if (changed === query.data?.document.id)
       refreshReads({ queryKey: documentKeys.place(id), exact: true });
   });
 

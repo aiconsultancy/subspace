@@ -3520,8 +3520,9 @@ again, under the access that the client has now.
   stream. If that stream does not resume, refresh with the next one at the latest.
 - **What has no event.** Names, workflow states, milestones, uploads and new people
   send none. Read everything on screen again from time to time, also while the
-  stream resumes. The web app does so every 15 minutes, and at each renewal when it
-  shows more projects than one stream covers.
+  stream resumes. The web app does so at the first renewal after 15 minutes, so up
+  to three minutes later, and at each renewal when it shows more projects than one
+  stream covers.
 
 ### Invites
 

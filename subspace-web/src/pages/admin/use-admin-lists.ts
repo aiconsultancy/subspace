@@ -1,4 +1,3 @@
-import { useAdminLiveRefresh } from "@/integrations/admin/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import { useInitiatives } from "@/integrations/initiatives/queries.ts";
 import { usePeople } from "@/integrations/people/queries.ts";
@@ -12,8 +11,6 @@ export function useAdminLists() {
   const identity = useIdentity();
   const initiatives = useInitiatives({ fresh: true });
   const people = usePeople();
-
-  useAdminLiveRefresh();
 
   return { identity, initiatives, people };
 }

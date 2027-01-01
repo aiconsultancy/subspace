@@ -10,9 +10,6 @@ import type { IssueChange, LiveEvent } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
 
-const readsEverything = (event: LiveEvent) =>
-  event.type === "ready" && event.reconnected;
-
 /** Runs `listener` for every event of the live stream. */
 function useOnLive(listener: (event: LiveEvent) => void) {
   const { live } = useServices();
@@ -64,11 +61,10 @@ export function useWatchProjects(projectKeys: readonly string[]) {
 
 /**
  * Keeps a page current: watches `projectKeys` on the live stream and calls
- * `refresh` with the change when an issue in one of them changes, or with null
- * when all of it is to be read again: the stream lost events, or 15 minutes
- * have passed. Read with `useRefreshReads`: that merges a burst, and lets a
- * hidden tab wait until it is seen. Pass the keys the page shows; an empty list
- * watches nothing.
+ * `refresh` with the change when an issue in one of them changes. When all of
+ * it is to be read again, the shell does that. Read with `useRefreshReads`:
+ * that merges a burst, and lets a hidden tab wait until it is seen. Pass the
+ * keys the page shows; an empty list watches nothing.
  *
  * ```tsx
  * const refreshReads = useRefreshReads();
@@ -80,7 +76,7 @@ export function useWatchProjects(projectKeys: readonly string[]) {
  */
 export function useLiveRefresh(
   projectKeys: readonly string[],
-  refresh: (change: IssueChange | null) => void,
+  refresh: (change: IssueChange) => void,
 ) {
   const keys = projectKeys.map((key) => key.toUpperCase()).toSorted();
 
@@ -91,7 +87,6 @@ export function useLiveRefresh(
       keys.includes(event.change.projectKey.toUpperCase())
     )
       refresh(event.change);
-    else if (readsEverything(event)) refresh(null);
   });
 }
 
@@ -103,16 +98,6 @@ export function useLiveRefresh(
 export function useOnAccessChange(listener: () => void) {
   useOnLive((event) => {
     if (event.type === "accessChanged") listener();
-  });
-}
-
-/**
- * Runs `listener` when a list of fleets or people may be out of date: one
- * changed for somebody who sees them all, or everything is read again.
- */
-export function useOnDirectoryChange(listener: () => void) {
-  useOnLive((event) => {
-    if (event.type === "directoryChanged" || readsEverything(event)) listener();
   });
 }
 
@@ -131,21 +116,19 @@ export function useOnDecisionChange(listener: () => void) {
   });
 }
 
-type DocumentListener = (documentId: string | null) => void;
+type DocumentListener = (documentId: string) => void;
 
 function useDocumentEvents(comments: boolean, listener: DocumentListener) {
   useOnLive((event) => {
-    if (event.type === "documentChanged") {
-      if ((event.commentId !== null) === comments) listener(event.documentId);
-    } else if (readsEverything(event)) listener(null);
+    if (
+      event.type === "documentChanged" &&
+      (event.commentId !== null) === comments
+    )
+      listener(event.documentId);
   });
 }
 
-/**
- * Runs `listener` with the project or initiative document that has a new
- * revision, or with null when that is unknown: after a reconnection changes
- * may have been missed.
- */
+/** Runs `listener` with the project or initiative document that has a new revision. */
 export function useOnDocumentChange(listener: DocumentListener) {
   useDocumentEvents(false, listener);
 }

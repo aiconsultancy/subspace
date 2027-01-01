@@ -347,12 +347,9 @@ describe("LiveUpdates", () => {
         JSON.stringify({ documentId, commentId }),
       );
 
-    streams[0]?.send("documentChanged", "{}");
-
     expect(events).toStrictEqual([
       { type: "documentChanged", documentId, commentId: "comment-1" },
       { type: "documentChanged", documentId, commentId: null },
-      { type: "documentChanged", documentId: null, commentId: null },
     ]);
   });
 

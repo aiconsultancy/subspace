@@ -2,11 +2,13 @@ import { act, screen, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { livePosition } from "@/mocks/state.ts";
+import { initiativeIds } from "@/mocks/fixtures/people.ts";
 import { renderBreaking } from "@/test/breaking-stream.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 import { setTab } from "@/test/tab.ts";
+
+import type { Services } from "./services.ts";
 
 /** The paths asked for from now on, until the test ends. */
 function recordReads() {
@@ -41,7 +43,6 @@ async function openLive(
   const { live, services } = await renderLive(path, {
     api: "organisation",
     badges: true,
-    position: livePosition(),
   });
 
   await waitFor(() => expect(live.connections()).toBe(1));
@@ -64,7 +65,23 @@ async function openLive(
   return { live, reads, services, settled };
 }
 
-const pages = ["/", "/channels", "/projects/PLAT/issues", "/issues/PLAT-4"];
+/** How often each read that is on screen has had an answer. The check of every two minutes is none of them. */
+const answers = ({ queryClient }: Services) =>
+  queryClient
+    .getQueryCache()
+    .findAll({
+      type: "active",
+      predicate: ({ queryKey }) => queryKey[0] !== "channel-status-check",
+    })
+    .map(({ queryKey, state }) => ({ queryKey, count: state.dataUpdateCount }));
+
+const pages = [
+  "/",
+  "/channels",
+  "/projects/PLAT/issues",
+  "/issues/PLAT-4",
+  `/initiatives/${initiativeIds.platform}`,
+];
 
 describe("the live stream under an open page", () => {
   afterEach(() => {
@@ -75,7 +92,7 @@ describe("the live stream under an open page", () => {
   it.each(pages)(
     "%s reads nothing when it is renewed, and everything once after a loss",
     async (path) => {
-      const { live, reads, settled } = await openLive(path);
+      const { live, reads, services, settled } = await openLive(path);
 
       const reconnect = async (end: () => void) => {
         const before = live.connections();
@@ -90,10 +107,15 @@ describe("the live stream under an open page", () => {
       await reconnect(live.renew);
       expect(reads).toStrictEqual([]);
 
+      const before = answers(services);
+
       await reconnect(live.lose);
-      await waitFor(() => expect(reads.length).toBeGreaterThan(4));
+      await waitFor(() => {
+        expect(answers(services)).toStrictEqual(
+          before.map(({ queryKey, count }) => ({ queryKey, count: count + 1 })),
+        );
+      });
       await settled();
-      expect(reads).toContain("me?includeDirectory=true");
       expect(new Set(reads).size).toBe(reads.length);
     },
   );

@@ -64,8 +64,7 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
   const refreshReads = useRefreshReads();
 
   useOnDocumentChange((id) => {
-    if (enabled && (id === null || id === reference))
-      refreshReads({ queryKey: reviewKey });
+    if (enabled && id === reference) refreshReads({ queryKey: reviewKey });
   });
 
   return {

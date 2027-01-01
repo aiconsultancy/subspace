@@ -92,7 +92,7 @@ export function useFavourites() {
   const refreshReads = useRefreshReads();
 
   useOnDocumentChange((id) => {
-    if (id === null || query.data?.some((item) => item.id === id))
+    if (query.data?.some((item) => item.id === id))
       refreshReads({ queryKey: documentKeys.favourites });
   });
 

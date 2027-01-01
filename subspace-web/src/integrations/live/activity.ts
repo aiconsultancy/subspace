@@ -31,8 +31,8 @@ export const affectsChannelStatuses: Affects = (event) =>
     changedPart(event.change.action) === "issue");
 
 /**
- * Refreshes the reads under `queryKey` after each event that `affects` them
- * and after a reconnection. Pass a constant key: a new array subscribes again.
+ * Refreshes the reads under `queryKey` after each event that `affects` them.
+ * Pass a constant key: a new array subscribes again.
  */
 export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
   const { live, queryClient } = useServices();
@@ -40,10 +40,7 @@ export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (
-          affects(event, live.hasBadges()) ||
-          (event.type === "ready" && event.reconnected)
-        )
+        if (affects(event, live.hasBadges()))
           refreshReads(queryClient, { queryKey });
       }),
     [affects, live, queryClient, queryKey],

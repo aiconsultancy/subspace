@@ -153,7 +153,7 @@ export function useDocumentThreads(documentId: string) {
   const refreshReads = useRefreshReads();
 
   useOnDocumentComment((id) => {
-    if (id !== null && id !== documentId) return;
+    if (id !== documentId) return;
 
     // A read under way can have many replies to go. It stops.
     void queryClient.cancelQueries({ queryKey });

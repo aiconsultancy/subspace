@@ -5,7 +5,7 @@ import { dropRefreshes, refreshReads } from "@/integrations/live/refresh.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { refreshDecisionCards } from "@/integrations/refs/refresh.ts";
 
-import { refreshDirectories } from "./directory-reads.ts";
+import { refreshAll, refreshDirectories } from "./directory-reads.ts";
 
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
@@ -57,25 +57,28 @@ function refreshDecision(
 
 /**
  * Refreshes what every page shares: the tiles, the issue details, all reads
- * of decisions and the directories. Other issue reads are only marked stale
- * when nothing shows them, as the stream stays open without their page.
+ * of decisions and the directories, and after a loss everything there is.
+ * Other issue reads are only marked stale when nothing shows them, as the
+ * stream stays open without their page.
  */
 function refreshShared(client: QueryClient, event: LiveEvent) {
-  const missed = event.type === "ready" && event.reconnected;
   const change = event.type === "issueChanged" ? event.change : null;
 
-  if (change || missed) {
+  if (event.type === "ready" && event.reconnected) refreshAll(client);
+
+  if (event.type === "directoryChanged") refreshDirectories(client);
+
+  if (change) {
     // An address can have the issue's ID in capitals.
-    const names = change && [
+    const names = new Set([
       inCapitals(change.identifier),
       inCapitals(change.issueId),
-    ];
+    ]);
 
     refreshReads(client, {
       queryKey: issueKeys.details,
       predicate: (query) =>
-        isDetail(query) &&
-        (names === null || names.includes(inCapitals(query.queryKey.at(-1)))),
+        isDetail(query) && names.has(inCapitals(query.queryKey.at(-1))),
     });
     // Whoever waits for another issue, such as a form, gets it without a second read.
     refreshReads(client, {
@@ -85,15 +88,11 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
         !isDetail(query) || query.state.fetchStatus === "idle",
     });
     refreshReads(client, {
-      queryKey: change ? refKeys.ref("issue", change.identifier) : refKeys.all,
+      queryKey: refKeys.ref("issue", change.identifier),
     });
   }
 
   if (event.type === "decisionChanged") refreshDecision(client, event);
-
-  if (missed) refreshReads(client, { queryKey: decisionKeys.all });
-
-  if (missed || event.type === "directoryChanged") refreshDirectories(client);
 
   // A decision no longer shows a primary issue that moved to another project.
   if (change?.action === "issueMoved") refreshDecisionLists(client);
