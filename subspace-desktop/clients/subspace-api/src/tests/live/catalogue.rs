@@ -152,8 +152,9 @@ fn a_new_default_state_leaves_the_choices_until_the_list_read_that_brings_it() {
     super::ready_and_caught_up(&hub, &mut peer);
     let choices = || hub.snapshot().projects()[0].states.len();
     // The default, and then the choices and the reads of them until the list
-    // was read again.
-    for (now, held, read, reads) in [(2, 1, 2, 2), (1, 2, 2, 2)] {
+    // was read again. The list and the open issue both asked for them at first.
+    let asked = server.count("GET", STATES);
+    for (now, held, read, reads) in [(2, 1, 2, 1), (1, 2, 2, 1)] {
         default.store(now, Ordering::SeqCst);
         hub.recheck_access_for_test();
         let id = format!("state-{now}");
@@ -163,8 +164,38 @@ fn a_new_default_state_leaves_the_choices_until_the_list_read_that_brings_it() {
         peer.changed("SUB-1", 2);
         wait(&hub, |_| server.count("GET", super::GROUPS) >= lists + 3);
         wait(&hub, |_| hub.idle());
-        assert_eq!((choices(), server.count("GET", STATES)), (read, reads));
+        let asked = server.count("GET", STATES) - asked;
+        assert_eq!((choices(), asked), (read, reads));
     }
+    hub.stop();
+}
+
+#[test]
+fn the_rows_do_not_wait_for_the_choices_of_a_workflow_that_cannot_be_read() {
+    let failing = Arc::new(AtomicBool::new(false));
+    let serving = failing.clone();
+    let version = Arc::new(AtomicI64::new(1));
+    let rest = api(version.clone());
+    let server = super::Server::new(move |seen| match route(&seen.path) {
+        STATES if serving.load(Ordering::SeqCst) => (503, "{}".into()),
+        PROJECTS if serving.load(Ordering::SeqCst) => {
+            let project = json!({"id":"project-1","key":"SUB","name":"Fixture project",
+                "defaultStateId":"state-9"});
+            (200, page(vec![project], None))
+        }
+        _ => rest(seen),
+    });
+    let hub = super::hub(&server);
+    let mut peer = server.peer();
+    super::ready_and_caught_up(&hub, &mut peer);
+    failing.store(true, Ordering::SeqCst);
+    hub.recheck_access_for_test();
+    wait(&hub, |now| now.projects()[0].default_state_id == "state-9");
+    version.store(2, Ordering::SeqCst);
+    peer.changed("SUB-1", 2);
+    let row = |now: &crate::hub::HubSnapshot| now.list().unwrap().groups[0].items[0].fields.version;
+    wait(&hub, |now| row(now) == 2);
+    assert_eq!(hub.snapshot().projects()[0].states.len(), 1, "as they were");
     hub.stop();
 }
 

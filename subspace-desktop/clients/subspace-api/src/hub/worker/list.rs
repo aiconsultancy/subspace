@@ -50,8 +50,14 @@ pub(super) fn load(shared: &Shared, job: &Job, query: &ListQuery) {
 pub(super) fn head(shared: &Shared, job: &Job, query: &ListQuery) {
     let shown = Shown::of(&lock(&shared.state));
     let sent = Instant::now();
-    let result =
-        read_list(shared, job, query).and_then(|fresh| repage(shared, query, fresh, &shown));
+    if let Some(project) = query.selected_project() {
+        // The rows do not wait for the choices of the workflow.
+        _ = super::connection::ensure_states(shared, job, project);
+    }
+    let result = shared
+        .client
+        .issue_groups(query)
+        .and_then(|fresh| repage(shared, query, fresh, &shown));
     let read = result.is_ok();
     // NETT: access went, so the rows shown go too, unless a token refused
     // before it expired was renewed and the list is read again. Subspace
