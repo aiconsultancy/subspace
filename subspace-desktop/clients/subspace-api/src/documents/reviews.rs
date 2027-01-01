@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{Client, Error, backend::Feature};
 
-const FEATURE: Option<Feature> = Some(Feature::DocumentReviews);
+const FEATURES: &[Feature] = &[Feature::DocumentReviews];
 const REQUESTS: &str = "review-requests";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -69,7 +69,7 @@ impl Client {
         }
         let request = Request {
             path: vec!["documents", document, REQUESTS],
-            feature: FEATURE,
+            features: FEATURES,
             ..Default::default()
         };
         match self.read_supported_page(request) {
@@ -115,7 +115,7 @@ impl Client {
         self.write_documents(
             Request {
                 path,
-                feature: FEATURE,
+                features: FEATURES,
                 body,
                 ..Default::default()
             },

@@ -67,12 +67,12 @@ fn comments_request<'a>(
     Ok(Request {
         path,
         query: page.parameters(PAGE_SIZE)?,
-        feature: FEATURE,
+        features: FEATURES,
         ..Default::default()
     })
 }
 
-const FEATURE: Option<Feature> = Some(Feature::DocumentComments);
+const FEATURES: &[Feature] = &[Feature::DocumentComments];
 
 // qual:allow(coupling, oi) reason: "Document comments use the issue comment input rules and the authenticated document transport."
 impl Client {
@@ -94,7 +94,7 @@ impl Client {
     pub fn document_comment(&self, document: &str, id: &str) -> Result<DocumentComment, Error> {
         self.read_documents(Request {
             path: vec!["documents", document, "comments", id],
-            feature: FEATURE,
+            features: FEATURES,
             ..Default::default()
         })
     }
@@ -138,7 +138,7 @@ impl Client {
             Request {
                 path: vec!["documents", document, "comments"],
                 body,
-                feature: FEATURE,
+                features: FEATURES,
                 ..Default::default()
             },
             StatusCode::CREATED,
@@ -197,7 +197,7 @@ impl Client {
             Request {
                 path,
                 body,
-                feature: FEATURE,
+                features: FEATURES,
                 ..Default::default()
             },
             StatusCode::OK,
@@ -214,7 +214,7 @@ impl Client {
             Request {
                 path: vec!["documents", document, "subscription"],
                 body: json!({"subscribed": subscribed}),
-                feature: FEATURE,
+                features: FEATURES,
                 ..Default::default()
             },
             StatusCode::OK,

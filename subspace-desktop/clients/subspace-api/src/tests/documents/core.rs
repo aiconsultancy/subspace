@@ -11,7 +11,7 @@ mod reads;
 const REVISION: &str = "00000000-0000-4000-8000-000000000006";
 const SAVED_AT: &str = "2026-01-03T11:00:00+01:00";
 
-pub(super) fn document(version: u32, revision: u32, content: &str) -> Value {
+pub(in crate::tests) fn document(version: u32, revision: u32, content: &str) -> Value {
     json!({
         "id": DOCUMENT, "orgId": ORG, "title": TITLE, "content": content,
         "version": version, "revisionNumber": revision, "lastSavedAt": SAVED_AT,

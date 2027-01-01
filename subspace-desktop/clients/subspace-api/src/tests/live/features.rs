@@ -11,15 +11,18 @@ use super::{
 use crate::{
     Client, Error,
     channel_status::{ChannelUpdate, ChannelUpdates},
-    documents::DocumentWriteError,
+    documents::{
+        ArchiveChildren, CoreDocument, DocumentHomeRef, DocumentWriteError, TemplateTarget,
+    },
     live,
+    tests::documents::{DOCUMENT, core::document},
 };
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
@@ -184,6 +187,43 @@ fn a_write_does_not_go_by_an_answer_that_another_reader_got() {
         ));
     });
     assert_eq!(server.count("PUT", FAVOURITE), 0);
+}
+
+#[test]
+fn a_write_checks_every_feature_that_it_needs_in_its_own_answer() {
+    type Write = fn(&Client) -> Result<CoreDocument, DocumentWriteError>;
+    let writes: [Write; 2] = [
+        |client| client.archive_document(DOCUMENT, 7, Some(ArchiveChildren::Archive)),
+        |client| {
+            let home = DocumentHomeRef::Initiative("initiative");
+            let target = TemplateTarget::Child {
+                home,
+                parent: DOCUMENT,
+            };
+            client.create_document_from_template(target, "Runbook", "template", None)
+        },
+    ];
+    for write in writes {
+        let nesting = Arc::new(AtomicBool::new(true));
+        let nested = nesting.clone();
+        let server = Server::new(move |seen| match route(&seen.path) {
+            ME if nested.load(Ordering::SeqCst) => {
+                me(&["documents", "documentTemplates", "documentNesting"])
+            }
+            ME => me(&["documents", "documentTemplates"]),
+            _ => (200, document(7, 1, "Text").to_string()),
+        });
+        let client = client(&server);
+        let _stream = client.open_stream();
+        assert!(client.supports_document_nesting().unwrap());
+        nesting.store(false, Ordering::SeqCst);
+        assert!(matches!(
+            write(&client),
+            Err(DocumentWriteError::Read(Error::Unsupported))
+        ));
+        assert_eq!(server.sent("POST"), 0);
+        assert_eq!(server.count("GET", ME), 2, "one answer for the write");
+    }
 }
 
 #[test]

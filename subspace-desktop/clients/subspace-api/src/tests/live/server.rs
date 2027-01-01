@@ -65,6 +65,12 @@ impl Server {
             .count()
     }
 
+    /// How many requests came with `method`, whatever they asked for.
+    pub(crate) fn sent(&self, method: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|seen| seen.method == method).count()
+    }
+
     /// The next stream that follows projects. The hub may have opened the
     /// person's own first, if the test chose a project only after a while.
     pub(crate) fn peer(&self) -> Peer {

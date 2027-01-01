@@ -109,24 +109,17 @@ impl Drop for Watch {
 }
 
 impl Client {
-    /// Whether the server has `feature` for the signed-in account.
-    pub(crate) fn server_has(&self, feature: &str) -> Result<bool, Error> {
-        let names = match self.features.names() {
-            Some(names) => names,
-            None => self.ask_features()?,
-        };
-        Ok(names.iter().any(|name| name == feature))
+    /// The features of the signed-in account, as the server last said while
+    /// that holds.
+    pub(crate) fn known_features(&self) -> Result<Vec<String>, Error> {
+        self.features
+            .names()
+            .map_or_else(|| self.ask_features(), Ok)
     }
 
     /// The same as the server says now, whatever it told another part of the
-    /// app before.
-    pub(crate) fn server_has_now(&self, feature: &str) -> Result<bool, Error> {
-        let names = self.ask_features()?;
-        Ok(names.iter().any(|name| name == feature))
-    }
-
-    /// Asks the server, and again when something overtakes its answer.
-    fn ask_features(&self) -> Result<Vec<String>, Error> {
+    /// app before. Asks again when something overtakes the answer.
+    pub(crate) fn ask_features(&self) -> Result<Vec<String>, Error> {
         loop {
             let revision = self.features.revision();
             let names = self.me()?.features;

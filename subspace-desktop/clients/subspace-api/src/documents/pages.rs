@@ -122,7 +122,7 @@ impl Client {
         self.read_documents(Request {
             path: vec!["documents"],
             query,
-            feature: Some(Feature::DocumentNesting),
+            features: &[Feature::DocumentNesting],
             ..Default::default()
         })
     }
@@ -140,7 +140,7 @@ impl Client {
             self.read_documents(Request {
                 path: vec!["documents"],
                 query,
-                feature: Some(Feature::DocumentNesting),
+                features: &[Feature::DocumentNesting],
                 ..Default::default()
             })
         })
@@ -164,7 +164,7 @@ impl Client {
             Request {
                 path: vec!["documents"],
                 body,
-                feature: Some(Feature::DocumentNesting),
+                features: &[Feature::DocumentNesting],
                 ..Default::default()
             },
             StatusCode::CREATED,
@@ -189,7 +189,7 @@ impl Client {
             Request {
                 path: vec!["documents", document, "parent"],
                 body,
-                feature: Some(Feature::DocumentNesting),
+                features: &[Feature::DocumentNesting],
                 ..Default::default()
             },
             StatusCode::OK,

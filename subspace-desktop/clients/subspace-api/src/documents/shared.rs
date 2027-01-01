@@ -8,7 +8,9 @@ use super::{
     DocumentWriteError,
     requests::{Request, WriteMethod},
 };
-use crate::{Backend, Client, Error, PageRequest, model::Page, transport::PAGE_SIZE};
+use crate::{
+    Backend, Client, Error, PageRequest, backend::Feature, model::Page, transport::PAGE_SIZE,
+};
 
 mod model;
 pub use model::{
@@ -197,17 +199,15 @@ impl Client {
                 current: Box::new(current),
             });
         }
-        let mut query = if let Some(children) = children {
-            if !self.supports_document_nesting()? {
-                return Err(Error::Unsupported.into());
-            }
+        let (mut query, features): (_, &[Feature]) = if let Some(children) = children {
             let choice = match children {
                 ArchiveChildren::MoveUp => "moveUp",
                 ArchiveChildren::Archive => "archive",
             };
-            vec![("children".into(), choice.into())]
+            let query = vec![("children".into(), choice.into())];
+            (query, &[Feature::DocumentNesting])
         } else {
-            vec![]
+            (vec![], &[])
         };
         // The shared preflight also serves older backends. Subspace checks
         // the version again inside the archive transaction.
@@ -218,6 +218,7 @@ impl Client {
             Request {
                 path: vec!["documents", document, action.path()],
                 query,
+                features,
                 ..Default::default()
             },
             StatusCode::OK,

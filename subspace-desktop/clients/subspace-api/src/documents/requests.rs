@@ -9,9 +9,8 @@ use ureq::http::StatusCode;
 use super::{CoreDocument, ServerDocumentDraft, older};
 use crate::{Backend, Client, Error, backend::Feature, projects::PlanningWriteError, transport};
 
-/// How to find out whether the server has a feature: as it last said, or as
-/// it says now.
-type Ask = fn(&Client, &str) -> Result<bool, Error>;
+/// How to learn the server's features: as it last said, or as it says now.
+type Ask = fn(&Client) -> Result<Vec<String>, Error>;
 
 #[derive(Clone, Copy)]
 pub(super) enum WriteMethod {
@@ -26,8 +25,8 @@ pub(super) struct Request<'a> {
     pub path: Vec<&'a str>,
     pub query: Vec<(String, String)>,
     pub body: Value,
-    /// An additional capability required for requests with no legacy route.
-    pub feature: Option<Feature>,
+    /// The capabilities that a request with no legacy route requires.
+    pub features: &'a [Feature],
     /// The project the document is used in, for `older` alone.
     pub project: Option<&'a str>,
 }
@@ -137,21 +136,25 @@ fn refusal(response: ureq::http::Response<ureq::Body>) -> DocumentWriteError {
     .into()
 }
 
+fn names_feature(names: &[String], feature: &str) -> bool {
+    names.iter().any(|name| name == feature)
+}
+
 // qual:allow(coupling, oi) reason: "Document requests share the Client's account lease and authenticated transport."
 impl Client {
     /// The one place that tells the two kinds of server apart.
     fn document_request<'a>(&self, request: Request<'a>, ask: Ask) -> Result<Request<'a>, Error> {
-        match request.feature {
-            Some(feature) if self.has_document_feature(feature, ask)? => Ok(request),
-            Some(_) => Err(Error::Unsupported),
-            None if self.shared_document_routes(request.base_feature(), ask)? => Ok(request),
-            None => older::translate(request),
+        match request.features {
+            [] if self.shared_document_routes(request.base_feature(), ask)? => Ok(request),
+            [] => older::translate(request),
+            needed if self.has_document_features(needed, ask)? => Ok(request),
+            _ => Err(Error::Unsupported),
         }
     }
 
     /// Whether this account can use the shared project and initiative document routes.
     pub fn supports_core_documents(&self) -> Result<bool, Error> {
-        self.shared_document_routes("documents", Self::server_has)
+        self.shared_document_routes("documents", Self::known_features)
     }
 
     /// Whether the server supports the page tree and its archive choices.
@@ -160,14 +163,21 @@ impl Client {
     }
 
     pub(super) fn supports_document_feature(&self, feature: Feature) -> Result<bool, Error> {
-        self.has_document_feature(feature, Self::server_has)
+        self.has_document_features(&[feature], Self::known_features)
     }
 
-    fn has_document_feature(&self, feature: Feature, ask: Ask) -> Result<bool, Error> {
+    fn has_document_features(&self, needed: &[Feature], ask: Ask) -> Result<bool, Error> {
         self.current()?;
         let supported = match self.service() {
-            Backend::Subspace => ask(self, feature.name())?,
-            Backend::Nett => self.nett_serves(feature)?,
+            Backend::Subspace => {
+                let names = ask(self)?;
+                needed
+                    .iter()
+                    .all(|feature| names_feature(&names, feature.name()))
+            }
+            Backend::Nett => needed
+                .iter()
+                .try_fold(true, |all, feature| Ok(all && self.nett_serves(*feature)?))?,
         };
         self.current()?;
         Ok(supported)
@@ -175,7 +185,7 @@ impl Client {
 
     fn shared_document_routes(&self, feature: &str, ask: Ask) -> Result<bool, Error> {
         self.current()?;
-        let shared = self.service() == Backend::Nett || ask(self, feature)?;
+        let shared = self.service() == Backend::Nett || names_feature(&ask(self)?, feature);
         self.current()?;
         Ok(shared)
     }
@@ -184,7 +194,7 @@ impl Client {
         &self,
         request: Request<'_>,
     ) -> Result<T, Error> {
-        let request = self.document_request(request, Self::server_has)?;
+        let request = self.document_request(request, Self::known_features)?;
         self.read_supported_page(request)
     }
 
@@ -207,9 +217,10 @@ impl Client {
     /// A write is sent once, and nobody can tell whether one that fails was
     /// saved. Asking the server first finds a sign-in that has ended and a
     /// service that cannot be reached before anything is sent, so an answer
-    /// that another part of the app got does not do.
+    /// that another part of the app got does not do. One answer settles every
+    /// feature that the write needs.
     fn document_write<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
-        self.document_request(request, Self::server_has_now)
+        self.document_request(request, Self::ask_features)
     }
 
     /// Sends one write. A 201 confirms a new record, a 200 a changed one.
