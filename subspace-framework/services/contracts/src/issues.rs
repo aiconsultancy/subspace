@@ -124,6 +124,8 @@ impl IssueScope {
 pub struct Resolve {
     profile_id: String,
     identifiers: Vec<String>,
+    /// Whether every fact is wanted and not only what a label shows.
+    pub in_full: bool,
 }
 
 impl Resolve {
@@ -141,7 +143,17 @@ impl Resolve {
         Self {
             profile_id: profile_id.into(),
             identifiers: distinct,
+            in_full: false,
         }
+    }
+
+    /// Asks for every fact, as a hover card shows them. The responder reads
+    /// what a [`partial`](IssueSummary::partial) summary lacks, and
+    /// [`Changed`] follows when it lands.
+    // qual:api - Consumed by app crates through the Framework facade.
+    pub fn in_full(mut self) -> Self {
+        self.in_full = true;
+        self
     }
 
     // qual:api

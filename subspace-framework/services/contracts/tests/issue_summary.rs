@@ -118,3 +118,13 @@ fn facts_can_be_removed_and_progress_is_bounded() {
     );
     assert_eq!(IssueProgress::new(9, 7).done, 7);
 }
+
+#[test]
+fn a_label_can_be_asked_for_in_full() {
+    use subspace_contracts::issues::Resolve;
+    let label = Resolve::new("profile", ["SUB-28"]);
+    let full = label.clone().in_full();
+    assert!(!label.in_full && full.in_full);
+    assert_eq!(full.identifiers(), label.identifiers());
+    assert!(!summary().partial, "older responders say all they know");
+}
