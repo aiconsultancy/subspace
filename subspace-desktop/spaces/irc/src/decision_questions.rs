@@ -84,11 +84,11 @@ fn plain_reference(text: &str) -> Option<&str> {
 
 pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversation>) {
     let hub = conversation.hub.read(cx);
-    let Some((client, reader)) = hub.decision_support.reader() else {
+    let Some(client) = hub.decision_support.client().cloned() else {
         conversation.decision_questions.0.clear();
         return;
     };
-    let account = (client.clone(), reader.human);
+    let account = (client, hub.decision_support.is_person());
     let Some(buffer) = hub.state.buffer(&conversation.buffer) else {
         return;
     };
@@ -148,7 +148,7 @@ struct Question {
     error: Option<&'static str>,
     /// Whether the decision is not this message's, or cannot be read.
     refused: bool,
-    /// When it was last read in full.
+    /// When it was last read in full. None when it is to be read again.
     whole: Option<Instant>,
     reading: Option<Task<()>>,
     _expiry: Option<Task<()>>,
@@ -224,7 +224,7 @@ impl Question {
             .filter(|_| self.whole.is_some_and(|at| fresh(&at)));
         let current = match card {
             Some(Ok(card)) => held.is_some_and(|held| {
-                (held.version, held.status) == (Some(card.version), card.status)
+                card.version.is_some() && (held.version, held.status) == (card.version, card.status)
             }),
             // It is asked for again on the next turn of the clock.
             Some(Err(error)) => !matches!(error, Error::NotFound | Error::Forbidden),
@@ -302,15 +302,17 @@ impl Question {
                 this.sending = None;
                 match result {
                     Ok(detail) => this.apply(detail, cx),
-                    Err(_)
+                    Err(_) => {
+                        this.whole = None;
                         if this
                             .detail
                             .as_ref()
-                            .is_some_and(|detail| this.active(detail)) =>
-                    {
-                        this.error = Some("The answer could not be confirmed. Check the decision.")
+                            .is_some_and(|detail| this.active(detail))
+                        {
+                            this.error =
+                                Some("The answer could not be confirmed. Check the decision.")
+                        }
                     }
-                    Err(_) => {}
                 }
                 cx.notify();
             });

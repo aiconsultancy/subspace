@@ -1,18 +1,20 @@
 //! Bound preloads and deduplicate concurrent reads within the current account.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{AppContext as _, Context};
-use subspace_api_client::Error;
 use subspace_api_client::reference_cards::DecisionCard;
+use subspace_api_client::{Client, Error};
 
-use super::read_previews;
+use super::read_preview;
 use crate::hub::Hub;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_CARDS: usize = 256;
-const PRELOAD_CONCURRENCY: usize = 6;
+const CONCURRENCY: usize = 6;
 
 #[derive(Default)]
 pub(super) struct Cards {
@@ -81,11 +83,11 @@ impl Cards {
         };
         card.pending = false;
         card.requested = Instant::now();
-        // Retain a card on a temporary transport failure. A refusal drops it.
+        // Retain a card on a temporary failure. A refusal drops it.
         match result {
             Ok(preview) => card.preview = Some(preview),
-            Err(error) if error.is_unreachable() => {}
-            Err(_) => card.preview = None,
+            Err(Error::NotFound | Error::SignInNeeded | Error::Forbidden) => card.preview = None,
+            Err(_) => {}
         }
     }
 }
@@ -101,68 +103,95 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
 }
 
 fn preload(hub: &mut Hub, cx: &mut Context<Hub>) {
-    let support = &mut hub.decision_support;
-    let wanted = std::mem::take(&mut support.cards.wanted);
-    let slots = if support.reader().is_some_and(|(_, reader)| reader.cards) {
-        usize::MAX
-    } else {
-        let pending = support.cards.held.values().filter(|card| card.pending);
-        PRELOAD_CONCURRENCY.saturating_sub(pending.count())
-    };
-    read(hub, wanted, slots, cx);
+    let wanted = std::mem::take(&mut hub.decision_support.cards.wanted);
+    read(hub, wanted, cx);
 }
 
-pub(super) fn read(
-    hub: &mut Hub,
-    keys: impl IntoIterator<Item = String>,
-    slots: usize,
-    cx: &mut Context<Hub>,
-) {
+/// Asks for what `keys` show in one call, and reads a few decisions at a time
+/// where the API gives no card.
+pub(super) fn read(hub: &mut Hub, keys: impl IntoIterator<Item = String>, cx: &mut Context<Hub>) {
     let support = &mut hub.decision_support;
-    let Some((client, reader)) = support.reader() else {
-        return;
-    };
-    let client = client.clone();
-    let Some(scope) = support
-        .observed
-        .as_ref()
-        .map(|observation| observation.checked)
-    else {
+    let Some(client) = support.client().cloned() else {
         return;
     };
     let now = Instant::now();
-    // Only mark reads that can start. Hovering a later card can request it
-    // immediately while earlier background requests are still in flight.
-    let keys: Vec<_> = keys
-        .into_iter()
-        .filter(|id| support.cards.start(id, now))
-        .take(slots)
-        .collect();
-    for keys in keys.chunks(if reader.cards { usize::MAX } else { 1 }) {
-        let (client, keys) = (client.clone(), keys.to_vec());
-        cx.spawn(async move |hub, cx| {
-            let (request_client, asked) = (client.clone(), keys.clone());
-            let results = cx
-                .background_spawn(
-                    async move { read_previews(&request_client, &asked, reader.cards) },
-                )
-                .await;
-            _ = hub.update(cx, |hub, cx| {
-                let support = &mut hub.decision_support;
-                if client.account_changed()
-                    || support
-                        .observed
-                        .as_ref()
-                        .is_none_or(|current| current.checked != scope)
-                {
-                    return;
+    let keys = keys.into_iter().filter(|id| support.cards.start(id, now));
+    let keys: Vec<_> = keys.collect();
+    if keys.is_empty() {
+        return;
+    }
+    cx.spawn(async move |hub, cx| {
+        let (reader, asked) = (client.clone(), keys.clone());
+        let cards = cx.background_spawn(async move { reader.decision_cards(&asked) });
+        let (mut shown, mut unanswered) = (Vec::new(), Vec::new());
+        for (key, card) in keys.into_iter().zip(cards.await) {
+            match card {
+                Some(card) => shown.push((key, card)),
+                None => unanswered.push(key),
+            }
+        }
+        _ = hub.update(cx, |hub, cx| finish(hub, &client, shown, cx));
+        // Several at once, so that a slow one holds up no other.
+        let waiting = Rc::new(RefCell::new(unanswered.into_iter()));
+        for _ in 0..CONCURRENCY {
+            let (hub, client, waiting) = (hub.clone(), client.clone(), waiting.clone());
+            cx.spawn(async move |cx| {
+                loop {
+                    let Some(key) = waiting.borrow_mut().next() else {
+                        return;
+                    };
+                    let (reader, id) = (client.clone(), key.clone());
+                    let read = cx.background_spawn(async move { read_preview(&reader, &id) });
+                    let shown = vec![(key, read.await)];
+                    _ = hub.update(cx, |hub, cx| finish(hub, &client, shown, cx));
                 }
-                for (key, result) in keys.iter().zip(results) {
-                    support.cards.finish(key, result);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            })
+            .detach();
+        }
+    })
+    .detach();
+}
+
+type Shown = (String, Result<DecisionCard, Error>);
+
+fn finish(hub: &mut Hub, client: &Client, shown: Vec<Shown>, cx: &mut Context<Hub>) {
+    // Another account has cards of its own.
+    if client.account_changed() {
+        return;
+    }
+    for (key, result) in shown {
+        hub.decision_support.cards.finish(&key, result);
+    }
+    cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Cards, Error, Instant, State};
+    use subspace_api_client::model::DecisionStatus;
+    use subspace_api_client::reference_cards::DecisionCard;
+
+    #[test]
+    fn a_failure_that_passes_keeps_a_preview_and_a_refusal_does_not() {
+        let card = || DecisionCard {
+            identifier: "D-00042-EXA".into(),
+            title: "Ship it?".into(),
+            status: DecisionStatus::Accepted,
+            version: None,
+        };
+        for (error, kept) in [
+            (Error::UnexpectedStatus(503), true),
+            (Error::Network, true),
+            (Error::NotFound, false),
+            (Error::SignInNeeded, false),
+            (Error::Forbidden, false),
+        ] {
+            let mut cards = Cards::default();
+            assert!(cards.start("D-00042-EXA", Instant::now()));
+            cards.finish("D-00042-EXA", Ok(card()));
+            cards.finish("D-00042-EXA", Err(error));
+            let loaded = matches!(cards.state("D-00042-EXA"), Some(State::Loaded(_)));
+            assert_eq!(loaded, kept, "after {error}");
+        }
     }
 }

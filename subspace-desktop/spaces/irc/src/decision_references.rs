@@ -31,29 +31,10 @@ pub(crate) use cache::want;
 /// One observation belongs to the account and origin that read it.
 struct Observation {
     client: Option<Client>,
-    /// None while the API is not known to support decision references.
-    reader: Option<Reader>,
+    /// Whether the account is a person, who can answer a question. None while
+    /// the API is not known to support decision references.
+    person: Option<bool>,
     checked: Instant,
-}
-
-/// What the API said of itself and the signed-in account.
-#[derive(Clone, Copy)]
-pub(crate) struct Reader {
-    /// A person can answer a question; an agent cannot.
-    pub human: bool,
-    /// Whether it answers references with cards.
-    pub cards: bool,
-}
-
-impl Reader {
-    fn read(client: &Client) -> Option<Self> {
-        let supported = client.supports_decision_identifiers() == Ok(true);
-        let me = supported.then(|| client.me().ok()).flatten()?;
-        Some(Self {
-            human: me.kind == "human",
-            cards: client.serves_reference_cards(&me),
-        })
-    }
 }
 
 #[derive(Default)]
@@ -65,13 +46,17 @@ pub(crate) struct Support {
 
 impl Support {
     pub(crate) fn client(&self) -> Option<&Client> {
-        self.reader().map(|(client, _)| client)
+        self.observed
+            .as_ref()
+            .filter(|observed| observed.person.is_some())?
+            .client
+            .as_ref()
+            .filter(|client| !client.account_changed())
     }
 
-    pub(crate) fn reader(&self) -> Option<(&Client, Reader)> {
-        let observed = self.observed.as_ref()?;
-        let client = observed.client.as_ref()?;
-        (!client.account_changed()).then_some((client, observed.reader?))
+    pub(crate) fn is_person(&self) -> bool {
+        let observed = self.observed.as_ref();
+        observed.is_some_and(|observed| observed.person == Some(true))
     }
 
     pub(crate) fn probe(
@@ -94,8 +79,13 @@ impl Support {
         }
         let read = cx.background_spawn(async move {
             let client = connect().ok();
+            let supported = client
+                .as_ref()
+                .filter(|client| client.supports_decision_identifiers() == Ok(true));
             Observation {
-                reader: client.as_ref().and_then(Reader::read),
+                person: supported
+                    .and_then(|client| client.me().ok())
+                    .map(|me| me.kind == "human"),
                 client,
                 checked: Instant::now(),
             }
@@ -118,7 +108,7 @@ impl Support {
                 .as_ref()
                 .is_some_and(Client::account_changed);
             !account_changed
-                && (observed.reader.is_some() || observed.checked.elapsed() < CAPABILITY_RETRY)
+                && (observed.person.is_some() || observed.checked.elapsed() < CAPABILITY_RETRY)
         })
     }
 }
@@ -158,7 +148,7 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     let identifier = identifier.to_owned();
     if let Some(hub) = hub.upgrade() {
         hub.update(cx, |hub, cx| {
-            cache::read(hub, std::iter::once(identifier.clone()), 1, cx);
+            cache::read(hub, [identifier.clone()], cx);
         });
     }
     cx.new(|cx| Preview {
@@ -171,29 +161,13 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     .into()
 }
 
-/// What each of `identifiers` shows: from a card when the API serves `cards`,
-/// else from the decision.
-fn read_previews(
-    client: &Client,
-    identifiers: &[String],
-    cards: bool,
-) -> Vec<Result<DecisionCard, Error>> {
-    let cards = cards.then(|| client.decision_cards(identifiers));
-    let mut cards = cards.into_iter().flatten();
-    let preview = |identifier: &String| {
-        let card = cards.next().flatten();
-        card.unwrap_or_else(|| read_preview(client, identifier))
-    };
-    identifiers.iter().map(preview).collect()
-}
-
 fn read_preview(client: &Client, identifier: &str) -> Result<DecisionCard, Error> {
     let item = client.decision(identifier)?.item;
     Ok(DecisionCard {
         identifier: item.identifier.unwrap_or_else(|| identifier.to_owned()),
         title: item.title,
         status: item.status,
-        version: item.version.unwrap_or_default(),
+        version: item.version,
     })
 }
 

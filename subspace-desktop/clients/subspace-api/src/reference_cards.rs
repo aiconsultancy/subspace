@@ -3,15 +3,15 @@
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::model::{DecisionStatus, LastActivity, Me, Person, PullRequestSummary};
-use crate::search_cache::{self, Cache, Source};
+use crate::model::{DecisionStatus, LastActivity, Person, PullRequestSummary};
+use crate::search_cache::{Cache, Source};
 use crate::{Backend, Client, Error, transport};
 
 /// The most references that one call takes.
-pub(crate) const MAX_REFERENCES: usize = 50;
+const MAX_REFERENCES: usize = 50;
 
-/// What the call said of one reference: nothing when it gave no card that this
-/// client can read, as an older server does. The record is then to be read.
+/// What the server said of one reference: nothing when it gave no card that
+/// this client can read, as an older one does. The record is then to be read.
 pub type Answer<C> = Option<Result<C, Error>>;
 
 #[derive(Clone, Deserialize)]
@@ -53,30 +53,20 @@ pub struct DecisionCard {
     pub identifier: String,
     pub title: String,
     pub status: DecisionStatus,
-    pub version: u32,
+    /// Absent from a server of an earlier build.
+    pub version: Option<u32>,
 }
 
 // qual:allow(coupling, oi) reason: "The cards are one call of the client, with its transport and the search cache behind them."
 impl Client {
-    /// Whether the server of `me` answers references with cards.
-    pub fn serves_reference_cards(&self, me: &Me) -> bool {
-        self.backend == Backend::Subspace && me.has_feature("referenceCards")
-    }
-
     pub(crate) fn issue_cards(&self, references: &[&str]) -> Vec<Answer<IssueCard>> {
         let cache = Cache::for_client(self, Source::Issues);
         let answers = self.cards("issue", references);
         if let Some(cache) = cache {
-            let cards = answers.iter().flatten().flatten();
-            cache.add_absent(cards.map(search_cache::issue_card));
-            // A removal ends the cache's lease, so it comes last.
             let gone = references.iter().zip(&answers);
             let gone = gone.filter(|(_, answer)| matches!(answer, Some(Err(Error::NotFound))));
-            cache.remove(
-                &gone
-                    .map(|(key, _)| key.to_ascii_uppercase())
-                    .collect::<Vec<_>>(),
-            );
+            let gone = gone.map(|(key, _)| key.to_ascii_uppercase());
+            cache.remove(&gone.collect::<Vec<_>>());
         }
         answers
     }
@@ -93,6 +83,9 @@ impl Client {
             let items = self.resolve(references);
             let answer = |reference: &&str| match &items {
                 Ok(items) => card(items, kind, reference),
+                // In the middle of an upgrade an older server can answer the
+                // call, and then this is not about a record.
+                Err(Error::NotFound) => None,
                 Err(error) => Some(Err(*error)),
             };
             references.iter().map(answer).collect::<Vec<_>>()
@@ -103,10 +96,16 @@ impl Client {
             .collect()
     }
 
+    /// What the server says of `references`, which is nothing when it has no
+    /// cards.
     fn resolve(&self, references: &[&str]) -> Result<Vec<Value>, Error> {
         #[derive(Deserialize)]
         struct Reply {
             items: Vec<Value>,
+        }
+        let named = |features: Vec<String>| features.iter().any(|name| name == "referenceCards");
+        if self.backend != Backend::Subspace || !self.known_features().map(named)? {
+            return Ok(Vec::new());
         }
         let url = self.endpoint(&["resolve"], &[])?;
         let body = json!({ "references": references });

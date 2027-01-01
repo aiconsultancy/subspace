@@ -71,7 +71,7 @@ only a stream tells of a change. It is asked for again when a stream opens or
 ends, when access changes and after a 401 or 403. An answer that one of these
 overtakes on its way is not used.
 
-Nothing else rests on it. Who is signed in, whose draft this is and what
+The calls for cards below also rest on it, and nothing else does. Who is signed in, whose draft this is and what
 somebody may see is asked each time, as before, and a document write asks again
 before it is sent. Each write of a draft follows a read of that draft, which
 finds an ended sign-in or a lost service as well.
@@ -116,14 +116,12 @@ from the document.
 | Issues | 20 | 1 |
 | Decisions | 20 | 1 |
 
-`references_that_wait_share_a_call_of_up_to_fifty` and
+`the_references_of_one_request_take_one_call` and
 `all_decisions_of_a_frame_take_one_call_and_hovering_none` count them.
 
-An API without `referenceCards` in the features of `GET /api/v1/me` is read as
-before. So is a reference that gets no card, or one that lacks any of these
-facts, as from a server of an earlier build. An issue that was only mentioned
-enters the local search index with its title and summary, without its
-description.
+An API without `referenceCards` among its features is read as before. So is a
+reference that gets no card that the desktop can read, and every one when the
+call itself is not found, as from a server of an earlier build.
 
 ## Decision questions
 
@@ -131,7 +129,7 @@ A captain's question was read every 20 seconds for as long as it was open, up to
 12 in each conversation. All open questions of all conversations now share one
 clock (`decision_questions/clock.rs`) and one call for their cards. Only one
 whose card has another version or status is read in full, as is one that could
-not be read before.
+not be read before, or whose answer could not be confirmed.
 
 | Ten minutes, 12 open questions | Before | After |
 |---|---:|---:|
@@ -139,7 +137,9 @@ not be read before.
 | Calls for cards | 0 | 30 |
 | Reads of who is signed in | 12 | 1 |
 
-`ten_minutes_take_one_small_call_for_each_turn_of_the_clock` counts them.
+`ten_minutes_take_one_small_call_for_each_turn_of_the_clock` counts them, and
+one more read of `GET /api/v1/me` for the features, which all calls share until
+the next stream opens. Without a stream, each call asks for them first.
 
 A version says nothing of an archived project, of a document to approve that
 the person may no longer see or of a captain's new IRC account. Each open

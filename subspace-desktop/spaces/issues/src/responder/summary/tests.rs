@@ -3,63 +3,49 @@ use serde_json::{Value, json};
 use subspace_framework::contracts::issues::IssueSummary;
 use subspace_issues_core::test_support::row;
 
-/// The issue as its own endpoint gives it, and as its card does.
-fn issue() -> [Value; 2] {
+/// The issue as its own endpoint gives it.
+fn detail(checks: &Value) -> Value {
     let mut detail = row("1", "Fixture tile");
     detail["type"] = json!("tracker");
     detail["todos"] = json!([]);
     detail["assignee"] = json!({"userId":"agent", "displayName":"andromeda", "kind":"agent", "isFormerMember":false, "agent":{"rank":"captain", "fleet":"fixture-fleet", "ship":"fixture-ship"}});
-    detail["owner"] = json!({"userId":"owner", "displayName":"Rosa Fixture", "kind":"human", "isFormerMember":false});
+    detail["owner"] = json!({"userId":"owner", "displayName":"Rosa Fixture", "kind":"human", "isFormerMember":false, "agent":null});
     detail["progress"] =
         json!({"done":3,"total":7,"canceled":0,"duplicate":0,"sample":[],"hasMore":false});
-    detail["pullRequestSummary"] = json!({"total":5,"open":1,"closed":0,"merged":4,"closingPending":0,"checksState":"success"});
+    detail["pullRequestSummary"] =
+        json!({"total":5,"open":1,"closed":0,"merged":4,"closingPending":0,"checksState":checks});
     detail["dueDate"] = json!("2026-11-20");
     detail["readyForAgents"] = json!(true);
-    detail["lastActivity"] = json!({"kind":"comment.created", "occurredAt":"2026-11-16T12:00:00Z", "actor":{"type":"agent","userId":"agent","label":"andromeda"}});
-    let member = |person: &Value| {
-        let keys = ["userId", "displayName", "kind", "isFormerMember"];
-        let mut member: serde_json::Map<_, _> = keys
-            .map(|key| (key.to_owned(), person[key].clone()))
-            .into_iter()
-            .collect();
-        let rank = person
-            .get("agent")
-            .map(|agent| json!({"rank": agent["rank"]}));
-        member.insert("agent".into(), rank.into());
-        Value::Object(member)
-    };
-    let mut card = json!({});
-    for key in [
-        "identifier",
-        "type",
-        "title",
-        "summary",
-        "archivedAt",
-        "priority",
-        "dueDate",
-        "readyForAgents",
-        "pullRequestSummary",
-        "lastActivity",
-    ] {
-        card[key] = detail[key].clone();
-    }
-    card["state"] = json!({"type": detail["state"]["type"], "name": detail["state"]["name"]});
-    card["progress"] = json!({"done": 3, "total": 7});
-    card["assignee"] = member(&detail["assignee"]);
-    card["owner"] = member(&detail["owner"]);
-    [detail, card]
+    detail["lastActivity"] = json!({"kind":"comment.created", "occurredAt":"2026-11-16T12:00:00Z", "actor":{"type":"agent","userId":"agent","person":detail["assignee"],"label":null}});
+    detail
 }
 
-/// What Channels is told of the issue by a server with `features`.
-fn resolved(features: &'static [&'static str]) -> IssueSummary {
+/// Its card, in the shape that the API gives one.
+fn card(detail: &Value) -> Value {
+    let agent = json!({"userId":"agent","displayName":"andromeda","isFormerMember":false,"kind":"agent","agent":{"rank":"captain"}});
+    json!({
+        "identifier": "SUB-1", "type": "tracker", "title": "Fixture tile",
+        "summary": detail["summary"], "archivedAt": null, "parent": null,
+        "state": {"type": detail["state"]["type"], "name": detail["state"]["name"]},
+        "lastActivityAt": "2026-11-16T12:00:00Z", "progress": {"total": 7, "done": 3},
+        "assignee": agent, "owner": detail["owner"], "priority": 2, "dueDate": "2026-11-20",
+        "readyForAgents": true, "pullRequestSummary": {"total": 5, "open": 1, "closed": 0,
+            "merged": 4, "closingPending": 0, "lastObservedAt": "2026-11-16T12:00:00Z"},
+        "lastActivity": {"kind": "comment.created", "occurredAt": "2026-11-16T12:00:00Z",
+            "actor": {"type": "agent", "person": agent, "label": null}},
+    })
+}
+
+/// What Channels is told of the issue by a server with `features`, which
+/// knows the state of the `checks` if it can.
+fn resolved(features: &'static [&'static str], checks: Value) -> IssueSummary {
     let fixture = offline_with(move |request| {
-        let [detail, card] = issue();
+        let detail = detail(&checks);
         let reply = match request.path.as_str() {
             "/api/v1/me" => json!({"userId": "me", "kind": "human", "displayName": "Ada",
                 "features": features}),
-            "/api/v1/resolve" => json!({"items": [
-                {"reference": "SUB-1", "kind": "issue", "status": "available", "issue": card}
-            ]}),
+            "/api/v1/resolve" => json!({"items": [{"reference": "SUB-1", "kind": "issue",
+                "status": "available", "issue": card(&detail)}]}),
             "/api/v1/issues/SUB-1" if features.is_empty() => detail,
             "/api/v1/issues/SUB-1" => return Some((500, String::new())),
             _ => return None,
@@ -77,7 +63,7 @@ fn resolved(features: &'static [&'static str]) -> IssueSummary {
 }
 #[test]
 fn api_card_preserves_optional_tile_facts_through_the_responder() {
-    let issue = resolved(&[]);
+    let issue = resolved(&[], json!("success"));
     assert!(issue.tracker);
     assert_eq!(issue.priority(), Some(2));
     assert_eq!(issue.assignee.as_deref(), Some("andromeda"));
@@ -108,10 +94,10 @@ fn api_card_preserves_optional_tile_facts_through_the_responder() {
 }
 #[test]
 fn a_card_says_all_that_the_issue_itself_says_on_a_tile() {
-    let card = resolved(&["referenceCards"]);
+    let card = resolved(&["referenceCards"], Value::Null);
     assert_eq!(card.assignee_rank(), Some("captain"));
     // Neither may be printed, as both are content of an issue.
-    assert!(same_but_address(card, resolved(&[])));
+    assert!(same_but_address(card, resolved(&[], Value::Null)));
 }
 
 /// Each fixture serves from an address of its own.

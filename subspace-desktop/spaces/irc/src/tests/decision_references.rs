@@ -126,17 +126,19 @@ fn all_decisions_of_a_frame_take_one_call_and_hovering_none(cx: &mut TestAppCont
             let asked: serde_json::Value = serde_json::from_str(&request.body).unwrap();
             let asked = asked["references"].as_array().unwrap().iter();
             let card = |id: &serde_json::Value| {
+                // A server of an earlier build gives no version, which no one
+                // sees here.
                 json!({"reference": id, "kind": "decision", "status": "available", "decision": {
-                    "identifier": id, "title": TITLE, "status": "accepted", "version": 1}})
+                    "identifier": id, "title": TITLE, "status": "accepted"}})
             };
             let items: Vec<_> = asked.map(card).collect();
             (200, json!({ "items": items }).to_string())
         }
         _ => (200, json!({"items": [{"identifier": ID}]}).to_string()),
     });
-    let text = (1..=20).map(|number| format!("D-{number:05}-EXA"));
-    let text = text.collect::<Vec<_>>().join(" ");
-    let (_, hub, (), cx) = open_with_message(cx, |cx| install(&mock, cx), &text);
+    let named = (1..=20).map(|number| format!("D-{number:05}-EXA"));
+    let named: Vec<_> = named.collect();
+    let (_, hub, (), cx) = open_with_message(cx, |cx| install(&mock, cx), &named.join(" "));
     render(cx);
     // Each message is a row of its own, all of one frame.
     let room = channel("#subspace");
@@ -159,12 +161,19 @@ fn all_decisions_of_a_frame_take_one_call_and_hovering_none(cx: &mut TestAppCont
     for expected in ["-EXA", TITLE, "Accepted"] {
         assert!(text.contains(expected), "{expected} in {text}");
     }
-    let paths: Vec<_> = mock.requests().into_iter().map(|it| it.path).collect();
-    let called = |lead: &str| paths.iter().filter(|it| it.starts_with(lead)).count();
-    assert_eq!(
-        called("/api/v1/resolve"),
-        2,
-        "one for each frame: {paths:?}"
+    let requests = mock.requests();
+    let asked = requests.iter().filter(|it| it.path == "/api/v1/resolve");
+    let asked = asked.map(|it| {
+        let body: serde_json::Value = serde_json::from_str(&it.body).unwrap();
+        serde_json::from_value(body["references"].clone()).unwrap()
+    });
+    let mut asked: Vec<Vec<String>> = asked.collect();
+    asked.iter_mut().for_each(|it| it.sort());
+    let later = ["D-00050-EXA", "D-00051-EXA"].map(String::from);
+    assert_eq!(asked, [named, later.into()], "one call for each frame");
+    assert!(
+        !requests
+            .iter()
+            .any(|it| it.path.starts_with("/api/v1/decisions/"))
     );
-    assert_eq!(called("/api/v1/decisions/"), 0);
 }

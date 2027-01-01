@@ -1,8 +1,8 @@
 use super::{
-    Hub, IrcSnapshot, ReadPriority, ReferenceCard, ResolvedReference, Shared, State, lock,
+    Hub, IrcSnapshot, ReadPriority, ReferenceCard, ResolvedReference, ScopeGeneration, Shared,
+    lock,
     worker::{Job, Task},
 };
-use crate::reference_cards::MAX_REFERENCES;
 use crate::resolution_cache::{
     ResolutionCache, ResolutionLookup, ResolutionOutcome, ResolutionRead,
 };
@@ -72,7 +72,7 @@ impl Hub {
         });
     }
 
-    /// The reader waits for the state, so that one call answers all of them.
+    /// Queues what `start` lets begin as one job, which one call answers.
     fn read_references(
         &self,
         identifiers: &[&str],
@@ -83,85 +83,83 @@ impl Hub {
         if profile_id != crate::PROFILE_ID || !state.references_live() {
             return;
         }
-        for identifier in identifiers {
-            if let Some(read) = start(&mut state.references, identifier) {
-                state.reference_errors.remove(identifier);
-                self.0
-                    .enqueue(&mut state, Task::Reference(read), ReadPriority::Reference);
-            }
+        let started = identifiers.iter();
+        let started = started.filter_map(|identifier| start(&mut state.references, identifier));
+        let reads: Vec<_> = started.collect();
+        if reads.is_empty() {
+            return;
         }
+        for read in &reads {
+            state.reference_errors.remove(read.identifier());
+        }
+        self.0
+            .enqueue(&mut state, Task::References(reads), ReadPriority::Reference);
     }
 }
 
-/// Reads `job` and, from a server with cards, all other references that wait.
+/// Asks for the cards of `job`, and reads each record of which there is none.
 pub(super) fn resolve(shared: &Shared, job: Job) {
-    let cards = lock(&shared.state)
-        .snapshot
-        .me
-        .as_ref()
-        .is_some_and(|me| shared.client.serves_reference_cards(me));
     let generation = job.generation;
-    let waiting = shared
-        .queue
-        .references(if cards { MAX_REFERENCES - 1 } else { 0 });
-    let reads: Vec<_> = std::iter::once(job)
-        .chain(waiting)
-        .filter_map(|job| still_wanted(shared, job))
-        .collect();
+    let Task::References(mut reads) = job.task else {
+        return;
+    };
+    reads.retain(|read| still_wanted(shared, generation, read));
     if reads.is_empty() {
         return;
     }
     let identifiers: Vec<_> = reads.iter().map(ResolutionRead::identifier).collect();
-    let answers = if cards {
-        shared.client.issue_cards(&identifiers)
-    } else {
-        vec![None]
-    };
+    let answers = shared.client.issue_cards(&identifiers);
+    let (mut cards, mut unanswered) = (Vec::new(), Vec::new());
     for (read, answer) in reads.into_iter().zip(answers) {
-        let result = match answer {
-            Some(card) => card.map(ReferenceCard::from_card),
-            None => {
-                let detail = shared.client.issue(read.identifier());
-                detail.map(ReferenceCard::from_detail)
-            }
-        };
-        let mut state = lock(&shared.state);
-        if !state.current(generation) {
-            return;
+        match answer {
+            Some(card) => cards.push((read, card.map(ReferenceCard::from_card))),
+            None => unanswered.push(read),
         }
-        finish(&mut state, read, result);
-        state.changed();
+    }
+    finish(shared, generation, cards);
+    for read in unanswered {
+        if still_wanted(shared, generation, &read) {
+            let detail = shared.client.issue(read.identifier());
+            let card = detail.map(ReferenceCard::from_detail);
+            finish(shared, generation, vec![(read, card)]);
+        }
     }
 }
 
-fn finish(state: &mut State, read: ResolutionRead, result: Result<ReferenceCard, crate::Error>) {
-    if !state.references.is_pending(&read) {
+type Resolved = (ResolutionRead, Result<ReferenceCard, crate::Error>);
+
+fn finish(shared: &Shared, generation: ScopeGeneration, resolved: Vec<Resolved>) {
+    let mut state = lock(&shared.state);
+    if !state.current(generation) {
         return;
     }
-    let outcome = match result {
-        Ok(card) => ResolutionOutcome::Available(card),
-        Err(crate::Error::NotFound) => ResolutionOutcome::Unavailable,
-        Err(error) => {
-            let denied = matches!(error, crate::Error::SignInNeeded | crate::Error::Forbidden);
-            state
-                .reference_errors
-                .insert(read.identifier(), error.into());
-            if denied {
-                ResolutionOutcome::Denied
-            } else {
-                ResolutionOutcome::Error
-            }
+    for (read, result) in resolved {
+        if !state.references.is_pending(&read) {
+            continue;
         }
-    };
-    state.references.finish(read, outcome, Instant::now());
+        let outcome = match result {
+            Ok(card) => ResolutionOutcome::Available(card),
+            Err(crate::Error::NotFound) => ResolutionOutcome::Unavailable,
+            Err(error) => {
+                let denied = matches!(error, crate::Error::SignInNeeded | crate::Error::Forbidden);
+                state
+                    .reference_errors
+                    .insert(read.identifier(), error.into());
+                if denied {
+                    ResolutionOutcome::Denied
+                } else {
+                    ResolutionOutcome::Error
+                }
+            }
+        };
+        state.references.finish(read, outcome, Instant::now());
+    }
+    state.changed();
 }
 
-/// The read of `job`, if it is still the read wanted in the current
-/// generation: a job superseded while it queued makes no request.
-fn still_wanted(shared: &Shared, job: Job) -> Option<ResolutionRead> {
-    let Task::Reference(read) = job.task else {
-        return None;
-    };
+/// Whether `read` is still the read wanted in the current generation: one
+/// superseded meanwhile makes no request.
+fn still_wanted(shared: &Shared, generation: ScopeGeneration, read: &ResolutionRead) -> bool {
     let state = lock(&shared.state);
-    (state.current(job.generation) && state.references.is_pending(&read)).then_some(read)
+    state.current(generation) && state.references.is_pending(read)
 }

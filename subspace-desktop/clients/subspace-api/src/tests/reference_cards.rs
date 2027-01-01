@@ -1,17 +1,17 @@
-//! References that wait share one call, and a server whose cards say too
-//! little is asked for each record.
-use super::{client, common, detail, wait};
+//! The references of one request share one call, and a server without cards, or
+//! whose cards say too little, is asked for each record.
+use super::{client, common, detail, live::gate::Gate, wait};
 use crate::hub::{Hub, HubStatus, IrcSnapshot, ReadError};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
-    atomic::{AtomicU16, Ordering},
+    atomic::{AtomicU16, AtomicUsize, Ordering},
 };
 use subspace_framework::client_test_support::{Mock, Request};
 
 const RESOLVE: &str = "/api/v1/resolve";
 
-fn me() -> (u16, String) {
+pub(crate) fn me() -> (u16, String) {
     let me = json!({"userId":"me","kind":"human","displayName":"Ada Fixture",
         "features":["referenceCards"]});
     (200, me.to_string())
@@ -21,7 +21,6 @@ fn me() -> (u16, String) {
 pub(crate) fn cards(request: &Request, card: impl Fn(&str) -> Value) -> (u16, String) {
     let body: Value = serde_json::from_str(&request.body).unwrap();
     let references = body["references"].as_array().unwrap();
-    assert!(references.len() <= crate::reference_cards::MAX_REFERENCES);
     let card = |reference: &Value| {
         let mut card = card(reference.as_str().unwrap());
         card["reference"] = reference.clone();
@@ -31,7 +30,7 @@ pub(crate) fn cards(request: &Request, card: impl Fn(&str) -> Value) -> (u16, St
     (200, json!({ "items": items }).to_string())
 }
 
-pub(crate) fn issue_card(key: &str) -> Value {
+fn issue_card(key: &str) -> Value {
     json!({"kind":"issue","status":"available","issue":{
         "identifier":key,"type":"issue","title":format!("About {key}"),
         "summary":"Keep context","state":{"type":"started","name":"Started"},
@@ -40,7 +39,7 @@ pub(crate) fn issue_card(key: &str) -> Value {
         "readyForAgents":true,"pullRequestSummary":null,"lastActivity":null}})
 }
 
-fn missing() -> Value {
+pub(crate) fn missing() -> Value {
     json!({"kind":"issue","status":"missing","issue":null})
 }
 
@@ -72,7 +71,7 @@ fn connected(mock: &Mock) -> Hub {
 }
 
 #[test]
-fn references_that_wait_share_a_call_of_up_to_fifty() {
+fn the_references_of_one_request_take_one_call() {
     let mock = Mock::new(|request| match request.path.as_str() {
         "/api/v1/me" => me(),
         RESOLVE => cards(request, |key| match key {
@@ -93,16 +92,34 @@ fn references_that_wait_share_a_call_of_up_to_fifty() {
     hub.refresh_references(&all, crate::PROFILE_ID);
     wait(&hub, |_| hub.reference_version() != version);
     assert_eq!(sent(&mock), [2, 0]);
-    resolve(&hub, &identifiers(120));
-    assert_eq!(sent(&mock), [4, 0]);
     hub.stop();
 }
 
-/// Resolves twenty references on a server that answers them with `card`.
-fn read_each(promised: bool, card: fn(&str) -> Value, calls: usize) {
+#[test]
+fn more_references_than_one_call_takes_are_answered_in_order() {
+    let mock = Mock::new(|request| match request.path.as_str() {
+        "/api/v1/me" => me(),
+        _ => cards(request, |key| {
+            json!({"kind":"decision","decision":{
+                "identifier":key,"title":"Ship it?","status":"accepted"}})
+        }),
+    });
+    let asked: Vec<_> = (1..=120)
+        .map(|number| format!("D-{number:05}-SUB"))
+        .collect();
+    let answers = client(&mock).decision_cards(&asked);
+    let answered = answers
+        .into_iter()
+        .map(|card| card.unwrap().unwrap().identifier);
+    assert_eq!(answered.collect::<Vec<_>>(), asked);
+    assert_eq!(sent(&mock), [3, 0]);
+}
+
+/// Resolves twenty references on a server that answers them with `reply`.
+fn read_each(reply: impl Fn(&Request) -> (u16, String) + Send + Sync + 'static, calls: usize) {
     let mock = Mock::new(move |request| match request.path.as_str() {
-        "/api/v1/me" if promised => me(),
-        RESOLVE => cards(request, card),
+        "/api/v1/me" if calls > 0 => me(),
+        RESOLVE => reply(request),
         path => match path.strip_prefix("/api/v1/issues/SUB-") {
             Some("20") => (404, String::new()),
             Some(number) => (200, detail(number).to_string()),
@@ -120,21 +137,55 @@ fn read_each(promised: bool, card: fn(&str) -> Value, calls: usize) {
 
 #[test]
 fn a_server_without_cards_is_asked_for_each_record() {
-    read_each(false, issue_card, 0);
+    read_each(|request| cards(request, issue_card), 0);
 }
 
 #[test]
-fn a_server_whose_cards_say_too_little_is_asked_for_each_record() {
-    // One built before cards had every fact of a hover card.
+fn a_server_of_an_earlier_build_is_asked_for_each_record() {
+    // One whose cards lacked what a hover card shows.
     let short = |key: &str| {
         let mut card = issue_card(key);
         card["issue"].as_object_mut().unwrap().remove("priority");
         card
     };
-    read_each(true, short, 1);
-    // An older one still answers in the middle of an upgrade.
+    read_each(move |request| cards(request, short), 1);
+    // In the middle of an upgrade one without issue cards can answer, or one
+    // that has no such call at all.
     let other = |_: &str| json!({"kind":"chatUpload","status":"missing","upload":null});
-    read_each(true, other, 1);
+    read_each(move |request| cards(request, other), 1);
+    read_each(|_| (404, String::new()), 1);
+}
+
+#[test]
+fn a_reference_that_changes_during_its_read_is_read_once_more_and_no_oftener() {
+    for promised in [true, false] {
+        let (gate, hold) = Gate::new();
+        let first = AtomicUsize::new(0);
+        let mock = Mock::new(move |request| {
+            let read = request.path == RESOLVE || request.path == "/api/v1/issues/SUB-1";
+            if read && first.fetch_add(1, Ordering::SeqCst) == 0 {
+                hold.pass();
+            }
+            match request.path.as_str() {
+                "/api/v1/me" if promised => me(),
+                RESOLVE => cards(request, issue_card),
+                path => match path.strip_prefix("/api/v1/issues/SUB-") {
+                    Some(number) => (200, detail(number).to_string()),
+                    None => common(request),
+                },
+            }
+        });
+        let hub = connected(&mock);
+        hub.resolve_references(&["SUB-1", "SUB-2"], crate::PROFILE_ID);
+        gate.holds(1);
+        // A command changed one, and another message names a third.
+        hub.refresh_references(&["SUB-2"], crate::PROFILE_ID);
+        hub.resolve_references(&["SUB-3"], crate::PROFILE_ID);
+        drop(gate);
+        wait(&hub, |_| hub.irc_snapshot().cards().len() == 3);
+        assert_eq!(sent(&mock), if promised { [3, 0] } else { [0, 3] });
+        hub.stop();
+    }
 }
 
 #[test]

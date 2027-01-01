@@ -1,13 +1,12 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
 use subspace_framework::client_test_support::{Mock, Request};
 use subspace_framework::search::{Policy, Query, Ranking, Service};
 
 use crate::native::test_lease;
-use crate::tests::{common, decisions, detail, page, row};
+use crate::tests::{common, decisions, detail, page, reference_cards, row};
 use crate::{Client, DecisionQuery, IssueQuery, NativeLease, PageRequest};
 
 use super::{Cache, Source, current_scope, project_access_changed};
@@ -16,10 +15,7 @@ thread_local! {
     pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
 }
 
-/// The verified account belongs to the process: these tests take turns.
-static TURN: Mutex<()> = Mutex::new(());
-
-struct TestCache(PathBuf, #[allow(dead_code)] MutexGuard<'static, ()>);
+struct TestCache(PathBuf);
 
 impl Drop for TestCache {
     fn drop(&mut self) {
@@ -32,9 +28,8 @@ impl Drop for TestCache {
 fn fixture(
     respond: impl Fn(&Request) -> (u16, String) + Send + Sync + 'static,
 ) -> (TestCache, Service, Mock, Client) {
-    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let path = std::env::temp_dir().join(format!("subspace-cache-{}", uuid::Uuid::new_v4()));
-    let temp = TestCache(path, turn);
+    let temp =
+        TestCache(std::env::temp_dir().join(format!("subspace-cache-{}", uuid::Uuid::new_v4())));
     let sources = [Source::Issues, Source::Decisions, Source::Projects];
     let service = Service::open(
         temp.0.clone(),
@@ -71,6 +66,8 @@ fn fixture(
 fn reply(request: &Request) -> (u16, String) {
     let path = request.path.split('?').next().unwrap();
     match path {
+        "/api/v1/me" => reference_cards::me(),
+        "/api/v1/resolve" => reference_cards::cards(request, |_| reference_cards::missing()),
         "/api/v1/issues" if request.path.contains("q=oversized") => {
             (200, page(vec![row("9")], None))
         }
@@ -211,7 +208,7 @@ fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fe
 
     assert_indexed(&service, id);
     assert_oversized_text_is_retained(&client, &service);
-
+    assert_gone_issue_leaves_the_search(&client, &service);
     let retained = client.cached_issue("SUB-7").unwrap();
     assert_eq!(
         retained.current().unwrap().description.as_deref(),
@@ -277,24 +274,7 @@ fn assert_oversized_text_is_retained(client: &Client, service: &Service) {
     );
 }
 
-#[test]
-fn an_issue_that_is_only_mentioned_is_found_and_one_that_is_gone_is_not() {
-    use crate::tests::reference_cards::{cards, issue_card};
-    let (_temp, service, _mock, client) = fixture(|request| match request.path.as_str() {
-        "/api/v1/resolve" => cards(request, |key| match key {
-            "SUB-9" => json!({"kind":"issue","status":"missing","issue":null}),
-            key => issue_card(key),
-        }),
-        _ => reply(request),
-    });
-    for known in ["SUB-7", "SUB-9"] {
-        client.issue(known).unwrap();
-    }
-    client.issue_cards(&["SUB-7", "SUB-9", "SUB-30"]);
-    let about = hits(&service, "About");
-    assert_eq!(about.len(), 1, "no card replaces a record");
-    assert_eq!(about[0].document.navigation, "SUB-30");
-    assert!(client.cached_issue("SUB-7").is_some());
-    assert!(client.cached_issue("SUB-9").is_none());
-    assert!(hits(&service, "retained long note").is_empty());
+fn assert_gone_issue_leaves_the_search(client: &Client, service: &Service) {
+    client.issue_cards(&["SUB-9"]);
+    assert!(hits(service, "retained long note").is_empty());
 }

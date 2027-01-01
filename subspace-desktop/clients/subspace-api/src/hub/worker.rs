@@ -50,7 +50,8 @@ pub(super) enum Task {
     Recheck(String),
     /// A live hint: the list's first pages again, keeping paged rows.
     ListHead(ListQuery),
-    Reference(crate::resolution_cache::ResolutionRead),
+    /// The references that one request asked for.
+    References(Vec<crate::resolution_cache::ResolutionRead>),
     Discussion(super::comments::DraftKey),
     /// The open issue's to-do lists and their items.
     Todos(String),
@@ -159,10 +160,6 @@ impl Queue {
             self.ready.notify_one();
         }
     }
-    /// Takes up to `most` of the references that wait.
-    pub fn references(&self, most: usize) -> Vec<Job> {
-        lock(&self.pending).jobs.references(most)
-    }
     fn next(&self) -> Option<Job> {
         let mut pending = lock(&self.pending);
         loop {
@@ -171,7 +168,7 @@ impl Queue {
             }
             let references = !pending.reference_active;
             if let Some(job) = pending.jobs.pop_for(references) {
-                pending.reference_active |= matches!(job.task, Task::Reference(_));
+                pending.reference_active |= matches!(job.task, Task::References(_));
                 #[cfg(test)]
                 {
                     pending.taken += 1;
@@ -210,7 +207,7 @@ fn reader(weak: Weak<Shared>, queue: Arc<Queue>) {
     while let Some(job) = queue.next() {
         let _lease = ReaderLease {
             queue: &queue,
-            reference: matches!(job.task, Task::Reference(_)),
+            reference: matches!(job.task, Task::References(_)),
         };
         let Some(shared) = weak.upgrade() else {
             return;
@@ -288,7 +285,7 @@ fn dispatch(shared: &Shared, job: Job) {
         Task::ListHead(query) => list::head(shared, &job, query),
         Task::Discussion(key) => super::comments::check(shared, &job, key),
         Task::Todos(identifier) => super::todos::load(shared, &job, identifier),
-        Task::Reference(_) => super::reference::resolve(shared, job),
+        Task::References(_) => super::reference::resolve(shared, job),
     }
 }
 

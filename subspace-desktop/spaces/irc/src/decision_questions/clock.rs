@@ -29,26 +29,19 @@ async fn run(hub: WeakEntity<Hub>, cx: &mut AsyncApp) {
             return;
         };
         let (questions, decisions): (Vec<_>, Vec<_>) = questions.into_iter().unzip();
-        let cards = match client {
-            Some(client) => {
-                cx.background_spawn(async move { client.decision_cards(&decisions) })
-                    .await
-            }
-            None => vec![None; questions.len()],
-        };
-        for (question, card) in questions.iter().zip(cards) {
+        let cards = cx.background_spawn(async move { client.decision_cards(&decisions) });
+        for (question, card) in questions.iter().zip(cards.await) {
             _ = question.update(cx, |question, cx| question.check(card, cx));
         }
     }
 }
 
-type Waiting = (Option<Client>, Vec<(WeakEntity<Question>, String)>);
+type Waiting = (Client, Vec<(WeakEntity<Question>, String)>);
 
-/// The questions that wait, each with its decision, and the client to ask when
-/// the API has cards. Without any the clock stops.
+/// The questions that wait, each with its decision, and the client to ask.
+/// Without any the clock stops.
 fn waiting(hub: &mut Hub, cx: &mut Context<Hub>) -> Option<Waiting> {
-    let reader = hub.decision_support.reader();
-    let client = reader.and_then(|(client, reader)| reader.cards.then(|| client.clone()));
+    let client = hub.decision_support.client().cloned();
     let clock = &mut hub.decision_questions;
     let waits = |question: WeakEntity<Question>| {
         let decision = question.upgrade()?.read(cx).waits_for()?;
@@ -56,11 +49,11 @@ fn waiting(hub: &mut Hub, cx: &mut Context<Hub>) -> Option<Waiting> {
     };
     let waiting: Vec<_> = clock.questions.drain(..).filter_map(waits).collect();
     clock.questions = waiting.iter().map(|(it, _)| it.clone()).collect();
-    if waiting.is_empty() {
+    let client = client.filter(|_| !waiting.is_empty());
+    if client.is_none() {
         clock.running = None;
-        return None;
     }
-    Some((client, waiting))
+    Some((client?, waiting))
 }
 
 #[cfg(test)]
