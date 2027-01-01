@@ -155,12 +155,8 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   return links.some((p) => isClosed(p, a)) ? "satisfied" : "open";
 }
 
-export function requestStatus(
-  a: SavedAsk,
-  binding: { reference: string } | undefined,
-  linked: readonly Pull[],
-) {
-  return a.issue && binding?.reference !== a.issue ? "unverified" : disposition(a, linked);
+export function requestStatus(ask: SavedAsk, pulls: readonly Pull[] | undefined) {
+  return ask.issue && !pulls ? "unverified" : disposition(ask, pulls ?? []);
 }
 
 export const requestId = (shipId: string | null, id: string) =>

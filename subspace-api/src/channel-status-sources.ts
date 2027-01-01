@@ -410,17 +410,26 @@ function requestLinks(
   return Effect.gen(function* () {
     const issueIds = new Set(saved.flatMap(({ ask }) => (ask.issueId ? [ask.issueId] : [])));
     const bindings = yield* requestBindings(tx, org, projects, [...issueIds]);
-    const bound = new Map(bindings.map((binding) => [binding.id, binding]));
+    const byIssue = new Map(bindings.map((binding) => [binding.id, binding]));
+    const bound = new Map<SavedAsk, string>();
     const pullIds = new Set<string>();
     for (const { ask, projects: scope } of saved) {
-      if (!ask.issueId || (ask.kind !== "merge" && ask.kind !== "review")) continue;
-      const binding = bound.get(ask.issueId);
-      if (binding && binding.reference === ask.issue && (!scope || scope.has(binding.projectId)))
-        pullIds.add(binding.id);
+      const binding = ask.issueId ? byIssue.get(ask.issueId) : undefined;
+      if (!binding || binding.reference !== ask.issue || (scope && !scope.has(binding.projectId)))
+        continue;
+      bound.set(ask, binding.id);
+      if (ask.kind === "merge" || ask.kind === "review") pullIds.add(binding.id);
     }
     const scope = or(assigned, pullIds.size ? sql`i.id in (${ids([...pullIds])})` : undefined);
     const linked = projects.length && scope ? yield* pullSources(tx, org, projects, scope) : [];
-    return { bindings, linked };
+    const linkedByIssue = Map.groupBy(linked, (pull) => pull.issueId);
+    return {
+      linked,
+      requestPulls(ask: SavedAsk) {
+        const issue = bound.get(ask);
+        return issue ? (linkedByIssue.get(issue) ?? []) : undefined;
+      },
+    };
   });
 }
 
@@ -457,8 +466,8 @@ export function channelRequestSources(
       const projects = fleetProjects.get(fleet);
       return projects ? [{ ask, projects }] : [];
     });
-    const { bindings, linked } = yield* requestLinks(tx, actor.organisationId, visible, scoped);
-    return { fleetProjects, decisions, bindings, linked };
+    const { requestPulls } = yield* requestLinks(tx, actor.organisationId, visible, scoped);
+    return { fleetProjects, decisions, requestPulls };
   });
 }
 
@@ -540,7 +549,7 @@ export function channelStatusSources(
     const assigned = observe
       ? sql`u.agent_fleet_id=${fleet} ${workShips ? sql`and u.agent_ship_id in (${ids(workShips)})` : sql``}`
       : undefined;
-    const { bindings, linked } = yield* requestLinks(
+    const { requestPulls, linked } = yield* requestLinks(
       tx,
       actor.organisationId,
       visible,
@@ -586,7 +595,7 @@ export function channelStatusSources(
         const owner = assignments.find((a) => a.id === id);
         return requestOwner(fleet, id, owner?.rank, owner?.shipId);
       },
-      bindings,
+      requestPulls,
       linked,
       writeAudience: digest([
         assignment(actor.id),

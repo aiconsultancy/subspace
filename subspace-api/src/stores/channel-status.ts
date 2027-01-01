@@ -502,11 +502,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
 
     const actions = addressedAsks
       .flatMap(({ ask, shipId }) => {
-        const status = requestStatus(
-          ask,
-          source.bindings.find((binding) => binding.id === ask.issueId),
-          source.linked,
-        );
+        const status = requestStatus(ask, source.requestPulls(ask));
         if (status === "unverified" || status === "uncertain") {
           uncertain.add(shipId);
           uncertain.add(null);
@@ -912,11 +908,7 @@ export function reconcile<E = never>(
       actions.map((a) =>
         written.has(a.id)
           ? disposition(a, sources.linked)
-          : requestStatus(
-              a,
-              sources.bindings.find((binding) => binding.id === a.issueId),
-              sources.linked,
-            ),
+          : requestStatus(a, sources.requestPulls(a)),
       ),
     ]);
     if (privateWrite) {

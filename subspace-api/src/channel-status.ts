@@ -133,7 +133,7 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
         .actions.filter((ask) => ask.assigneeId === member.id)
         .map((ask) => ({ fleet, channel, ask })),
     );
-    const { decisions, fleetProjects, bindings, linked } = yield* channelRequestSources(
+    const { decisions, fleetProjects, requestPulls } = yield* channelRequestSources(
       tx,
       member,
       fleets,
@@ -141,8 +141,6 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
     );
     const asksByFleet = Map.groupBy(asks, ({ fleet }) => fleet);
     const decisionsByProject = Map.groupBy(decisions, (decision) => decision.projectId);
-    const bindingsByIssue = new Map(bindings.map((binding) => [binding.id, binding]));
-    const linkedByIssue = Map.groupBy(linked, (pull) => pull.issueId);
     return {
       items: fleets.map((fleetId) => {
         const scope = fleetProjects.get(fleetId);
@@ -151,13 +149,7 @@ function countedFleets(tx: SourceTx, member: Member, only?: string) {
         for (const project of scope)
           for (const decision of decisionsByProject.get(project) ?? []) actions.add(decision.id);
         for (const { channel, ask } of asksByFleet.get(fleetId) ?? []) {
-          const binding = ask.issueId ? bindingsByIssue.get(ask.issueId) : undefined;
-          const local = binding && scope.has(binding.projectId) ? binding : undefined;
-          const status = requestStatus(
-            ask,
-            local,
-            local ? (linkedByIssue.get(local.id) ?? []) : [],
-          );
+          const status = requestStatus(ask, requestPulls(ask));
           if (status === "open" || status === "uncertain") actions.add(requestId(channel, ask.id));
         }
         return { fleetId, count: actions.size };
