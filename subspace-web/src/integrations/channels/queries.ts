@@ -144,7 +144,8 @@ export function statusInterval(
   for (const item of items ?? []) {
     if (!item.checkedAt || item.freshness === "unverified") continue;
 
-    const remaining = Date.parse(item.checkedAt) + 180_000 - readAt;
+    // Five seconds more, as the local clock can be a little ahead of the server's.
+    const remaining = Date.parse(item.checkedAt) + 185_000 - readAt;
 
     // A server-confirmed lease already past the local clock indicates clock skew.
     if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
