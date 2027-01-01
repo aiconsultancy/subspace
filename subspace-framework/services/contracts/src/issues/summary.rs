@@ -21,10 +21,6 @@ pub struct IssueSummary {
     pub archived: bool,
     /// The assignee's display name.
     pub assignee: Option<String>,
-    /// Whether the responder has read only what a label shows, so optional
-    /// facts may be missing. [`Resolve::in_full`](super::Resolve::in_full)
-    /// asks for them.
-    pub partial: bool,
     details: Option<Box<details::Details>>,
 }
 
@@ -39,7 +35,6 @@ impl IssueSummary {
             tracker: false,
             archived: false,
             assignee: None,
-            partial: false,
             details: None,
         }
     }
