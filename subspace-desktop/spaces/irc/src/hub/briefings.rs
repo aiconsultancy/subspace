@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use gpui_kit::{App, Task};
 use subspace_api_client::{
     Error,
@@ -121,9 +122,27 @@ fn coverage(read_ok: bool, status: &ChannelStatus) -> Coverage {
 }
 
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
-type Reads = BTreeMap<String, Result<Vec<ChannelStatus>, Error>>;
+type Reads = BTreeMap<String, Answer>;
 use pace::Pace;
 use receipts::Receipt;
+
+/// What a fleet's read came back with, and when.
+struct Answer {
+    at: Instant,
+    /// The same moment, to compare with the times in it.
+    clock: DateTime<Utc>,
+    read: Result<Vec<ChannelStatus>, Error>,
+}
+
+impl Answer {
+    fn now(read: Result<Vec<ChannelStatus>, Error>) -> Self {
+        Self {
+            at: Instant::now(),
+            clock: Utc::now(),
+            read,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Feed {
@@ -210,31 +229,25 @@ impl Feed {
 
     /// Takes in one read of some or all fleets; the others keep what they
     /// had. Returns whether there is anything new to show.
-    fn apply(&mut self, reads: Reads) -> bool {
-        let now = Instant::now();
+    fn take_in(&mut self, reads: Reads) -> bool {
         let reconnected = std::mem::take(&mut self.reconnected);
         let mut news = !reconnected.is_empty();
-        for (fleet, read) in reads {
+        for (fleet, answer) in reads {
             // A pre-reconnect result cannot introduce requests or announcements.
             // Honour access refusals, but retain the previous view on stale success.
             let stale = reconnected.contains(&fleet);
             if !stale {
-                news |= self.checked.insert(fleet.clone(), now).is_none();
+                news |= self.checked.insert(fleet.clone(), answer.at).is_none();
             }
-            if !stale || read.is_err() {
-                news |= self.land(fleet, read, now);
+            if !stale || answer.read.is_err() {
+                news |= self.land(fleet, answer);
             }
         }
         news
     }
 
-    fn land(
-        &mut self,
-        fleet: String,
-        read: Result<Vec<ChannelStatus>, Error>,
-        now: Instant,
-    ) -> bool {
-        let mut list = match read {
+    fn land(&mut self, fleet: String, answer: Answer) -> bool {
+        let mut list = match answer.read {
             Ok(list) => list,
             Err(error) => {
                 let evicted = self.evict_refused(&fleet, &error);
@@ -247,8 +260,8 @@ impl Feed {
             .map(|s| s.ship_id.clone())
             .collect();
         self.enabled.insert(fleet.clone(), routes);
-        self.confirmed.insert(fleet.clone(), now);
-        self.pace.landed(&fleet, &mut list, chrono::Utc::now());
+        self.confirmed.insert(fleet.clone(), answer.at);
+        self.pace.landed(&fleet, &mut list, answer.clock);
         let failed = self.failed_reads.remove(&fleet);
         let awaited = self.awaiting_snapshot.remove(&fleet);
         let changed = self.items.get(&fleet) != Some(&list);

@@ -1,5 +1,5 @@
 //! Read the fleets that are due and notify only on newly actionable changes.
-use super::{COMMS_TARGET, Hub, Reads, Scope};
+use super::{Answer, COMMS_TARGET, Hub, Reads, Scope};
 use gpui_kit::{AppContext as _, AsyncApp, Context, Task, WeakEntity};
 use std::{collections::BTreeMap, time::Instant};
 use subspace_api_client::channel_status::{ASK_AGAIN, ChannelUpdate};
@@ -31,7 +31,8 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
         let mut reads = read_fleets(&this, &scope, &fleets, cx).await;
         // Fleets are left out only when the account is gone.
         for fleet in fleets {
-            reads.entry(fleet).or_insert(Err(Error::SignInNeeded));
+            let gone = || Answer::now(Err(Error::SignInNeeded));
+            reads.entry(fleet).or_insert_with(gone);
         }
         _ = this.update(cx, |hub, cx| {
             if hub.briefings.scope.as_ref() != Some(&scope) {
@@ -41,7 +42,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
             if Scope::read(hub, cx).as_ref() != Some(&scope) {
                 return;
             }
-            if hub.briefings.apply(reads) {
+            if hub.briefings.take_in(reads) {
                 announce(hub, cx);
                 cx.notify();
             }
@@ -110,7 +111,8 @@ async fn read_fleets(
                 }
             });
         }
-        result.insert(fleet.clone(), read);
+        // The others may take long, and this one ages meanwhile.
+        result.insert(fleet.clone(), Answer::now(read));
     }
     result
 }

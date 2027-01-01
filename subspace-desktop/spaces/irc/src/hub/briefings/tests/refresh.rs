@@ -4,7 +4,7 @@ use chrono::{DateTime, TimeDelta};
 use gpui_kit::EntityId;
 use subspace_api_client::channel_status::{ChannelStatus, ChannelUpdate};
 
-use super::super::{Error, MAX_OFFLINE, Scope};
+use super::super::{Answer, Error, MAX_OFFLINE, Scope};
 use super::{Coverage, Feed, fixture};
 
 #[test]
@@ -144,14 +144,16 @@ impl Session {
 
     /// The reply to a read of `fleet`.
     fn land(&mut self, fleet: &str) {
-        let answer = (self.answer)();
-        self.feed.apply([(fleet.into(), answer.clone())].into());
-        // The read ended at this session's time, not the computer's.
-        self.feed.checked.insert(fleet.into(), self.now);
-        if let Ok(mut statuses) = answer {
-            self.feed.confirmed.insert(fleet.into(), self.now);
-            let now = DateTime::UNIX_EPOCH;
-            self.feed.pace.landed(fleet, &mut statuses, now);
+        let answer = self.answered();
+        self.feed.take_in([(fleet.into(), answer)].into());
+    }
+
+    /// What the API says at this session's time, not the computer's.
+    fn answered(&self) -> Answer {
+        Answer {
+            at: self.now,
+            clock: DateTime::UNIX_EPOCH,
+            read: (self.answer)(),
         }
     }
 }
@@ -237,6 +239,39 @@ fn a_fleet_the_reader_only_observes_stays_on_the_clock() {
     assert_eq!(session.run(5), ["aurora", "corona"]);
     assert!(session.run(9).is_empty());
     assert_eq!(session.run(1), ["borealis"]);
+}
+
+#[test]
+fn a_stream_that_drops_does_not_put_off_a_retry() {
+    let mut session = Session::new();
+    session.run(1);
+    session.hear(ChannelUpdate::Announcing);
+    session.run(1);
+    session.answer = || Err(Error::Network);
+    session.hear(ChannelUpdate::Changed("corona".into()));
+    assert_eq!(session.run(1), ["corona"]);
+    assert!(session.run(9).is_empty());
+    session.hear(ChannelUpdate::Lost);
+    assert!(session.run(5).is_empty());
+    assert_eq!(session.run(1), ["corona"]);
+    assert!(session.run(8).is_empty());
+    assert_eq!(session.run(1), ["aurora", "borealis"]);
+}
+
+#[test]
+fn a_slow_fleet_does_not_put_off_one_that_answered_before_it() {
+    let mut session = Session::new();
+    session.look();
+    session.run(1);
+    session.hear(ChannelUpdate::Announcing);
+    session.run(1);
+    session.answer = || renewed(100);
+    let aurora = session.answered();
+    session.now += Duration::from_secs(100);
+    let corona = session.answered();
+    let reads = [("aurora".into(), aurora), ("corona".into(), corona)];
+    session.feed.take_in(reads.into());
+    assert_eq!(session.run(1), ["aurora"], "its lease ran out meanwhile");
 }
 
 #[test]

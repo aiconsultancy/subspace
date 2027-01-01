@@ -3,18 +3,30 @@ mod refresh;
 mod replies;
 mod ui;
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
 use subspace_api_client::channel_status::ChannelStatus;
 use subspace_framework::dashboard::avatar::FleetUniverse;
 
-use super::{Coverage, Feed, coverage, route};
+use super::{Answer, Coverage, Error, Feed, coverage, route};
 use crate::conversation::briefings::{attention, byline};
 use crate::fleet::{Roster, tests::aurora};
 
+impl Feed {
+    /// Takes in `reads` as answers that arrived just now.
+    fn apply(&mut self, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
+        let reads = reads.into_iter();
+        self.take_in(
+            reads
+                .map(|(fleet, read)| (fleet, Answer::now(read)))
+                .collect(),
+        )
+    }
+}
+
 #[test]
 fn refusal_evicts_only_that_fleet_before_the_next_response() {
-    use super::Error;
-
     let mut feed = Feed::default();
     let records = || Ok(vec![fixture(None)]);
     feed.apply([("first".into(), records()), ("pending".into(), records())].into());
@@ -27,7 +39,7 @@ fn refusal_evicts_only_that_fleet_before_the_next_response() {
 
 #[test]
 fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
-    use super::{Error, Instant, MAX_OFFLINE, Scope};
+    use super::{Instant, MAX_OFFLINE, Scope};
     let mut feed = Feed::default();
     let mut scope = Scope {
         account: Some(1),

@@ -28,9 +28,10 @@ pub(super) struct Pace {
     announcing: bool,
     /// The fleets that it announces to this person.
     pub(super) operated: BTreeSet<String>,
-    /// When it stopped. It opens again within seconds, so the clock of its
-    /// fleets starts here and not at their last read, which may be long ago.
-    lost: Option<Instant>,
+    /// When it stopped announcing each of them. It opens again within seconds,
+    /// so their clock starts here and not at their last read, which may be
+    /// long ago.
+    lost: BTreeMap<String, Instant>,
     /// Fleets that changed since their last read began.
     changed: BTreeSet<String>,
     /// How old the last read of a fleet may get on screen.
@@ -107,7 +108,7 @@ impl Feed {
         match update {
             ChannelUpdate::Announcing => {
                 self.pace.announcing = true;
-                self.pace.lost = None;
+                self.pace.lost.clear();
                 self.source_changed();
                 return true;
             }
@@ -137,12 +138,11 @@ impl Feed {
         for (fleet, at) in &mut confirmed {
             if self.announced(fleet) {
                 *at = now;
+                self.pace.lost.insert(fleet.clone(), now);
             }
         }
         self.confirmed = confirmed;
-        if std::mem::take(&mut self.pace.announcing) {
-            self.pace.lost = Some(now);
-        }
+        self.pace.announcing = false;
     }
 
     /// Whether the API would have said so, had `fleet` changed since its read.
@@ -168,8 +168,8 @@ impl Feed {
         let (from, delay) = if pace.changed.contains(fleet) {
             (checked, BURST)
         } else if !self.announced(fleet) {
-            let lost = pace.lost.filter(|_| pace.operated.contains(fleet));
-            (lost.map_or(checked, |lost| lost.max(checked)), POLL)
+            let lost = pace.lost.get(fleet);
+            (lost.map_or(checked, |lost| checked.max(*lost)), POLL)
         } else if pace.views.is_empty() {
             return false;
         } else {
