@@ -142,9 +142,12 @@ mise run e2e        # when routes, the shell or the theme change
   (the top bar's `h1`), an optional description, actions (top right) and
   width (`full` by default, `narrow` for short forms and notices).
 - **Live updates.** Call `useLiveRefresh(projectKeys, refresh)` with the
-  project keys the page shows; `refresh` gets the change, or null after a
-  reconnection. `useOnAccessChange` runs after the person's access changed.
-  Never open your own stream.
+  project keys the page shows; `refresh` gets each change to an issue in
+  them. Read again through `useRefreshReads()`, which merges a burst and lets
+  a hidden tab wait until somebody sees it. When events may be lost, and about
+  every 15 minutes on an open page, the shell reads everything again: a page
+  needs no code for that. `useOnAccessChange` runs after the person's access
+  changed. Never open your own stream.
 - **Access resets.** Anything that caches data outside TanStack Query (the
   file-blob cache, for one) registers a reset with
   `services.accessResets.register(fn)`. Resets run on every access change
