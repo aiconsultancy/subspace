@@ -29,7 +29,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     feed.pace.begin(&fleets);
     feed.fetch = Some(cx.spawn(async move |this, cx| {
         let mut reads = read_fleets(&this, &scope, &fleets, cx).await;
-        // Fleets are left out only when the account is gone.
+        // Fleets are left out only when the sign-in is gone.
         for fleet in fleets {
             let gone = || Answer::now(Err(Error::SignInNeeded));
             reads.entry(fleet).or_insert_with(gone);
@@ -98,7 +98,9 @@ async fn read_fleets(
         let read = cx
             .background_spawn(async move { reader.channel_statuses(&id) })
             .await;
-        if client.account_changed() {
+        // A sign-in that ended has ended for every fleet, also those read
+        // before.
+        if client.account_changed() || matches!(read, Err(Error::SignInNeeded)) {
             return BTreeMap::new();
         }
         // Honour refusals immediately, but announce successful reads together.

@@ -2,7 +2,7 @@
 use gpui_kit::TestAppContext;
 
 use super::fixture;
-use crate::hub::briefings::Scope;
+use crate::hub::briefings::{Error, Feed, Scope};
 
 #[gpui_kit::test]
 fn announced_statuses_are_read_by_age_only_while_channels_shows(cx: &mut TestAppContext) {
@@ -98,4 +98,42 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(cx: &mut
         assert_eq!(h.briefings.due(soon), ["aurora"]);
         assert_eq!(h.sent().len(), before);
     });
+}
+
+#[test]
+fn a_sign_in_that_ended_hides_every_fleet_and_what_was_read_with_it() {
+    use std::time::{Duration, Instant};
+    use subspace_api_client::channel_status::ChannelUpdate;
+
+    let fleets = ["aurora", "borealis", "corona"].map(String::from);
+    let mut feed = Feed::default();
+    feed.rebind(Some(Scope {
+        account: Some(1),
+        actor: "alice".into(),
+        selection: "first".into(),
+        revision: 1,
+        fleets: fleets.clone().into(),
+    }));
+    feed.hear(ChannelUpdate::Announcing, Instant::now());
+    feed.pace.operated = fleets.clone().into();
+    let mut shown_after = |refusal: Option<(&str, Error)>| {
+        let reads = fleets.iter().map(|fleet| match refusal {
+            Some((refused, error)) if refused == fleet => (fleet.clone(), Err(error)),
+            _ => (fleet.clone(), Ok(vec![fixture(None)])),
+        });
+        feed.apply(reads.collect());
+        feed.pace.begin(&fleets);
+        let due = |after| feed.due(Instant::now() + Duration::from_secs(after)).len();
+        (feed.items.len(), due(5), due(20))
+    };
+    assert_eq!(shown_after(None), (3, 0, 0));
+    // No access to one fleet says nothing of the others.
+    assert_eq!(shown_after(Some(("borealis", Error::Forbidden))), (2, 0, 1));
+    assert_eq!(shown_after(Some(("borealis", Error::NotFound))), (2, 0, 1));
+    // None is shown, and each is tried again on the clock.
+    assert_eq!(
+        shown_after(Some(("borealis", Error::SignInNeeded))),
+        (0, 0, 3)
+    );
+    assert_eq!(shown_after(None), (3, 0, 0));
 }
