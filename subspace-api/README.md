@@ -3457,8 +3457,9 @@ alike, and so does every retry: a token is accepted once.
   IRC messages still travel over the fleet's WebSocket.
 - **Access and directories.** `accessChanged` means that the member's own access
   changed: forget what was read under the old access and read again. Someone who
-  sees every project also gets `directoryChanged`, when a project, an initiative, a
-  fleet or another person's access changed: read those lists again.
+  sees every project also gets `directoryChanged` when a project or an initiative
+  was added, moved or archived, or when somebody else's membership, role or fleet
+  access changed: read those lists again. A new name or a new person sends nothing.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly
   signed, expired, replayed, or for another audience or kind, all with one detail
   and `type` `about:blank`. A device token that verifies but whose credential was
@@ -3490,8 +3491,8 @@ within three minutes.
 ### Resuming an update stream
 
 A client that reconnects can learn what it missed and keep what it shows. The
-API process keeps its last 4,096 notices in memory, none older than ten minutes,
-and sends the missed ones again under the access that the client has now.
+API process keeps its last 4,096 notices in memory and sends the missed ones
+again, under the access that the client has now.
 
 - **Position.** Every event has an `id`. It is the client's position: the client
   has everything up to there. Keep the newest one and never read its content. An
@@ -3503,14 +3504,20 @@ and sends the missed ones again under the access that the client has now.
   is from another API process, from before a restart or too old, or the client
   missed more than 64 events: refresh over REST and go on from the `id` of `ready`.
 - **Access.** If the client's access changed while it was away, `accessChanged`
-  follows a `ready` that resumed.
+  follows `ready`, whether the stream resumed or not.
 - **Another project.** A position covers only the projects of its stream. To add a
-  project, or `badges=true`, send a position from before the client first read what
-  it shows of it. The API may then send events again that the client has.
+  project, or `badges=true`, send two positions with a comma between them: one from
+  before the client first read what it shows of the project, then the newest. The
+  first says which events to send, and some can be events that the client has. The
+  second says which access it knows. Leave the first empty if there is none.
 - **The first stream.** `GET /api/v1/me` returns a position in its
   `Updates-Position` header. A client that reads its pages after that reply can
   start its first stream there, and misses no change between its reads and the
-  stream.
+  stream. If that stream does not resume, refresh with the next one at the latest.
+- **What has no event.** Names, workflow states, milestones, uploads and new people
+  send none. Read everything on screen again from time to time, also while the
+  stream resumes. The web app does so every 15 minutes, and at each renewal when it
+  shows more projects than one stream covers.
 
 ### Invites
 

@@ -1,6 +1,6 @@
 import { DecisionChangeEvent } from "./decision-activity";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { Clock, Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
+import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
 import { HttpEffect, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { type Config } from "./config";
@@ -228,9 +228,8 @@ export function updateHubLayer(limits: Config["updates"]) {
     UpdateHub,
     Effect.gen(function* () {
       const source = yield* IssueChangeSource;
-      const clock = yield* Clock.Clock;
       const subscribers = new Set<Subscriber>();
-      const begin = () => recentNotices<DecodedNotice>(() => clock.currentTimeMillisUnsafe());
+      const begin = () => recentNotices<DecodedNotice>();
       /** Undefined while there is no listener. */
       let recent: ReturnType<typeof begin> | undefined;
       const listen = Effect.gen(function* () {
@@ -299,6 +298,16 @@ export function updateHubLayer(limits: Config["updates"]) {
   );
 }
 
+export const StreamData = Schema.NullOr(
+  Schema.Union([
+    Change,
+    DecisionChangeEvent,
+    ProjectEvidenceChange,
+    DocumentChangeEvent,
+    BadgeData,
+  ]),
+);
+
 export const updatesGroup = HttpApiGroup.make("updates")
   .add(
     HttpApiEndpoint.get("subscribe", "/updates", {
@@ -308,15 +317,7 @@ export const updatesGroup = HttpApiGroup.make("updates")
         project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))),
       },
       success: HttpApiSchema.StreamSse({
-        data: Schema.NullOr(
-          Schema.Union([
-            Change,
-            DecisionChangeEvent,
-            ProjectEvidenceChange,
-            DocumentChangeEvent,
-            BadgeData,
-          ]),
-        ),
+        data: StreamData,
         keepAlive: "15 seconds",
       }),
       error: [...endpointErrors, TooManyRequests],
@@ -359,7 +360,10 @@ const operatedIds = (fleets: MyFleets) =>
 
 type MyFleets = Effect.Success<ReturnType<typeof readMyFleets>>;
 
-/** Short, as every event carries it in its position. */
+/**
+ * Short, as every event carries it in its position. Clients hold it across an upgrade: when what goes
+ * in here changes, each of them hears once that its access changed.
+ */
 const fingerprintOf = (...access: readonly unknown[]) =>
   Bun.hash(JSON.stringify(access)).toString(36);
 
@@ -863,7 +867,8 @@ export function subscribe(references: readonly string[], badges: boolean, lastEv
     const member = yield* CurrentMember;
     // The hub needs the projects first, or an opening stream would queue the whole organisation's changes.
     const requested: ReadonlySet<string> = yield* activeProjectIds(member, references);
-    const from = parsePosition(lastEventId);
+    // Where to go on from, and maybe a newer position, which says what access the client last heard of.
+    const [from, newest = from] = (lastEventId ?? "").split(",").map(parsePosition);
     const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(128);
     const subscriber: Subscriber = {
       organisationId: member.organisationId,
@@ -928,17 +933,14 @@ export function subscribe(references: readonly string[], badges: boolean, lastEv
       Stream.provideService(SelectedDatabase, selected),
     );
     const { fingerprint } = initial.access;
-    // Some changes of access send no notice, so compare with what the client last heard. A position
-    // from `/me` does not say, so there a missed notice counts as a change.
-    const heard = from?.access || (subscriber.accessRevision > 0 ? "" : fingerprint);
-    const changed = resumed && heard !== fingerprint;
-    const ready = { ...(badges && { badges }), ...(resumed && { resumed }) };
+    // Some changes of access send no notice, so compare it with what the client last heard. When that
+    // is nothing, a missed notice leaves a doubt.
+    const heard = newest?.access || fingerprint;
+    const sure = resumed && (Boolean(newest?.access) || subscriber.accessRevision === 0);
+    const ready = { ...(badges && { badges }), ...(sure && { resumed }) };
     const opening = [
-      frame(
-        { run, seq, access: changed ? heard : fingerprint },
-        { event: "ready", data: badges || resumed ? ready : null },
-      ),
-      ...(changed ? [frame({ run, seq, access: fingerprint }, accessChanged)] : []),
+      frame({ run, seq, access: heard }, { event: "ready", data: badges || sure ? ready : null }),
+      ...(heard === fingerprint ? [] : [frame({ run, seq, access: fingerprint }, accessChanged)]),
     ];
     const events = Stream.fromIterable(opening).pipe(
       Stream.concat(changes),

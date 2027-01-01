@@ -4,7 +4,7 @@ export type Position = {
   readonly run: string;
   /** The client has every event up to this notice. */
   readonly seq: number;
-  /** The fingerprint of the access that the client last heard of. Empty when it heard of none. */
+  /** The fingerprint of the access that the client last heard of. Empty in a position from `/me`. */
   readonly access: string;
 };
 
@@ -19,13 +19,11 @@ export function parsePosition(text = ""): Position | undefined {
 }
 
 const recentCount = 4096;
-const recentMs = 600_000;
 
 /** Numbers the notices of one listening session and keeps the last ones, for clients that reconnect. */
-export function recentNotices<A extends object>(now: () => number) {
+export function recentNotices<A extends object>() {
   const run = crypto.randomUUID().slice(-12);
   const kept: (A & { readonly seq: number })[] = [];
-  const times: number[] = [];
   let seq = 0;
   return {
     run,
@@ -33,11 +31,7 @@ export function recentNotices<A extends object>(now: () => number) {
     add(data: A) {
       const notice = { ...data, seq: ++seq };
       kept.push(notice);
-      times.push(now());
-      while (kept.length > recentCount || times[0]! < now() - recentMs) {
-        kept.shift();
-        times.shift();
-      }
+      if (kept.length > recentCount) kept.shift();
       return notice;
     },
     /** Every notice after the position, or undefined when some are not known. */

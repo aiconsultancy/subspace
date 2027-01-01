@@ -29161,24 +29161,6 @@
                           {
                             "type": "object",
                             "properties": {
-                              "badges": {
-                                "type": "boolean",
-                                "enum": [
-                                  true
-                                ]
-                              },
-                              "resumed": {
-                                "type": "boolean",
-                                "enum": [
-                                  true
-                                ]
-                              }
-                            },
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
                               "total": {
                                 "type": "integer",
                                 "minimum": -9007199254740991,
@@ -29248,6 +29230,24 @@
                               "fleetId",
                               "count"
                             ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "badges": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              },
+                              "resumed": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
+                              }
+                            },
                             "additionalProperties": false
                           },
                           {

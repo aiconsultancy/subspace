@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Clock, Effect, Queue, Stream } from "effect";
+import { Clock, Effect, Queue, Schema, Stream } from "effect";
 import type { Done } from "effect/Cause";
 import {
   IssueChangeSource,
   type Notice,
+  StreamData,
   type Subscriber,
   UpdateHub,
   updateHubLayer,
@@ -41,7 +42,6 @@ type Send = (...payloads: string[]) => Effect.Effect<void>;
 type Tools = {
   /** Returns once the hub has handled the notices. */
   readonly send: Send;
-  readonly passTime: (ms: number) => void;
   /** Ends the listener. The hub starts another. */
   readonly loseListener: Effect.Effect<void>;
 };
@@ -51,9 +51,7 @@ const withHub = (body: (hub: Hub, tools: Tools) => Effect.Effect<void>) =>
     Effect.gen(function* () {
       let payloads = yield* Queue.unbounded<string, Done>();
       const real = yield* Clock.Clock;
-      let passed = 0;
       const clock = Object.assign(Object.create(real), {
-        currentTimeMillisUnsafe: () => passed,
         // Before the hub starts another listener.
         sleep: () => Effect.void,
       }) as Clock.Clock;
@@ -68,9 +66,6 @@ const withHub = (body: (hub: Hub, tools: Tools) => Effect.Effect<void>) =>
           );
         yield* body(hub, {
           send,
-          passTime: (ms) => {
-            passed += ms;
-          },
           loseListener: Effect.gen(function* () {
             const before = hub.position();
             const ended = payloads;
@@ -121,6 +116,17 @@ const numbers = (queue: Queue.Queue<Notice, Done>) =>
   );
 
 const positionOf = ({ run, seq }: { run: string; seq: number }) => `${run}.${seq}.`;
+
+test("a typed client reads each payload of the stream as what it is", () => {
+  const decode = Schema.decodeUnknownSync(StreamData);
+  const payloads = [
+    null,
+    { badges: true, resumed: true },
+    { fleetId: fleet, count: 2 },
+    { total: 1, groups: [{ type: "mentioned", from: "people", count: 1 }] },
+  ];
+  expect(payloads.map((payload) => decode(payload))).toEqual(payloads as never);
+});
 
 describe("a position in the update stream", () => {
   test("gives a client that returns what it missed, in order, and then what follows", () =>
@@ -197,14 +203,6 @@ describe("a position in the update stream", () => {
       ({ send }) => send(...burst(4096, other)),
     ],
     [
-      "a notice since then is too old to be kept",
-      ({ send, passTime }) =>
-        send(issue(1, other)).pipe(
-          Effect.tap(() => Effect.sync(() => passTime(600_001))),
-          Effect.andThen(send(issue(2, other))),
-        ),
-    ],
-    [
       "a newer API process sent what this one does not know",
       ({ send }) => send(JSON.stringify({ organisationId, somethingNew: true })),
     ],
@@ -249,13 +247,14 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
   describe.skipIf(engine === "postgres" && !testDatabase)(`resuming a stream on ${engine}`, () => {
     let api: DocumentsStack;
     let projects: { id: string; key: string }[];
+    let work: string;
 
     beforeAll(async () => {
       api = await documentsStack(engine);
-      const work = await api.initiative("Work");
       const more = await api.initiative("More");
+      work = (await api.initiative("Work")).id;
       projects = [
-        { ...(await api.project("NAV", work.id)), key: "NAV" },
+        { ...(await api.project("NAV", work)), key: "NAV" },
         { ...(await api.project("OTH", more.id)), key: "OTH" },
       ];
     }, 60_000);
@@ -293,6 +292,10 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         data: expect.objectContaining({ identifier }),
       });
     const resumed = { event: "ready", data: { resumed: true } };
+    const lost = { event: "ready", data: null };
+    const directoryChanged = { event: "directoryChanged", data: null };
+    const setMode = (mode: string) =>
+      api.run(`update organisations set initiative_access_mode = '${mode}'`);
     const accessChanged = { event: "accessChanged", data: null };
     const startOf = async (by: Caller) =>
       (await api.send("/me", by, "GET")).headers.get("Updates-Position")!;
@@ -312,8 +315,37 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       expect(renewed.received).toEqual([resumed, issueChanged(second)]);
 
       const unknown = await events(1, "NAV", api.viewer);
-      expect(unknown.received).toEqual([{ event: "ready", data: null }]);
+      expect(unknown.received).toEqual([lost]);
     });
+
+    test.each(["scoped", "organisation"])(
+      "a client that adds a project in %s mode hears nothing of its access when only somebody else's changed",
+      async (mode) => {
+        await setMode(mode);
+        try {
+          const by = api.contributor;
+          const start = await startOf(by);
+          const { position } = await events(1, "NAV", by, start);
+          await api.grant(
+            "initiatives",
+            work,
+            api.waiting,
+            mode === "scoped" ? "viewer" : "contributor",
+          );
+          const added = await change("OTH");
+          const hint = mode === "scoped" ? [] : [directoryChanged];
+          const { received } = await events(
+            2 + hint.length,
+            "NAV&project=OTH",
+            by,
+            `${start},${position}`,
+          );
+          expect(received).toEqual([resumed, ...hint, issueChanged(added)]);
+        } finally {
+          await setMode("scoped");
+        }
+      },
+    );
 
     test("a client whose access ended meanwhile hears of it, and of nothing that it cannot read", async () => {
       const start = await startOf(api.viewer);
@@ -327,28 +359,30 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       const refused = await api.updates("NAV&project=OTH", api.viewer, position);
       expect(refused.status).toBe(404);
       expect(await refused.text()).not.toContain(hidden);
-      for (const from of [position, start]) {
-        const { received } = await events(3, "NAV", api.viewer, from);
-        expect(received).toEqual([resumed, accessChanged, issueChanged(seen)]);
-      }
+      const told = await events(3, "NAV", api.viewer, position);
+      expect(told.received).toEqual([resumed, accessChanged, issueChanged(seen)]);
+      // Also where the events are lost, as in another process.
+      const elsewhere = position.replace(/^\w+/u, "0123456789ab");
+      const untold = await events(2, "NAV", api.viewer, elsewhere);
+      expect(untold.received).toEqual([lost, accessChanged]);
+      // The position from `/me` names no access, so the API makes no promise.
+      const first = await events(2, "NAV", api.viewer, start);
+      expect(first.received).toEqual([lost, issueChanged(seen)]);
     });
 
     test("whoever sees everything hears that a directory changed, also on a return", async () => {
-      const mode = (name: string) =>
-        api.run(`update organisations set initiative_access_mode = '${name}'`);
-      await mode("organisation");
+      await setMode("organisation");
       try {
         const reader = updateEvents(await api.updates("NAV", api.contributor));
         expect(await reader.next()).toMatchObject({ event: "ready" });
         const before = reader.position();
         await api.project("NEW", null);
-        const directoryChanged = { event: "directoryChanged", data: null };
         expect(await reader.next()).toEqual(directoryChanged);
         await reader.close();
         const { received } = await events(2, "NAV", api.contributor, before);
         expect(received).toEqual([resumed, directoryChanged]);
       } finally {
-        await mode("scoped");
+        await setMode("scoped");
       }
     });
 

@@ -13,12 +13,12 @@ export type BadgeUpdate =
   | { event: "notificationsChanged"; inboxUserId: string; data: null }
   | { event: "channelStatusChanged"; fleetId: string; data: null };
 
-/** `resumed`: the client has lost no event since the position that it sent. */
+/** `resumed`: the client has lost no event since the position that it sent. Any object fits this. */
 export const Ready = Schema.Struct({
   badges: Schema.optionalKey(Schema.Literal(true)),
   resumed: Schema.optionalKey(Schema.Literal(true)),
 });
-export const BadgeData = Schema.Union([Ready, UnreadCounts, FleetCount]);
+export const BadgeData = Schema.Union([UnreadCounts, FleetCount, Ready]);
 
 export type LiveMessage = { readonly event: string; readonly data: unknown };
 
