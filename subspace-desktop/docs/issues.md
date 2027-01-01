@@ -137,8 +137,11 @@ rows, the inspector and the context menu. See the
   focused row's record is read first, then its neighbours', so that `j` and
   `k` find them there, and the one's under the pointer. An
   older API does not send the identifiers, and there every listed record is
-  read. After Refresh every listed record is due again, after a hint those
-  of new or changed rows. A record stays due until a read of it lands, so
+  read. A record that is read gives its rows their identifier. When a page
+  brings another for it, either may be the older, so the record is read
+  again wherever its row is, once for each change in the list. After Refresh
+  every listed record is due again, after a hint those of new or changed
+  rows. A record stays due until a read of it lands, so
   one that fails is tried again; the old record shows until the new one
   lands.
 - **Its own hub.** The Inbox keeps the Issues hub it reads with, and its

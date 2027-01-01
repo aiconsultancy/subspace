@@ -2,9 +2,10 @@
 //! inspector and the row menu, and who sent each one. A record is read when
 //! the selection is on its row or next to it, or the pointer reaches it. It
 //! is read again when a refresh, a new row or a gap in the update stream
-//! said that it may have changed, and after a read that failed. An older API
-//! does not send the rows' identifiers, and there every listed record is
-//! read.
+//! said that it may have changed, and after a read that failed. So is one
+//! that the list names otherwise, wherever its row is: either may be the
+//! older, and only a new read tells. An older API does not send the rows'
+//! identifiers, and there every listed record is read.
 
 use std::collections::{HashMap, HashSet};
 
@@ -71,16 +72,24 @@ enum State {
     Failed,
 }
 
+/// A read of a record that is on its way.
+struct Asked {
+    /// What its row showed then.
+    identifier: String,
+    /// The record has become due again since, so the answer is too old.
+    overtaken: bool,
+}
+
 /// The records read so far, by target, those being read, and those that
 /// may have changed since they were read.
 #[derive(Default)]
 pub(crate) struct Records {
     states: HashMap<Target, State>,
-    /// Those being read, and whether they have become due again since, so
-    /// that the answer on its way is too old.
-    pending: HashMap<Target, bool>,
+    pending: HashMap<Target, Asked>,
     /// Read again until a read lands; the old record shows meanwhile.
     stale: HashSet<Target>,
+    /// The stale ones that the list named otherwise.
+    disputed: HashSet<Target>,
     /// What the API confirmed while a record was being read, whose reply may
     /// be from before it.
     followed: HashMap<Target, IssueSubscription>,
@@ -105,7 +114,7 @@ impl Records {
     }
 
     /// The identifier a row shows for `notification`: its record's, or the
-    /// one it came with until the record is read. From an older API it is
+    /// one it came with while there is no record. From an older API it is
     /// empty until then.
     pub(crate) fn reference<'a>(&'a self, notification: &'a Notification) -> &'a str {
         let sent = notification.record_identifier.as_ref();
@@ -113,26 +122,41 @@ impl Records {
         read.or(sent.and_then(Option::as_deref)).unwrap_or_default()
     }
 
-    /// The list has just brought `notification`, whose identifier is newer
-    /// than the one its record was read with.
-    pub(crate) fn rename(&mut self, notification: &Notification) {
-        let Some(Some(identifier)) = notification.record_identifier.clone() else {
+    /// The list now names the record of `notification` as it did not before.
+    /// A record, or a read on its way, that knows it by another identifier is
+    /// due again. Nothing tells which of them is older, so the new read
+    /// decides, and a list that repeats itself starts no other.
+    pub(crate) fn compare(&mut self, notification: &Notification) {
+        let Some(Some(sent)) = &notification.record_identifier else {
             return;
         };
-        match Target::of(notification).and_then(|target| self.states.get_mut(&target)) {
-            Some(State::Read(Record::Issue(issue))) => issue.fields.identifier = identifier,
-            Some(State::Read(Record::Decision(decision))) => {
-                decision.item.identifier = Some(identifier);
-            }
-            _ => {}
+        let Some(target) = Target::of(notification) else {
+            return;
+        };
+        let asked = self.pending.get(&target);
+        let asked = asked.map(|read| read.identifier.as_str());
+        let read = self.get(&target).and_then(Record::identifier);
+        if [asked, read]
+            .into_iter()
+            .flatten()
+            .any(|known| known != sent)
+        {
+            self.disputed.insert(target.clone());
+            self.expire([target]);
         }
+    }
+
+    /// Whether the list named the record of `notification` otherwise, and no
+    /// read has landed since.
+    pub(crate) fn disputed(&self, notification: &Notification) -> bool {
+        Target::of(notification).is_some_and(|target| self.disputed.contains(&target))
     }
 
     /// The `targets` may have changed: each is due for another read.
     pub(crate) fn expire(&mut self, targets: impl IntoIterator<Item = Target>) {
         for target in targets {
-            if let Some(overtaken) = self.pending.get_mut(&target) {
-                *overtaken = true;
+            if let Some(read) = self.pending.get_mut(&target) {
+                read.overtaken = true;
             }
             self.stale.insert(target);
         }
@@ -153,10 +177,17 @@ impl Records {
         items: impl IntoIterator<Item = &'a Notification>,
     ) -> Vec<Target> {
         let mut wanted = Vec::new();
-        for target in items.into_iter().filter_map(Target::of) {
-            let read = matches!(self.states.get(&target), Some(State::Read(_)));
-            if (!read || self.stale.contains(&target)) && !self.pending.contains_key(&target) {
-                self.pending.insert(target.clone(), false);
+        for item in items {
+            let Some(target) = Target::of(item) else {
+                continue;
+            };
+            let due = self.get(&target).is_none() || self.stale.contains(&target);
+            if due && !self.pending.contains_key(&target) {
+                let asked = Asked {
+                    identifier: self.reference(item).to_owned(),
+                    overtaken: false,
+                };
+                self.pending.insert(target.clone(), asked);
                 wanted.push(target);
             }
         }
@@ -170,7 +201,8 @@ impl Records {
         let mut overtaken = false;
         for (target, read) in reads {
             let followed = self.followed.remove(&target);
-            if self.pending.remove(&target) == Some(true) {
+            let asked = self.pending.remove(&target);
+            if asked.is_some_and(|read| read.overtaken) {
                 overtaken = true;
                 continue;
             }
@@ -182,6 +214,7 @@ impl Records {
                         issue.subscription = followed;
                     }
                     self.stale.remove(&target);
+                    self.disputed.remove(&target);
                     self.states.insert(target, State::Read(record));
                 }
                 Err(_) => _ = self.states.entry(target).or_insert(State::Failed),

@@ -2,6 +2,8 @@
 //! read again, and after a gap in the update stream every record is read
 //! again in place, until a read lands.
 
+mod keys;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -59,30 +61,61 @@ fn changing(phase: Arc<AtomicUsize>) -> Offline {
     })
 }
 
-/// Ten notifications, each about an issue of its own whose identifier it
-/// carries, as the API sends them now. The issues have moved since: all
-/// answer as SUB-1, to their old keys too, as the API does.
-fn named() -> Offline {
-    named_in(Arc::new(Mutex::new("SUB")))
+/// What the API says of the issues now. The list names issue 7 by `project`,
+/// as in SUB-7, and every record answers as `record`, to its old keys too.
+struct Keys {
+    project: &'static str,
+    record: &'static str,
+    /// How many notifications the first page lists, each about an issue of
+    /// its own. One more about issue 7 follows a full page.
+    listed: i64,
 }
 
-/// The same, whose list names the project that `project` holds.
-fn named_in(project: Arc<Mutex<&'static str>>) -> Offline {
+impl Keys {
+    fn page(&self, next: bool) -> serde_json::Value {
+        let row = |row: i64, issue: i64| {
+            let about = json!({
+                "issueId": format!("issue-{issue}"),
+                "recordIdentifier": format!("{}-{issue}", self.project),
+            });
+            notification(&format!("n-{row}"), "mentioned", GRACE, row + 1, about)
+        };
+        if next {
+            return json!({"items": [row(self.listed, 7)], "nextCursor": null});
+        }
+        let items: Vec<_> = (0..self.listed).map(|issue| row(issue, issue)).collect();
+        let full = self.listed == i64::from(crate::inbox::PAGE);
+        json!({"items": items, "nextCursor": full.then_some("next")})
+    }
+}
+
+/// Ten notifications, each about an issue of its own whose identifier it
+/// carries, as the API sends them now. The issues have moved since.
+fn named() -> Offline {
+    named_in(&keys(10))
+}
+
+fn keys(listed: i64) -> Arc<Mutex<Keys>> {
+    Arc::new(Mutex::new(Keys {
+        project: "SUB",
+        record: "SUB-1",
+        listed,
+    }))
+}
+
+/// The same, answering as `keys` says at the time.
+fn named_in(keys: &Arc<Mutex<Keys>>) -> Offline {
+    let keys = keys.clone();
     offline_with(move |request| {
         let route = request.path.split('?').next().unwrap_or_default();
         let value = if route == "/api/v1/notifications" {
-            let about = |row: i64| {
-                let about = json!({
-                    "issueId": format!("issue-{row}"),
-                    "recordIdentifier": format!("{}-{row}", project.lock().unwrap()),
-                });
-                notification(&format!("n-{row}"), "mentioned", GRACE, row + 1, about)
-            };
-            json!({"items": (0..10).map(about).collect::<Vec<_>>(), "nextCursor": null})
+            keys.lock().unwrap().page(request.path.contains("cursor="))
         } else if request.method == "PUT" && route == SUBSCRIPTION {
             json!({"issueId": "issue-7", "subscribed": false, "explicitChoice": true})
         } else if route.starts_with(ISSUES) || route == "/api/v1/issues/SUB-7" {
-            answer("GET", ISSUE)?
+            let mut issue = answer("GET", ISSUE)?;
+            issue["identifier"] = json!(keys.lock().unwrap().record);
+            issue
         } else {
             answer(&request.method, &request.path)?
         };
@@ -127,24 +160,6 @@ fn refresh(offline: &Offline, board: &Entity<Issues>, cx: &mut VisualTestContext
 }
 
 #[gpui_kit::test]
-fn a_row_keeps_the_key_of_its_record_until_the_list_brings_a_newer_one(cx: &mut TestAppContext) {
-    let project = Arc::new(Mutex::new("SUB"));
-    let offline = named_in(project.clone());
-    let (board, cx) = listed(&offline, cx);
-    cx.update(|window, cx| window.hover(SEVENTH, cx));
-    settle_board(&board, cx, is_read(7));
-    cx.update(|window, cx| window.hover("issues-inbox-row:n-0", cx));
-    assert!(label(SEVENTH, cx).starts_with("SUB-1, "));
-    // Away from the focus and the pointer the record is not read again.
-    refresh(&offline, &board, cx);
-    assert!(label(SEVENTH, cx).starts_with("SUB-1, "));
-    *project.lock().unwrap() = "OPS";
-    refresh(&offline, &board, cx);
-    assert!(label(SEVENTH, cx).starts_with("OPS-7, "));
-    assert_eq!(requested(&offline, "GET", "/api/v1/issues/issue-7"), 1);
-}
-
-#[gpui_kit::test]
 fn a_refresh_reads_the_only_checked_row_with_the_focus_elsewhere(cx: &mut TestAppContext) {
     let offline = named();
     let (board, cx) = listed(&offline, cx);
@@ -161,30 +176,6 @@ fn a_refresh_reads_the_only_checked_row_with_the_focus_elsewhere(cx: &mut TestAp
     refresh(&offline, &board, cx);
     settle_board(&board, cx, |_| shown() > before);
     assert_eq!(shown(), before + 1);
-}
-
-#[gpui_kit::test]
-fn an_answer_from_before_the_list_named_a_newer_key_is_not_used(cx: &mut TestAppContext) {
-    let project = Arc::new(Mutex::new("SUB"));
-    let offline = named_in(project.clone());
-    let (board, cx) = listed(&offline, cx);
-    // The test holds the answer to a read that it starts itself.
-    let old: IssueDetail = serde_json::from_value(answer("GET", ISSUE).unwrap()).unwrap();
-    let held = board.update(cx, |board, _| {
-        let row = board.inbox.notification("n-7").cloned();
-        board.inbox.records.take_wanted(&row)
-    });
-    *project.lock().unwrap() = "OPS";
-    refresh(&offline, &board, cx);
-    board.update(cx, |board, cx| {
-        let [target] = held.try_into().unwrap();
-        board.records_read(vec![(target, Ok(Record::Issue(Box::new(old))))], cx);
-    });
-    assert!(label(SEVENTH, cx).starts_with("OPS-7, "));
-    assert!(!cx.update(|_, cx| is_read(7)(board.read(cx))));
-    // It is still due, so the pointer brings another.
-    cx.update(|window, cx| window.hover(SEVENTH, cx));
-    settle_board(&board, cx, is_read(7));
 }
 
 #[gpui_kit::test]

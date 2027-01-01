@@ -192,7 +192,7 @@ impl Issues {
         for item in &page.items {
             let before = inbox.rows.get(&item.id);
             if before.is_none_or(|row| row.record_identifier != item.record_identifier) {
-                inbox.records.rename(item);
+                inbox.records.compare(item);
             }
         }
         match read {
@@ -211,10 +211,11 @@ impl Issues {
     }
 
     /// Reads the records that the inspector shows now or after the next
-    /// `j` or `k`, and those of rows that came without an identifier, where
-    /// they are not read, failed last time or are due again. So is the one of
-    /// the row under the pointer, whose menu says whether the person follows
-    /// the issue. The one that the inspector shows comes first, on its own.
+    /// `j` or `k`, and those of rows whose identifier is missing or disputed,
+    /// where they are not read, failed last time or are due again. So is the
+    /// one of the row under the pointer, whose menu says whether the person
+    /// follows the issue. The one that the inspector shows comes first, on its
+    /// own.
     pub(super) fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
         let order = self.inbox.order(&now());
         let chosen = self.chosen_inbox_ids();
@@ -228,13 +229,15 @@ impl Issues {
         let at = order.iter().position(|id| focus == Some(id)).unwrap_or(0);
         let near = order.iter().skip(at.saturating_sub(1)).take(NEAR);
         let near = near.filter_map(|id| inbox.rows.get(id));
-        let unnamed = |item: &&Notification| item.record_identifier.is_none();
-        let unnamed = inbox.rows.items().iter().filter(unnamed);
+        let records = &inbox.records;
+        let unsure =
+            |item: &&Notification| item.record_identifier.is_none() || records.disputed(item);
+        let unsure: Vec<_> = inbox.rows.items().iter().filter(unsure).collect();
         let hovered = inbox.hovered.as_ref().and_then(|id| inbox.rows.get(id));
         let first = inbox.records.take_wanted(shown);
         let rest = inbox
             .records
-            .take_wanted(hovered.into_iter().chain(near).chain(unnamed));
+            .take_wanted(hovered.into_iter().chain(near).chain(unsure));
         for wanted in [first, rest] {
             self.spawn_record_reads(wanted, cx);
         }
