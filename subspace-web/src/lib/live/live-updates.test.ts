@@ -537,24 +537,42 @@ describe("LiveUpdates", () => {
     expect(events).toStrictEqual([]);
   });
 
-  it("announces an unexpected 404 once and drops what is gone", async () => {
-    const { live, streams, events, options } = setup({
-      readableKeys: () => new Set(["PLAT", "MOB"]),
-      reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
-        async () => new Set(["PLAT"]),
-      ),
-    });
+  it.each([
+    { position: "fresh", after: "fresh" },
+    { position: null, after: undefined },
+  ])(
+    "announces an unexpected 404 once, drops what is gone and goes on from where the identity was read: $position",
+    async ({ position, after }) => {
+      const startPosition = vi
+        .fn<() => string | null>()
+        .mockReturnValueOnce("start")
+        .mockReturnValue(position);
 
-    live.start();
-    live.watch(["PLAT", "MOB"]);
-    await settle(250);
-    streams[0]?.fail(apiErrorFor(404, null));
-    await settle(250);
+      const { newest, sent, renew, events, options } = await openResumed(
+        {
+          startPosition,
+          readableKeys: () => new Set(["P0", "P1"]),
+          reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
+            async () => new Set(["P0"]),
+          ),
+        },
+        2,
+      );
 
-    expect(events).toStrictEqual([{ type: "accessChanged" }]);
-    expect(options.reloadReadableKeys).toHaveBeenCalledTimes(1);
-    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
-  });
+      await renew(["decisionChanged", "2"]);
+      events.length = 0;
+      newest()?.end();
+      await settle();
+      newest()?.fail(apiErrorFor(404, null));
+      await settle(250);
+
+      expect(events).toStrictEqual([{ type: "accessChanged" }]);
+      expect(options.reloadReadableKeys).toHaveBeenCalledTimes(1);
+      expect(newest()?.request.projectKeys).toStrictEqual(["P0"]);
+      // The last event names the old access: from there the API tells of the change again.
+      expect(sent()).toBe(after);
+    },
+  );
 
   it("reconnects after a 404 when the directory cannot be reloaded", async () => {
     const reloadReadableKeys = vi

@@ -116,7 +116,7 @@ export const stallTimeoutMs = 45_000;
 
 export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
-  /** A position in the stream from before the first page read anything, if the API gave one. */
+  /** The position that the last reply with the identity gave, if it did: pages read after it. */
   readonly startPosition?: () => string | null;
   /** Reloads identity quietly (after `accessChanged`). */
   readonly reloadIdentity: () => Promise<void>;
@@ -714,6 +714,8 @@ export class LiveUpdates {
     if (this.#notFoundAnnounced !== keys.join(",")) {
       this.#notFoundAnnounced = keys.join(",");
       await this.#options.reloadIdentity();
+      // Everything is read after this. From the last event the API would say it again.
+      this.#startAt(this.#options.startPosition?.());
       this.#emit({ type: "accessChanged" });
     }
 
