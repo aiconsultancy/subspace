@@ -212,8 +212,9 @@ impl Issues {
 
     /// Reads the records that the inspector shows now or after the next
     /// `j` or `k`, and those of rows that came without an identifier, where
-    /// they are not read, failed last time or are due again. The one that the
-    /// inspector shows comes first, on its own.
+    /// they are not read, failed last time or are due again. So is the one of
+    /// the row under the pointer, whose menu says whether the person follows
+    /// the issue. The one that the inspector shows comes first, on its own.
     pub(super) fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
         let order = self.inbox.order(&now());
         let chosen = self.chosen_inbox_ids();
@@ -229,20 +230,25 @@ impl Issues {
         let near = near.filter_map(|id| inbox.rows.get(id));
         let unnamed = |item: &&Notification| item.record_identifier.is_none();
         let unnamed = inbox.rows.items().iter().filter(unnamed);
+        let hovered = inbox.hovered.as_ref().and_then(|id| inbox.rows.get(id));
         let first = inbox.records.take_wanted(shown);
-        let rest = inbox.records.take_wanted(near.chain(unnamed));
+        let rest = inbox
+            .records
+            .take_wanted(hovered.into_iter().chain(near).chain(unnamed));
         for wanted in [first, rest] {
             self.spawn_record_reads(wanted, cx);
         }
     }
 
-    /// The pointer reached a row: its menu says whether the person follows
-    /// the issue, which only the issue's record tells.
-    pub(crate) fn reach_inbox_row(&mut self, id: &str, cx: &mut Context<Self>) {
-        let inbox = &mut self.inbox;
-        let row = inbox.rows.get(id);
-        let wanted = inbox.records.take_wanted(row);
-        self.spawn_record_reads(wanted, cx);
+    /// The pointer reached a row, or left it.
+    pub(crate) fn hover_inbox_row(&mut self, id: &str, reached: bool, cx: &mut Context<Self>) {
+        let hovered = &mut self.inbox.hovered;
+        if reached {
+            *hovered = Some(id.to_owned());
+            self.read_inbox_records(cx);
+        } else if hovered.as_deref() == Some(id) {
+            *hovered = None;
+        }
     }
 
     fn spawn_record_reads(&mut self, wanted: Vec<Target>, cx: &mut Context<Self>) {
@@ -259,12 +265,22 @@ impl Issues {
                 if let Ok(reads) = reads
                     && this.inbox.current(era)
                 {
-                    this.inbox.records.finish(reads);
-                    cx.notify();
+                    this.records_read(reads, cx);
                 }
             });
         })
         .detach();
+    }
+
+    pub(crate) fn records_read(
+        &mut self,
+        reads: Vec<(Target, Result<Record, Error>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inbox.records.finish(reads) {
+            self.read_inbox_records(cx);
+        }
+        cx.notify();
     }
 
     /// Reads who sends notifications, one read at a time: at most once for

@@ -66,9 +66,7 @@ fn rows(issues: &Issues, focused: bool, tokens: &Tokens, cx: &mut Context<Issues
                     .w_full()
                     .flex_shrink_0()
                     .on_hover(cx.listener(move |this, reached: &bool, _, cx| {
-                        if *reached {
-                            this.reach_inbox_row(&id, cx);
-                        }
+                        this.hover_inbox_row(&id, *reached, cx);
                     }))
                     .child(row(issues, item, focused, &now, cx))
                     .into_any_element()

@@ -135,7 +135,7 @@ rows, the inspector and the context menu. See the
   read with the existing `Client::issue` and `Client::decision` calls, which
   fill the inspector and, for an issue, whether the person follows it. The
   focused row's record is read first, then its neighbours', so that `j` and
-  `k` find them there, and any other row's when the pointer reaches it. An
+  `k` find them there, and the one's under the pointer. An
   older API does not send the identifiers, and there every listed record is
   read. After Refresh every listed record is due again, after a hint those
   of new or changed rows. A record stays due until a read of it lands, so

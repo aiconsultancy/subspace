@@ -163,6 +163,46 @@ fn a_refresh_reads_the_only_checked_row_with_the_focus_elsewhere(cx: &mut TestAp
     assert_eq!(shown(), before + 1);
 }
 
+#[gpui_kit::test]
+fn an_answer_from_before_the_list_named_a_newer_key_is_not_used(cx: &mut TestAppContext) {
+    let project = Arc::new(Mutex::new("SUB"));
+    let offline = named_in(project.clone());
+    let (board, cx) = listed(&offline, cx);
+    // The test holds the answer to a read that it starts itself.
+    let old: IssueDetail = serde_json::from_value(answer("GET", ISSUE).unwrap()).unwrap();
+    let held = board.update(cx, |board, _| {
+        let row = board.inbox.notification("n-7").cloned();
+        board.inbox.records.take_wanted(&row)
+    });
+    *project.lock().unwrap() = "OPS";
+    refresh(&offline, &board, cx);
+    board.update(cx, |board, cx| {
+        let [target] = held.try_into().unwrap();
+        board.records_read(vec![(target, Ok(Record::Issue(Box::new(old))))], cx);
+    });
+    assert!(label(SEVENTH, cx).starts_with("OPS-7, "));
+    assert!(!cx.update(|_, cx| is_read(7)(board.read(cx))));
+    // It is still due, so the pointer brings another.
+    cx.update(|window, cx| window.hover(SEVENTH, cx));
+    settle_board(&board, cx, is_read(7));
+}
+
+#[gpui_kit::test]
+fn a_refresh_reads_the_row_under_a_resting_pointer_again(cx: &mut TestAppContext) {
+    let offline = named();
+    let (board, cx) = listed(&offline, cx);
+    let reads = || requested(&offline, "GET", "/api/v1/issues/issue-7");
+    cx.update(|window, cx| window.hover(SEVENTH, cx));
+    settle_board(&board, cx, is_read(7));
+    assert_eq!(reads(), 1);
+    refresh(&offline, &board, cx);
+    settle_board(&board, cx, |_| reads() == 2);
+    // Once it has left there is no need.
+    cx.update(|window, cx| window.hover("issues-inbox-row:n-0", cx));
+    refresh(&offline, &board, cx);
+    assert_eq!(reads(), 2);
+}
+
 #[test]
 fn a_read_from_before_a_follow_does_not_undo_it() {
     let about = json!({"issueId": "issue-1", "recordIdentifier": "SUB-1"});

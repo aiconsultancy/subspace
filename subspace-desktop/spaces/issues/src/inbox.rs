@@ -63,6 +63,8 @@ pub(crate) struct Inbox {
     counts_asked: u64,
     pub(crate) folded: BTreeSet<Day>,
     pub(crate) records: Records,
+    /// The row under the pointer.
+    hovered: Option<String>,
     /// Who sends notifications, by user id.
     pub(crate) actors: HashMap<String, Actor>,
     /// A read of who sends notifications is on its way.

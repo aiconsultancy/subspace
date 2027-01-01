@@ -76,7 +76,9 @@ enum State {
 #[derive(Default)]
 pub(crate) struct Records {
     states: HashMap<Target, State>,
-    pending: HashSet<Target>,
+    /// Those being read, and whether they have become due again since, so
+    /// that the answer on its way is too old.
+    pending: HashMap<Target, bool>,
     /// Read again until a read lands; the old record shows meanwhile.
     stale: HashSet<Target>,
     /// What the API confirmed while a record was being read, whose reply may
@@ -94,7 +96,7 @@ impl Records {
 
     /// Whether the last read failed and no other is on its way.
     pub(crate) fn failed(&self, target: &Target) -> bool {
-        matches!(self.states.get(target), Some(State::Failed)) && !self.pending.contains(target)
+        matches!(self.states.get(target), Some(State::Failed)) && !self.pending.contains_key(target)
     }
 
     /// The record `notification` is about, once read.
@@ -128,13 +130,19 @@ impl Records {
 
     /// The `targets` may have changed: each is due for another read.
     pub(crate) fn expire(&mut self, targets: impl IntoIterator<Item = Target>) {
-        self.stale.extend(targets);
+        for target in targets {
+            if let Some(overtaken) = self.pending.get_mut(&target) {
+                *overtaken = true;
+            }
+            self.stale.insert(target);
+        }
     }
 
     /// Every record read so far may have changed, as after a gap in the
     /// update stream.
     pub(crate) fn expire_all(&mut self) {
-        self.stale.extend(self.states.keys().cloned());
+        let known = self.states.keys().chain(self.pending.keys());
+        self.expire(known.cloned().collect::<Vec<_>>());
     }
 
     /// The targets of `items` to read, now marked as being read: those not
@@ -147,7 +155,8 @@ impl Records {
         let mut wanted = Vec::new();
         for target in items.into_iter().filter_map(Target::of) {
             let read = matches!(self.states.get(&target), Some(State::Read(_)));
-            if (!read || self.stale.contains(&target)) && self.pending.insert(target.clone()) {
+            if (!read || self.stale.contains(&target)) && !self.pending.contains_key(&target) {
+                self.pending.insert(target.clone(), false);
                 wanted.push(target);
             }
         }
@@ -155,11 +164,16 @@ impl Records {
     }
 
     /// The reads landed. A failed read keeps a record read before, still
-    /// stale if it was, so the next read of the list tries it again.
-    pub(crate) fn finish(&mut self, reads: Vec<(Target, Result<Record, Error>)>) {
+    /// stale if it was, so the next read of the list tries it again. An
+    /// answer that was overtaken is not used; returns whether there was any.
+    pub(crate) fn finish(&mut self, reads: Vec<(Target, Result<Record, Error>)>) -> bool {
+        let mut overtaken = false;
         for (target, read) in reads {
-            self.pending.remove(&target);
             let followed = self.followed.remove(&target);
+            if self.pending.remove(&target) == Some(true) {
+                overtaken = true;
+                continue;
+            }
             match read {
                 Ok(mut record) => {
                     if let Record::Issue(issue) = &mut record
@@ -173,6 +187,7 @@ impl Records {
                 Err(_) => _ = self.states.entry(target).or_insert(State::Failed),
             }
         }
+        overtaken
     }
 
     /// Whether the person follows the issue, as its detail last said.
@@ -189,7 +204,7 @@ impl Records {
         if let Some(State::Read(Record::Issue(issue))) = self.states.get_mut(&target) {
             issue.subscription = Some(subscription);
         }
-        if self.pending.contains(&target) {
+        if self.pending.contains_key(&target) {
             self.followed.insert(target, subscription);
         }
     }
