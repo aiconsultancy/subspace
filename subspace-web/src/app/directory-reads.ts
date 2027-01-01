@@ -38,4 +38,10 @@ export function refreshDirectories(client: QueryClient) {
     adminKeys.all,
   ])
     refreshReads(client, { queryKey, predicate: canChange });
+
+  // A project's own page learns from its detail that it is archived.
+  refreshReads(client, {
+    queryKey: projectReads.perProject,
+    predicate: ({ queryKey }) => queryKey[3] === "detail",
+  });
 }
