@@ -507,10 +507,8 @@ export class LiveUpdates {
 
     const data = parseChange(event.data);
 
-    // An empty ID takes the position away.
-    if (event.id === "" || event.event === "accessChanged")
-      this.#startAt(event.id);
-    else if (event.id !== null) {
+    if (event.event === "accessChanged") this.#startAt(event.id);
+    else if (event.id) {
       this.#positions.splice(0, this.#aheadOfReads());
       this.#positions.push({ id: event.id, at: performance.now() });
     }

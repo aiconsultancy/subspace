@@ -8,6 +8,9 @@ export type Position = {
   readonly access: string;
 };
 
+/** For a position that no stream goes on from. */
+export const noRun = "000000000000";
+
 const positionText = /^([0-9a-f]{12})\.(\d{1,15})\.([0-9a-z]*)$/;
 
 export const formatPosition = ({ run, seq, access }: Position) => `${run}.${seq}.${access}`;

@@ -30,7 +30,13 @@ import { NullableString, Ref, Timestamp, Uuid } from "./validation";
 import { Version } from "./initiative-contract";
 import { DocumentChangeEvent, DocumentChangeNotice } from "./updates/document-change";
 import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
-import { formatPosition, parsePosition, type Position, recentNotices } from "./updates/positions";
+import {
+  formatPosition,
+  noRun,
+  parsePosition,
+  type Position,
+  recentNotices,
+} from "./updates/positions";
 import { shareWaitingReads } from "./updates/waiting-reads";
 import { activeProjectIds } from "./stores/project-lookup/references";
 
@@ -858,6 +864,11 @@ export function subscriberChangesStream<E, R>(
         ),
       ),
     ),
+    // An event that cannot be read would fail here again from the client's last position. No stream
+    // goes on from this one, so the client reads everything.
+    Stream.catch(() =>
+      Stream.sync(() => frame({ run: noRun, seq: 0, access: access.fingerprint }, null)),
+    ),
   );
 }
 
@@ -929,11 +940,7 @@ export function subscribe(references: readonly string[], badges: boolean, lastEv
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
       readVersion,
       selected.backend === "sqlite",
-    ).pipe(
-      // Without a position the client reads again. From its last one it would fail here once more.
-      Stream.catch(() => Stream.succeed("id:\n\n")),
-      Stream.provideService(SelectedDatabase, selected),
-    );
+    ).pipe(Stream.provideService(SelectedDatabase, selected));
     const { fingerprint } = initial.access;
     // Some changes of access send no notice, so compare it with what the client last heard. When that
     // is nothing, a missed notice leaves a doubt.

@@ -2,7 +2,7 @@
 export interface SseEvent {
   readonly event: string;
   readonly data: string;
-  /** The newest ID that the stream sent, empty once it took that away. */
+  /** The newest ID that the stream sent. */
   readonly id: string | null;
 }
 

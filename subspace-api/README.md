@@ -3501,7 +3501,7 @@ again, under the access that the client has now.
 - **Position.** Every event has an `id`. It is the client's position: the client
   has everything up to there. Keep the newest one and never read its content. An
   `id` without an event moves the position too: something happened that the client
-  may not see. An empty `id` takes it away: the API could not read an event.
+  may not see, or the API could not read an event and the next stream starts anew.
 - **Reconnecting.** Send the position in the `Last-Event-ID` header. If the `data`
   of `ready` contains `"resumed":true`, the events that the client missed follow
   and there is nothing to refresh. Otherwise events may be lost, as the position

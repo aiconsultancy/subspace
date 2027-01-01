@@ -265,7 +265,7 @@ test("a client that reads slowly still gets every change of a burst", () =>
     }),
   ));
 
-test("a stream that fails on an event ends, and its client cannot resume before that event", () =>
+test("a stream that fails on an event ends with a position that resumes nowhere and keeps the access", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
       const fixture = yield* seedSqlite(db);
@@ -281,8 +281,10 @@ test("a stream that fails on an event ends, and its client cannot resume before 
             }),
           );
           yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
-          const frames = yield* Stream.runCollect(stream);
-          expect(frames).toEqual([expect.stringContaining("event: ready\n"), "id:\n\n"]);
+          const [ready, last, ...more] = yield* Stream.runCollect(stream);
+          const access = /^id: [0-9a-f]{12}\.0\.(\w+)$/mu.exec(ready!)![1];
+          expect(last).toBe(`id: 000000000000.0.${access}\n\n`);
+          expect(more).toEqual([]);
         }).pipe(Effect.scoped),
       ).pipe(Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)));
     }),

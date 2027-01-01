@@ -225,14 +225,12 @@ describe("LiveUpdates", () => {
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
   });
 
-  it("goes on from its last event, and from none once the server takes that away", async () => {
+  it("goes on from its last event", async () => {
     const { renew, sent, events } = await openResumed();
 
     await renew(["decisionChanged", "2"], ["message", "3"]);
     expect(sent()).toBe("3");
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: false });
-    await renew(["message", ""]);
-    expect(sent()).toBeUndefined();
   });
 
   it("sends an event from before a page began to read for a project that is new to the stream", async () => {
