@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect, Schema } from "effect";
+import { sqliteReferenceIds } from "../../db/reference-ids";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
@@ -9,12 +10,15 @@ import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import {
   assembleIssueSnapshot,
+  countedFacts,
   emptySnapshotFacts,
   maxProgressSamples,
   snapshotIssueIds,
   snapshotParentIds,
   snapshotPeopleIds,
   type IssueSnapshotFacts,
+  type SnapshotDetail,
+  type SnapshotCount,
   type SnapshotProgress,
   type SnapshotRow,
 } from "./contract";
@@ -51,26 +55,6 @@ function labelRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly str
     .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
 }
 
-function commentRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
-  return db
-    .select({ issueId: sqlite.comments.issueId, count: sql<number>`count(*)` })
-    .from(sqlite.comments)
-    .where(facts.commentFilter(batch))
-    .groupBy(sqlite.comments.issueId);
-}
-
-function todoRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
-  return db
-    .select({
-      issueId: sqlite.todos.issueId,
-      total: sql<number>`count(*)`,
-      done: sql<number>`count(${sqlite.todos.doneAt})`,
-    })
-    .from(sqlite.todos)
-    .where(facts.todoFilter(batch))
-    .groupBy(sqlite.todos.issueId);
-}
-
 /** The newest activity per issue, by creation time and then ID, as PostgreSQL's DISTINCT ON picks it. */
 export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
   const other = alias(sqlite.issueActivity, "other");
@@ -104,20 +88,6 @@ export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: r
     );
 }
 
-function blockedRows(
-  db: SqliteReader,
-  facts: SnapshotQueries,
-  batch: readonly string[],
-  visible: ReadableProjects | undefined,
-) {
-  return db
-    .selectDistinct({ id: sqlite.issueRelations.targetId })
-    .from(sqlite.issueRelations)
-    .innerJoin(sqlite.issues, facts.blocked.issueJoin)
-    .innerJoin(sqlite.states, facts.blocked.stateJoin)
-    .where(facts.blocked.filter(batch, visible));
-}
-
 function pullRows(
   db: SqliteReader,
   facts: SnapshotQueries,
@@ -142,20 +112,17 @@ function readSqliteIssueFacts(
   policy: InitiativePolicy | null,
   rows: readonly SnapshotRow[],
   ids: readonly string[],
+  detail?: SnapshotDetail,
 ) {
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
     const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const facts = snapshotQueries(sqlite, organisationId);
-    const parents = snapshotParentIds(rows);
-    const visibleParents =
-      visible && parents.length
-        ? (yield* db
-            .select({ id: sqlite.issues.id })
-            .from(sqlite.issues)
-            .where(facts.parents(parents, visible))).map(({ id }) => id)
-        : parents;
+    const parents = snapshotParentIds(rows, detail);
+    const counts = yield* db.all<SnapshotCount>(
+      facts.counts(sqliteReferenceIds, ids, parents, visible),
+    );
     const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, facts, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferencesWith(
@@ -164,6 +131,21 @@ function readSqliteIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
+    const labelIds = detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids;
+    const labels = yield* forBatches(labelIds, (batch) => labelRows(db, facts, batch));
+    if (detail?.labelIds?.length) {
+      const savedLabels = yield* db
+        .select()
+        .from(sqlite.labels)
+        .where(
+          and(
+            eq(sqlite.labels.organisationId, organisationId),
+            inArray(sqlite.labels.id, detail.labelIds),
+          ),
+        )
+        .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
+      labels.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
+    }
     return {
       workers: yield* forBatches(ids, (batch) =>
         db
@@ -172,15 +154,10 @@ function readSqliteIssueFacts(
           .where(facts.workerFilter(sqlite.issueWorkedBy, batch))
           .orderBy(asc(sqlite.issueWorkedBy.createdAt), asc(sqlite.issueWorkedBy.userId)),
       ),
-      labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
-      comments: yield* forBatches(ids, (batch) => commentRows(db, facts, batch)),
-      todos: yield* forBatches(ids, (batch) => todoRows(db, facts, batch)),
+      labels,
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
-      blocked: (yield* forBatches(ids, (batch) => blockedRows(db, facts, batch, visible))).map(
-        ({ id }) => id,
-      ),
       pulls: yield* forBatches(ids, (batch) => pullRows(db, facts, batch, policy !== null)),
-      visibleParents,
+      ...countedFacts(counts, visible ? undefined : parents),
     } satisfies IssueSnapshotFacts;
   });
 }
@@ -271,13 +248,13 @@ export function issueSnapshotSqlite(
   db: SqliteReader,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail: SnapshotRow | undefined,
+  detail: SnapshotDetail | undefined,
   policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids);
+    const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids, detail);
     const members = yield* mentionPeopleSqlite(
       db,
       organisationId,

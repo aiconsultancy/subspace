@@ -3,9 +3,7 @@ import { Effect } from "effect";
 import { estimatePoints } from "../../estimates";
 import type { Member } from "../../identity";
 import { problem } from "../../problems";
-import type { MovePlanReads, MoveProjectRow } from "./contract";
-
-const maximum = 500;
+import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
 
 export type MoveQuery = { readonly destinationProjectId: string; readonly version: number };
 
@@ -77,17 +75,16 @@ export function planMoveWith(
     if (source.id === destination.id || destination.archived || source.archived) {
       return yield* Effect.fail(problem(409, "Select a different active destination project."));
     }
-    const rows = yield* reads.issues(org, lock);
-    const root = rows.find((row) => row.id === initial.id)!;
+    const rows = yield* reads.subtree(org, initial.id, lock);
+    const root = rows.find((row) => row.id === initial.id);
+    if (!root) return yield* Effect.fail(problem(404, "Issue not found."));
     if (root.version !== input.version)
       return yield* Effect.fail(problem(409, "The issue version is stale.", root.version));
+    if (rows.length > maximumMoveIssues || rows.some(({ id }) => id === root.parentId))
+      return yield* Effect.fail(problem(409, "At most 500 issues can move in one request."));
     const children = Map.groupBy(rows, ({ parentId }) => parentId);
     const subtree = [root];
-    for (const current of subtree) {
-      subtree.push(...(children.get(current.id) ?? []));
-      if (subtree.length > maximum)
-        return yield* Effect.fail(problem(409, "At most 500 issues can move in one request."));
-    }
+    for (const current of subtree) subtree.push(...(children.get(current.id) ?? []));
     if (subtree.some((row) => row.projectId !== source.id)) {
       return yield* Effect.fail(
         problem(409, "Resolve cross-project descendants before moving this issue."),

@@ -129,7 +129,6 @@ export function groupIssuesSqlite(
             .from(sqlite.issues)
             .innerJoin(sqlite.projects, joins.project)
             .innerJoin(sqlite.states, joins.state)
-            .leftJoin(sqlite.cycles, joins.cycle)
             .where(where)
             .groupBy(dimension);
           const countsByGroup = new Map(counts.map(({ group, count }) => [group, count]));

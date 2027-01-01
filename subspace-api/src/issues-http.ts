@@ -10,6 +10,7 @@ import {
   Comment,
   CommentInput,
   CommentListQuery,
+  RootComment,
   StatusComment,
   EditIssue,
   FleetOfferRequest,
@@ -288,7 +289,7 @@ export const issueGroup = HttpApiGroup.make("issues")
     HttpApiEndpoint.get("comments", "/issues/:reference/comments", {
       params,
       query: CommentListQuery,
-      success: pageOf(Comment),
+      success: pageOf(RootComment),
       error: endpointErrors,
     }),
     HttpApiEndpoint.put("setStatusComment", "/issues/:reference/comments/status", {

@@ -27,6 +27,7 @@ import type {
   IssueTodo,
   Label,
   MoveIssueBody,
+  RootComment,
   Thread,
   TodoChange,
   WorkflowState,
@@ -404,6 +405,36 @@ export async function fetchReplies(
   return { replies: items, nextReplyCursor: last.nextCursor };
 }
 
+/** The most replies the API sends with each root. */
+const FIRST_REPLIES = 10;
+
+/**
+ * The replies to a root: those that came with it, then the rest of a longer
+ * thread. An API that sends none with the root is asked for all of them.
+ */
+async function threadReplies(
+  api: ApiClient,
+  reference: string,
+  { id, hasReplies }: Comment,
+  first: RootComment["replies"],
+  signal: AbortSignal,
+) {
+  if (!hasReplies) return { replies: [], nextReplyCursor: null };
+
+  if (first?.nextCursor === null)
+    return { replies: first.items, nextReplyCursor: null };
+
+  const rest = await fetchReplies(
+    api,
+    reference,
+    id,
+    signal,
+    first?.nextCursor,
+  );
+
+  return { ...rest, replies: [...(first?.items ?? []), ...rest.replies] };
+}
+
 /** A bounded batch of root comments and their replies, oldest first. */
 export async function fetchThreads(
   api: ApiClient,
@@ -417,7 +448,11 @@ export async function fetchThreads(
         api.client.GET("/api/v1/issues/{reference}/comments", {
           params: {
             path: { reference },
-            query: archived ? { ...page, archived: "true" } : page,
+            query: {
+              ...page,
+              replies: String(FIRST_REPLIES),
+              ...(archived && { archived: "true" as const }),
+            },
           },
         }),
       ),
@@ -431,11 +466,9 @@ export async function fetchThreads(
   const threads = await mapWithConcurrency(
     rootComments,
     MAX_THREAD_REPLY_CONCURRENCY,
-    async (root, signal): Promise<Thread> => ({
+    async ({ replies, ...root }, signal): Promise<Thread> => ({
       root,
-      ...(root.hasReplies
-        ? await fetchReplies(api, reference, root.id, signal)
-        : { replies: [], nextReplyCursor: null }),
+      ...(await threadReplies(api, reference, root, replies, signal)),
     }),
   );
 

@@ -256,9 +256,6 @@ export type ProjectDocumentEdits = ProjectDocumentReads &
       ids: readonly string[],
       attach: boolean,
     ) => Query<number>;
-    /** Adds the document to the caller's favourites, or moves it there. */
-    readonly setFavourite: (id: string, place?: Place) => Query<void>;
-    readonly removeFavourite: (id: string) => Query<void>;
     readonly insertTemplate: (
       values: Pick<TemplateRow, "id" | "projectId" | "title" | "content" | "typeId">,
     ) => Query<void>;
@@ -270,6 +267,11 @@ export type ProjectDocumentEdits = ProjectDocumentReads &
     readonly issueEdits: Pick<IssueEditStore, "updateLockedIssue" | "recordActivity">;
     readonly bumpProject: (projectId: string, version: number) => Query<void>;
   };
+
+export type FavouriteEdits = Pick<ProjectDocumentReads, "documents"> & {
+  readonly setFavourite: (id: string, place?: Place) => Query<void>;
+  readonly removeFavourite: (id: string) => Query<void>;
+};
 
 export type ProjectDocumentStore = {
   readonly reads: <A, E>(
@@ -283,5 +285,9 @@ export type ProjectDocumentStore = {
   readonly transaction: <A, E>(
     member: Member,
     work: (tx: ProjectDocumentEdits) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | ReadError | SqlError>;
+  readonly favouritesTransaction: <A, E>(
+    member: Member,
+    work: (tx: FavouriteEdits) => Effect.Effect<A, E>,
   ) => Effect.Effect<A, E | ReadError | SqlError>;
 };

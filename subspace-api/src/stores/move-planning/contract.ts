@@ -6,6 +6,8 @@ import type { ProjectAccess } from "../project-access/contract";
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
 
+export const maximumMoveIssues = 500;
+
 export type MoveIssueRow = {
   readonly id: string;
   readonly projectId: string;
@@ -43,7 +45,7 @@ export type MoveStateRow = {
 
 /**
  * The reads a move plan makes, in the order the plan makes them. PostgreSQL answers `lockProjects`
- * and `issues` with row locks when the plan locks; SQLite answers them under the caller's
+ * and `subtree` with row locks when the plan locks; SQLite answers them under the caller's
  * BEGIN IMMEDIATE write lock, or without a lock for a read-only preview. `project` is filtered to
  * the caller's initiative policy, and the write check runs after both projects are read.
  */
@@ -55,6 +57,10 @@ export type MovePlanReads = ProjectAccess & {
     reference: string,
     policy: InitiativePolicy | null,
   ) => Query<MoveProjectRow | undefined>;
-  readonly issues: (organisationId: string, lock: boolean) => Query<readonly MoveIssueRow[]>;
+  readonly subtree: (
+    organisationId: string,
+    rootId: string,
+    lock: boolean,
+  ) => Query<readonly MoveIssueRow[]>;
   readonly states: (organisationId: string, projectIds: string[]) => Query<readonly MoveStateRow[]>;
 };

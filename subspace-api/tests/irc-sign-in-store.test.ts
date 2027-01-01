@@ -3,6 +3,7 @@ import { Database as SqliteFile } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import { Database, databaseLayer } from "../src/db";
 import type { SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
@@ -118,8 +119,8 @@ const hook = { provider: "dev" as const, externalOrganisation: localName };
 function signIns(store: IrcSignInStore) {
   const secret = Redacted.make(crypto.randomUUID());
   return {
-    decide: (body: object) =>
-      decideIrcSignInWith(store, hook, secret, [host], JSON.stringify(body)),
+    decide: (body: object, signInStore = store) =>
+      decideIrcSignInWith(signInStore, hook, secret, [host], JSON.stringify(body)),
     password: (id: string, key?: string) =>
       mintIrcCredential(secret, id, host, Date.now(), key).password,
   };
@@ -128,6 +129,20 @@ function signIns(store: IrcSignInStore) {
 function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes: CredentialWrites) {
   const { decide, password } = signIns(store);
   return Effect.gen(function* () {
+    const failingTouch = {
+      ...store,
+      touch: () =>
+        Effect.fail(new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) })),
+    };
+    expect(yield* decide({ certfp: agentFp }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "agent",
+    });
+    const passphrase = password(data.human, data.device);
+    expect(yield* decide({ accountName: "ada", passphrase }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "ada",
+    });
     expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
     expect(yield* store.headquarters(hook)).toEqual({
       organisationId: data.organisations[0]!.id,
@@ -155,7 +170,6 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
       reason: "unknown certificate",
     });
 
-    const passphrase = password(data.human, data.device);
     expect(yield* decide({ accountName: "ADA@EXAMPLE.COM", passphrase })).toEqual({
       ok: true,
       accountName: "ada",

@@ -5,7 +5,7 @@ import { agentTokenIssuer, deviceTokenIssuer, externalClockTolerance } from "./a
 import { type Provider } from "./config";
 import { onBackend } from "./db/selected";
 import { type KeyCredentialUse, type Member } from "./identity";
-import { databaseFailure } from "./middleware";
+import { databaseFailure, failDatabaseOperation } from "./middleware";
 import { deviceRevoked, isProblem, problem } from "./problems";
 import { keyTokenStorePostgres } from "./stores/key-token/postgres";
 import { keyTokenStoreSqlite } from "./stores/key-token/sqlite";
@@ -363,7 +363,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
     });
     if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
-    if (stampDue) yield* store.touch(credential.id);
+    if (stampDue) yield* touchKeyBestEffort(store, credential.id);
 
     return {
       member: {
@@ -378,8 +378,18 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
     } satisfies KeyPrincipal;
   });
 
+/** Signing in succeeds even when the last-use timestamp cannot be written. */
+export const touchKeyBestEffort = (store: Pick<KeyTokenStore, "touch">, credentialId: string) =>
+  store
+    .touch(credentialId)
+    .pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not record key use.", databaseFailure(error)),
+      ),
+    );
+
 type Refusal = ReturnType<typeof problem<401>> | ReturnType<typeof problem<403>>;
-type Failure = Refusal | ReturnType<typeof problem<500>>;
+type Failure = Refusal | ReturnType<typeof problem<500>> | ReturnType<typeof problem<503>>;
 
 const isRefusal = (error: unknown): error is Refusal => isProblem(error);
 
@@ -393,16 +403,15 @@ const isRefusal = (error: unknown): error is Refusal => isProblem(error);
  * that no instance accepts it again. Everything else is 401, with the same detail whatever the
  * reason, except one case: a device token whose revoked key still verifies it and whose claims
  * hold is 401 with `urn:subspace:problem:device-revoked`, after its `jti` is checked, so a replay
- * of an already accepted token stays the generic 401. A database failure is 500.
+ * of an already accepted token stays the generic 401. Database timeouts are 503 and other
+ * database failures are 500.
  */
 export const verifyKeyTokenWith = (store: KeyTokenStore, token: string, policy: KeyTokenPolicy) =>
   checkKeyToken(store, token, policy).pipe(
     Effect.catch((error): Effect.Effect<never, Failure> =>
       isRefusal(error)
         ? Effect.fail(error)
-        : Effect.logError("The key token could not be checked", databaseFailure(error)).pipe(
-            Effect.andThen(Effect.fail(problem(500, "The key token could not be checked."))),
-          ),
+        : failDatabaseOperation(error, "The key token could not be checked."),
     ),
   );
 

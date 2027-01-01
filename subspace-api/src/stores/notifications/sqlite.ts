@@ -17,11 +17,16 @@ import {
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
 import { readableDocumentExists } from "../documents/access";
-import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
+import type {
+  NotificationReads,
+  NotificationStore,
+  NotificationWrites,
+  UnreadGroup,
+} from "./contract";
 import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
-type Reader = Pick<SqliteDatabase, "select">;
+type Reader = Pick<SqliteDatabase, "all" | "select">;
 
 const inbox = inboxQueries(
   issueNotifications,
@@ -52,12 +57,7 @@ function readsSqlite(db: Reader): NotificationReads {
         .orderBy(...inbox.order)
         .limit(limit),
     unreadCounts: (actor, policy, filters) =>
-      db
-        .select(inbox.counts)
-        .from(issueNotifications)
-        .where(inbox.matches(actor, policy, filters, true))
-        .groupBy(...inbox.groups)
-        .orderBy(...inbox.groups),
+      db.all<UnreadGroup>(inbox.unreadCounts(actor, policy, filters)),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssueSqlite(db, actor, policy, reference),
     selectSubscribers: (organisationId, issueId) => {
@@ -76,7 +76,7 @@ function writesSqlite(tx: SqliteTransaction, publish: IssueActivityPublisher): N
   return {
     ...readsSqlite(tx),
     // BEGIN IMMEDIATE already holds the organisation's write lock for the whole transaction.
-    lockIssues: () => Effect.void,
+    guardAccess: () => Effect.void,
     currentScopedActor: (actor) => sqliteInitiativeAuthorisation(tx).currentScopedActor(actor),
     lockInboxItem: (actor, id, policy) =>
       tx

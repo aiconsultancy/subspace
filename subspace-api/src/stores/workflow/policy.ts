@@ -64,10 +64,15 @@ function workflowAudit(
   });
 }
 
-function refreshProjectTrackers(store: WorkflowStore, member: Member, projectId: string) {
+function refreshProjectTrackers(
+  store: WorkflowStore,
+  member: Member,
+  projectId: string,
+  affectedParents: readonly string[] = [],
+) {
   return Effect.gen(function* () {
     const ids = yield* store.trackerIds(member.organisationId, projectId);
-    yield* store.refreshTrackers(member, ids);
+    yield* store.refreshTrackers(member, [...ids, ...affectedParents]);
   });
 }
 
@@ -194,11 +199,13 @@ export function deleteStateWith(
       return yield* Effect.fail(
         problem(409, "Choose a replacement for the issues using this state."),
       );
+    const affectedParents = new Set<string>();
     for (const issue of affected) {
       const next =
         issue.type === "tracker" && replacement!.type !== state.type ? siblings[0]! : replacement!;
       if (issue.type !== "tracker" && state.type !== "started" && next.type === "started")
         yield* store.requireApprovals(member, issue, project);
+      if (issue.parentId && next.type !== state.type) affectedParents.add(issue.parentId);
       const cleared = clearReadyForAgents(issue, isTerminalState(next.type));
       yield* store.changeIssueState(organisationId, project.id, issue.id, {
         ...datesForState(next.type, issue),
@@ -222,7 +229,8 @@ export function deleteStateWith(
     const saved = yield* store.updateProject(organisationId, project.id, {
       version: project.version + 1,
     });
-    yield* refreshProjectTrackers(store, member, project.id);
+    // A child's parent chain can extend outside the project whose workflow changed.
+    yield* refreshProjectTrackers(store, member, project.id, [...affectedParents]);
     yield* workflowAudit(store, member, project.id, "issueWorkflowStateDeleted", {
       stateId,
       replacementStateId: replacement?.id,

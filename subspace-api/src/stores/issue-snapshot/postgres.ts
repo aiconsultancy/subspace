@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
+import { postgresIdArray } from "../../db/reference-ids";
 import { type Member } from "../../identity";
 import { readableProjectIds, type InitiativePolicy } from "../../initiative-policy";
 import { mentionPeople } from "../../mentions";
@@ -21,12 +22,15 @@ import {
 import { scopeWorkReferences } from "../../work-references";
 import {
   assembleIssueSnapshot,
+  countedFacts,
   emptySnapshotFacts,
   maxProgressSamples,
   snapshotIssueIds,
   snapshotParentIds,
   snapshotPeopleIds,
   type IssueSnapshotFacts,
+  type SnapshotDetail,
+  type SnapshotCount,
   type SnapshotProgress,
   type SnapshotRow,
 } from "./contract";
@@ -35,6 +39,28 @@ import { snapshotQueries, trackerProgressClassifications } from "./query";
 type PgDatabase = (typeof Database)["Service"];
 type ReadableProjects = ReturnType<typeof readableProjectIds>;
 
+const tables = {
+  issues,
+  issueLabels,
+  labels,
+  comments,
+  todos,
+  issueActivity,
+  issueRelations,
+  states,
+  pullRequestLinks,
+  pullRequests,
+  projectRepositories,
+};
+
+/** Binds the issues as arrays, as a cycle can hold more of them than one statement has parameters. */
+export const snapshotCountsPostgres = (
+  organisationId: string,
+  ids: readonly string[],
+  parents: readonly string[],
+  visible: ReadableProjects | undefined,
+) => snapshotQueries(tables, organisationId).counts(postgresIdArray, ids, parents, visible);
+
 function readPostgresIssueFacts(
   db: PgDatabase,
   member: Member,
@@ -42,54 +68,33 @@ function readPostgresIssueFacts(
   rows: readonly SnapshotRow[],
   ids: readonly string[],
   visible: ReadableProjects | undefined,
+  detail?: SnapshotDetail,
 ) {
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
-    const facts = snapshotQueries(
-      {
-        issues,
-        issueLabels,
-        labels,
-        comments,
-        todos,
-        issueActivity,
-        issueRelations,
-        states,
-        pullRequestLinks,
-        pullRequests,
-        projectRepositories,
-      },
-      organisationId,
+    const facts = snapshotQueries(tables, organisationId);
+    const parents = snapshotParentIds(rows, detail);
+    const { rows: counts } = yield* db.execute<SnapshotCount>(
+      snapshotCountsPostgres(organisationId, ids, parents, visible),
     );
-    const parents = snapshotParentIds(rows);
-    const visibleParents =
-      visible && parents.length
-        ? (yield* db
-            .select({ id: issues.id })
-            .from(issues)
-            .where(facts.parents(parents, visible))).map(({ id }) => id)
-        : parents;
-    const labelRows = yield* db
-      .select({ issueId: issueLabels.issueId, label: labels })
-      .from(issueLabels)
-      .innerJoin(labels, facts.labels.join)
-      .where(facts.labels.filter(ids))
-      .orderBy(asc(labels.name), asc(labels.id));
-    const counting = yield* db
-      .select({ issueId: comments.issueId, count: sql<number>`count(*)::int` })
-      .from(comments)
-      .where(facts.commentFilter(ids))
-      .groupBy(comments.issueId);
-    const todoStats = yield* db
-      .select({
-        issueId: todos.issueId,
-        total: sql<number>`count(*)::int`,
-        done: sql<number>`count(${todos.doneAt})::int`,
-      })
-      .from(todos)
-      .where(facts.todoFilter(ids))
-      .groupBy(todos.issueId);
+    const labelIds = detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids;
+    const labelRows = labelIds.length
+      ? yield* db
+          .select({ issueId: issueLabels.issueId, label: labels })
+          .from(issueLabels)
+          .innerJoin(labels, facts.labels.join)
+          .where(facts.labels.filter(labelIds))
+          .orderBy(asc(labels.name), asc(labels.id))
+      : [];
+    if (detail?.labelIds?.length) {
+      const savedLabels = yield* db
+        .select()
+        .from(labels)
+        .where(and(eq(labels.organisationId, organisationId), inArray(labels.id, detail.labelIds)))
+        .orderBy(asc(labels.name), asc(labels.id));
+      labelRows.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
+    }
     const heads = yield* db
       .selectDistinctOn([issueActivity.issueId])
       .from(issueActivity)
@@ -107,12 +112,6 @@ function readPostgresIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
-    const blocked = yield* db
-      .selectDistinct({ id: issueRelations.targetId })
-      .from(issueRelations)
-      .innerJoin(issues, facts.blocked.issueJoin)
-      .innerJoin(states, facts.blocked.stateJoin)
-      .where(facts.blocked.filter(ids, visible));
     const linkedPulls = yield* db
       .select({
         issueId: pullRequestLinks.issueId,
@@ -130,12 +129,9 @@ function readPostgresIssueFacts(
         .where(facts.workerFilter(issueWorkedBy, ids))
         .orderBy(asc(issueWorkedBy.createdAt), asc(issueWorkedBy.userId)),
       labels: labelRows,
-      comments: counting,
-      todos: todoStats,
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
-      blocked: blocked.map(({ id }) => id),
       pulls: linkedPulls,
-      visibleParents,
+      ...countedFacts(counts, visible ? undefined : parents),
     } satisfies IssueSnapshotFacts;
   });
 }
@@ -188,14 +184,14 @@ export function issueSnapshotPostgres(
   db: PgDatabase,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail: SnapshotRow | undefined,
+  detail: SnapshotDetail | undefined,
   policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
     const visible = policy ? readableProjectIds(member, policy) : undefined;
-    const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible);
+    const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible, detail);
     const members = yield* mentionPeople(
       db,
       member,

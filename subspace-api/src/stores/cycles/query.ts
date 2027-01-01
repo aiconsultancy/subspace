@@ -25,7 +25,6 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
     cycle: (id: string) => and(eq(cycles.organisationId, organisationId), eq(cycles.id, id)),
     projectCycles: projectScope,
     project,
-    issue: (id: string) => and(eq(issues.organisationId, organisationId), eq(issues.id, id)),
     issueStateJoin: and(
       eq(states.organisationId, organisationId),
       eq(states.id, issues.stateId),
@@ -75,6 +74,16 @@ export function cycleQueries(tables: CycleTables, organisationId: string) {
     setLastCycleNumber: (projectId: string, number: number) => sql`
       update ${projects} set ${sql.identifier(projects.lastCycleNumber.name)} = ${sql.param(number, projects.lastCycleNumber)}
       where ${project(projectId)}
+    `,
+    assignIssues: (
+      ids: readonly string[],
+      cycleId: string | null,
+      joinedAt: Date | null,
+      clock: SQL,
+    ) => sql`update ${issues} set cycle_id = ${cycleId},
+        cycle_joined_at = ${sql.param(joinedAt, issues.cycleJoinedAt)},
+        version = ${issues.version} + 1, updated_at = ${clock}, last_activity_at = ${clock}
+      where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, ids))}
     `,
   };
 }

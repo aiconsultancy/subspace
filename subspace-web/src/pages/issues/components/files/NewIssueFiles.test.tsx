@@ -11,6 +11,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { ConfirmDialog } from "@/components/patterns/ConfirmDialog.tsx";
+import { loseAnswer } from "@/test/issues.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
 
@@ -179,6 +180,24 @@ describe("files on a new issue", () => {
       within(panel).findByRole("button", { name: /^second\.md/u }),
     ).resolves.toBeInTheDocument();
     expect(posted).toHaveBeenCalledTimes(2);
+  });
+
+  it("sends the files after one create whose answer was lost", async () => {
+    const { posted } = acceptUploads();
+    const { user, drawer } = await openDrawer();
+    const creates = loseAnswer("post", newKey, 1);
+
+    await user.upload(
+      within(drawer).getByLabelText("Add files"),
+      file("first.md"),
+    );
+    await create(user, drawer);
+
+    const panel = await attachmentsPanel();
+
+    await within(panel).findByRole("button", { name: /^first\.md/u });
+    expect(posted).toHaveBeenCalledTimes(1);
+    expect(creates).toHaveLength(1);
   });
 
   it("says why a file will not be added, and sends only the others", async () => {

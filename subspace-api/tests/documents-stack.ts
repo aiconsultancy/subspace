@@ -231,6 +231,7 @@ export async function documentsStack(engine: Engine, tracer?: Tracer.Tracer) {
     ...people,
     captain,
     call,
+    databaseUrl: url,
     grant,
     initiative,
     organisationId: String(organisation!.id),

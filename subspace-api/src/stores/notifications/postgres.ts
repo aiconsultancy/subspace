@@ -1,4 +1,4 @@
-import { and, getColumns, sql } from "drizzle-orm";
+import { and, getColumns, inArray, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
 import {
@@ -7,12 +7,17 @@ import {
   readableProjectIds,
   scopedInitiativePolicy,
 } from "../../initiative-policy";
-import { lockInitiativeWrites } from "../../organisation-lock";
-import { issueNotifications, issueSubscriptions, users } from "../../schema";
+import { lockOrganisation } from "../../organisation-lock";
+import { issueNotifications, issueSubscriptions, notificationTime, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { readableDocumentExists } from "../documents/access";
-import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
+import type {
+  NotificationReads,
+  NotificationStore,
+  NotificationWrites,
+  UnreadGroup,
+} from "./contract";
 import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
 type Reader = EffectPgDatabase;
@@ -24,7 +29,7 @@ const inbox = inboxQueries(
   readableProjectIds,
   readableIssueExists,
   readableDocumentExists.postgres,
-  sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
+  notificationTime(issueNotifications.createdAt),
 );
 const item = {
   ...getColumns(issueNotifications),
@@ -49,11 +54,11 @@ function readsPostgres(db: Reader): NotificationReads {
         .limit(limit),
     unreadCounts: (actor, policy, filters) =>
       db
-        .select(inbox.counts)
-        .from(issueNotifications)
-        .where(inbox.matches(actor, policy, filters, true))
-        .groupBy(...inbox.groups)
-        .orderBy(...inbox.groups),
+        .execute<Omit<UnreadGroup, "count"> & { count: string }>(
+          inbox.unreadCounts(actor, policy, filters),
+          "objects",
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => ({ ...row, count: Number(row.count) })))),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssuePostgres(db, actor, policy, reference),
     selectSubscribers: (organisationId, issueId) => {
@@ -71,7 +76,8 @@ function readsPostgres(db: Reader): NotificationReads {
 function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
   return {
     ...readsPostgres(tx),
-    lockIssues: (organisationId) => lockInitiativeWrites(tx, organisationId).pipe(Effect.asVoid),
+    guardAccess: (organisationId) =>
+      lockOrganisation(tx, organisationId, "share").pipe(Effect.asVoid),
     currentScopedActor: (actor) => currentScopedActor(tx, actor),
     lockInboxItem: (actor, id, policy) =>
       tx
@@ -86,7 +92,18 @@ function writesPostgres(tx: EffectPgDatabase): NotificationWrites {
       tx
         .update(issueNotifications)
         .set({ readAt: sql`now()` })
-        .where(inbox.matches(actor, policy, filters, true))
+        .where(
+          inArray(
+            issueNotifications.id,
+            // Overlapping filters must lock the same inbox rows in the same order.
+            tx
+              .select({ id: issueNotifications.id })
+              .from(issueNotifications)
+              .where(inbox.matches(actor, policy, filters, true))
+              .orderBy(issueNotifications.id)
+              .for("update"),
+          ),
+        )
         .returning({ projectId: issueNotifications.projectId }),
     subscribe: (actor, issueId, subscribed) =>
       writeSubscription(

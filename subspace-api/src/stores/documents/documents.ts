@@ -39,12 +39,12 @@ type PageOptions = { readonly limit?: number; readonly cursor?: string };
 const invalidCursor = () => problem(400, "The cursor is invalid for these filters.");
 
 /** A core document can be addressed by its UUID, when it is visible to the caller. */
-export const findDocument = (reads: ProjectDocumentReads, id: string) =>
+export const findDocument = (reads: Pick<ProjectDocumentReads, "documents">, id: string) =>
   isUuid(id)
     ? Effect.map(reads.documents({ ids: [id] }), ([row]) => row)
     : Effect.succeed(undefined);
 
-export const requireDocument = (reads: ProjectDocumentReads, id: string) =>
+export const requireDocument = (reads: Pick<ProjectDocumentReads, "documents">, id: string) =>
   Effect.flatMap(findDocument(reads, id), (row) =>
     row ? Effect.succeed(row) : Effect.fail(problem(404, "Document not found.")),
   );

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { inArray } from "drizzle-orm";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Effect, Exit } from "effect";
 import { listAuditWith } from "../src/audit";
 import { Database, databaseLayer } from "../src/db";
@@ -33,6 +35,7 @@ type Access = { readonly store: NotificationStore; readonly audit: AuditStore };
 
 type Backend = {
   seed(): Promise<Fixture>;
+  tieTimes(first: string, second: string): Promise<unknown>;
   run<A>(use: (access: Access) => Effect.Effect<A, unknown>): Promise<A>;
   close(): Promise<void>;
 };
@@ -378,6 +381,7 @@ function scenario() {
         projectId: ids.navProject,
         type: "issueCommentAdded",
         createdAt: minute(1),
+        actorUserId: ids.zed,
         title: "Write the report",
       }),
       notice({
@@ -420,7 +424,7 @@ function scenario() {
         projectId: ids.opsProject,
         type: "issueCommentAdded",
         createdAt: minute(5),
-        actorUserId: agentId,
+        actorUserId: id(),
         title: "Rotate the keys",
       }),
       notice({
@@ -514,6 +518,13 @@ async function sqliteBackend(): Promise<Backend> {
       withDatabase((db) =>
         use({ store: sqliteNotificationStore(db), audit: sqliteAuditStore(db) }),
       ),
+    tieTimes: (first, second) =>
+      withDatabase((db) =>
+        db
+          .update(sqlite.issueNotifications)
+          .set({ createdAt: minute(5) })
+          .where(inArray(sqlite.issueNotifications.id, [first, second])),
+      ),
     close: drop,
   };
 }
@@ -532,6 +543,13 @@ async function postgresBackend(database: PostgresDatabase): Promise<Backend> {
         Effect.flatMap(Database, (db) =>
           use({ store: postgresNotificationStore(db), audit: postgresAuditStore(db) }),
         ),
+      ),
+    tieTimes: (first, second) =>
+      database.client.query(
+        `update issue_notifications set created_at = $1::timestamptz
+          + case when id = $2 then interval '100 microseconds' else interval '900 microseconds' end
+          where id in ($2, $3)`,
+        [minute(5), first, second],
       ),
     close: () => database.drop(),
   };
@@ -660,7 +678,7 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     }
   });
 
-  test("counts and marks only matching unread groups", async () => {
+  test("counts and marks unread groups including inactive and missing senders", async () => {
     const { ids, ada, grace } = await backend.seed();
     const counts = (filters = {} as Parameters<typeof unreadCountsWith>[2]) =>
       backend.run(({ store }) => unreadCountsWith(store, ada, filters));
@@ -684,8 +702,36 @@ function notificationStoreTests(open: () => Promise<Backend>) {
     expect(await counts(filters)).toEqual({ total: 0, groups: [] });
     expect(await unreadIds(backend, ada)).toEqual([ids.n5, ids.n4, ids.n2]);
     expect(await unreadIds(backend, grace)).toEqual([ids.g1]);
-    expect(await mark()).toEqual({ count: 3 });
+    const importantAgents = { from: "agents", important: true, unreadOnly: true } as const;
+    const listed = await backend.run(({ store }) =>
+      listNotificationsWith(store, ada, importantAgents),
+    );
+    expect(listed.items.map(({ id }) => id)).toEqual([ids.n4, ids.n2]);
+    expect(await counts(importantAgents)).toEqual({
+      total: 2,
+      groups: [
+        { type: "issueAssigned", from: "agents", count: 1 },
+        { type: "mentioned", from: "agents", count: 1 },
+      ],
+    });
+    expect(await mark(importantAgents)).toEqual({ count: 2 });
+    expect(await unreadIds(backend, ada)).toEqual([ids.n5]);
+    expect(await mark()).toEqual({ count: 1 });
     expect(await counts()).toEqual({ total: 0, groups: [] });
+  });
+
+  test("pages through a tie within one millisecond in ID order", async () => {
+    const { ids, ada } = await backend.seed();
+    const tied: [string, string] = [ids.n4, ids.n5];
+    const [first, second] = tied.sort();
+    await backend.tieTimes(first, second);
+    const list = (query: Parameters<typeof listNotificationsWith>[2]) =>
+      backend.run(({ store }) => listNotificationsWith(store, ada, query));
+    const page = await list({ limit: 1 });
+    expect(page.items.map(({ id }) => id)).toEqual([first]);
+    expect(page.nextCursor).toBeString();
+    const next = await list({ limit: 2, cursor: page.nextCursor! });
+    expect(next.items.map(({ id }) => id)).toEqual([second, ids.n3]);
   });
 
   test("accepts a notification identifier in any letter case", async () => {
@@ -883,10 +929,114 @@ describe("notification store on a migrated SQLite file", () => {
 describe.skipIf(!process.env.TEST_DATABASE_URL)(
   "notification store on a fresh PostgreSQL database",
   () => {
-    notificationStoreTests(async () =>
-      postgresBackend(
-        await (await import("./entra-stack")).isolatedDatabase("notifications_store"),
-      ),
+    let database: PostgresDatabase;
+    let backend: Backend;
+    notificationStoreTests(async () => {
+      database = await (await import("./entra-stack")).isolatedDatabase("notifications_store");
+      backend = await postgresBackend(database);
+      return backend;
+    });
+
+    const saved = async () => {
+      const marks = await database.client.query("select id, read_at from issue_notifications");
+      const follows = await database.client.query("select * from issue_subscriptions");
+      return [marks.rows, follows.rows];
+    };
+
+    test.each<
+      [
+        string,
+        (
+          store: NotificationStore,
+          { ids, ada }: Awaited<ReturnType<Backend["seed"]>>,
+        ) => Effect.Effect<unknown, unknown>,
+      ]
+    >([
+      ["a read mark", (store, { ids, ada }) => markNotificationWith(store, ada, ids.n1, true)],
+      ["marking all read", (store, { ada }) => markAllNotificationsWith(store, ada)],
+      ["a follow", (store, { ids, ada }) => chooseSubscriptionWith(store, ada, ids.nav2, true)],
+    ])(
+      "%s sees membership deactivated while waiting for the organisation lock",
+      async (_name, write) => {
+        const { acrossOrganisationLock } = await import("./entra-stack");
+        const seeded = await backend.seed();
+        const { ids } = seeded;
+        await database.client.query(
+          "update organisations set initiative_access_mode = 'scoped' where id = $1",
+          [ids.org],
+        );
+        const before = await saved();
+        const result = await acrossOrganisationLock(
+          database.url,
+          ids.org,
+          () => backend.run(({ store }) => Effect.flip(write(store, seeded))),
+          () => database.client.query("update users set active = false where id = $1", [ids.ada]),
+        );
+        expect(result).toMatchObject({ status: 403, detail: "This membership is inactive." });
+        expect(await saved()).toEqual(before);
+      },
     );
+
+    test("read marks and follows run beside an organisation reader", async () => {
+      const { ids, ada, grace } = await backend.seed();
+      await database.client.query("begin");
+      try {
+        await database.client.query("select id from organisations where id = $1 for share", [
+          ids.org,
+        ]);
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const updates: string[] = [];
+            const db = yield* PgDrizzle.make().pipe(
+              Effect.provide(
+                PgDrizzle.EffectLogger.layerFromDrizzle({
+                  logQuery: (sql) => {
+                    if (/^update "issue_notifications".*returning/i.test(sql)) updates.push(sql);
+                  },
+                }),
+              ),
+              Effect.provide(PgDrizzle.DefaultServices),
+            );
+            yield* db.execute("set lock_timeout = '2s'", "objects");
+            const store = postgresNotificationStore(db);
+            const marked = yield* markNotificationWith(store, grace, ids.g1, true);
+            expect(marked.isRead).toBe(true);
+            const bulk = yield* Effect.all(
+              [
+                markAllNotificationsWith(store, ada),
+                markAllNotificationsWith(store, ada, { types: ["mentioned"] }),
+              ],
+              { concurrency: 2 },
+            ).pipe(Effect.timeout("5 seconds"));
+            expect(bulk.reduce((count, result) => count + result.count, 0)).toBe(4);
+            expect(updates).toHaveLength(2);
+            for (const statement of updates)
+              expect(statement).toMatch(
+                /order by "issue_notifications"\."id"(?: asc)? for update/i,
+              );
+            expect(yield* chooseSubscriptionWith(store, grace, ids.nav1, false)).toMatchObject({
+              issueId: ids.nav1,
+              subscribed: false,
+            });
+          }).pipe(Effect.provide(databaseLayer(database.url, 2))),
+        );
+        expect(await unreadIds(backend, ada)).toEqual([]);
+        const audits = await auditRows(backend, ada, { entityType: "NotificationInbox" });
+        const markedByProject = new Map<string | null, number>();
+        for (const { projectId, changes } of audits)
+          markedByProject.set(
+            projectId,
+            (markedByProject.get(projectId) ?? 0) + Number(changes.count),
+          );
+        expect(markedByProject).toEqual(
+          new Map([
+            [ids.navProject, 3],
+            [ids.opsProject, 1],
+          ]),
+        );
+      } finally {
+        await database.client.query("rollback");
+      }
+    });
   },
 );

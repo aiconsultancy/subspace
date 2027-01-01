@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { generateKeyPairSync } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { Deferred, Effect, Layer, Redacted } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -564,4 +564,57 @@ describe("GitHub poll store on a migrated SQLite file", () => {
     await fixture.drop();
   });
   pollStoreTests(() => harness);
+
+  /** One connection to the shared file, for a test that changes what it does. */
+  const withShared = (work: (db: SqliteDatabase) => Effect.Effect<void, unknown>) =>
+    Effect.runPromise(Effect.scoped(Effect.flatMap(openSqlite(fixture.path), work)));
+  const failures = (db: SqliteDatabase, org: string) =>
+    db
+      .select()
+      .from(sqlite.githubPollFailures)
+      .where(eq(sqlite.githubPollFailures.organisationId, org));
+
+  test("a failed pull save keeps the checkpoint and does not mark GitHub offline", () =>
+    withShared((db) =>
+      Effect.gen(function* () {
+        const { org } = yield* seedSqlite(db);
+        const store = sqliteGithubPollStore(db);
+        const repository = "example/one";
+        const updated = Date.now() - hour;
+        const checkpoint = new Date(updated - hour);
+        yield* store.advanceCheckpoint(org, repository, checkpoint);
+        yield* db.run(sql`create temp trigger reject_pull_save before insert on ${sqlite.pullRequests}
+          begin select raise(abort, 'fixture rejected the pull save'); end`);
+        const { client } = fakeGitHub({ [repository]: [[pullRow(20, updated)]] });
+        const state = pollState(org);
+        yield* pollGitHubPass(state, org, client).pipe(
+          Effect.provideService(SelectedDatabase, selectedSqlite(db)),
+        );
+        expect(state.lastErrors.get(org)).toBe(1);
+        expect(yield* store.checkpoint(org, repository)).toEqual(checkpoint);
+        expect(yield* failures(db, org)).toEqual([]);
+      }),
+    ));
+
+  test("a repository with more pages than one pass reads is offline and keeps its checkpoint", () =>
+    withShared((db) =>
+      Effect.gen(function* () {
+        const { org } = yield* seedSqlite(db);
+        const store = sqliteGithubPollStore(db);
+        const checkpoint = new Date(Date.now() - hour);
+        yield* store.advanceCheckpoint(org, "example/one", checkpoint);
+        const state = pollState(org);
+        yield* pollGitHubPass(state, org, {
+          pulls: async (repository, page) => ({
+            rows: repository === "example/one" && page === 1 ? [pullRow(20, Date.now())] : [],
+            next: repository === "example/one",
+          }),
+        }).pipe(Effect.provideService(SelectedDatabase, selectedSqlite(db)));
+        expect(state.lastErrors.get(org)).toBe(1);
+        expect(yield* store.checkpoint(org, "example/one")).toEqual(checkpoint);
+        expect(yield* failures(db, org)).toMatchObject([
+          { repository: "example/one", failure: "offline" },
+        ]);
+      }),
+    ));
 });

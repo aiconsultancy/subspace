@@ -54,7 +54,10 @@ export const Conflict = problemSchema(409, {
 });
 export const Gone = problemSchema(410, {});
 export const TooManyRequests = problemSchema(429, {});
-export const InternalError = problemSchema(500, {});
+export const InternalError = problemSchema(500, {
+  /** With `saved-not-read`: the issue that was saved. `currentVersion` is the version it got. */
+  savedIssue: Schema.optional(Schema.String),
+});
 export const Unavailable = problemSchema(503, {});
 
 export const endpointErrors = [
@@ -126,6 +129,8 @@ export const problemTypes = {
   pairingInviteUnusable: "urn:subspace:problem:pairing-invite-unusable",
   /** A device token that verifies but whose credential has been revoked (401). */
   deviceRevoked: "urn:subspace:problem:device-revoked",
+  /** An issue write committed, but reading the reply failed (500). */
+  savedNotRead: "urn:subspace:problem:saved-not-read",
   /** A certificate that is already registered, or was revoked (409). */
   credentialConflict: "urn:subspace:problem:credential-conflict",
   /** This API does not pair devices: AUTH_PROVIDERS lacks pairing (404). */

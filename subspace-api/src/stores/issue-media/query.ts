@@ -1,4 +1,5 @@
 import { and, eq, inArray, type SQL, type SQLWrapper, sql } from "drizzle-orm";
+import type { ReferenceIds } from "../../db/reference-ids";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import { attachmentKinds } from "../uploads/query";
@@ -23,6 +24,7 @@ export function issueMediaQueries(
   { uploads, comments, documents, documentRevisions }: MediaTables,
   idText: SQLWrapper,
   contains: (body: SQLWrapper, target: SQLWrapper) => SQL,
+  includeIds: ReferenceIds,
 ) {
   const image = sql`${issueMediaPath + issueMediaRoutes.image} || ${idText}`;
   const attachment = sql`${issueMediaPath + issueMediaRoutes.file} || ${idText}`;
@@ -37,7 +39,7 @@ export function issueMediaQueries(
     and(
       eq(uploads.organisationId, organisationId),
       eq(uploads.issueId, issueId),
-      inArray(uploads.id, ids),
+      includeIds(uploads.id, ids),
     );
 
   return {

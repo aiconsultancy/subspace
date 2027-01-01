@@ -137,7 +137,7 @@ function applyTrackerChildren(
 /**
  * Edits an issue in the caller's write transaction, with its tracker children and derived tracker
  * states. Both backends run the same checks in the same order, so a refusal names the same problem
- * wherever the store lives. The caller reads the returned issue's detail in that transaction.
+ * wherever the store lives. The caller reads the returned issue's detail after commit.
  */
 export function editIssueWith(
   store: IssueEditStore,
@@ -340,10 +340,11 @@ export function editIssueWith(
         : undefined,
       move,
     );
+    // Refresh the ancestors even on ordinary edits so older stale trackers can recover.
+    // A non-tracker's own row cannot change during derivation and is already loaded.
     yield* refreshTrackerStates(store.trackers(actor), [
-      updated.id,
-      updated.parentId,
-      issue.parentId,
+      updated.type === "tracker" ? updated.id : updated.parentId,
+      updated.parentId === issue.parentId ? null : issue.parentId,
     ]);
     if (
       (issue.type === "tracker" || updated.type === "tracker") &&

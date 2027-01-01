@@ -1,7 +1,7 @@
 import { issueDueOrderSqlite, rankStep } from "../issue-order";
 import { commentKinds, discussionKinds } from "../comment-kinds";
 import type { ApprovalProgress, HumanApprovalRules } from "../human-approval-rules";
-import { sql } from "drizzle-orm";
+import { desc, sql } from "drizzle-orm";
 import {
   type AnySQLiteColumn,
   check,
@@ -1288,6 +1288,7 @@ export const issues = sqliteTable(
       .on(t.organisationId, t.createdById, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} is not null`),
     index("issues_organisation_id_project_id_index").on(t.organisationId, t.projectId),
+    index("issues_organisation_cycle_idx").on(t.organisationId, t.cycleId),
     index("issues_created_order_idx").on(t.organisationId, timeDescending(t.createdAt), t.id),
     index("issues_priority_order_idx").on(
       t.organisationId,
@@ -1485,11 +1486,6 @@ export const issueActivity = sqliteTable(
     ...canonicalUuids("issue_activity", t.id, t.organisationId, t.issueId, t.actorId),
     enumCheck("issue_activity", t.source, activitySources),
     jsonCheck("issue_activity", t.data, "object"),
-    index("issue_activity_organisation_id_issue_id_created_at_index").on(
-      t.organisationId,
-      t.issueId,
-      t.createdAt,
-    ),
     index("issue_activity_head_idx").on(t.organisationId, t.issueId, t.createdAt, t.id),
     foreignKey({
       columns: [t.organisationId, t.issueId],
@@ -2231,14 +2227,14 @@ export const issueNotifications = sqliteTable(
       t.changeId,
     ),
     unique().on(t.organisationId, t.userId, t.changeId),
-    index("issue_notifications_organisation_id_user_id_created_at_id_index").on(
+    index("issue_notifications_inbox_order_idx").on(
       t.organisationId,
       t.userId,
-      t.createdAt,
+      desc(t.createdAt),
       t.id,
     ),
-    index("issue_notifications_unread_idx")
-      .on(t.organisationId, t.userId, t.createdAt, t.id)
+    index("issue_notifications_unread_order_idx")
+      .on(t.organisationId, t.userId, desc(t.createdAt), t.id)
       .where(sql`${t.readAt} is null`),
     enumCheck("issue_notifications", t.type, notificationTypes),
     foreignKey({

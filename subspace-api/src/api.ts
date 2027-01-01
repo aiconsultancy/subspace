@@ -60,6 +60,7 @@ import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
+import { compressResponses } from "./compression";
 import { clientConfigRoute, webAppRoutes } from "./web";
 import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
@@ -925,6 +926,11 @@ type ResourceServices =
 
 export type Resources = Layer.Layer<ResourceServices, SqliteError | SqlError>;
 
+export const postgresRuntimeTimeouts = {
+  statement_timeout: "30s",
+  idle_in_transaction_session_timeout: "60s",
+};
+
 function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Resources {
   const database = options.database;
   const runtime: Layer.Layer<IssueChangeSource | SelectedDatabase, SqliteError | SqlError> =
@@ -932,7 +938,12 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
       ? sqliteRuntimeLayer(database.path)
       : postgresChangeSourceLayer().pipe(
           Layer.provideMerge(
-            databaseLayer(database.url, database.poolSize, database.applicationName),
+            databaseLayer(
+              database.url,
+              database.poolSize,
+              database.applicationName,
+              postgresRuntimeTimeouts,
+            ),
           ),
         );
   return Layer.mergeAll(
@@ -1218,6 +1229,7 @@ export function server(
     overrides.shared ?? resourceLayer(options, overrides.store ?? storage(process.env));
   const main = HttpRouter.serve(routes(options, devKey, resources, overrides.fetchRemote), {
     disableLogger: true,
+    middleware: compressResponses,
   }).pipe(
     Layer.provide(
       BunHttpServer.layer({
@@ -1238,6 +1250,7 @@ export function server(
     ),
     {
       disableLogger: true,
+      middleware: compressResponses,
     },
   ).pipe(
     Layer.provide(

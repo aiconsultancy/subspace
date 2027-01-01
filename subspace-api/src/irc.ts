@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { ByteSize, Effect, Layer, Redacted, Schema } from "effect";
 import { HttpIncomingMessage, HttpRouter, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
-import { fingerprintPattern } from "./agent-keys";
+import { fingerprintPattern, touchKeyBestEffort } from "./agent-keys";
 import { canonicalHost, type Config } from "./config";
 import { onBackend } from "./db/selected";
 import { CurrentMember } from "./identity";
@@ -326,7 +326,7 @@ const certificateSignIn = (store: IrcSignInStore, org: IrcOrganisation, certfp: 
             ? "no username"
             : null;
     if (rejection) return { ...refused(rejection), userId: row.userId };
-    if (row.stampDue) yield* store.touch(row.credentialId);
+    if (row.stampDue) yield* touchKeyBestEffort(store, row.credentialId);
     return { ok: true as const, accountName: row.username!, userId: row.userId };
   });
 
@@ -374,7 +374,8 @@ export const decideIrcSignInWith = (
             ? "account"
             : null;
     if (rejection) return { ...refused(rejection), userId: credential.userId };
-    if (credential.credentialId && stampDue) yield* store.touch(credential.credentialId);
+    if (credential.credentialId && stampDue)
+      yield* touchKeyBestEffort(store, credential.credentialId);
     return { ok: true as const, accountName: user.username!, userId: credential.userId };
   });
 
