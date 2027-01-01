@@ -333,6 +333,25 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       }
     });
 
+    test("whoever sees everything hears that a directory changed, also on a return", async () => {
+      const mode = (name: string) =>
+        api.run(`update organisations set initiative_access_mode = '${name}'`);
+      await mode("organisation");
+      try {
+        const reader = updateEvents(await api.updates("NAV", api.contributor));
+        expect(await reader.next()).toMatchObject({ event: "ready" });
+        const before = reader.position();
+        await api.project("NEW", null);
+        const directoryChanged = { event: "directoryChanged", data: null };
+        expect(await reader.next()).toEqual(directoryChanged);
+        await reader.close();
+        const { received } = await events(2, "NAV", api.contributor, before);
+        expect(received).toEqual([resumed, directoryChanged]);
+      } finally {
+        await mode("scoped");
+      }
+    });
+
     test("a client hears of a change of access that sent no notice", async () => {
       const { position } = await events(1, "NAV", api.viewer, await startOf(api.viewer));
       const fleetId = crypto.randomUUID();

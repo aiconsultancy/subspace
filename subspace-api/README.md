@@ -3451,6 +3451,10 @@ alike, and so does every retry: a token is accepted once.
   case an event is lost.
   Keep normal refresh intervals if the server does not advertise support.
   IRC messages still travel over the fleet's WebSocket.
+- **Access and directories.** `accessChanged` means that the member's own access
+  changed: forget what was read under the old access and read again. Someone who
+  sees every project also gets `directoryChanged`, when a project, an initiative, a
+  fleet or another person's access changed: read those lists again.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly
   signed, expired, replayed, or for another audience or kind, all with one detail
   and `type` `about:blank`. A device token that verifies but whose credential was

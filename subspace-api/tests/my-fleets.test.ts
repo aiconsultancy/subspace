@@ -199,6 +199,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
           try {
             expect(await stream.next()).toEqual({ event: "ready", data: null });
             await grant(maker.id, 0);
+            // It says that somebody's access changed, to those who see every project.
+            if (mode === "organisation")
+              expect(await stream.next()).toEqual({ event: "directoryChanged", data: null });
             const issue = await api.json<{ id: string }>(201, admin, "/issues", "POST", {
               projectId: project,
               title: "Example issue",

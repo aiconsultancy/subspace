@@ -369,7 +369,7 @@ function organisationAccess(actor: Member, fleets: MyFleets, update?: Update): M
     isAdmin: true,
     actor,
     operated: operatedIds(fleets),
-    fingerprint: fingerprintOf("organisation", fleets),
+    fingerprint: fingerprintOf("organisation", actor.role, fleets),
     readableProjects: new Set(),
     data: update && update !== "accessChanged" ? update.data : null,
   };
@@ -793,7 +793,10 @@ export function subscriberChangesStream<E, R>(
               return accessChanged;
             }
             if (badge && subscriber.badges) return yield* badge;
-            if (refreshUpdate === "accessChanged" || !data) return null;
+            // Their own access is as it was, but not the lists of someone who sees everything.
+            if (refreshUpdate === "accessChanged")
+              return access.isAdmin ? { event: "directoryChanged", data: null } : null;
+            if (!data) return null;
             return { event: refreshUpdate.event, data };
           });
 
