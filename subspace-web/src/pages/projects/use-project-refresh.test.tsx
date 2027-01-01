@@ -1,8 +1,10 @@
 import { act, screen, waitFor } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { dropRefreshes } from "@/integrations/live/refresh.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
+import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { told } from "@/test/told.ts";
 
@@ -58,6 +60,54 @@ describe("an open project's overview", () => {
     });
     await settled();
     expect(reads()).toStrictEqual(paths.map(() => 1));
+  });
+
+  it("shows a tracker that changed while the project was still loading", async () => {
+    const held = Promise.withResolvers<undefined>();
+
+    const { body } = await call<{ items: readonly object[] }>(
+      "/issues?type=tracker&project=PLAT",
+    );
+
+    const titles = ["Old tracker"];
+
+    const trackers = () => ({
+      ...body,
+      items: body.items.slice(0, 1).map((item) => ({
+        ...item,
+        title: titles.at(-1),
+      })),
+      nextCursor: null,
+    });
+
+    server.use(
+      http.get("*/api/v1/projects/PLAT", async () => {
+        await held.promise;
+
+        return undefined;
+      }),
+      http.get("*/api/v1/issues", async () => {
+        const answer = HttpResponse.json(trackers());
+
+        await held.promise;
+
+        return answer;
+      }),
+    );
+    const read = countRequests(server.events, "/api/v1/issues");
+    const { live } = await renderLive("/projects/PLAT");
+
+    await waitFor(() => {
+      expect(read()).toBe(1);
+      expect(live.watched()).toContain("PLAT");
+    });
+    titles.push("New tracker");
+    act(() => {
+      live.change("PLAT", "tracker-1", "PLAT-1");
+    });
+    held.resolve(undefined);
+
+    await expect(screen.findByText("New tracker")).resolves.toBeVisible();
   });
 
   it("reads nothing for a comment or a to-do", async () => {
