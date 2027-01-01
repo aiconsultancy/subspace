@@ -38,7 +38,8 @@ export function relationMutations(
     `,
     addEdge: (edge: RelationEdge) => sql`${insertEdge(edge)} on conflict do nothing`,
     deleteDuplicateEdges: (issueId: string) =>
-      sql`delete from ${table} where ${duplicateScope(issueId)}`,
+      sql`delete from ${table} where ${duplicateScope(issueId)}
+        returning ${sql.identifier(table.targetId.name)} as "targetId"`,
     addDuplicateEdge: (sourceId: string, targetId: string) =>
       insertEdge({ kind: "duplicateOf", sourceId, targetId }),
   };

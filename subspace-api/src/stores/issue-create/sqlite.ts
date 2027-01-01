@@ -10,8 +10,10 @@ import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
+  hintIssuesSqlite,
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
+  type IssueActivityPublisher,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
 import { issueWriteSqlite } from "../issue-detail/sqlite";
@@ -39,6 +41,7 @@ export function issueCreateSqlite(
   tx: SqliteIssueTransaction,
   member: Member,
   append: AppendSqliteIssueActivity,
+  publishAfterCommit: IssueActivityPublisher,
 ): IssueCreateStore {
   const org = canonicalId(member.organisationId);
   return {
@@ -126,6 +129,7 @@ export function issueCreateSqlite(
         .pipe(Effect.map((rows) => rows.length > 0)),
     recordActivity: (actor, issueId, kind, data) =>
       append(issueActivityInput(actor, canonicalId(issueId), kind, data)).pipe(Effect.asVoid),
+    hintIssues: (issueIds) => hintIssuesSqlite(tx, publishAfterCommit, member, issueIds),
     trackers: (actor) => sqliteTrackerRefreshStore(tx, actor, append),
   };
 }
@@ -142,8 +146,11 @@ export function createIssueSqlite(
   idempotencyKey?: string,
 ) {
   return issueWriteSqlite(activity, member, (tx, append) =>
-    createIssueWith(issueCreateSqlite(tx, member, append), member, payload, idempotencyKey).pipe(
-      Effect.map((id) => ({ id })),
-    ),
+    createIssueWith(
+      issueCreateSqlite(tx, member, append, activity.publishAfterCommit),
+      member,
+      payload,
+      idempotencyKey,
+    ).pipe(Effect.map((id) => ({ id }))),
   ).pipe(Effect.map(({ issue }) => issue));
 }

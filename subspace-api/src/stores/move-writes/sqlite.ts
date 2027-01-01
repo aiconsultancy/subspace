@@ -8,6 +8,7 @@ import { fleetOwnershipSqlite } from "../fleet-ownership/sqlite";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import { issueActivityInput } from "../issue-activity/activity";
 import {
+  hintIssuesSqlite,
   type SqliteIssueTransaction,
   type AppendSqliteIssueActivity,
   type IssueActivityPublisher,
@@ -76,6 +77,7 @@ export function moveWritesSqlite(
       append(issueActivityInput(member, canonical(issueId), "issue.moved", data)).pipe(
         Effect.asVoid,
       ),
+    hintIssues: (issueIds) => hintIssuesSqlite(tx, publishAfterCommit, member, issueIds),
     setNextIssueNumber: (projectId, nextIssueNumber) =>
       tx
         .update(sqlite.projects)

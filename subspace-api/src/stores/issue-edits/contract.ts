@@ -94,6 +94,7 @@ export type IssueEditStore = Pick<
   | "mentionPeople"
   | "addWorker"
   | "recordActivity"
+  | "hintIssues"
   | "trackers"
 > &
   ProjectReads & {

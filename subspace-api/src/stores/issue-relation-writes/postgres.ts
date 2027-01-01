@@ -49,7 +49,9 @@ export function issueRelationWritesPostgres(
     deleteEdge: (edge) => db.execute(mutations.deleteEdge(edge), "objects").pipe(Effect.asVoid),
     addEdge: (edge) => db.execute(mutations.addEdge(edge), "objects").pipe(Effect.asVoid),
     deleteDuplicateEdges: (issueId) =>
-      db.execute(mutations.deleteDuplicateEdges(issueId), "objects").pipe(Effect.asVoid),
+      db
+        .execute<{ targetId: string }>(mutations.deleteDuplicateEdges(issueId), "objects")
+        .pipe(Effect.map((rows) => rows.map(({ targetId }) => targetId))),
     addDuplicateEdge: (sourceId, targetId) =>
       db.execute(mutations.addDuplicateEdge(sourceId, targetId), "objects").pipe(Effect.asVoid),
     setState: (issueId, stateId) =>

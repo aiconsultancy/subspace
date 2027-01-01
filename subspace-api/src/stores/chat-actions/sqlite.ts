@@ -16,7 +16,7 @@ export function chatActionsSqlite(
   publishAfterCommit: IssueActivityPublisher,
 ) {
   return chatActions({
-    issues: (member) => issueCreateSqlite(tx, member, append),
+    issues: (member) => issueCreateSqlite(tx, member, append, publishAfterCommit),
     documents: (member) => documentWritesSqlite(tx, member, append, publishAfterCommit),
     decisions: (member) => decisionWritesSqlite(tx, member, append, publishAfterCommit),
     roster: projectRosterEditsSqlite(tx, Effect.void),

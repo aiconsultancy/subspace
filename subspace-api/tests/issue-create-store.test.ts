@@ -570,7 +570,7 @@ function sqliteHarness(
     blockedParent: (parentId, movingId) =>
       sqliteIssueActivity(db, publish).withIssueActivity((tx, append) =>
         Effect.flatMap(memberOf("admin"), (member) =>
-          issueCreateSqlite(tx, member, append).blockedParent(parentId, movingId),
+          issueCreateSqlite(tx, member, append, publish).blockedParent(parentId, movingId),
         ),
       ),
     create: (who, body, key) => createOn(db, who, body, key),
@@ -863,50 +863,52 @@ for (const engine of engines)
       }),
     );
 
-    scenario("numbers, links, labels, mentions and publishes one event for a new issue", (h) =>
-      Effect.gen(function* () {
-        const fx = h.fx;
-        const before = yield* h.counts();
-        const created = yield* h.create(
-          "admin",
-          payload(fx.projects.main, {
+    scenario(
+      "numbers, links, labels, mentions and publishes one event for a new issue and one for its relation",
+      (h) =>
+        Effect.gen(function* () {
+          const fx = h.fx;
+          const before = yield* h.counts();
+          const created = yield* h.create(
+            "admin",
+            payload(fx.projects.main, {
+              description: `Review @[Cleo](member:${fx.people.mentioned})`,
+              priority: 2,
+              estimate: 3,
+              labelIds: [fx.labels.backend],
+              parentId: fx.issues.parent.identifier,
+              relations: { blocks: [fx.issues.related.identifier] },
+            }),
+          );
+          expect(created).toMatchObject({
+            identifier: "MAIN-10",
+            title: "Created",
+            summary: "Created summary",
             description: `Review @[Cleo](member:${fx.people.mentioned})`,
-            priority: 2,
-            estimate: 3,
+            state: "unstarted",
+            stateId: fx.states.main.todo,
+            readyForAgents: false,
+            version: 1,
+            assigneeId: null,
+            parent: "MAIN-1",
+            duplicateOf: null,
             labelIds: [fx.labels.backend],
-            parentId: fx.issues.parent.identifier,
-            relations: { blocks: [fx.issues.related.identifier] },
-          }),
-        );
-        expect(created).toMatchObject({
-          identifier: "MAIN-10",
-          title: "Created",
-          summary: "Created summary",
-          description: `Review @[Cleo](member:${fx.people.mentioned})`,
-          state: "unstarted",
-          stateId: fx.states.main.todo,
-          readyForAgents: false,
-          version: 1,
-          assigneeId: null,
-          parent: "MAIN-1",
-          duplicateOf: null,
-          labelIds: [fx.labels.backend],
-          mentions: [fx.people.mentioned],
-          estimate: 3,
-          priority: 2,
-          createdById: fx.people.admin,
-        });
-        expect(yield* h.counter("main")).toBe(11);
-        expect(yield* h.edges()).toEqual(["blocks MAIN-10>MAIN-4"]);
-        expect(yield* h.notices()).toEqual([`${fx.people.mentioned}:mentioned`]);
-        const after = yield* h.counts();
-        expect(after.issues).toBe(before.issues + 1);
-        expect(after.activity).toBe(before.activity + 1);
-        expect(after.audits).toBe(before.audits + 1);
-        expect(after.labels).toBe(before.labels + 1);
-        expect(after.relations).toBe(before.relations + 1);
-        expect(yield* h.events()).toEqual(["MAIN-10 issueCreated"]);
-      }),
+            mentions: [fx.people.mentioned],
+            estimate: 3,
+            priority: 2,
+            createdById: fx.people.admin,
+          });
+          expect(yield* h.counter("main")).toBe(11);
+          expect(yield* h.edges()).toEqual(["blocks MAIN-10>MAIN-4"]);
+          expect(yield* h.notices()).toEqual([`${fx.people.mentioned}:mentioned`]);
+          const after = yield* h.counts();
+          expect(after.issues).toBe(before.issues + 1);
+          expect(after.activity).toBe(before.activity + 1);
+          expect(after.audits).toBe(before.audits + 1);
+          expect(after.labels).toBe(before.labels + 1);
+          expect(after.relations).toBe(before.relations + 1);
+          expect(yield* h.events()).toEqual(["MAIN-10 issueCreated", "MAIN-4 issueUpdated"]);
+        }),
     );
 
     scenario("replays an idempotency key without a number, a write or an event", (h) =>

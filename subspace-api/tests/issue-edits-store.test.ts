@@ -1705,7 +1705,8 @@ for (const engine of engines)
           version: 3,
         });
         expect(yield* h.edges()).toEqual([]);
-        expect(yield* h.events()).toEqual(["MAIN-2 issueUpdated", "MAIN-2 issueUpdated"]);
+        const both = ["MAIN-2 issueUpdated", "MAIN-1 issueUpdated"];
+        expect(yield* h.events()).toEqual([...both, ...both]);
       }),
     );
 
@@ -1720,7 +1721,9 @@ for (const engine of engines)
         expect(edited.version).toBe(2);
         expect(yield* h.edges()).toEqual(["blocks MAIN-1>MAIN-2"]);
         expect(yield* h.audits("subject")).toEqual(["issueUpdated|relations"]);
-        expect(yield* h.events()).toEqual(["MAIN-1 issueUpdated"]);
+        // The issue at the other end hears of it and has no history of its own.
+        expect(yield* h.audits("related")).toEqual([]);
+        expect(yield* h.events()).toEqual(["MAIN-1 issueUpdated", "MAIN-2 issueUpdated"]);
       }),
     );
   });
