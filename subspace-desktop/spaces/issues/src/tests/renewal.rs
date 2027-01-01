@@ -5,9 +5,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
     mpsc::{RecvTimeoutError, Sender, channel},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 use subspace_api_client::{Client, ListQuery, hub::Hub};
 use subspace_framework::client_test_support::Request;
@@ -15,6 +15,7 @@ use subspace_framework::dashboard::Dashboard as _;
 
 use super::offline::{Offline, offline_with_headers, settle_board, wait_for};
 use super::{click_id, has, render};
+use crate::Issues;
 
 /// How often a stream that waits looks whether another has opened.
 const TURN: Duration = Duration::from_millis(10);
@@ -33,6 +34,11 @@ pub(crate) fn streaming(
     let (streams, next) = channel();
     let (next, opened) = (Mutex::new(next), AtomicUsize::new(0));
     let fixture = offline_with_headers(move |request| {
+        if request.path == "/api/v1/notifications/unread-counts" {
+            // A read that failed would have the stream read everything.
+            let counts = json!({"total":0,"groups":[]}).to_string();
+            return Some((200, Vec::new(), counts));
+        }
         let Some(path) = request.path.strip_prefix("/api/v1/updates?") else {
             return custom(request).map(|(status, body)| (status, Vec::new(), body));
         };
@@ -56,6 +62,46 @@ pub(crate) fn streaming(
     (streams, fixture, hub)
 }
 
+/// The board on `hub`, with SUB-1 open.
+pub(crate) fn opened<'a>(
+    fixture: &Offline,
+    hub: &Hub,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Issues>, &'a mut VisualTestContext) {
+    let (board, cx) = super::mount(cx);
+    cx.executor().allow_parking();
+    let address = format!("{}/api", fixture.mock.base_url());
+    cx.update(|window, cx| {
+        crate::link::install(cx, hub.clone(), Some(address));
+        board.update(cx, |board, cx| {
+            board.set_project(crate::model::ProjectScope::Project("SUB".into()), cx);
+            board.activate(window, cx);
+            board.open_detail("SUB-1".into(), cx);
+        });
+    });
+    settle_board(&board, cx, |board| read_at(board).is_some());
+    (board, cx)
+}
+
+fn read_at(board: &Issues) -> Option<Instant> {
+    board.issue_view.snapshot.as_ref()?.updated_at()
+}
+
+/// Opens the stream again, with nothing missed, until the open issue is
+/// known to be current.
+pub(crate) fn renew(
+    streams: &Sender<&'static str>,
+    board: &Entity<Issues>,
+    cx: &mut VisualTestContext,
+) {
+    let current = |board: &Issues| board.issue_view.snapshot.as_ref()?.current_at();
+    let shown = board.read_with(cx, |board, _| (read_at(board), current(board)));
+    streams.send(QUIET).unwrap();
+    settle_board(board, cx, |board| current(board) > shown.1);
+    render(cx);
+    assert_eq!(board.read_with(cx, |board, _| read_at(board)), shown.0);
+}
+
 #[gpui_kit::test]
 fn what_belongs_to_the_open_issue_stays_as_it_was_read(cx: &mut TestAppContext) {
     let (streams, fixture, hub) = streaming(|request| {
@@ -68,27 +114,12 @@ fn what_belongs_to_the_open_issue_stays_as_it_was_read(cx: &mut TestAppContext) 
             "/api/v1/issues/1/documents" => {
                 json!({"items":[document("document-1")],"nextCursor":"second"})
             }
-            // A read that failed would have the stream read everything.
-            "/api/v1/notifications/unread-counts" => json!({"total":0,"groups":[]}),
             _ => return None,
         };
         Some((200, page.to_string()))
     });
-    let (board, cx) = super::mount(cx);
-    cx.executor().allow_parking();
-    let address = format!("{}/api", fixture.mock.base_url());
-    cx.update(|window, cx| {
-        crate::link::install(cx, hub.clone(), Some(address));
-        board.update(cx, |board, cx| {
-            board.set_project(crate::model::ProjectScope::Project("SUB".into()), cx);
-            board.activate(window, cx);
-            board.open_detail("SUB-1".into(), cx);
-        });
-    });
-    let read_at = |board: &crate::Issues| board.issue_view.snapshot.as_ref()?.updated_at();
-    settle_board(&board, cx, |board| {
-        read_at(board).is_some() && board.issue_view.documents.has_rows()
-    });
+    let (board, cx) = opened(&fixture, &hub, cx);
+    settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
     render(cx);
     cx.update(|window, cx| click_id(window, "issue-documents-more", cx));
     settle_board(&board, cx, |board| !board.issue_view.documents.has_more());
@@ -100,12 +131,7 @@ fn what_belongs_to_the_open_issue_stays_as_it_was_read(cx: &mut TestAppContext) 
     let before = asked();
     assert!(before.iter().all(|count| *count > 0), "{before:?}");
 
-    let current = |board: &crate::Issues| board.issue_view.snapshot.as_ref()?.current_at();
-    let shown = board.read_with(cx, |board, _| (read_at(board), current(board)));
-    streams.send(QUIET).unwrap();
-    settle_board(&board, cx, |board| current(board) > shown.1);
-    render(cx);
-    assert_eq!(board.read_with(cx, |board, _| read_at(board)), shown.0);
+    renew(&streams, &board, cx);
     assert_eq!(asked(), before);
     for id in ["issue-document:document-1", "issue-document:document-2"] {
         assert!(has(cx, id), "{id}");

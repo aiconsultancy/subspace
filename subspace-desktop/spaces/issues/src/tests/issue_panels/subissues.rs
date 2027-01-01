@@ -2,6 +2,7 @@ use super::{has, label, opened, render};
 use crate::tests::{
     labelled,
     offline::{Offline, api, offline_with, settle_board},
+    renewal,
 };
 use gpui_kit::TestAppContext;
 use serde_json::{Value, json};
@@ -87,9 +88,21 @@ fn new_subissue_on_empty_tracker_prefills_and_returns_to_the_parent(cx: &mut Tes
     );
 }
 
+/// The sub-issues that were read one by one, each as often as it was.
+fn children_read(fixture: &Offline) -> Vec<String> {
+    let requests = fixture.mock.requests();
+    let child = |id: &&str| id.parse::<u32>().is_ok();
+    let issues = requests
+        .iter()
+        .filter_map(|it| it.path.strip_prefix("/api/v1/issues/"));
+    let mut ids: Vec<_> = issues.filter(child).map(str::to_owned).collect();
+    ids.sort();
+    ids
+}
+
 #[gpui_kit::test]
 fn refresh_checks_projected_children_without_paging(cx: &mut TestAppContext) {
-    let fixture = offline_with(|request| {
+    let (streams, fixture, hub) = renewal::streaming(|request| {
         let id = request.path.strip_prefix("/api/v1/issues/")?;
         let mut child = row(id, "Renamed child");
         child["parentId"] = json!("1");
@@ -102,7 +115,10 @@ fn refresh_checks_projected_children_without_paging(cx: &mut TestAppContext) {
         }
         Some((200, child.to_string()))
     });
-    let (board, cx) = opened(&fixture, cx);
+    let (board, cx) = renewal::opened(&fixture, &hub, cx);
+    settle_board(&board, cx, super::settled);
+    renewal::renew(&streams, &board, cx);
+    assert!(children_read(&fixture).is_empty(), "nothing was made here");
     board.update(cx, |board, cx| {
         for id in ["4", "5", "6"] {
             let mut fields = row(id, "New child");
@@ -125,21 +141,17 @@ fn refresh_checks_projected_children_without_paging(cx: &mut TestAppContext) {
     assert!(!has(cx, "issue-child:4"));
     assert!(!has(cx, "issue-child:5"));
     assert!(labelled(cx, "SUB-6, Done, Renamed child"));
-    let requests = fixture.mock.requests();
-    for id in ["4", "5", "6"] {
-        assert_eq!(
-            requests
-                .iter()
-                .filter(|r| r.path == format!("/api/v1/issues/{id}"))
-                .count(),
-            1
-        );
-    }
+    assert_eq!(children_read(&fixture), ["4", "5", "6"]);
+    renewal::renew(&streams, &board, cx);
+    assert_eq!(children_read(&fixture), ["4", "5", "6", "6"]);
     assert!(
-        !requests
+        !fixture
+            .mock
+            .requests()
             .iter()
             .any(|r| r.path.contains("cursor=children-second"))
     );
+    hub.stop();
 }
 
 #[gpui_kit::test]
