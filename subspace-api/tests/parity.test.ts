@@ -399,15 +399,14 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
       relayedCrew,
       createdBy: { userId: members.get("captain") },
     });
-    const comment = await tool<{
-      relayedCrew: typeof relayedCrew;
-      actualAuthor: { userId: string };
-    }>(
+    const comment = await tool<{ id: string }>(
       "subspace_create_comment",
       { issue: issue.id, body: "Relayed comment", relayedCrew },
       "rearAdmiral",
     );
-    expect(comment.structuredContent).toMatchObject({
+    expect(
+      await call(200, `/issues/${issue.id}/comments/${comment.structuredContent.id}`),
+    ).toMatchObject({
       relayedCrew,
       actualAuthor: { userId: members.get("rearAdmiral") },
     });

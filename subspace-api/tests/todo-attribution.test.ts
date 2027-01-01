@@ -6,6 +6,7 @@ import { mcpEvidenceFixture } from "./mcp-evidence-fixture";
 
 type Item = typeof Todo.Type;
 type Page = { items: Item[] };
+type Receipt = Pick<Item, "id" | "version" | "done" | "position">;
 
 for (const engine of ["sqlite", "postgres"] as const) {
   test.skipIf(engine === "postgres" && !testDatabase)(
@@ -39,10 +40,26 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(await tool(crew, "add_todos", { issue, ...input }, true)).toMatchObject({
           status: 400,
         });
-        const added = await tool<Page>(captain, "add_todos", { issue, ...input });
-        expect(added.items).toHaveLength(3);
-        for (const row of added.items)
-          expect(row).toMatchObject({ relayedCrew: author, updatedRelayedCrew: null });
+        const readTodos = () => tool<Page>(captain, "list_todos", { issue });
+        const added = await tool<{ items: Receipt[] }>(captain, "add_todos", { issue, ...input });
+        expect(added.items).toEqual(
+          input.items.map((_, position) => ({
+            id: expect.any(String),
+            issueId: issue,
+            version: 1,
+            done: false,
+            position,
+          })),
+        );
+        expect((await readTodos()).items).toMatchObject(
+          added.items.map((row, position) => ({
+            ...row,
+            ...input.items[position],
+            position,
+            relayedCrew: author,
+            updatedRelayedCrew: null,
+          })),
+        );
         const [first, second, third] = added.items;
         const todoId = first!.id;
         const edit = { version: 1, done: true, relayedCrew: reviewer };
@@ -62,31 +79,37 @@ for (const engine of ["sqlite", "postgres"] as const) {
             version: 2,
             relayedCrew: author,
           }),
-        ).toEqual(saved);
+        ).toMatchObject({ id: todoId, version: 2, done: true });
+        expect((await readTodos()).items[0]).toEqual(saved);
         const todoIds = [todoId, third!.id, second!.id];
-        const order = await tool<Page>(captain, "reorder_todos", {
+        const order = await tool<{ items: Receipt[] }>(captain, "reorder_todos", {
           issue,
           todoIds,
           relayedCrew: author,
         });
-        expect(order.items[0]).toEqual(saved);
-        for (const row of order.items.slice(1)) expect(row.updatedRelayedCrew).toEqual(author);
-        const reopened = await tool<Item>(admin, "update_todo", {
+        expect(order.items.map(({ id }) => id)).toEqual(todoIds);
+        for (const row of order.items) expect(row).not.toHaveProperty("text");
+        const ordered = (await readTodos()).items;
+        expect(ordered[0]).toEqual(saved);
+        for (const row of ordered.slice(1)) expect(row.updatedRelayedCrew).toEqual(author);
+        const reopened = await tool<Receipt>(admin, "update_todo", {
           issue,
           todoId,
           done: false,
           version: 2,
         });
-        expect(reopened).toMatchObject({
+        expect(reopened).toMatchObject({ id: todoId, version: 3, done: false });
+        expect(reopened).not.toHaveProperty("text");
+        expect((await readTodos()).items[0]).toMatchObject({
           relayedCrew: author,
           updatedRelayedCrew: null,
           doneBy: null,
         });
         const removal = { issue, todoId, version: 3, relayedCrew: reviewer };
         expect(await tool(admin, "delete_todo", removal, true)).toMatchObject({ status: 400 });
-        await tool(captain, "delete_todo", removal);
+        expect(await tool(captain, "delete_todo", removal)).toEqual(reopened);
         const remaining = await request<Page>(admin, "GET", path);
-        expect(remaining.items).toEqual(order.items.slice(1));
+        expect(remaining.items).toEqual(ordered.slice(1));
         const activity = await request<{ items: { kind: string; data: unknown }[] }>(
           admin,
           "GET",

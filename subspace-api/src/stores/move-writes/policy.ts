@@ -12,7 +12,7 @@ export type MoveRequest = MoveQuery & { readonly token: string };
 /**
  * Moves an issue subtree on the caller's write transaction, after the write lock is held. The plan
  * is revalidated under that lock, so a stale preview is refused before any row changes. Returns
- * the moved issues for the caller's reply.
+ * the moved issues, with the versions they now have, for the caller's reply.
  */
 export function moveIssueWith(
   store: MoveWriteStore,
@@ -37,21 +37,21 @@ export function moveIssueWith(
     yield* store.addAliases(
       plan.issues.map((row) => ({ identifier: row.oldIdentifier, issueId: row.id })),
     );
+    const moved: MoveItem[] = [];
     for (const [index, row] of plan.issues.entries()) {
       const projectRank = yield* store.allocateRank({ projectId: plan.destination.id });
-      yield* store.moveIssue(
-        row.id,
-        changeFor(plan.destination.id, plan.firstNumber + index, row, projectRank),
-      );
+      const change = changeFor(plan.destination.id, plan.firstNumber + index, row, projectRank);
+      yield* store.moveIssue(row.id, change);
       yield* store.recordMoved(row.id, {
         oldIdentifier: row.oldIdentifier,
         newIdentifier: row.newIdentifier,
         sourceProjectId: plan.source.id,
       });
+      moved.push({ ...row, version: change.version });
     }
     yield* store.setNextIssueNumber(plan.destination.id, plan.firstNumber + plan.issues.length);
     if (before.parentId) yield* refreshTrackerStates(store.trackers, [before.parentId]);
-    return { id: plan.issues[0]!.id, moved: plan.issues };
+    return { id: plan.issues[0]!.id, moved };
   });
 }
 

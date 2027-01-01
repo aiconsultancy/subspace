@@ -59,6 +59,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         leadId: stack.lead.id,
       });
       expect(project).toMatchObject({ key: "GUIDE", initiativeId: initiative.id, version: 1 });
+      expect(project).not.toHaveProperty("description");
 
       const text = { title: "Route plan", content: `# Route\n\n${"界".repeat(199_000)}` };
       const made = await tool<Saved>("subspace_create_project_document", {
@@ -69,13 +70,14 @@ for (const engine of ["sqlite", "postgres"] as const) {
       expect(made).toMatchObject({
         outcome: "created",
         document: {
-          ...text,
+          title: text.title,
           version: 1,
           revisionNumber: 1,
           home: { kind: "project", id: project.id },
-          createdBy: { userId: stack.admin.id },
         },
-      } as never);
+      });
+      expect(made.document).not.toHaveProperty("content");
+      expect(Buffer.byteLength(JSON.stringify(made))).toBeLessThan(1024);
       const { id } = made.document;
       const list = await linked("GUIDE");
       expect(list).toMatchObject({
@@ -87,12 +89,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const next = { version: list.version, title: "Second plan", content: "" };
       await tool("subspace_create_project_document", { project: project.id, ...next }, stack.lead);
       expect(titles(await linked("GUIDE")).sort()).toEqual(["Route plan", "Second plan"]);
-      expect(await tool<Doc>("subspace_get_document", { document: id })).toEqual(made.document);
+      expect(await tool<Doc>("subspace_get_document", { document: id })).toMatchObject({
+        ...made.document,
+        content: text.content,
+        createdBy: { userId: stack.admin.id },
+      });
 
-      const change = { document: id, version: 1, title: "Route plan", content: "# Shorter\n" };
-      expect(
-        await tool<Saved>("subspace_update_project_document", change, stack.contributor),
-      ).toMatchObject({ outcome: "updated", document: { version: 2, revisionNumber: 2 } });
+      const change = {
+        document: id,
+        version: 1,
+        title: "Route plan",
+        content: "# Shorter\n\n".padEnd(2048, "x"),
+      };
+      const updated = await tool<Saved>(
+        "subspace_update_project_document",
+        change,
+        stack.contributor,
+      );
+      expect(updated).toMatchObject({
+        outcome: "updated",
+        document: { version: 2, revisionNumber: 2 },
+      });
+      expect(updated.document).not.toHaveProperty("content");
+      expect(await tool("subspace_get_document", { document: id })).toMatchObject({
+        content: change.content,
+      });
       expect(await tool("subspace_list_document_revisions", { document: id })).toMatchObject({
         items: [{ number: 2, savedBy: { userId: stack.contributor.id } }, { number: 1 }],
       });
@@ -103,13 +124,17 @@ for (const engine of ["sqlite", "postgres"] as const) {
         currentRevisionNumber: 2,
       });
 
-      expect(await tool("subspace_archive_document", { document: id })).toMatchObject({
+      const archived = await tool("subspace_archive_document", { document: id });
+      expect(archived).not.toHaveProperty("content");
+      expect(archived).toMatchObject({
         id,
         version: 3,
         archivedAt: expect.any(String),
       });
       await tool("subspace_update_project_document", { ...change, version: 3 }, stack.admin, 409);
-      expect(await tool("subspace_unarchive_document", { document: id })).toMatchObject({
+      const restored = await tool("subspace_unarchive_document", { document: id });
+      expect(restored).not.toHaveProperty("content");
+      expect(restored).toMatchObject({
         id,
         version: 4,
         archivedAt: null,
@@ -182,7 +207,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const { reference } = made;
       expect(
         await tool("subspace_update_document", { document: reference, ...change }),
-      ).toMatchObject({ revision: 2, title: "Spec", content: "Two" });
+      ).toMatchObject({ revision: 2, title: "Spec", reference });
       for (const document of [reference, made.id]) {
         expect(await tool("subspace_get_document", { document })).toMatchObject({
           reference,
@@ -196,12 +221,12 @@ for (const engine of ["sqlite", "postgres"] as const) {
         expect(await tool("subspace_list_document_revisions", { document })).toMatchObject({
           items: [{ number: 2 }, { number: 1 }],
         });
-        expect(await tool("subspace_archive_document", { document })).toMatchObject({
-          archived: true,
-        });
-        expect(await tool("subspace_unarchive_document", { document })).toMatchObject({
-          archived: false,
-        });
+        const archived = await tool("subspace_archive_document", { document });
+        expect(archived).toMatchObject({ archived: true });
+        expect(archived).not.toHaveProperty("content");
+        const restored = await tool("subspace_unarchive_document", { document });
+        expect(restored).toMatchObject({ archived: false });
+        expect(restored).not.toHaveProperty("content");
       }
       expect(await tool("subspace_list_documents", { issue: issue.id })).toMatchObject({
         items: [{ reference }],
@@ -288,7 +313,10 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const list = await tool<Documents>("subspace_list_project_documents", { project: nav.id });
       const save = { document, version: 1, title: "For the agent", content: "By the agent" };
       expect(await tool("subspace_update_project_document", save, agent)).toMatchObject({
-        document: { lastSavedBy: { userId: agent.id, kind: "agent" } },
+        document: { id: document, version: 2, revisionNumber: 2 },
+      });
+      expect(await tool("subspace_get_document", { document }, agent)).toMatchObject({
+        lastSavedBy: { userId: agent.id, kind: "agent" },
       });
       await tool("subspace_archive_document", { document }, agent, 403);
       const another = { project: nav.id, version: list.version, title: "Another", content: "" };
