@@ -1,6 +1,6 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { dropRefreshes } from "@/integrations/live/refresh.ts";
 import { issueEvidenceEntry } from "@/mocks/fixtures/issues-evidence.ts";
@@ -12,13 +12,14 @@ import { told } from "@/test/told.ts";
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 const issuePath = "/api/v1/issues/PLAT-31";
-const recordPath = `/api/v1/issues/${issueEvidenceEntry.issueId}`;
 
-/** Opens PLAT-31, and waits until the stream covers it and it has settled. */
-async function openIssue() {
-  const page = await renderLive("/issues/PLAT-31", { badges: true });
+/** Opens an issue, and waits until the stream covers it and it has settled. */
+async function openIssue(key = "PLAT-31") {
+  const { body: issue } = await call<IssueDetail>(`/issues/${key}`);
+  const page = await renderLive(`/issues/${key}`, { badges: true });
 
-  await screen.findByRole("article", { name: issueEvidenceEntry.title });
+  await screen.findByRole("heading", { name: issue.title });
+  await vi.dynamicImportSettled();
   await waitFor(() => {
     expect(page.live.watched()).toContain("PLAT");
     expect(page.services.queryClient.isFetching()).toBe(0);
@@ -26,7 +27,7 @@ async function openIssue() {
   // The stream that opened has just refreshed it all.
   dropRefreshes(page.services.queryClient);
 
-  return page;
+  return { ...page, issue };
 }
 
 /** Holds the next read of the issue, which has `old`, until it is released. Later ones have the new issue. */
@@ -57,24 +58,29 @@ function holdIssue(old: IssueDetail) {
   };
 }
 
-/** Counts what an open PLAT-31 reads after `send`, by the reads' names. */
+/** Counts what an open issue, PLAT-31 or `key`, reads after `send`, by the reads' names. */
 async function readsAfter(
-  send: (live: Awaited<ReturnType<typeof renderLive>>["live"]) => void,
+  send: (page: Awaited<ReturnType<typeof openIssue>>) => void,
+  key?: string,
 ) {
-  const { live, services } = await openIssue();
+  const page = await openIssue(key);
+  const { issue, services } = page;
+  const keyPath = `/api/v1/issues/${issue.identifier}`;
+  const recordPath = `/api/v1/issues/${issue.id}`;
 
   const counts = {
-    issue: countRequests(server.events, issuePath),
-    comments: countRequests(server.events, `${issuePath}/comments`),
-    attachments: countRequests(server.events, `${issuePath}/attachments`),
-    pullRequests: countRequests(server.events, `${issuePath}/pull-requests`),
+    issue: countRequests(server.events, keyPath),
+    comments: countRequests(server.events, `${keyPath}/comments`),
+    attachments: countRequests(server.events, `${keyPath}/attachments`),
+    pullRequests: countRequests(server.events, `${keyPath}/pull-requests`),
     activity: countRequests(server.events, `${recordPath}/activity`),
     evidence: countRequests(server.events, `${recordPath}/evidence`),
+    proposals: countRequests(server.events, "/api/v1/decisions"),
     designs: countRequests(server.events, `${recordPath}/documents`),
   };
 
   act(() => {
-    send(live);
+    send(page);
   });
   await waitFor(() => {
     expect(counts.issue()).toBeGreaterThan(0);
@@ -93,7 +99,7 @@ describe("what an open issue reads again", () => {
 
   it("reads the conversation and its files for a comment", async () => {
     await expect(
-      readsAfter((live) => {
+      readsAfter(({ live }) => {
         live.change("PLAT", issueId, "PLAT-31", "commentCreated");
       }),
     ).resolves.toStrictEqual({
@@ -106,7 +112,7 @@ describe("what an open issue reads again", () => {
 
   it("reads the issue and its activity for a to-do", async () => {
     await expect(
-      readsAfter((live) => {
+      readsAfter(({ live }) => {
         live.change("PLAT", issueId, "PLAT-31", "issueTodoCompleted");
       }),
     ).resolves.toStrictEqual({ issue: 1, activity: 1 });
@@ -114,7 +120,7 @@ describe("what an open issue reads again", () => {
 
   it("reads the issue alone for a change to one it shows a row of", async () => {
     await expect(
-      readsAfter((live) => {
+      readsAfter(({ live }) => {
         // A comment there changes nothing here.
         live.change(
           "PLAT",
@@ -136,7 +142,7 @@ describe("what an open issue reads again", () => {
 
   it("reads everything once for ten changes at once", async () => {
     await expect(
-      readsAfter((live) => {
+      readsAfter(({ live }) => {
         for (let change = 0; change < 10; change += 1)
           live.change("PLAT", issueId, "PLAT-31");
       }),
@@ -149,6 +155,25 @@ describe("what an open issue reads again", () => {
       evidence: 1,
       designs: 1,
     });
+  });
+
+  it("reads the issue, its activity and its design proposals when a decision is logged for it", async () => {
+    await expect(
+      readsAfter(({ live, issue }) => {
+        // The API sends the decision's event, and one for each linked issue.
+        live.decisionChanged("decision-1", "D-90001-PLAT", "decision.logged");
+        live.change("PLAT", issue.id, "PLAT-12", "decisionLogged");
+      }, "PLAT-12"),
+    ).resolves.toStrictEqual({ issue: 1, activity: 1, proposals: 1 });
+  });
+
+  it("reads no design proposals for a comment on a decision", async () => {
+    await expect(
+      readsAfter(({ live, issue }) => {
+        live.decisionChanged("decision-1", "D-90001-PLAT", "comment.created");
+        live.change("PLAT", issue.id, "PLAT-12", "issueTodoCompleted");
+      }, "PLAT-12"),
+    ).resolves.toStrictEqual({ issue: 1, activity: 1 });
   });
 
   it("finishes a slow read of the issue, and reads it once more for what came meanwhile", async () => {

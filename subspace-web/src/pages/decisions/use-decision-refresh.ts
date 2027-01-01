@@ -8,6 +8,7 @@ import {
   useLiveRefresh,
   useOnAccessChange,
   useOnDecisionChange,
+  useOnDecisionComment,
 } from "@/integrations/live/hooks.ts";
 
 import { refreshReads } from "@/integrations/live/refresh.ts";
@@ -43,8 +44,16 @@ export function useDecisionRefresh(
       });
   };
 
+  const isOther = (id: string | null) =>
+    id !== null && decision !== undefined && decision.id !== id;
+
+  useOnDecisionComment((id) => {
+    if (!isOther(id)) refreshComments();
+  });
+
   useOnDecisionChange((id) => {
-    if (id !== null && decision && decision.id !== id) return;
+    if (isOther(id)) return;
+
     refreshComments();
     void queryClient.invalidateQueries({
       queryKey: decisionKeys.detail(reference),

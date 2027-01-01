@@ -2,6 +2,8 @@ import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
+import { changesDecision } from "./decision-actions.ts";
+
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
@@ -101,18 +103,33 @@ export function useLiveConnection() {
   useEffect(() => live.start(), [live]);
 }
 
-/** Refresh data derived from decisions on the shared stream. */
-export function useOnDecisionChange(listener: (id: string | null) => void) {
+type DecisionListener = (decisionId: string | null) => void;
+
+function useDecisionEvents(comments: boolean, listener: DecisionListener) {
   const { live } = useServices();
   const onChange = useEffectEvent(listener);
 
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (event.type === "decisionChanged") onChange(event.decisionId);
+        if (
+          event.type === "decisionChanged" &&
+          changesDecision(event.action) !== comments
+        )
+          onChange(event.decisionId);
       }),
-    [live],
+    [live, comments],
   );
+}
+
+/** Refresh data derived from decisions on the shared stream; not for a comment on one. */
+export function useOnDecisionChange(listener: DecisionListener) {
+  useDecisionEvents(false, listener);
+}
+
+/** Runs for each comment on a decision that is added, edited or removed. */
+export function useOnDecisionComment(listener: DecisionListener) {
+  useDecisionEvents(true, listener);
 }
 
 type DocumentListener = (documentId: string | null) => void;
