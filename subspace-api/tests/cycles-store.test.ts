@@ -19,10 +19,7 @@ import { addCycleIssuesWith, reconcileCyclesWith } from "../src/stores/cycles/po
 import { cyclesPostgres } from "../src/stores/cycles/postgres";
 import {
   addCycleIssuesSqlite,
-  cycleDetailSqlite,
   cyclesSqlite,
-  listCycleResultsSqlite,
-  listCycleTrackersSqlite,
   reconcileCyclesSqlite,
 } from "../src/stores/cycles/sqlite";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
@@ -1042,6 +1039,8 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
       published.push(payload);
     });
   const activity = sqliteIssueActivity(db, publish);
+  const served = <A>(work: Effect.Effect<A, unknown, SelectedDatabase>) =>
+    work.pipe(Effect.provideService(SelectedDatabase, { backend: "sqlite", ...activity }));
   const member = (actor: string) =>
     db
       .select()
@@ -1204,11 +1203,11 @@ function sqliteBackend(db: SqliteDatabase, published: string[] = []): Backend {
         ),
       ),
     detail: (actor, cycleId) =>
-      member(actor).pipe(Effect.flatMap((row) => cycleDetailSqlite(db, row, cycleId))),
+      member(actor).pipe(Effect.flatMap((row) => served(cycleDetail(row, cycleId)))),
     results: (actor, cycleId, query = {}) =>
-      member(actor).pipe(Effect.flatMap((row) => listCycleResultsSqlite(db, row, cycleId, query))),
+      member(actor).pipe(Effect.flatMap((row) => served(listCycleResults(row, cycleId, query)))),
     trackers: (actor, cycleId, query = {}) =>
-      member(actor).pipe(Effect.flatMap((row) => listCycleTrackersSqlite(db, row, cycleId, query))),
+      member(actor).pipe(Effect.flatMap((row) => served(listCycleTrackers(row, cycleId, query)))),
     projectRow: (projectId) =>
       db
         .select({

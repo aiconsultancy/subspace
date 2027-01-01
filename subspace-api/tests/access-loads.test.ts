@@ -180,6 +180,8 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
           issue_id, state_type, state_name, outcome)
         values ('${api.organisationId}', '${cycle.projectId}', '${cycle.id}',
           '${child.id}', 'completed', 'Done', 'completed')`);
+      for (const part of ["", "/trackers", "/results"])
+        await loadsAccessOnce(`/issue-cycles/${cycle.id}${part}`);
 
       /** Removes the viewer's access during one read, and answers the next. */
       async function readAfterRemoval<T>(path: string, status: number) {
