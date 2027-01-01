@@ -3,12 +3,14 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it, onTestFinished } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
+import { failNext } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { createPageServices } from "@/test/services.ts";
 
 import { useProjectPeople } from "./queries.ts";
 
 import type { ReactNode } from "react";
+import type { Services } from "@/app/services.ts";
 
 /** The people of the projects, as a page that can choose others shows them. */
 async function showPeople(projectKeys: readonly string[]) {
@@ -33,6 +35,14 @@ async function showPeople(projectKeys: readonly string[]) {
   await settled();
 
   return { services, result, choose: rerender, settled };
+}
+
+/** As the shell does when access changes, before the projects are known again. */
+function changeAccess({ accessResets, queryClient }: Services) {
+  act(() => {
+    accessResets.run();
+    void queryClient.invalidateQueries();
+  });
 }
 
 /** Holds every people list back until the returned function is called. */
@@ -73,11 +83,11 @@ function cutOffBatchOf(key: string) {
 
 describe("the people of the chosen projects", () => {
   it("asks project by project only for the batch that the page cap cuts off", async () => {
-    const keys = Array.from({ length: 101 }, (_, index) => `P${1000 + index}`);
+    const keys = Array.from({ length: 102 }, (_, index) => `P${1000 + index}`);
     const own = cutOffBatchOf("P1100");
     await showPeople(keys);
 
-    expect(own).toStrictEqual(["P1100"]);
+    expect(own).toStrictEqual(["P1100", "P1101"]);
   });
 
   it("stay until the list of other projects answers", async () => {
@@ -94,16 +104,31 @@ describe("the people of the chosen projects", () => {
     expect(result.current.length).toBeLessThan(before.length);
   });
 
-  it("go with the access they were read under", async () => {
+  it("go at once when access changes", async () => {
     const { services, result, choose } = await showPeople(["PLAT", "MOB"]);
+    expect(result.current).not.toStrictEqual([]);
     holdPeople();
-    // As the shell does when access changes, before the projects are known again.
-    act(() => {
-      services.accessResets.run();
-      void services.queryClient.invalidateQueries();
-    });
-    choose(["LEG"]);
+    changeAccess(services);
 
+    expect(result.current).toStrictEqual([]);
+    choose(["LEG"]);
+    expect(result.current).toStrictEqual([]);
+  });
+
+  it("stay away when the read after an access change fails", async () => {
+    const { services, result, choose, settled } = await showPeople([
+      "PLAT",
+      "MOB",
+    ]);
+
+    expect(result.current).not.toStrictEqual([]);
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+    changeAccess(services);
+    await settled();
+
+    expect(result.current).toStrictEqual([]);
+    holdPeople();
+    choose(["LEG"]);
     expect(result.current).toStrictEqual([]);
   });
 });

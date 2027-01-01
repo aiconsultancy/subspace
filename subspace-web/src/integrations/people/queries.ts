@@ -150,20 +150,17 @@ export function projectScopes(
   keys: readonly string[],
   { features }: Pick<Identity["me"], "features">,
 ): readonly UserQuery[] {
-  if (keys.length < 2 || !features.includes("peopleByProjects"))
-    return oneByOne(keys);
+  if (!features.includes("peopleByProjects")) return oneByOne(keys);
 
   // In one order, so the same projects are always the same query.
   const sorted = keys.toSorted();
 
   return Array.from(
     { length: Math.ceil(sorted.length / maxProjectKeys) },
-    (_, index) => ({
-      projectKeys: sorted.slice(
-        index * maxProjectKeys,
-        (index + 1) * maxProjectKeys,
-      ),
-    }),
+    (_, index) =>
+      sorted.slice(index * maxProjectKeys, (index + 1) * maxProjectKeys),
+  ).flatMap((batch) =>
+    batch.length > 1 ? [{ projectKeys: batch }] : oneByOne(batch),
   );
 }
 
@@ -212,7 +209,7 @@ function useProjectDirectory(
     first[index]?.data?.nextCursor ? oneByOne(scope.projectKeys ?? []) : [],
   );
 
-  const { reading, ...directory } = useQueries({
+  const directory = useQueries({
     queries: lists(cutOff),
     combine: (rest) => {
       const results = [...first, ...rest];
@@ -237,7 +234,7 @@ function useProjectDirectory(
 
       return {
         users: [...people.values()],
-        reading: results.some(({ isFetching }) => isFetching),
+        waiting,
         hasError: failed.length > 0,
         retrying: failed.some((result) => result.isFetching),
         retryFailed: () => {
@@ -248,8 +245,8 @@ function useProjectDirectory(
     },
   });
 
-  // An access change reads every list again, so people read before it are not kept.
-  if (!reading && kept !== directory.users) setKept(directory.users);
+  // An access change forgets the lists too, so people read before it do not return.
+  if (!directory.waiting && kept !== directory.users) setKept(directory.users);
 
   return directory;
 }

@@ -14,7 +14,7 @@ describe("projectScopes", () => {
 
     expect(projectScopes(keys.toReversed(), current)).toStrictEqual([
       { projectKeys: keys.slice(0, 100) },
-      { projectKeys: keys.slice(100) },
+      { project: "P1100" },
     ]);
   });
 
