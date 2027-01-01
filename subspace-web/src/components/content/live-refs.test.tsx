@@ -56,7 +56,7 @@ describe("live reference tiles", () => {
       });
       answerCalls({ title: null });
       act(() => {
-        live.decisionChanged();
+        live.decisionChanged(decisionId(112), name);
       });
 
       await waitFor(() => {

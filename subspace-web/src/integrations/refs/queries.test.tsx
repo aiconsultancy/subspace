@@ -109,14 +109,14 @@ describe("reference tiles", () => {
       });
       act(() => {
         live.change("PLAT", issueIdOf("PLAT-3"), "PLAT-3");
-        live.decisionChanged();
+        live.decisionChanged(id, decisionKey);
       });
+      release();
       await waitFor(() => {
         expect(reads.calls.flat().toSorted()).toStrictEqual(
           [...once, ...once].toSorted(),
         );
       });
-      release();
       await settled(services, reads, reads.calls.length);
 
       expect(screen.getByText("Issue: After")).toBeVisible();
@@ -124,13 +124,17 @@ describe("reference tiles", () => {
     },
   );
 
-  it("reads the decisions again in one call when one changes", async () => {
+  it("reads a changed decision's tiles again in one call, and no other tile", async () => {
     const reads = answerCalls({ title: "Before" }, { title: "After" });
-    const { live, id } = await renderTiles();
+    const { live, services, id } = await renderTiles();
 
     await screen.findByText("Decision: Before");
     act(() => {
-      live.decisionChanged(id);
+      live.decisionChanged(decisionId(41), "D-00041-PLAT");
+    });
+    expect(services.queryClient.isFetching()).toBe(0);
+    act(() => {
+      live.decisionChanged(id, decisionKey);
     });
 
     await screen.findByText("Decision: After");
@@ -143,12 +147,12 @@ describe("reference tiles", () => {
 
   it("leaves decisions alone where each would be a request of its own", async () => {
     await withoutReferenceCards();
-    const { live, services } = await renderTiles();
+    const { live, services, id } = await renderTiles();
 
     await screen.findByText(`Activity: ${decisionKey}`);
 
     act(() => {
-      live.decisionChanged();
+      live.decisionChanged(id, decisionKey);
     });
 
     expect(services.queryClient.isFetching()).toBe(0);

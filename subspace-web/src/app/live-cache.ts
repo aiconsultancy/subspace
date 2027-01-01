@@ -127,7 +127,8 @@ export function refreshReferences(client: QueryClient, event: LiveEvent) {
   if (event.type === "issueChanged")
     refreshIssues(client, event.change.identifier);
 
-  if (event.type === "decisionChanged") refreshDecisionCards(client);
+  if (event.type === "decisionChanged")
+    refreshDecisionCards(client, [event.decisionId, event.identifier]);
 
   if (event.type === "ready" && event.reconnected) refreshIssues(client);
 }

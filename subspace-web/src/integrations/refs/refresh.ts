@@ -19,10 +19,14 @@ export function refreshTiles(client: QueryClient, identifier?: string) {
 }
 
 /**
- * Reads every decision's card again: the event has the decision's ID, a tile
- * its identifier, and one call answers for them all. Without cards each tile
- * would be a request of its own.
+ * Reads one decision's cards again, in one call: some tiles ask by its ID and
+ * others by its identifier. Without cards each would be a request of its own.
  */
-export function refreshDecisionCards(client: QueryClient) {
-  if (servesReferenceCards(client)) refresh(client, refKeys.decisions);
+export function refreshDecisionCards(
+  client: QueryClient,
+  names: readonly (string | null)[],
+) {
+  if (servesReferenceCards(client))
+    for (const name of names)
+      if (name !== null) refresh(client, refKeys.ref("decision", name));
 }
