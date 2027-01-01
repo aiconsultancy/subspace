@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
+import { dropRefreshes } from "@/integrations/live/refresh.ts";
 import { server } from "@/test/msw-server.ts";
 import { createTestServices, signInAs } from "@/test/services.ts";
 
@@ -18,6 +19,9 @@ async function openIssue() {
   const services = createTestServices();
   const { api, queryClient } = services;
 
+  onTestFinished(() => {
+    dropRefreshes(queryClient);
+  });
   await signInAs(services);
   const query = issueQuery(api, "PLAT-31");
   const issue = await queryClient.query(query);

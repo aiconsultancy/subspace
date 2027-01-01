@@ -1,11 +1,22 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
-import { burstMs } from "@/integrations/live/refresh.ts";
+import { burstMs, dropRefreshes } from "@/integrations/live/refresh.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 
 import { applyBadge } from "./live-badges.ts";
+
+/** A client whose waiting refreshes end with the test. */
+function badgeClient() {
+  const client = new QueryClient();
+
+  onTestFinished(() => {
+    dropRefreshes(client);
+  });
+
+  return client;
+}
 
 describe("live badge cache", () => {
   afterEach(() => {
@@ -19,7 +30,7 @@ describe("live badge cache", () => {
       notificationKeys.list({}, false),
     ].map((queryKey) => ({ queryKey })),
   )("replaces the older first response for $queryKey", async ({ queryKey }) => {
-    const client = new QueryClient();
+    const client = badgeClient();
     const old = Promise.withResolvers<string>();
 
     const queryFn = vi
@@ -46,7 +57,7 @@ describe("live badge cache", () => {
 
   it("lets a slow read of a fleet finish while its officers keep reporting", async () => {
     vi.useFakeTimers();
-    const client = new QueryClient();
+    const client = badgeClient();
     const queryKey = channelKeys.statuses("a");
     const slow = Promise.withResolvers<string>();
 
@@ -81,7 +92,7 @@ describe("live badge cache", () => {
   });
 
   it("keeps a newer full fleet read ahead of an older directory when another fleet changes", () => {
-    const client = new QueryClient();
+    const client = badgeClient();
 
     const updatedAt = Date.now() - 10;
 
@@ -108,7 +119,7 @@ describe("live badge cache", () => {
   });
 
   it("keeps the last full read time when one fleet sends updates", () => {
-    const client = new QueryClient();
+    const client = badgeClient();
     const updatedAt = Date.now() - 60_000;
 
     client.setQueryData(channelKeys.counts, [{ fleetId: "a", count: 1 }], {
