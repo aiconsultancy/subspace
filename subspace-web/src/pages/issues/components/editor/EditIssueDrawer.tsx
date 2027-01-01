@@ -68,9 +68,7 @@ export function EditIssueDrawer({
 
         onOpenChange(false);
       }}
-      onReload={async () =>
-        readLatest(queryClient, { ...issueQuery(api, key), staleTime: 0 })
-      }
+      onReload={async () => readLatest(queryClient, issueQuery(api, key))}
     />
   );
 }

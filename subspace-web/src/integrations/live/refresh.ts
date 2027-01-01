@@ -1,3 +1,5 @@
+import { CancelledError } from "@tanstack/react-query";
+
 import type {
   Query,
   QueryClient,
@@ -19,6 +21,19 @@ type Refreshes = Map<Query, Refresh>;
 
 /** The queries of each client that wait for a refresh, or had one less than `burstMs` ago. */
 const byClient = new WeakMap<QueryClient, Refreshes>();
+
+/** One map from a reset of the access or session to the next. */
+function refreshesOf(client: QueryClient) {
+  const known = byClient.get(client);
+
+  if (known) return known;
+
+  const refreshes: Refreshes = new Map();
+
+  byClient.set(client, refreshes);
+
+  return refreshes;
+}
 
 /** Reads that were under way when an event came: what they answer can predate it. */
 const overtaken = new WeakSet<Promise<unknown>>();
@@ -65,9 +80,7 @@ async function refreshNext(
  * stale, for its next visit.
  */
 export function refreshReads(client: QueryClient, filters: QueryFilters) {
-  const refreshes: Refreshes = byClient.get(client) ?? new Map();
-
-  byClient.set(client, refreshes);
+  const refreshes = refreshesOf(client);
 
   for (const query of client.getQueryCache().findAll(filters)) {
     query.invalidate();
@@ -88,22 +101,28 @@ export function refreshReads(client: QueryClient, filters: QueryFilters) {
 }
 
 /**
- * Reads for somebody who keeps the answer, such as a form. A read that an
- * event overtakes goes on for the page that shows it, but is not the answer
- * here: that comes from the one after it.
+ * Reads for somebody who keeps the answer, such as a form: never from the
+ * cache. A read that an event overtakes goes on for the page that shows it,
+ * but is not the answer here: that comes from the one after it, or from the
+ * last of `tries` when the changes do not stop. A reset of the access or
+ * session ends the call, as the next answer can be another person's.
  */
 export async function readLatest<Data, Key extends QueryKey>(
   client: QueryClient,
   options: QueryExecuteOptions<Data, Error, Data, Data, Key>,
+  tries = 3,
 ): Promise<Data> {
   const { queryKey } = options;
-  const answer = client.query(options);
+  const session = refreshesOf(client);
+  const answer = client.query({ ...options, staleTime: 0 });
   const read = client.getQueryCache().find({ queryKey, exact: true })?.promise;
 
   await Promise.allSettled([answer]);
 
-  return read && overtaken.has(read)
-    ? readLatest(client, { ...options, staleTime: 0 })
+  if (refreshesOf(client) !== session) throw new CancelledError();
+
+  return tries > 1 && read && overtaken.has(read)
+    ? readLatest(client, options, tries - 1)
     : answer;
 }
 
@@ -139,4 +158,5 @@ export function dropRefreshes(client: QueryClient) {
   for (const { timer } of refreshes?.values() ?? []) clearTimeout(timer);
 
   refreshes?.clear();
+  byClient.delete(client);
 }

@@ -29,10 +29,10 @@ export function useIssueEvidenceConflict(
     let latest: IssueEvidence | undefined;
 
     try {
-      const { items } = await readLatest(queryClient, {
-        ...issueEvidenceQuery(services, key),
-        staleTime: 0,
-      });
+      const { items } = await readLatest(
+        queryClient,
+        issueEvidenceQuery(services, key),
+      );
 
       latest = items.find(
         (candidate) =>

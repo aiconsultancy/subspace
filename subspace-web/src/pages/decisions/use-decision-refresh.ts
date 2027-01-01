@@ -86,10 +86,10 @@ export function useDecisionRefresh(
     /** Reads the decision again, keeping it on screen; the latest, or null if gone. */
     reread: async () => {
       try {
-        const latest = await readLatest(queryClient, {
-          ...decisionQuery(api, reference),
-          staleTime: 0,
-        });
+        const latest = await readLatest(
+          queryClient,
+          decisionQuery(api, reference),
+        );
 
         await queryClient.invalidateQueries({
           queryKey: decisionKeys.revisions(latest.id),

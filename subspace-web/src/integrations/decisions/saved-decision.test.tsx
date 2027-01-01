@@ -4,8 +4,8 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { AppProviders } from "@/app/AppProviders.tsx";
+import { openSession } from "@/test/live-session.ts";
 import { server } from "@/test/msw-server.ts";
-import { createPageServices } from "@/test/services.ts";
 
 import { useChangeDecisionStatus } from "./mutations.ts";
 import { decisionQuery } from "./queries.ts";
@@ -17,7 +17,7 @@ const path = `*/api/v1/decisions/${key}`;
 
 /** An open proposal, every status it has shown, and the ends of its later reads, the first of them under way. */
 async function openProposal() {
-  const services = await createPageServices();
+  const services = await openSession();
   const { api, queryClient } = services;
   const query = decisionQuery(api, key);
   const proposal = await queryClient.query(query);

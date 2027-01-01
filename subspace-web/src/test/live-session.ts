@@ -1,7 +1,6 @@
 import { expect, onTestFinished, vi } from "vitest";
 
 import { keepSharedReads } from "@/app/shared-reads.ts";
-import { dropRefreshes } from "@/integrations/live/refresh.ts";
 
 import { liveTestTransport } from "./live-transport.ts";
 import { createPageServices } from "./services.ts";
@@ -19,8 +18,6 @@ export async function openSession(projects: readonly string[] = ["PLAT"]) {
 
   onTestFinished(() => {
     for (const stop of stops) stop();
-
-    dropRefreshes(services.queryClient);
   });
   await vi.waitFor(() => {
     expect(services.live.getStatus()).toBe("live");

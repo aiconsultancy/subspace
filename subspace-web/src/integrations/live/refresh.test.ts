@@ -1,4 +1,8 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import {
+  CancelledError,
+  QueryClient,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { burstMs, dropRefreshes, readLatest, refreshReads } from "./refresh.ts";
@@ -140,13 +144,58 @@ describe("refreshReads", () => {
 
     read.change("change 1");
     await wait(0);
-    const kept = readLatest(read.client, { queryKey, staleTime: 0 });
+    const kept = readLatest(read.client, { queryKey });
 
     read.change("change 2");
     await read.answer();
     await read.answer();
     await expect(kept).resolves.toBe("change 2");
   });
+
+  it("gives who keeps an answer a new one, also when the cache has it", async () => {
+    const read = openRead("cached");
+
+    read.server.rows = "new";
+    const kept = readLatest(read.client, { queryKey });
+
+    await read.answer();
+    await expect(kept).resolves.toBe("new");
+  });
+
+  it("gives who keeps an answer the third when the changes do not stop", async () => {
+    const read = openRead();
+    const kept = readLatest(read.client, { queryKey });
+
+    for (let change = 1; change <= 3; change += 1) {
+      read.change(`change ${String(change)}`);
+      await read.answer();
+    }
+
+    await expect(kept).resolves.toBe("change 2");
+  });
+
+  it.each([
+    { read: "changed", changed: queryKey },
+    { read: "quiet", changed: ["other"] },
+  ])(
+    "gives who waits for a $read read no answer of the next session",
+    async ({ changed }) => {
+      const read = openRead();
+      const kept = Promise.allSettled([readLatest(read.client, { queryKey })]);
+
+      read.change("change 1", { queryKey: changed });
+      // The open page reads it again at once, as the next person.
+      dropRefreshes(read.client);
+      void read.client.resetQueries({ queryKey });
+      await wait(0);
+      await read.answer();
+
+      await expect(kept).resolves.toStrictEqual([
+        { status: "rejected", reason: expect.any(CancelledError) },
+      ]);
+      expect(read.reads()).toBe(2);
+    },
+  );
 
   it("marks what nothing shows stale, also when an older read ends later", async () => {
     const read = openRead("cached");
