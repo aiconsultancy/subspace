@@ -76,6 +76,11 @@ function checkWriteStatements(
       expect(todoReads.length).toBeGreaterThan(0);
       expect(todoReads.every(({ writing }) => !writing)).toBe(true);
       expect(queries.filter(({ writing }) => writing).length, name).toBeLessThanOrEqual(most[name]);
+      // The labels came with the saved row, and a plain issue has no other issue in its reply.
+      if (name === "create")
+        expect(queries.filter(({ sql }) => /from "issue_labels" inner join/i.test(sql))).toEqual(
+          [],
+        );
     }
   });
 }

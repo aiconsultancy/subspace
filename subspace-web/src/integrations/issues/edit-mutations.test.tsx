@@ -31,7 +31,8 @@ async function setup() {
 
 describe("issue edits", () => {
   it("reads everything that shows the issue again when only the answer was lost", async () => {
-    const { issue, queryClient, wrapper } = await setup();
+    const { issue, read, queryClient, wrapper } = await setup();
+    const other = await read("PLAT-21");
 
     const evidence = projectEvidenceKeys.list("PLAT", {
       state: "all",
@@ -82,6 +83,9 @@ describe("issue edits", () => {
         (read) => queryClient.getQueryState(read)?.isInvalidated,
       ),
     ).toStrictEqual([true, true, true, true, true]);
+    expect(
+      queryClient.getQueryState(issueKeys.detail(other.identifier)),
+    ).toMatchObject({ isInvalidated: false });
   });
 
   it("keeps the saved version of a board move whose answer was lost", async () => {
