@@ -423,16 +423,22 @@ function projectReadsSqlite(db: Pick<SqliteDatabase, "select">) {
   };
 }
 
-export function readProject(db: Db, member: Member, reference: string) {
-  return readProjectWith(projectReadsPostgres(db), member, reference);
+export function readProject(
+  db: Db,
+  member: Member,
+  reference: string,
+  snapshotPolicy?: InitiativePolicy | null,
+) {
+  return readProjectWith(projectReadsPostgres(db), member, reference, snapshotPolicy);
 }
 
 export function readProjectSqlite(
   db: Pick<SqliteDatabase, "select">,
   member: Member,
   reference: string,
+  snapshotPolicy?: InitiativePolicy | null,
 ) {
-  return readProjectWith(projectReadsSqlite(db), member, reference);
+  return readProjectWith(projectReadsSqlite(db), member, reference, snapshotPolicy);
 }
 
 export function readProjectForWrite(db: Db, member: Member, reference: string) {

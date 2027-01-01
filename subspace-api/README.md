@@ -310,6 +310,10 @@ before pagination. Continue with the same project, kind and decision-assignee
 filters. Restart at the first page if a cursor from an earlier version is refused.
 The initiative access roster contains humans only.
 
+With `peopleByProjects` in `/me.features`, repeat `projectKeys` (up to 100) to
+list, once each, everyone who can read any of those projects. A project you
+cannot see adds nobody. Do not combine it with `project`.
+
 An initiative owner or organisation administrator can use
 `GET /api/v1/users?reviewInitiative=<uuid>` to find active people who can
 edit documents in that initiative, including through inherited access. Use

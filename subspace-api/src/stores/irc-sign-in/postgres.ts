@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import * as schema from "../../schema";
-import { keyTokenStorePostgres } from "../key-token/postgres";
+import { keyTokenStorePostgres, stampDue } from "../key-token/postgres";
 import type { IrcSignInStore } from "./contract";
 import { type HqRow, hqRoster, hqRosterReply } from "./hq";
 import { ircQueries } from "../sign-in-queries";
@@ -12,7 +12,7 @@ export function ircSignInStorePostgres(db: (typeof Database)["Service"]): IrcSig
   return {
     certificates: (org, fingerprint) =>
       db
-        .select(query.certificateFields)
+        .select({ ...query.certificateFields, stampDue })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
         .innerJoin(organisations, query.organisationJoin)
@@ -33,12 +33,12 @@ export function ircSignInStorePostgres(db: (typeof Database)["Service"]): IrcSig
         .where(query.administrators(org.provider, org.externalOrganisation)),
     headquarters: (org) =>
       db.execute<HqRow>(hqRoster(schema, org), "objects").pipe(Effect.map(hqRosterReply)),
-    activeScopes: (organisationId, userId, credentialId) =>
+    activeCredential: (organisationId, userId, credentialId) =>
       db
-        .select(query.scopeFields)
+        .select({ ...query.scopeFields, stampDue })
         .from(agentCredentials)
-        .where(query.activeScopes(organisationId, userId, credentialId))
-        .pipe(Effect.map(([row]) => row?.scopes)),
+        .where(query.activeCredential(organisationId, userId, credentialId))
+        .pipe(Effect.map(([row]) => row)),
     touch: keyTokenStorePostgres(db).touch,
   };
 }

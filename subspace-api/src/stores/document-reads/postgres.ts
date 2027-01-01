@@ -30,8 +30,13 @@ type Db = (typeof Database)["Service"];
 /**
  * The PostgreSQL document reads of one caller, on a handle or the caller's transaction. Each read
  * takes the caller's initiative scope in the same snapshot, so a document outside it is not found.
+ * A supplied policy must belong to that snapshot; omit it on other reads.
  */
-export function documentReadStorePostgres(db: Db, member: Member): DocumentReadStore {
+export function documentReadStorePostgres(
+  db: Db,
+  member: Member,
+  snapshotPolicy?: InitiativePolicy | null,
+): DocumentReadStore {
   const organisationId = member.organisationId;
   const query = documentQueries(
     { documents: stored, issueDocuments, documentRevisions, issues, projectDocumentTypes, users },
@@ -39,7 +44,9 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
     documentDialect,
   );
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
-    Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use);
+    snapshotPolicy === undefined
+      ? Effect.flatMap(postgresInitiativeAuthorisation(db).scoped(member), use)
+      : use(snapshotPolicy);
   const visible = (policy: InitiativePolicy | null) =>
     policy
       ? issueDocumentVisible(
@@ -81,7 +88,7 @@ export function documentReadStorePostgres(db: Db, member: Member): DocumentReadS
       ),
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
-        const { project, policy } = yield* readProject(db, member, reference);
+        const { project, policy } = yield* readProject(db, member, reference, snapshotPolicy);
         const rows = yield* documents(query.documentMetadata)
           .where(query.projectDocuments(project.id, visible(policy), anchor, search))
           .orderBy(...query.newestFirst)

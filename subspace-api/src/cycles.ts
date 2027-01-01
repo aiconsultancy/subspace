@@ -2,12 +2,14 @@ import { NoRelay, OptionalRelay, optionalRequestBody, relayPayload, withCrew } f
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api";
 import { onBackend } from "./db/selected";
+import { sqliteReadSnapshot } from "./db/sqlite";
 import { CurrentMember, type Member } from "./identity";
 import { Version } from "./initiative-contract";
 import { IssueFields } from "./issue-contract";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors } from "./problems";
 import { Cycle, CycleSettings, Project, StateType } from "./projects";
+import type { CycleReads } from "./stores/cycles/contract";
 import { cyclesPostgres } from "./stores/cycles/postgres";
 import {
   addCycleIssuesWith,
@@ -18,11 +20,11 @@ import {
 } from "./stores/cycles/policy";
 import {
   addCycleIssuesSqlite,
-  cycleDetailSqlite,
-  listCycleResultsSqlite,
-  listCycleTrackersSqlite,
+  cycleReadsSqlite,
   reconcileCyclesSqlite,
 } from "./stores/cycles/sqlite";
+import { postgresInitiativeAuthorisation } from "./stores/initiative-access/postgres";
+import { sqliteInitiativeAuthorisation } from "./stores/initiative-access/sqlite";
 import { PageQuery, pageOf, Ref, Timestamp, Uuid } from "./validation";
 
 export const SetCycleSettings = Schema.Struct({
@@ -110,11 +112,30 @@ export function advanceCycles(
   );
 }
 
-export function cycleDetail(member: Member, id: string) {
+/** Reads cycles in one snapshot, with the member's access read once in it. */
+function readCycles<A, E>(member: Member, read: (store: CycleReads) => Effect.Effect<A, E>) {
   return onBackend({
-    postgres: (db) => cycleDetailWith(cyclesPostgres(db, member), id),
-    sqlite: ({ db }) => cycleDetailSqlite(db, member, id),
+    postgres: (db) =>
+      db.transaction(
+        (tx) =>
+          Effect.flatMap(postgresInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            read(cyclesPostgres(tx, member, policy)),
+          ),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
+    sqlite: ({ db }) =>
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            read(cycleReadsSqlite(tx, member, policy)),
+          ),
+        ),
+      ),
   });
+}
+
+export function cycleDetail(member: Member, id: string) {
+  return readCycles(member, (store) => cycleDetailWith(store, id));
 }
 
 export function addCycleIssues(
@@ -137,10 +158,7 @@ export function listCycleResults(
   id: string,
   query: { limit?: number; cursor?: string },
 ) {
-  return onBackend({
-    postgres: (db) => listCycleResultsWith(cyclesPostgres(db, member), member, id, query),
-    sqlite: ({ db }) => listCycleResultsSqlite(db, member, id, query),
-  });
+  return readCycles(member, (store) => listCycleResultsWith(store, member, id, query));
 }
 
 export function listCycleTrackers(
@@ -148,10 +166,7 @@ export function listCycleTrackers(
   id: string,
   query: { limit?: number; cursor?: string },
 ) {
-  return onBackend({
-    postgres: (db) => listCycleTrackersWith(cyclesPostgres(db, member), member, id, query),
-    sqlite: ({ db }) => listCycleTrackersSqlite(db, member, id, query),
-  });
+  return readCycles(member, (store) => listCycleTrackersWith(store, member, id, query));
 }
 
 const p = { reference: Ref };

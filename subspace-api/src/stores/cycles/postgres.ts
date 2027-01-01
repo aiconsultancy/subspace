@@ -2,7 +2,7 @@ import { asc, inArray, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
-import { readableIssueIds } from "../../initiative-policy";
+import { type InitiativePolicy, readableIssueIds } from "../../initiative-policy";
 import { issueRowsById } from "../../issues";
 import { readProject, readProjectForWrite } from "../../projects";
 import { lockInitiativeWrites } from "../../organisation-lock";
@@ -16,15 +16,25 @@ import { cycleQueries } from "./query";
 
 type Db = (typeof Database)["Service"];
 
-/** The PostgreSQL cycle statements. The caller's transaction supplies the locks and snapshot. */
-export function cyclesPostgres(db: Db, member: Member): CycleStore {
+/**
+ * The PostgreSQL cycle statements. The caller's transaction supplies the locks and snapshot. A
+ * supplied policy must belong to a fixed read snapshot; omit it for writes.
+ */
+export function cyclesPostgres(
+  db: Db,
+  member: Member,
+  snapshotPolicy?: InitiativePolicy | null,
+): CycleStore {
   const org = member.organisationId;
   const query = cycleQueries({ cycles, cycleResults, issues, projects, states }, org);
-  const scoped = () => postgresInitiativeAuthorisation(db).scoped(member);
+  const scoped = () =>
+    snapshotPolicy === undefined
+      ? postgresInitiativeAuthorisation(db).scoped(member)
+      : Effect.succeed(snapshotPolicy);
   return {
     member,
     lockIssues: () => lockInitiativeWrites(db, org).pipe(Effect.asVoid),
-    project: (reference) => readProject(db, member, reference),
+    project: (reference) => readProject(db, member, reference, snapshotPolicy),
     requireProjectWrite: (reference) => readProjectForWrite(db, member, reference),
     cycle: (id) =>
       db
@@ -77,7 +87,7 @@ export function cyclesPostgres(db: Db, member: Member): CycleStore {
         .innerJoin(states, query.issueStateJoin)
         .leftJoin(cycles, query.issueCycleJoin)
         .where(query.candidates(ids, trackerIds)),
-    issueSummaries: (ids) => issueRowsById(db, member, [...ids]),
+    issueSummaries: (ids) => issueRowsById(db, member, [...ids], snapshotPolicy),
     saveSettings: (projectId, cycleSettings, version) =>
       db
         .update(projects)

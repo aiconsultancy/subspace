@@ -130,6 +130,7 @@ function projectDocumentReadsSqlite(
     policy,
     project: (reference) => readProjectSqlite(tx, member, reference),
     issue: (reference) => readableIssue(issueScopeReadsSqlite(tx), member, reference),
+    issueDocument: documentReadStoreSqlite(tx, member, policy).document,
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
     documents: (filter, order, limit) => {
@@ -254,7 +255,6 @@ function editsSqlite(
   return {
     ...projectDocumentReadsSqlite(tx, member, policy),
     ...treeEdits(organisationId, (statement) => tx.all(statement)),
-    issueDocument: documentReadStoreSqlite(tx, member).document,
     ...transferQueries(member, (statement) => tx.all(statement)),
     ...reviewQueries(member, sqliteInitiativeAuthorisation(tx), (statement) => tx.all(statement)),
     ownsInitiative: (id) =>

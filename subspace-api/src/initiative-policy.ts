@@ -1,10 +1,12 @@
+import { Effect } from "effect";
 import type { Database } from "./db";
 import { onBackend } from "./db/selected";
 import type { Member } from "./identity";
 import type { InitiativeScopeNode } from "./initiative-access";
-import {
-  type InitiativeAccessMode,
-  type InitiativeCaller,
+import type {
+  initiativeAuthorisation,
+  InitiativeAccessMode,
+  InitiativeCaller,
 } from "./stores/initiative-access/policy";
 export {
   readableIssueExists,
@@ -43,7 +45,6 @@ export const usersInInitiativeScope = (
   rows: ReadonlyMap<string, InitiativeScopeNode>,
   people: readonly Member[],
   initiativeIds: ReadonlySet<string>,
-  unplacedProject = false,
   contributor = false,
   projects: readonly { id: string; initiativeId: string | null }[] = [],
 ) =>
@@ -52,7 +53,6 @@ export const usersInInitiativeScope = (
     rows,
     people,
     initiativeIds,
-    unplacedProject,
     contributor,
     projects,
   );
@@ -79,8 +79,13 @@ export const requireProjectWrite = (
   project: { id: string; initiativeId: string | null },
 ) => postgresInitiativeAuthorisation(db).requireProjectWrite(member, project);
 
-export const initiativeProfile = (member: Member) =>
-  onBackend({
-    postgres: (db) => postgresInitiativeAuthorisation(db).profile(member),
-    sqlite: ({ db }) => sqliteInitiativeAuthorisation(db).profile(member),
+export const initiativeProfile = (member: Member) => {
+  const read = (authorisation: ReturnType<typeof initiativeAuthorisation>) =>
+    Effect.map(authorisation.callerAccess(member), (access) =>
+      authorisation.profile(member, access),
+    );
+  return onBackend({
+    postgres: (db) => read(postgresInitiativeAuthorisation(db)),
+    sqlite: ({ db }) => read(sqliteInitiativeAuthorisation(db)),
   });
+};

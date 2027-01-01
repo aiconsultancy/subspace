@@ -18,6 +18,7 @@ import {
   listInitiativesWith,
   memberInitiativesWith,
   readInitiativeWith,
+  shellProfileWith,
 } from "./reads";
 
 type SqliteReader = Pick<SqliteDatabase, "select" | "all">;
@@ -84,10 +85,13 @@ export function listInitiativesSqlite(
   db: SqliteDatabase,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
 ) {
+  return snapshot(db, (tx) => listInitiativesWith(initiativeReadsSqlite(tx), member, query));
+}
+
+export function shellProfileSqlite(db: SqliteDatabase, member: Member) {
   return snapshot(db, (tx) =>
-    listInitiativesWith(initiativeReadsSqlite(tx), member, query, includeMembership),
+    shellProfileWith(initiativeReadsSqlite(tx), sqliteInitiativeAuthorisation(tx), member),
   );
 }
 

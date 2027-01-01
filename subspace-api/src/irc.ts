@@ -326,7 +326,7 @@ const certificateSignIn = (store: IrcSignInStore, org: IrcOrganisation, certfp: 
             ? "no username"
             : null;
     if (rejection) return { ...refused(rejection), userId: row.userId };
-    yield* touchKeyBestEffort(store, row.credentialId);
+    if (row.stampDue) yield* touchKeyBestEffort(store, row.credentialId);
     return { ok: true as const, accountName: row.username!, userId: row.userId };
   });
 
@@ -352,14 +352,16 @@ export const decideIrcSignInWith = (
     if (!user) return { ...refused("unknown user"), userId: credential.userId };
     // A bound password works only while its key credential is an active one of the same user
     // with scope irc, checked at every sign-in; a connection already established may finish.
+    let stampDue = false;
     if (credential.credentialId) {
-      const scopes = yield* store.activeScopes(
+      const key = yield* store.activeCredential(
         user.organisationId,
         credential.userId,
         credential.credentialId,
       );
-      if (!scopes) return { ...refused("revoked credential"), userId: credential.userId };
-      if (!scopes.includes("irc")) return { ...refused("scope"), userId: credential.userId };
+      if (!key) return { ...refused("revoked credential"), userId: credential.userId };
+      if (!key.scopes.includes("irc")) return { ...refused("scope"), userId: credential.userId };
+      stampDue = key.stampDue;
     }
     const rejection = !user.active
       ? "inactive"
@@ -372,7 +374,8 @@ export const decideIrcSignInWith = (
             ? "account"
             : null;
     if (rejection) return { ...refused(rejection), userId: credential.userId };
-    if (credential.credentialId) yield* touchKeyBestEffort(store, credential.credentialId);
+    if (credential.credentialId && stampDue)
+      yield* touchKeyBestEffort(store, credential.credentialId);
     return { ok: true as const, accountName: user.username!, userId: credential.userId };
   });
 

@@ -5,11 +5,10 @@ import type { KeyTokenStore, KeyTokenStoreError } from "../key-token/store";
 
 export type IrcOrganisation = { provider: Provider; externalOrganisation: string };
 type Scopes = (typeof agentCredentials.$inferSelect)["scopes"];
-type Certificate = Pick<typeof users.$inferSelect, "agentRank" | "active" | "username"> & {
-  credentialId: string;
-  userId: string;
-  scopes: Scopes;
-};
+/** An active key's scopes, and whether `touch` would update it now by the database clock. */
+type ActiveCredential = { scopes: Scopes; stampDue: boolean };
+type Certificate = Pick<typeof users.$inferSelect, "agentRank" | "active" | "username"> &
+  ActiveCredential & { credentialId: string; userId: string };
 type Account = Pick<typeof users.$inferSelect, "organisationId" | "active" | "username"> & {
   provider: Provider;
   externalId: string;
@@ -23,10 +22,10 @@ export type IrcSignInStore = {
   headquarters: (
     org: IrcOrganisation,
   ) => Query<{ organisationId: string | undefined; multipleFleets: boolean; accounts: string[] }>;
-  activeScopes: (
+  activeCredential: (
     organisationId: string,
     userId: string,
     credentialId: string,
-  ) => Query<Scopes | undefined>;
+  ) => Query<ActiveCredential | undefined>;
   touch: KeyTokenStore["touch"];
 };

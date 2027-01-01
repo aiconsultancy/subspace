@@ -11081,6 +11081,21 @@
             "required": false
           },
           {
+            "name": "projectKeys",
+            "in": "query",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              "minItems": 1,
+              "maxItems": 100
+            },
+            "required": false
+          },
+          {
             "name": "reviewInitiative",
             "in": "query",
             "schema": {
@@ -11232,7 +11247,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Set `projectKeys` to list, once each, the people who can read any of those projects. A project you cannot see adds nobody."
       }
     },
     "/api/v1/labels": {

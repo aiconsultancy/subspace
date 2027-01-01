@@ -310,7 +310,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
         yield* revokedRefusal({ store, policy, token, header, kind, audience, fingerprint });
       return yield* refuse("unknown credential", fingerprint);
     }
-    const { credential, member, provider, fleet, ship, activityAt, ...row } = rows[0]!;
+    const { credential, member, provider, fleet, ship, activityAt, stampDue, ...row } = rows[0]!;
     const service =
       row.serviceProjectId && row.serviceAssigneeId && row.serviceEnrolledById
         ? {
@@ -363,7 +363,7 @@ const checkKeyToken = (store: KeyTokenStore, token: string, policy: KeyTokenPoli
       expiresAt: new Date((payload.exp! + externalClockTolerance) * 1000),
     });
     if (claimed === "replayed") return yield* refuse("replayed jti", fingerprint);
-    yield* touchKeyBestEffort(store, credential.id);
+    if (stampDue) yield* touchKeyBestEffort(store, credential.id);
 
     return {
       member: {

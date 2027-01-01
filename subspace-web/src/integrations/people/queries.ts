@@ -4,16 +4,18 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 
-import { fetchPendingAccess, fetchUserBatch, fetchUsers } from "./api.ts";
+import { fetchPendingAccess, fetchUserBatch } from "./api.ts";
 import { peopleKeys } from "./keys.ts";
 
 import type { DocumentHome } from "@/integrations/documents/types.ts";
 import type { Identity } from "@/integrations/identity/identity.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
+import type { UserBatch } from "./api.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
 /**
@@ -34,16 +36,20 @@ export function usePendingAccess(identity: Identity) {
   return useQuery(pendingAccessQuery(api, identity));
 }
 
-/** `GET /users` for one query, every page. Each list below is one query of it. */
+/** `GET /users` for one query, up to the page cap. Each list below is one query of it. */
 export function usersQuery(api: ApiClient, query: UserQuery) {
   return queryOptions({
     queryKey: peopleKeys.users(query),
-    queryFn: async () => fetchUsers(api, query),
+    queryFn: async () => fetchUserBatch(api, query),
   });
 }
 
+function everyone({ items }: UserBatch) {
+  return items;
+}
+
 /** Leave agents out of unfiltered directory responses. */
-function humans(items: readonly UserChoice[]) {
+function humans({ items }: UserBatch) {
   return items.filter((person) => person.kind === "human");
 }
 
@@ -53,6 +59,7 @@ export function useActivePeople(kind: UserQuery["kind"]) {
 
   return useQuery({
     ...usersQuery(api, kind === undefined ? {} : { kind }),
+    select: everyone,
     // Recheck eligibility when the settings mount or the window regains focus.
     staleTime: 0,
   });
@@ -64,6 +71,7 @@ export function useAssignable(projectKey: string | null, enabled = true) {
 
   return useQuery({
     ...usersQuery(api, { project: projectKey ?? "" }),
+    select: everyone,
     enabled: enabled && projectKey !== null,
     staleTime: 5 * 60_000,
   });
@@ -78,6 +86,7 @@ export function useMentionable(project: string | null, enabled: boolean) {
 
   return useQuery({
     ...usersQuery(api, project === null ? {} : { project }),
+    select: everyone,
     enabled,
     staleTime: 5 * 60_000,
   });
@@ -125,36 +134,93 @@ export function useDecisionMakers(enabled: boolean) {
   return useQuery({ ...usersQuery(api, {}), select: humans, enabled });
 }
 
+/** One list for each project, as its assignee menus read it. */
+const oneByOne = (keys: readonly string[]): readonly UserQuery[] =>
+  keys.map((project) => ({ project }));
+
+/** The most projects the API takes in one people request. */
+const maxProjectKeys = 100;
+
+/**
+ * The lists that together hold the people of the projects. One project uses
+ * the list that its assignee menus read. An API without `peopleByProjects`
+ * would ignore `projectKeys`, so it is asked project by project.
+ */
+export function projectScopes(
+  keys: readonly string[],
+  { features }: Pick<Identity["me"], "features">,
+): readonly UserQuery[] {
+  if (!features.includes("peopleByProjects")) return oneByOne(keys);
+
+  // In one order, so the same projects are always the same query.
+  const sorted = keys.toSorted();
+
+  return Array.from(
+    { length: Math.ceil(sorted.length / maxProjectKeys) },
+    (_, index) =>
+      sorted.slice(index * maxProjectKeys, (index + 1) * maxProjectKeys),
+  ).flatMap((batch) =>
+    batch.length > 1 ? [{ projectKeys: batch }] : oneByOne(batch),
+  );
+}
+
 /**
  * The people and agents who reach any of `projectKeys`, each once,
  * while `enabled`. With scoped access the organisation-wide list leaves
- * out people whose only access is to a project, so it asks project by
- * project; with organisation-wide access the API lists everyone whatever
- * the project, so it asks once.
+ * out people whose only access is to a project, so it names the projects;
+ * with organisation-wide access the API lists everyone whatever the
+ * project, so it names none. Other projects are another list: until it
+ * is read, the people of the last one stay, unless access changes.
  */
 function useProjectDirectory(
   projectKeys: readonly string[],
   enabled: boolean,
   kind?: UserChoice["kind"],
 ) {
-  const { api } = useServices();
+  const { accessResets, api } = useServices();
   const { me } = useIdentity();
+  const [kept, setKept] = useState<readonly UserChoice[]>([]);
+
+  useEffect(
+    () =>
+      accessResets.register(() => {
+        setKept([]);
+      }),
+    [accessResets],
+  );
 
   const scopes: readonly UserQuery[] =
     me.initiativeAccessMode === "scoped"
-      ? projectKeys.map((project) => ({ project }))
+      ? projectScopes(projectKeys, me)
       : [{}];
 
-  return useQueries({
-    queries: scopes.map((scope) => ({
-      ...usersQuery(api, scope),
+  const lists = (queries: readonly UserQuery[]) =>
+    queries.map((query) => ({
+      ...usersQuery(api, query),
       enabled,
       staleTime: 5 * 60_000,
-    })),
-    combine: (results) => {
-      const people = new Map<string, UserChoice>();
+    }));
 
-      for (const person of results.flatMap((result) => result.data ?? []))
+  const first = useQueries({ queries: lists(scopes) });
+
+  // The page cap is for each list. Where it cut off a list of several
+  // projects, each project's own list adds the people beyond it.
+  const cutOff = scopes.flatMap((scope, index) =>
+    first[index]?.data?.nextCursor ? oneByOne(scope.projectKeys ?? []) : [],
+  );
+
+  const directory = useQueries({
+    queries: lists(cutOff),
+    combine: (rest) => {
+      const results = [...first, ...rest];
+
+      const unread = enabled && results.some(({ data }) => data === undefined);
+
+      const people = new Map<string, UserChoice>(
+        unread ? kept.map((person) => [person.id, person]) : [],
+      );
+
+      for (const person of results.flatMap(({ data }) => data?.items ?? []))
         if (kind === undefined || person.kind === kind)
           people.set(person.id, person);
 
@@ -166,6 +232,7 @@ function useProjectDirectory(
 
       return {
         users: [...people.values()],
+        unread,
         hasError: failed.length > 0,
         retrying: failed.some((result) => result.isFetching),
         retryFailed: () => {
@@ -175,6 +242,11 @@ function useProjectDirectory(
       };
     },
   });
+
+  // An access change forgets the lists too, so people read before it do not return.
+  if (!directory.unread && kept !== directory.users) setKept(directory.users);
+
+  return directory;
 }
 
 /** People and agents available to the issue filters. */
@@ -211,7 +283,7 @@ export function usePeople() {
       const people = new Map<string, UserChoice>();
 
       for (const page of pages)
-        for (const person of humans(page.items)) people.set(person.id, person);
+        for (const person of humans(page)) people.set(person.id, person);
 
       return [...people.values()];
     },

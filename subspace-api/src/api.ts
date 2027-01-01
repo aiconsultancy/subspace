@@ -173,7 +173,7 @@ import {
   listInitiativeProjects,
   listInitiatives,
   memberInitiatives,
-  shellInitiatives,
+  shellProfile,
   updateChannels,
   updateInitiative,
 } from "./initiatives";
@@ -632,11 +632,7 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
         Effect.gen(function* () {
           const member = yield* CurrentMember;
           yield* replyWithPosition;
-          const profile = yield* initiativeProfile(member);
-          if (!query.includeDirectory || profile.accessStatus === "waitingForInitiative")
-            return profile;
-          const directory = yield* shellInitiatives(member);
-          return { ...profile, directory };
+          return yield* query.includeDirectory ? shellProfile(member) : initiativeProfile(member);
         }),
       ),
     )
