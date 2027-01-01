@@ -232,10 +232,6 @@ impl Feed {
     fn take_in(&mut self, reads: Reads) -> bool {
         let reconnected = std::mem::take(&mut self.reconnected);
         let mut news = !reconnected.is_empty();
-        let refused = |answer: &&Answer| matches!(answer.read, Err(Error::SignInNeeded));
-        if let Some(answer) = reads.values().find(refused) {
-            return self.sign_in_ended(answer.at) || news;
-        }
         for (fleet, answer) in reads {
             // A pre-reconnect result cannot introduce requests or announcements.
             // Honour access refusals, but retain the previous view on stale success.
@@ -251,14 +247,15 @@ impl Feed {
     }
 
     /// The refusal holds for every fleet, whichever was asked about. Each is
-    /// tried again on the clock.
-    fn sign_in_ended(&mut self, at: Instant) -> bool {
+    /// tried again on the clock. Returns whether there is anything new to show.
+    fn sign_in_ended(&mut self, now: Instant) -> bool {
+        self.reconnected.clear();
         let mut news = !self.items.is_empty();
         self.items.clear();
         self.confirmed.clear();
         self.enabled.clear();
         for fleet in self.scope.iter().flat_map(|scope| &scope.fleets) {
-            news |= self.checked.insert(fleet.clone(), at).is_none();
+            news |= self.checked.insert(fleet.clone(), now).is_none();
             news |= self.failed_reads.insert(fleet.clone());
         }
         news

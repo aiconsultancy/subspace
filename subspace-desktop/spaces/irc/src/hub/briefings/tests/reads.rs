@@ -100,40 +100,77 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(cx: &mut
     });
 }
 
-#[test]
-fn a_sign_in_that_ended_hides_every_fleet_and_what_was_read_with_it() {
-    use std::time::{Duration, Instant};
-    use subspace_api_client::channel_status::ChannelUpdate;
-
-    let fleets = ["aurora", "borealis", "corona"].map(String::from);
-    let mut feed = Feed::default();
-    feed.rebind(Some(Scope {
+fn three_fleets() -> Scope {
+    Scope {
         account: Some(1),
         actor: "alice".into(),
         selection: "first".into(),
         revision: 1,
-        fleets: fleets.clone().into(),
-    }));
+        fleets: ["aurora", "borealis", "corona"].map(String::from).into(),
+    }
+}
+
+#[test]
+fn a_sign_in_that_ended_hides_every_fleet_and_no_access_to_one_hides_that_one() {
+    use std::time::{Duration, Instant};
+    use subspace_api_client::channel_status::ChannelUpdate;
+
+    let fleets = three_fleets().fleets;
+    let mut feed = Feed::default();
+    feed.rebind(Some(three_fleets()));
     feed.hear(ChannelUpdate::Announcing, Instant::now());
-    feed.pace.operated = fleets.clone().into();
-    let mut shown_after = |refusal: Option<(&str, Error)>| {
+    feed.pace.operated = fleets.iter().cloned().collect();
+    let read = |feed: &mut Feed, refusal: Option<Error>| {
         let reads = fleets.iter().map(|fleet| match refusal {
-            Some((refused, error)) if refused == fleet => (fleet.clone(), Err(error)),
+            Some(error) if fleet == "borealis" => (fleet.clone(), Err(error)),
             _ => (fleet.clone(), Ok(vec![fixture(None)])),
         });
         feed.apply(reads.collect());
+    };
+    // The fleets shown, and those due soon and after a turn of the clock.
+    let state = |feed: &mut Feed| {
         feed.pace.begin(&fleets);
         let due = |after| feed.due(Instant::now() + Duration::from_secs(after)).len();
-        (feed.items.len(), due(5), due(20))
+        [feed.items.len(), due(5), due(20)]
     };
-    assert_eq!(shown_after(None), (3, 0, 0));
-    // No access to one fleet says nothing of the others.
-    assert_eq!(shown_after(Some(("borealis", Error::Forbidden))), (2, 0, 1));
-    assert_eq!(shown_after(Some(("borealis", Error::NotFound))), (2, 0, 1));
-    // None is shown, and each is tried again on the clock.
-    assert_eq!(
-        shown_after(Some(("borealis", Error::SignInNeeded))),
-        (0, 0, 3)
-    );
-    assert_eq!(shown_after(None), (3, 0, 0));
+    for error in [Error::Forbidden, Error::NotFound] {
+        read(&mut feed, None);
+        assert_eq!(state(&mut feed), [3, 0, 0]);
+        read(&mut feed, Some(error));
+        assert_eq!(state(&mut feed), [2, 0, 1]);
+    }
+    assert!(feed.sign_in_ended(Instant::now()));
+    assert_eq!(state(&mut feed), [0, 0, 3]);
+    assert!(!feed.sign_in_ended(Instant::now()), "nothing new to show");
+    read(&mut feed, None);
+    assert_eq!(state(&mut feed), [3, 0, 0]);
+}
+
+#[gpui_kit::test]
+fn a_refused_sign_in_ends_the_round_and_a_refused_fleet_does_not(cx: &mut TestAppContext) {
+    use crate::hub::briefings::polling::read_fleets;
+    use subspace_framework::client_test_support::Mock;
+
+    let (_board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
+    for (status, asked, ended) in [(401, 2, true), (404, 3, false)] {
+        let mock = Mock::new(move |request| match request.path.contains("borealis") {
+            true => (status, String::new()),
+            false => (200, r#"{"items":[]}"#.into()),
+        });
+        let client =
+            subspace_api_client::Client::loopback(&format!("{}/api", mock.base_url()), None);
+        let (client, hub) = (client.unwrap(), hub.downgrade());
+        let (sender, answer) = std::sync::mpsc::channel();
+        cx.update(|_, cx| {
+            cx.spawn(async move |cx| {
+                let scope = three_fleets();
+                let reads = read_fleets(&hub, &client, (&scope, &scope.fleets), cx).await;
+                sender.send(reads.map(|reads| reads.len())).unwrap();
+            })
+            .detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(answer.try_recv().unwrap(), (!ended).then_some(3));
+        assert_eq!(mock.requests().len(), asked, "after {status}");
+    }
 }
