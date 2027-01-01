@@ -98,7 +98,9 @@ pub(super) fn request(
     if state.current(generation)
         && state.snapshot.me.as_ref().is_some_and(|me| match reason {
             Reason::Missing => true,
-            Reason::Clock => me.supports_access_recheck(),
+            Reason::Clock => {
+                state.snapshot.live != super::LiveStatus::Live && me.supports_access_recheck()
+            }
             Reason::Opened | Reason::Failed => shared.client.service() == crate::Backend::Subspace,
         })
     {

@@ -356,8 +356,9 @@ stream after three minutes, so this is routine. If the projects cannot be read
 for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
 person and the same kind of access, everything stays, unsaved edits too, and
 the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403,
-another person or other projects start the scope again at once. So does a `/me`
-that cannot be read, for a person with limited access.
+another person or other projects start the scope again at once, without waiting
+for the rest of the read. So does a `/me` that cannot be read, for a person with
+limited access.
 
 An `issueChanged` hint queues `Task::Recheck` for the open issue (when it or
 its parent matches) and `Task::ListHead` for the list (when it holds that row
@@ -381,7 +382,8 @@ reads it (live Activity is not yet streamed).
 
 Reconnects back off from 1 s to 30 s with jitter. The backoff resets after
 60 s live or when the project scope changes. The open issue is read every
-30 s while connecting, reconnecting or polling. An unavailable stream or an
+30 s while connecting, reconnecting or polling, and while no project can be
+followed, as for an issue of an archived project. An unavailable stream or an
 Access refusal shows **Polling every 30 s** and the client retries in the
 background. `HubSnapshot::live()` drives the live word in the status bar
 (`scope::context_line`).

@@ -1,13 +1,18 @@
 //! Until Issues follows a project the hub waits to be told that access
 //! changed, and asks on a clock only where the API cannot tell.
-use super::{UPDATES, client, gate::Gate, server::Server, server::route, sse};
+use super::{
+    UPDATES, api, client, gate::Gate, ready_and_caught_up, server::Server, server::route, sse,
+};
 use crate::{
-    hub::{Hub, LiveStatus},
-    tests::wait,
+    hub::{Hub, HubStatus, IssueSnapshot, LiveStatus},
+    tests::{page, wait},
 };
 use serde_json::json;
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -15,15 +20,18 @@ const ME: &str = "/api/v1/me";
 const NOTIFICATIONS: &[u8] = b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n";
 const DOCUMENT: &str = "event: documentChanged\ndata: {\"documentId\":\"document\",\"action\":\"revision.created\"}\n\n";
 
+/// A person whose access can be asked for again.
+fn with_roles() -> String {
+    json!({"userId":"fixture","displayName":"Fixture","kind":"human",
+        "features":["initiativeMembershipRoles"]})
+    .to_string()
+}
+
 /// An API whose access can be asked for again, with `updates` as the status
 /// of its stream.
 fn served(updates: u16) -> Server {
     Server::new(move |seen| match route(&seen.path) {
-        ME => {
-            let me = json!({"userId":"fixture","displayName":"Fixture","kind":"human",
-                "features":["initiativeMembershipRoles"]});
-            (200, me.to_string())
-        }
+        ME => (200, with_roles()),
         UPDATES if updates != 200 => (updates, "{}".into()),
         UPDATES => sse(seen),
         _ => crate::tests::common_path(&seen.path),
@@ -46,6 +54,35 @@ fn before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock() {
 
     peer.chunk(b"event: accessChanged\ndata: null\n\n");
     wait(&hub, |_| server.count("GET", ME) > before);
+    hub.stop();
+}
+
+#[test]
+fn an_open_issue_that_no_stream_can_follow_is_still_read_on_the_clock() {
+    let version = Arc::new(AtomicI64::new(1));
+    let rest = api(version.clone());
+    let server = Server::new(move |seen| match route(&seen.path) {
+        ME => (200, with_roles()),
+        "/api/v1/projects" => {
+            let archived = json!({"id":"project-1","key":"SUB","name":"Old",
+                "defaultStateId":"state-1","archivedAt":"2026-11-18T12:00:00Z"});
+            (200, page(vec![archived], None))
+        }
+        _ => rest(seen),
+    });
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+    hub.open_issue("SUB-1", crate::PROFILE_ID).unwrap();
+    let detail = |issue: &IssueSnapshot| issue.detail().is_some();
+    wait(&hub, |snapshot| snapshot.issue().is_some_and(detail));
+    let mut stream = server.own_peer();
+    ready_and_caught_up(&hub, &mut stream);
+    let asked = server.count("GET", ME);
+    for changed in [2, 3] {
+        version.store(changed, Ordering::SeqCst);
+        wait(&hub, |_| super::version(&hub) == changed);
+    }
+    assert_eq!(server.count("GET", ME), asked, "the stream tells of that");
     hub.stop();
 }
 

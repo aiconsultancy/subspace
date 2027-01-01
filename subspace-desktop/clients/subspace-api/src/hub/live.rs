@@ -214,7 +214,7 @@ fn set_status(
     true
 }
 
-/// Reads the open issue every `POLL` until the stream is live, independent
+/// Reads the open issue every `POLL` until a stream tells of it, independent
 /// of connection setup, readiness and backoff. Whether it is or not, reads the
 /// access again once it could not be read.
 fn poll(weak: &Weak<Shared>) {
@@ -230,7 +230,7 @@ fn poll(weak: &Weak<Shared>) {
         let generation = state.snapshot.generation;
         let retry = state.project_refresh.retry_due(Instant::now());
         let mut reread = retry.then_some(Reason::Failed);
-        if state.snapshot.live == LiveStatus::Live {
+        if hints::told_of_issues(&state) {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();
