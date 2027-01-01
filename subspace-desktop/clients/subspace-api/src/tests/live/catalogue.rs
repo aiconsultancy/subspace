@@ -52,12 +52,11 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
     });
     let mut first = server.peer();
     assert_eq!(first.seen.path, "/api/v1/updates?project=OLD&project=SUB");
-    first.ready();
-    let live = wait(&hub, |snapshot| {
-        snapshot.live() == LiveStatus::Live && snapshot.list_id() != initial.list_id()
-    });
-    // The stream that opened read the access again.
-    wait(&hub, |_| server.count("GET", PROJECTS) == 2);
+    super::ready_and_caught_up(&hub, &mut first);
+    let live = hub.snapshot();
+    assert_ne!(live.list_id(), initial.list_id(), "read again when ready");
+    // So was the access, by the stream that opened.
+    assert_eq!(server.count("GET", PROJECTS), 2);
 
     archived.store(true, Ordering::SeqCst);
     first.close();
