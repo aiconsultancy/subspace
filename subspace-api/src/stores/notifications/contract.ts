@@ -57,8 +57,8 @@ export type NotificationReads = {
 
 /** The writes that must share a transaction with the audit row that records them. */
 export type NotificationWrites = NotificationReads & {
-  /** Takes the organisation's write lock for the rest of the transaction. */
-  readonly lockIssues: (organisationId: string) => Query<void>;
+  /** Keeps access and issue placement stable while allowing concurrent inbox and follow writes. */
+  readonly guardAccess: (organisationId: string) => Query<void>;
   /** The caller as the write transaction sees them, when the organisation scopes initiatives. */
   readonly currentScopedActor: (actor: AuditActor) => Query<AuditActor>;
   /** Locks the caller's notification the scope shows for the rest of the transaction. */

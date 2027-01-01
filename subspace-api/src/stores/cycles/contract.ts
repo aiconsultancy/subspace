@@ -5,6 +5,7 @@ import type { Member } from "../../identity";
 import type { problem } from "../../problems";
 import type { cycleResults, cycles, issues, projects, states, stateTypes } from "../../schema";
 import type { AuditFields } from "../audit/contract";
+import type { IssueActivity } from "../issue-activity/activity";
 import type { issueSummariesInOrder } from "../issue-summary/summary";
 import type { ProjectLookup } from "../project-lookup/lookup";
 
@@ -56,8 +57,10 @@ export type CycleReads = {
   readonly frozenIssues: (cycleId: string) => Query<readonly FrozenIssue[], CycleProblem>;
   /** The results a closed cycle recorded, for the issues the member may read. */
   readonly results: (cycleId: string) => Query<readonly CycleResultRow[], CycleProblem>;
-  /** The issue a reference names, if the member may read it. */
-  readonly issue: (reference: string) => Query<IssueRow | undefined, CycleProblem>;
+  /** One entry per requested reference, in order, with unreadable issues omitted. */
+  readonly issues: (
+    references: readonly string[],
+  ) => Query<readonly (IssueRow | undefined)[], CycleProblem>;
   /** The referenced issues and the children of the referenced trackers, with their cycle. */
   readonly candidates: (
     ids: readonly string[],
@@ -69,6 +72,7 @@ export type CycleReads = {
 
 /** The writes a cycle change makes. The caller's transaction supplies the locks and atomicity. */
 export type CycleWrites = {
+  readonly member: Member;
   readonly lockIssues: () => Query<void>;
   /** Sets the schedule and bumps the version, only from the version the caller checked. */
   readonly saveSettings: (
@@ -88,17 +92,13 @@ export type CycleWrites = {
   readonly deleteCycle: (projectId: string, cycleId: string) => Query<void>;
   readonly setLastCycleNumber: (projectId: string, number: number) => Query<void>;
   readonly insertResult: (row: CycleResultInput) => Query<void>;
-  /** Assigns the issue to a cycle, or clears it, and bumps the issue's version. */
-  readonly assignIssue: (
-    issue: IssueRow,
+  /** Assigns the issues to a cycle, or clears it, and bumps their versions. */
+  readonly assignIssues: (
+    ids: readonly string[],
     cycleId: string | null,
     cycleJoinedAt: Date | null,
   ) => Query<void>;
-  readonly recordActivity: (
-    issueId: string,
-    kind: string,
-    data: Record<string, unknown>,
-  ) => Query<void>;
+  readonly appendActivities: (activities: readonly IssueActivity[]) => Query<void>;
   readonly audit: (fields: AuditFields) => Query<void>;
 };
 

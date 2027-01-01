@@ -142,6 +142,76 @@ describe("fetchThreads", () => {
     expect(requested.length).toBeLessThanOrEqual(MAX_THREAD_REPLY_CONCURRENCY);
   });
 
+  it("asks once for an issue whose replies all come with their roots", async () => {
+    const services = createTestServices();
+    await signInAs(services, "admin");
+    const asked: string[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues/PLAT-99/comments", ({ request }) => {
+        asked.push(new URL(request.url).search);
+
+        return HttpResponse.json({
+          items: Array.from({ length: 10 }, (_, index) =>
+            rootWith(index, null),
+          ),
+          nextCursor: null,
+        });
+      }),
+      http.get("*/api/v1/issues/PLAT-99/comments/:root/replies", () => {
+        asked.push("replies");
+
+        return replyPage("reply-2");
+      }),
+    );
+
+    const { items: threads } = await fetchThreads(services.api, "PLAT-99");
+
+    expect(asked).toStrictEqual(["?limit=200&replies=10"]);
+    expect(threads).toHaveLength(10);
+    expect(threads[0]).toStrictEqual({
+      root: {
+        id: "root-0",
+        parentCommentId: null,
+        hasReplies: true,
+        createdAt: "2026-11-20",
+      },
+      replies: [{ id: "root-0-reply", parentCommentId: "root-0" }],
+      nextReplyCursor: null,
+    });
+  });
+
+  it("reads the rest of a long thread from where its first replies end", async () => {
+    const services = createTestServices();
+    await signInAs(services, "admin");
+    const cursors: (string | null)[] = [];
+
+    server.use(
+      http.get("*/api/v1/issues/PLAT-99/comments", () =>
+        HttpResponse.json({
+          items: [rootWith(0, "reply-2"), rootWith(1, null)],
+          nextCursor: null,
+        }),
+      ),
+      http.get(
+        "*/api/v1/issues/PLAT-99/comments/root-0/replies",
+        ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get("cursor");
+          cursors.push(cursor);
+
+          return replyPage(cursor);
+        },
+      ),
+    );
+
+    const { items: threads } = await fetchThreads(services.api, "PLAT-99");
+
+    expect(cursors).toStrictEqual(["reply-2"]);
+    expect(
+      threads.map(({ replies }) => replies.map((reply) => reply.id)),
+    ).toStrictEqual([["root-0-reply", "reply-2"], ["root-1-reply"]]);
+  });
+
   it("pages archived roots and reads each reply page with its own cursor", async () => {
     const services = createTestServices();
     await signInAs(services, "admin");
@@ -188,6 +258,22 @@ describe("fetchThreads", () => {
     ]);
   });
 });
+
+/** A root that comes with its first reply, and a cursor when it has more. */
+function rootWith(index: number, nextCursor: string | null) {
+  const id = `root-${String(index)}`;
+
+  return {
+    id,
+    parentCommentId: null,
+    hasReplies: true,
+    createdAt: `2026-11-${String(20 + index)}`,
+    replies: {
+      items: [{ id: `${id}-reply`, parentCommentId: id }],
+      nextCursor,
+    },
+  };
+}
 
 function rootPage(cursor: string | null) {
   return HttpResponse.json({

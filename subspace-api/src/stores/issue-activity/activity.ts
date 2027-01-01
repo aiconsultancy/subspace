@@ -72,7 +72,7 @@ const auditActions: Readonly<Record<string, string>> = {
 };
 
 /** The audit action, which keeps its own names apart from the live event's. */
-export function auditAction(activity: IssueActivity): string {
+export function auditAction(activity: Pick<IssueActivity, "kind" | "source" | "data">): string {
   if (activity.kind === "issue.changed")
     return Object.hasOwn(activity.data, "previousStateId") || activity.source === "github"
       ? "issueStatusChanged"

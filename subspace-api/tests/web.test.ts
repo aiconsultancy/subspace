@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { gunzipSync } from "node:zlib";
 import { Effect, Exit, Fiber, Layer, Logger, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { server } from "../src/api";
@@ -32,6 +33,19 @@ const failing = new Proxy(
 
 const index = "<!doctype html><html><head><title>Subspace</title></head><body></body></html>";
 const script = "console.log('app');";
+const largeScript = script.repeat(200);
+const mainScript = "/assets/index-C0ffee12.js";
+/** The smallest file that is worth compressing, with bytes that are not text. */
+const binary = Buffer.alloc(1024, Buffer.from([0x00, 0x61, 0x73, 0x6d, 0xff]));
+/** The other kinds of web file that are sent with gzip. */
+const compressed = {
+  "/assets/index-C0ffee12.css": "text/css; charset=utf-8",
+  "/assets/drawing.svg": "image/svg+xml; charset=utf-8",
+  "/assets/page.html": "text/html; charset=utf-8",
+  "/assets/module.wasm": "application/wasm",
+  "/assets/app.webmanifest": "application/manifest+json",
+};
+const font = "/assets/font.woff2";
 const root = mkdtempSync(join(tmpdir(), "subspace-web-"));
 const directory = join(root, "dist");
 mkdirSync(join(directory, "assets"), { recursive: true });
@@ -41,10 +55,11 @@ writeFileSync(join(directory, "assets", "mermaid", "index.html"), index);
 writeFileSync(join(directory, "assets", "mermaid", "render.js"), script);
 writeFileSync(join(directory, "assets", "mermaid", "mermaid.min.js"), script);
 writeFileSync(join(directory, "index.html"), index);
-writeFileSync(join(directory, "assets", "index-C0ffee12.js"), script);
+writeFileSync(join(directory, mainScript), largeScript);
+for (const path of [...Object.keys(compressed), font]) writeFileSync(join(directory, path), binary);
 writeFileSync(join(directory, "theme-init.js"), "document.documentElement.dataset.theme='dark';");
 writeFileSync(join(directory, "favicon.svg"), "<svg xmlns='http://www.w3.org/2000/svg'/>");
-writeFileSync(join(directory, "manifest.webmanifest"), "{}");
+writeFileSync(join(directory, "manifest.webmanifest"), "{}".padEnd(1023));
 writeFileSync(join(directory, "nested", "file.txt"), "nested");
 // Outside WEB_DIR: no request may reach it.
 writeFileSync(join(root, "secret.txt"), "outside");
@@ -102,7 +117,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-const call = (port: number, path: string, init: RequestInit = {}) =>
+const call = (port: number, path: string, init: BunFetchRequestInit = {}) =>
   fetch(`http://127.0.0.1:${port}${path}`, { ...init, signal: AbortSignal.timeout(5000) });
 
 describe("Teams tab hosting", () => {
@@ -147,6 +162,69 @@ describe("WEB_DIR", () => {
 });
 
 describe("the web app", () => {
+  test("gzips every other kind of text file and WebAssembly, and no font", async () => {
+    const request = (path: string) =>
+      call(withApp, path, { decompress: false, headers: { "Accept-Encoding": "gzip" } });
+    for (const [path, type] of Object.entries(compressed)) {
+      const response = await request(path);
+      expect([
+        path,
+        response.headers.get("content-encoding"),
+        response.headers.get("content-type"),
+      ]).toEqual([path, "gzip", type]);
+      expect(gunzipSync(Buffer.from(await response.arrayBuffer()))).toEqual(binary);
+    }
+    const plain = await request(font);
+    expect([plain.status, plain.headers.get("content-type")]).toEqual([200, "font/woff2"]);
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(Buffer.from(await plain.arrayBuffer())).toEqual(binary);
+  });
+
+  test("gzips a static file, revalidates it and answers HEAD and ranges unencoded", async () => {
+    const request = (headers: Record<string, string> = {}) =>
+      call(withApp, mainScript, {
+        decompress: false,
+        headers: { "Accept-Encoding": "gzip", ...headers },
+      });
+
+    const response = await request();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(response.headers.get("content-encoding")).toBe("gzip");
+    expect(response.headers.get("accept-ranges")).toBeNull();
+    expect(response.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(response.headers.get("vary")).toBe("Accept-Encoding");
+    const bytes = Buffer.from(await response.arrayBuffer());
+    expect(gunzipSync(bytes).toString()).toBe(largeScript);
+    expect(bytes.length).toBeLessThan(largeScript.length);
+
+    const etag = response.headers.get("etag")!;
+    expect(etag).toStartWith('W/"');
+    const unchanged = await request({ "If-None-Match": etag });
+    expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("etag")).toBe(etag);
+    expect(unchanged.headers.get("vary")).toBe("Accept-Encoding");
+
+    const head = await call(withApp, mainScript, {
+      method: "HEAD",
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(head.headers.get("content-length")).toBe(String(largeScript.length));
+
+    // Long enough to be compressed, if a part of a file ever were.
+    const range = await request({ Range: "bytes=0-1023" });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-encoding")).toBeNull();
+    expect(range.headers.get("vary")).toBe("Accept-Encoding");
+    expect(range.headers.get("content-range")).toBe(`bytes 0-1023/${largeScript.length}`);
+    expect(await range.text()).toBe(largeScript.slice(0, 1024));
+
+    const fallback = await request({ Range: "bytes=0-6", "If-Range": '"stale"' });
+    expect(fallback.status).toBe(200);
+    expect(fallback.headers.get("content-encoding")).toBe("gzip");
+    expect(gunzipSync(Buffer.from(await fallback.arrayBuffer())).toString()).toBe(largeScript);
+  });
+
   test("app routes get index.html, revalidated on every use", async () => {
     for (const path of [
       "/",
@@ -169,15 +247,16 @@ describe("the web app", () => {
   });
 
   test("hashed assets are immutable and public files are revalidated", async () => {
-    const asset = await call(withApp, "/assets/index-C0ffee12.js");
+    const asset = await call(withApp, mainScript, { headers: { "Accept-Encoding": "identity" } });
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
     expect(asset.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-    expect(await asset.text()).toBe(script);
+    expect(asset.headers.get("vary")).toBe("Accept-Encoding");
+    expect(asset.headers.get("accept-ranges")).toBe("bytes");
+    expect(await asset.text()).toBe(largeScript);
     for (const path of [
       "/theme-init.js",
       "/favicon.svg",
-      "/manifest.webmanifest",
       "/index.html",
       "/assets/mermaid/index.html",
       "/assets/mermaid/render.js",
@@ -190,14 +269,26 @@ describe("the web app", () => {
         "no-cache",
       ]);
     }
-    const manifest = await call(withApp, "/manifest.webmanifest");
-    expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
-    const etag = asset.headers.get("etag");
-    expect(etag).toBeTruthy();
-    const unchanged = await call(withApp, "/assets/index-C0ffee12.js", {
-      headers: { "If-None-Match": etag! },
+    const manifest = await call(withApp, "/manifest.webmanifest", {
+      decompress: false,
+      headers: { "Accept-Encoding": "gzip" },
     });
+    expect([manifest.status, manifest.headers.get("cache-control")]).toEqual([200, "no-cache"]);
+    // One byte too small to be worth compressing.
+    expect(manifest.headers.get("content-encoding")).toBeNull();
+    expect(manifest.headers.get("content-type")).toContain("application/manifest+json");
+    // An exact tag, so that a plain download can be resumed.
+    const etag = asset.headers.get("etag");
+    expect(etag).toStartWith('"');
+    const plain = (headers: Record<string, string>) =>
+      call(withApp, mainScript, { headers: { "Accept-Encoding": "identity", ...headers } });
+    const unchanged = await plain({ "If-None-Match": etag! });
     expect(unchanged.status).toBe(304);
+    expect(unchanged.headers.get("etag")).toBe(etag);
+    const resumed = await plain({ Range: "bytes=7-", "If-Range": etag! });
+    expect(resumed.status).toBe(206);
+    expect(resumed.headers.get("etag")).toBe(etag);
+    expect(await resumed.text()).toBe(largeScript.slice(7));
   });
 
   test("a missing asset is a plain 404, never index.html", async () => {
@@ -234,8 +325,10 @@ describe("the web app", () => {
       const health = await call(port, "/health");
       expect(health.status).toBe(503);
       expect(health.headers.get("content-type")).toContain("json");
-      const openapi = await call(port, "/openapi.json");
+      const openapi = await call(port, "/openapi.json", { headers: { "Accept-Encoding": "gzip" } });
       expect(openapi.headers.get("content-type")).toContain("application/json");
+      expect(openapi.headers.get("content-encoding")).toBe("gzip");
+      expect(await openapi.json()).toHaveProperty("openapi");
       expect((await call(port, "/api/v1/me")).status).toBe(401);
     }
     for (const [method, path] of [

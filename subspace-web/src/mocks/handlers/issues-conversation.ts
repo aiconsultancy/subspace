@@ -6,7 +6,7 @@ import { HttpResponse, http } from "msw";
 
 import { isRecord } from "@/lib/is-record.ts";
 import { todoTextError } from "@/lib/todo-text.ts";
-import { mockRoute, pageResponse, problem } from "@/mocks/http.ts";
+import { inOrderMade, mockRoute, paginate, problem } from "@/mocks/http.ts";
 import { signedInPerson } from "@/mocks/scope.ts";
 
 import { liveChange } from "./issues-rules.ts";
@@ -36,6 +36,9 @@ const forbidden = () => problem(403, "You do not have permission to do that.");
 
 const maxCommentLength = 20_000;
 
+/** A number as the API reads it in a query. `Number` also takes others, such as `1.`. */
+const decimal = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?$/iu;
+
 function issueFor(reference: string | readonly string[] | undefined) {
   return typeof reference === "string" ? findIssue(reference) : undefined;
 }
@@ -46,13 +49,13 @@ async function readObject(request: Request) {
   return isRecord(body) ? body : null;
 }
 
-function commentsJson(comments: readonly CommentRecord[], url: URL) {
-  return pageResponse(
-    comments
-      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
-      .map((comment) => commentOf(comment)),
-    url,
-  );
+/** One page of comments, oldest first, or the limit problem. */
+function commentPage(comments: readonly CommentRecord[], url: URL) {
+  const page = paginate(comments.toSorted(inOrderMade), url);
+
+  if (page instanceof Response) return page;
+
+  return { ...page, items: page.items.map((comment) => commentOf(comment)) };
 }
 
 function commentById(
@@ -373,18 +376,51 @@ export const handlers = [
       const url = new URL(request.url);
       const archived = url.searchParams.get("archived");
 
-      if (archived !== null && archived !== "true" && archived !== "false")
+      const asked = url.searchParams.get("replies");
+      const replies = Number(asked);
+
+      if (
+        (archived !== null && archived !== "true" && archived !== "false") ||
+        (asked !== null &&
+          !(
+            decimal.test(asked) &&
+            Number.isInteger(replies) &&
+            replies >= 1 &&
+            replies <= 10
+          ))
+      )
         return problem(400, "The request contains invalid fields.");
 
-      const roots = issueStore().comments.filter(
-        (comment) =>
-          comment.issueId === issue.id &&
-          comment.parentCommentId === null &&
-          (comment.archivedAt !== null) === (archived === "true") &&
-          (comment.deletedAt === null || hasReplies(comment)),
+      const page = commentPage(
+        issueStore().comments.filter(
+          (comment) =>
+            comment.issueId === issue.id &&
+            comment.parentCommentId === null &&
+            (comment.archivedAt !== null) === (archived === "true") &&
+            (comment.deletedAt === null || hasReplies(comment)),
+        ),
+        url,
       );
 
-      return commentsJson(roots, url);
+      if (page instanceof Response) return page;
+
+      if (asked === null) return HttpResponse.json(page);
+
+      const byRoot = Map.groupBy(
+        issueStore().comments,
+        (comment) => comment.parentCommentId,
+      );
+
+      // As the replies route would send them, so its cursor goes on from here.
+      const firstReplies = new URL(`?limit=${replies}`, url);
+
+      return HttpResponse.json({
+        ...page,
+        items: page.items.map((root) => ({
+          ...root,
+          replies: commentPage(byRoot.get(root.id) ?? [], firstReplies),
+        })),
+      });
     }),
   ),
 
@@ -399,12 +435,14 @@ export const handlers = [
 
       if (!root) return problem(404, "That comment isn't on this issue.");
 
-      return commentsJson(
+      const page = commentPage(
         issueStore().comments.filter(
           (comment) => comment.parentCommentId === root.id,
         ),
         new URL(request.url),
       );
+
+      return page instanceof Response ? page : HttpResponse.json(page);
     }),
   ),
 

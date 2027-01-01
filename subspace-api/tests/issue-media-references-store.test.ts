@@ -4,7 +4,7 @@ import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
-import { localMedia, mediaRemoval } from "../src/issue-media";
+import { localMedia, localMediaWith, mediaRemoval } from "../src/issue-media";
 import * as postgres from "../src/schema";
 import { localMediaSqlite, mediaRemovalSqlite } from "../src/stores/issue-media/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -155,6 +155,20 @@ function verify(data: ReturnType<typeof fixture>, read: Read) {
     });
   });
 }
+
+test("the limit of files is for one comment, not for a page of them", () => {
+  const upload = fixture().uploads[1]! as typeof postgres.uploads.$inferSelect;
+  const named = [0, 100].map((first) =>
+    Array.from({ length: 51 }, (_, index) => `00000000-0000-4000-8000-${first + index + 1e11}`),
+  );
+  const files = Effect.runSync(
+    localMediaWith(
+      (ids) => Effect.succeed(ids.map((id) => ({ ...upload, id }))),
+      named.map((ids) => ids.map((id) => `[File](subspace-media:${id})`).join(" ")),
+    ),
+  );
+  expect(files.map((found) => found.map(({ mediaId }) => mediaId))).toEqual(named);
+});
 
 type RemovalIssue = {
   id: string;

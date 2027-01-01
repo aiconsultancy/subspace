@@ -87,6 +87,10 @@ export function problemMessage(error: ApiError, what: string) {
       return "Someone else changed this while you were working. Reload it and try again.";
     }
 
+    case "savedNotRead": {
+      return error.message;
+    }
+
     case "refused":
     case "invalid": {
       return error.problem?.detail === undefined || error.problem.detail === ""

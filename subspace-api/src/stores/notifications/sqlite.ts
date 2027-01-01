@@ -76,7 +76,7 @@ function writesSqlite(tx: SqliteTransaction, publish: IssueActivityPublisher): N
   return {
     ...readsSqlite(tx),
     // BEGIN IMMEDIATE already holds the organisation's write lock for the whole transaction.
-    lockIssues: () => Effect.void,
+    guardAccess: () => Effect.void,
     currentScopedActor: (actor) => sqliteInitiativeAuthorisation(tx).currentScopedActor(actor),
     lockInboxItem: (actor, id, policy) =>
       tx

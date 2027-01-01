@@ -104,9 +104,14 @@ function slowList(project: string) {
   });
 }
 
-function problem(status: number, detail: string) {
+function problem(
+  status: number,
+  detail: string,
+  type = "about:blank",
+  currentVersion?: number,
+) {
   return HttpResponse.json(
-    { title: "Refused", status, detail },
+    { type, title: "Refused", status, detail, currentVersion },
     { status, headers: { "content-type": "application/problem+json" } },
   );
 }
@@ -481,6 +486,28 @@ describe("the issue board", () => {
       "PLAT-21 was not moved. You can view this project but not change its issues.",
     );
     expect(cardsIn("Backlog")).toContain("PLAT-21");
+  });
+
+  it("keeps a move whose answer was lost", async () => {
+    server.use(
+      http.patch("*/api/v1/issues/:reference", () =>
+        problem(
+          500,
+          "PLAT-21 was saved, but it could not be read back.",
+          "urn:subspace:problem:saved-not-read",
+          issueRecord("PLAT-21").version + 1,
+        ),
+      ),
+    );
+    await board();
+    server.use(
+      http.get("*/api/v1/issues", () => problem(503, "Try again later.")),
+    );
+    await moveByMenu("PLAT-21", "Done");
+
+    await screen.findByText("PLAT-21 moved to Done.");
+    expect(cardsIn("Done")).toContain("PLAT-21");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("offers no move for a duplicate", async () => {

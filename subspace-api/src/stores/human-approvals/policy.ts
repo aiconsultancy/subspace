@@ -62,12 +62,18 @@ export function hasFrontendLabelWith(
   return labelIds.length ? store.frontendLabel([...labelIds]) : Effect.succeed(false);
 }
 
+/** Whether labels that are already loaded make an issue frontend work. */
+export const isFrontendWork = (labels: readonly { readonly name: string }[]) =>
+  labels.some(({ name }) => name.toLowerCase() === "frontend");
+
 export function approvalItemsWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
   project: ApprovalProject,
   options: {
     readonly frontend?: boolean;
+    /** Known when the caller has read the issue's labels. */
+    readonly hasFrontendLabel?: boolean;
     readonly labelIds?: readonly string[];
     readonly lockEvidence?: boolean;
   } = {},
@@ -82,10 +88,11 @@ export function approvalItemsWith(
     const designNeedsEvidence =
       project.requiredHumanApprovalTypes.includes("design") &&
       docs.some((doc) => doc.type === "design") &&
-      (yield* hasFrontendLabelWith(
-        store,
-        options.labelIds ?? (yield* store.issueLabelIds(issue.id)),
-      ));
+      (options.hasFrontendLabel ??
+        (yield* hasFrontendLabelWith(
+          store,
+          options.labelIds ?? (yield* store.issueLabelIds(issue.id)),
+        )));
     return yield* Effect.forEach(docs, (doc) =>
       Effect.gen(function* () {
         const hasEvidence =
@@ -162,15 +169,13 @@ function hasReadyDesignScreenshotWith(
   });
 }
 
-export function requireFrontendDesignWith(
+/** Whether a person approved the current revision of a design that shows a screenshot. */
+function hasApprovedFrontendDesignWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
-  nextLabels: readonly string[],
-  lockEvidence = true,
+  lockEvidence: boolean,
 ) {
   return Effect.gen(function* () {
-    const currentLabels = yield* store.issueLabelIds(issue.id);
-    if (!(yield* hasFrontendLabelWith(store, [...nextLabels, ...currentLabels]))) return;
     const designs = yield* store.designs(issue.id, lockEvidence);
     const outcomes = yield* store.designOutcomes(issue);
     for (const design of designs) {
@@ -183,9 +188,22 @@ export function requireFrontendDesignWith(
       if (outcome?.status !== "accepted") continue;
       const ids = screenshotIds(design.content);
       if (!ids.length) continue;
-      if (yield* store.readyImage(issue.id, ids, lockEvidence)) return;
+      if (yield* store.readyImage(issue.id, ids, lockEvidence)) return true;
     }
-    return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
+    return false;
+  });
+}
+
+function requireFrontendDesignWith(
+  store: HumanApprovalReads,
+  issue: ApprovalIssue,
+  nextLabels: readonly string[],
+) {
+  return Effect.gen(function* () {
+    const currentLabels = yield* store.issueLabelIds(issue.id);
+    if (!(yield* hasFrontendLabelWith(store, [...nextLabels, ...currentLabels]))) return;
+    if (!(yield* hasApprovedFrontendDesignWith(store, issue, true)))
+      return yield* Effect.fail(problem(409, frontendDesignApprovalRequired));
   });
 }
 
@@ -219,25 +237,25 @@ export function requireHumanApprovalsWith(
   });
 }
 
+/** A caller that has read the issue's labels in the same snapshot passes `knownFrontendLabel`. */
 export function readHumanApprovalStatusWith(
   store: HumanApprovalReads,
   issue: ApprovalIssue,
   project: ApprovalProject,
+  knownFrontendLabel?: boolean,
 ) {
   return Effect.gen(function* () {
-    const frontend =
-      project.requireFrontendDesignApproval &&
-      (yield* hasFrontendLabelWith(store, yield* store.issueLabelIds(issue.id)));
+    const hasFrontendLabel =
+      knownFrontendLabel ??
+      (project.requireFrontendDesignApproval
+        ? yield* hasFrontendLabelWith(store, yield* store.issueLabelIds(issue.id))
+        : undefined);
+    const frontend = project.requireFrontendDesignApproval && hasFrontendLabel === true;
     const items =
       frontend || project.requiredHumanApprovalTypes.length
-        ? yield* approvalItemsWith(store, issue, project, { frontend })
+        ? yield* approvalItemsWith(store, issue, project, { frontend, hasFrontendLabel })
         : [];
-    const frontendMet = frontend
-      ? yield* requireFrontendDesignWith(store, issue, [], false).pipe(
-          Effect.as(true),
-          Effect.catchIf(isApprovalConflict, () => Effect.succeed(false)),
-        )
-      : true;
+    const frontendMet = !frontend || (yield* hasApprovedFrontendDesignWith(store, issue, false));
     return {
       items,
       frontendDesignRequired: frontend,

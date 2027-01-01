@@ -129,8 +129,7 @@ export function writeLabelsWith(
 /**
  * Creates an issue, or replays the creation its idempotency key names, in the caller's write
  * transaction. Both backends run the same checks in the same order, so a refusal names the same
- * problem wherever the store lives. The caller reads the returned issue's detail in that
- * transaction.
+ * problem wherever the store lives. The caller loads related issue detail after the commit.
  */
 export function createIssueWith(
   store: IssueCreateStore,

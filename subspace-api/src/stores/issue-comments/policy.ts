@@ -16,10 +16,9 @@ import {
   ascendingTimeKey,
   byKey,
   cursorAfter,
-  encodeInboxCursor,
   page,
+  readActivityCursor,
   readAscendingCursor,
-  readInboxCursor,
 } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
@@ -54,6 +53,7 @@ export type CommentChange =
 export type CommentQuery = RootFilters & {
   readonly limit?: number;
   readonly cursor?: string;
+  readonly replies?: number;
 };
 
 export const commentKey = ({ comment }: Pick<CommentRecord, "comment">) =>
@@ -75,32 +75,95 @@ function requireIssue(store: Pick<IssueCommentReadStore, "issueByReference">, re
   });
 }
 
-export function commentDtoWith(
-  store: IssueCommentReadStore,
-  row: CommentRow,
-  author: Member,
-  replies: number,
-  archivedAt = row.archivedAt,
-) {
+type CommentView = CommentRecord & {
+  readonly replyCount?: number;
+  /** The root's time for a reply, which is archived with its thread. */
+  readonly archivedAt?: Date | null;
+};
+
+/** Shapes comments of one issue, reading the people and files of all of them together. */
+function commentDtosWith(store: IssueCommentReadStore, views: readonly CommentView[]) {
   return Effect.gen(function* () {
+    const [first] = views;
+    if (!first) return [];
     const { people, contents } = yield* commentContentsWith(
       store.mentionPeople,
-      [row],
-      row.resolvedById ? [row.resolvedById] : [],
+      views.map(({ comment }) => comment),
+      views.flatMap(({ comment }) => comment.resolvedById ?? []),
     );
-    const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
-    return {
-      ...threadFields(row, people, replies),
-      issueId: row.issueId,
-      ...contents[0]!,
-      kind: row.kind,
-      needsAttention: row.needsAttention,
-      actualAuthor: person(author)!,
-      ...commentSource(row),
-      archivedAt: dateTimeOrNull(archivedAt),
-      relayedCrew: row.relayedCrew,
-      media,
-    };
+    const media = yield* store.media(
+      first.comment.issueId,
+      contents.map(({ body }) => body),
+      false,
+    );
+    return views.map(
+      ({ comment: row, author, replyCount = 0, archivedAt = row.archivedAt }, i) => ({
+        ...threadFields(row, people, replyCount),
+        issueId: row.issueId,
+        ...contents[i]!,
+        kind: row.kind,
+        needsAttention: row.needsAttention,
+        actualAuthor: person(author)!,
+        ...commentSource(row),
+        archivedAt: dateTimeOrNull(archivedAt),
+        relayedCrew: row.relayedCrew,
+        media: media[i]!,
+      }),
+    );
+  });
+}
+
+export function commentDtoWith(
+  store: IssueCommentReadStore,
+  comment: CommentRow,
+  author: Member,
+  replyCount: number,
+  archivedAt = comment.archivedAt,
+) {
+  return Effect.map(
+    commentDtosWith(store, [{ comment, author, replyCount, archivedAt }]),
+    ([dto]) => dto!,
+  );
+}
+
+/** The scope of a thread's reply cursors, wherever its first page was read. */
+const replyScope = (member: Member, issue: string, root: string) => ({
+  org: member.organisationId,
+  issue,
+  root,
+});
+
+/** Shapes one page of roots, each with its first replies. */
+function threadDtosWith(
+  store: IssueCommentReadStore,
+  member: Member,
+  issueId: string,
+  roots: readonly (CommentRecord & { readonly replyCount: number })[],
+  limit: number,
+) {
+  return Effect.gen(function* () {
+    const parents = roots.filter(({ replyCount }) => replyCount).map(({ comment }) => comment.id);
+    const found = parents.length ? yield* store.firstReplies(issueId, parents, limit) : [];
+    const byRoot = Map.groupBy(found, ({ comment }) => comment.parentCommentId);
+    const threads = roots.map((root) => ({ root, replies: byRoot.get(root.comment.id) ?? [] }));
+    const views = threads.flatMap(({ root, replies }) => [
+      root,
+      ...replies.map((reply) => ({ ...reply, archivedAt: root.comment.archivedAt })),
+    ]);
+    const dtos = new Map((yield* commentDtosWith(store, views)).map((dto) => [dto.id, dto]));
+    return threads.map(({ root: { comment, replyCount }, replies }) => {
+      const last = replies.at(-1);
+      return {
+        ...dtos.get(comment.id)!,
+        replies: {
+          items: replies.map((reply) => dtos.get(reply.comment.id)!),
+          nextCursor:
+            last && replyCount > replies.length
+              ? cursorAfter(replyScope(member, issueId, comment.id), commentKey(last))
+              : null,
+        },
+      };
+    });
   });
 }
 
@@ -140,9 +203,9 @@ export function listCommentsWith(
       const items = rows.slice(0, limit);
       const last = items.at(-1);
       return {
-        items: yield* Effect.forEach(items, ({ comment, author, replyCount }) =>
-          commentDtoWith(store, comment, author, replyCount),
-        ),
+        items: query.replies
+          ? yield* threadDtosWith(store, member, issue.id, items, query.replies)
+          : yield* commentDtosWith(store, items),
         nextCursor: last && rows.length > limit ? cursorAfter(scope, commentKey(last)) : null,
       };
     }
@@ -158,23 +221,13 @@ export function listCommentsWith(
     const limit = query.limit ?? 50;
     const result =
       before === null
-        ? yield* page(
-            items,
-            {
-              org: member.organisationId,
-              issue: issue.id,
-              root,
-              ...(query.archived ? { archived: true } : {}),
-            },
-            commentKey,
-            limit,
-            query.cursor,
-          )
+        ? yield* page(items, replyScope(member, issue.id, root), commentKey, limit, query.cursor)
         : yield* olderReplies(items, before, limit);
     return {
       ...result,
-      items: yield* Effect.forEach(result.items, ({ comment, author }) =>
-        commentDtoWith(store, comment, author, 0, parent.archivedAt),
+      items: yield* commentDtosWith(
+        store,
+        result.items.map((reply) => ({ ...reply, archivedAt: parent.archivedAt })),
       ),
     };
   });
@@ -218,20 +271,20 @@ export function locateCommentWith(store: IssueCommentReadStore, member: Member, 
     const start = Math.max(focus - 10, 0);
     const end = rootId === id ? 20 : focus + 10;
     const window = replies.slice(start, end);
+    const { archivedAt } = root.comment;
+    const [rootDto, ...replyDtos] = yield* commentDtosWith(store, [
+      { ...root, replyCount: replies.length },
+      ...window.map((reply) => ({ ...reply, archivedAt })),
+    ]);
     return {
       issueId,
       requestedCommentId: id,
-      root: yield* commentDtoWith(store, root.comment, root.author, replies.length),
-      replies: yield* Effect.forEach(window, ({ comment, author }) =>
-        commentDtoWith(store, comment, author, 0, root.comment.archivedAt),
-      ),
+      root: rootDto!,
+      replies: replyDtos,
       beforeCursor: start ? `before:${window[0]!.comment.id}` : null,
       afterCursor:
         end < replies.length
-          ? cursorAfter(
-              { org: member.organisationId, issue: issueId, root: rootId },
-              commentKey(window.at(-1)!),
-            )
+          ? cursorAfter(replyScope(member, issueId, rootId), commentKey(window.at(-1)!))
           : null,
     };
   });
@@ -245,15 +298,19 @@ export function issueTimelineWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const scope = { org: member.organisationId, timeline: issue.id, kind: query.kind };
-    const after = yield* readInboxCursor(scope, query.cursor);
+    const scope = {
+      org: member.organisationId,
+      timeline: issue.id,
+      kind: query.kind,
+    };
+    const { after, encode } = yield* readActivityCursor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const rows = yield* store.timeline(issue.id, { after, limit: limit + 1, kind: query.kind });
     const pagedItems = rows.slice(0, limit);
     const last = pagedItems.at(-1);
     const nextCursor =
       last !== undefined && rows.length > limit
-        ? encodeInboxCursor(scope, { createdAt: last.event.createdAt, id: last.event.id })
+        ? encode({ createdAt: last.event.createdAt, id: last.event.id })
         : null;
     const { data, references } = yield* store.timelineContext(issue.projectId, pagedItems);
     const timelineCommentId = (event: {
@@ -279,36 +336,8 @@ export function issueTimelineWith(
     const commentRecords = commentIds.length
       ? yield* store.commentRowsByIds(issue.id, commentIds)
       : [];
-    const { people, contents } = commentRecords.length
-      ? yield* commentContentsWith(
-          store.mentionPeople,
-          commentRecords.map(({ comment }) => comment),
-          commentRecords.flatMap(({ comment }) =>
-            comment.resolvedById ? [comment.resolvedById] : [],
-          ),
-        )
-      : { people: new Map<string, Member>(), contents: [] };
     const commentsById = new Map(
-      yield* Effect.forEach(commentRecords, ({ comment: row, author }, idx) =>
-        Effect.gen(function* () {
-          const media = row.deletedAt ? [] : yield* store.media(row.issueId, row.body, false);
-          return [
-            row.id.toLowerCase(),
-            {
-              ...threadFields(row, people, 0),
-              issueId: row.issueId,
-              ...contents[idx]!,
-              kind: row.kind,
-              needsAttention: row.needsAttention,
-              actualAuthor: person(author)!,
-              ...commentSource(row),
-              archivedAt: dateTimeOrNull(row.archivedAt),
-              relayedCrew: row.relayedCrew,
-              media,
-            },
-          ] as const;
-        }),
-      ),
+      (yield* commentDtosWith(store, commentRecords)).map((dto) => [dto.id.toLowerCase(), dto]),
     );
     const items = pagedItems.map(({ event, actor }, index) => {
       const commentId = timelineCommentId(event);
@@ -460,7 +489,7 @@ function insertCommentWith(
         mentionUserIds: provenance ? [] : mentionUserIds,
       }),
     );
-    yield* store.media(issue.id, row.body, true);
+    yield* store.media(issue.id, [row.body], true);
     if (row.parentCommentId) {
       yield* store.recordAudit(actor, {
         action: "issueCommentAdded",
@@ -534,7 +563,7 @@ function applyCommentChange(
 
     let fields: CommentUpdate = changedColumns(plan, actor.id);
     if (plan.action === "edit") {
-      yield* store.media(issueId, plan.body, true);
+      yield* store.media(issueId, [plan.body], true);
       const needsAttention = plan.needsAttention ?? comment.needsAttention;
       fields = {
         ...fields,

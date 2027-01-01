@@ -8,7 +8,7 @@ import type { Database } from "../../db";
 import { postgresLiteralSearch } from "../../db/literal-search";
 import type { Member } from "../../identity";
 import { mentionPeople } from "../../mentions";
-import { lockInitiativeWrites } from "../../organisation-lock";
+import { lockInitiativeWrites, lockOrganisation } from "../../organisation-lock";
 import { readProject } from "../../projects";
 import * as postgres from "../../schema";
 import { lookupDocumentTypePostgres } from "../document-types/postgres";
@@ -245,7 +245,6 @@ function editsPostgres(
     ...reviewQueries(member, postgresInitiativeAuthorisation(tx), (statement) =>
       tx.execute(statement, "objects"),
     ),
-    ...favouriteEdits(member, (statement) => tx.execute(statement, "objects")),
     ownsInitiative: (id) =>
       tx
         .select({ id: initiatives.id })
@@ -301,6 +300,30 @@ export function projectDocumentStorePostgres(db: Db): ProjectDocumentStore {
           yield* lockInitiativeWrites(tx, member.organisationId);
           const actor = yield* postgresInitiativeAuthorisation(tx).currentActor(member);
           return yield* work(yield* projectDocumentEditsPostgres(tx, actor));
+        }),
+      ),
+    favouritesTransaction: (member, work) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          // Keep document visibility stable and serialise rank allocation for this list.
+          yield* lockOrganisation(tx, member.organisationId, "share");
+          yield* tx
+            .select({ id: postgres.users.id })
+            .from(postgres.users)
+            .where(
+              and(
+                eq(postgres.users.organisationId, member.organisationId),
+                eq(postgres.users.id, member.id),
+              ),
+            )
+            .for("no key update");
+          const authorisation = postgresInitiativeAuthorisation(tx);
+          const actor = yield* authorisation.currentActor(member);
+          const policy = yield* authorisation.scoped(actor);
+          return yield* work({
+            documents: projectDocumentReadsPostgres(tx, actor, policy).documents,
+            ...favouriteEdits(actor, (statement) => tx.execute(statement, "objects")),
+          });
         }),
       ),
   };

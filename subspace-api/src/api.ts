@@ -60,6 +60,7 @@ import { notificationsLayer } from "./stores/notifications/layer";
 import { devTokenLifetime, jwtVerifiers, mintDevToken, type RemoteFetch } from "./auth";
 import { commentGroup, commentHandlers } from "./comment-mutations";
 import { type Config } from "./config";
+import { compressResponses } from "./compression";
 import { clientConfigRoute, webAppRoutes } from "./web";
 import { TeamsAttachmentRelay } from "./teams-attachment";
 import { McpAllowedOrigins, mcpChallenge, mcpMetadataRoutes } from "./mcp-access";
@@ -1233,6 +1234,7 @@ export function server(
     overrides.shared ?? resourceLayer(options, overrides.store ?? storage(process.env));
   const main = HttpRouter.serve(routes(options, devKey, resources, overrides.fetchRemote), {
     disableLogger: true,
+    middleware: compressResponses,
   }).pipe(
     Layer.provide(
       BunHttpServer.layer({
@@ -1253,6 +1255,7 @@ export function server(
     ),
     {
       disableLogger: true,
+      middleware: compressResponses,
     },
   ).pipe(
     Layer.provide(
