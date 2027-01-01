@@ -4,6 +4,10 @@ import { axe } from "jest-axe";
 import { HttpResponse, http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  cachedProjectDirectory,
+  liveProjectKeys,
+} from "@/integrations/projects/directory.ts";
 import { renderLive } from "@/test/live-transport.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
@@ -13,6 +17,11 @@ import type { Me } from "@/integrations/identity/types.ts";
 async function findBar() {
   return within(await screen.findByRole("navigation", { name: "Shortcuts" }));
 }
+
+const projectsOf = ({
+  queryClient,
+}: Awaited<ReturnType<typeof renderLive>>["services"]) =>
+  liveProjectKeys(cachedProjectDirectory(queryClient) ?? []);
 
 /**
  * The open decisions the API counts for the person; it counts 500 for
@@ -147,6 +156,20 @@ describe("the bottom bar", () => {
     });
     await waitFor(() => {
       expect(decisions).toHaveTextContent(/^Decisions$/u);
+    });
+  });
+
+  it("follows every project that its count is of, on the page of one", async () => {
+    serveCounts(() => 2);
+    const { live, services } = await renderLive("/projects/PLAT");
+
+    await (await findBar()).findByText("waiting for you");
+
+    const counted = projectsOf(services);
+
+    expect(counted.size).toBeGreaterThan(1);
+    await waitFor(() => {
+      expect(new Set(live.watched())).toStrictEqual(counted);
     });
   });
 

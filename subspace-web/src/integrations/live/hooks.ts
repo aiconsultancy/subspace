@@ -29,7 +29,7 @@ export function useWatchProjects(projectKeys: readonly string[]) {
   const keyList = projectKeys.join(",");
 
   useEffect(
-    () => live.watch(keyList === "" ? [] : keyList.split(",")),
+    () => (keyList === "" ? undefined : live.watch(keyList.split(","))),
     [live, keyList],
   );
 }
