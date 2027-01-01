@@ -384,7 +384,10 @@ test("a repository with more pages than one pass reads is offline and keeps its 
       yield* store.advanceCheckpoint(org, "example/one", checkpoint);
       const state = pollState(org);
       yield* pollGitHubPass(state, org, {
-        pulls: async (repository) => ({ rows: [], next: repository === "example/one" }),
+        pulls: async (repository, page) => ({
+          rows: repository === "example/one" && page === 1 ? [pullRow(20, Date.now())] : [],
+          next: repository === "example/one",
+        }),
       }).pipe(Effect.provideService(SelectedDatabase, selectedSqlite(db)));
       expect(state.lastErrors.get(org)).toBe(1);
       expect(yield* store.checkpoint(org, "example/one")).toEqual(checkpoint);
