@@ -3,6 +3,7 @@
 //! again in place, until a read lands.
 
 mod keys;
+mod pointer;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -178,22 +179,6 @@ fn a_refresh_reads_the_only_checked_row_with_the_focus_elsewhere(cx: &mut TestAp
     assert_eq!(shown(), before + 1);
 }
 
-#[gpui_kit::test]
-fn a_refresh_reads_the_row_under_a_resting_pointer_again(cx: &mut TestAppContext) {
-    let offline = named();
-    let (board, cx) = listed(&offline, cx);
-    let reads = || requested(&offline, "GET", "/api/v1/issues/issue-7");
-    cx.update(|window, cx| window.hover(SEVENTH, cx));
-    settle_board(&board, cx, is_read(7));
-    assert_eq!(reads(), 1);
-    refresh(&offline, &board, cx);
-    settle_board(&board, cx, |_| reads() == 2);
-    // Once it has left there is no need.
-    cx.update(|window, cx| window.hover("issues-inbox-row:n-0", cx));
-    refresh(&offline, &board, cx);
-    assert_eq!(reads(), 2);
-}
-
 #[test]
 fn a_read_from_before_a_follow_does_not_undo_it() {
     let about = json!({"issueId": "issue-1", "recordIdentifier": "SUB-1"});
@@ -231,32 +216,6 @@ fn rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed(cx: &m
     press(cx, "j");
     press(cx, "j");
     settle_board(&board, cx, is_read(3));
-}
-
-#[gpui_kit::test]
-fn the_first_right_click_offers_to_unfollow_before_the_record_is_read(cx: &mut TestAppContext) {
-    let offline = named();
-    let (board, cx) = listed(&offline, cx);
-    let (said, _subscription) = toasts(&board, cx);
-    cx.update(|window, cx| window.right_click(SEVENTH, cx));
-    cx.update(|_, cx| assert!(!is_read(7)(board.read(cx)), "the menu came first"));
-    render(cx);
-    cx.update(|window, cx| {
-        let menu = window.within("popup-menu");
-        let offers = |item: &usize| {
-            let found = menu.try_find(*item);
-            found.is_some_and(|item| item.label() == Some("Follow or unfollow SUB-7"))
-        };
-        let item = (0..12).find(offers).expect("the menu offers it");
-        window.within("popup-menu").click(item, cx);
-    });
-    settle_board(&board, cx, |_| !said.borrow().is_empty());
-    let requests = offline.mock.requests();
-    let written = requests.iter().find(|seen| seen.method == "PUT").unwrap();
-    assert_eq!(written.path, SUBSCRIPTION);
-    assert_eq!(written.body, json!({"subscribed": false}).to_string());
-    let text = said.borrow()[0].text.to_string();
-    assert!(text.starts_with("Unfollowed SUB-"), "{text}");
 }
 
 #[gpui_kit::test]

@@ -243,12 +243,14 @@ impl Issues {
         }
     }
 
-    /// The pointer reached a row, or left it.
+    /// The pointer reached a row, whose record alone is read if it is due, or
+    /// left it.
     pub(crate) fn hover_inbox_row(&mut self, id: &str, reached: bool, cx: &mut Context<Self>) {
         let hovered = &mut self.inbox.hovered;
         if reached {
             *hovered = Some(id.to_owned());
-            self.read_inbox_records(cx);
+            let wanted = self.inbox.records.take_wanted(self.inbox.rows.get(id));
+            self.spawn_record_reads(wanted, cx);
         } else if hovered.as_deref() == Some(id) {
             *hovered = None;
         }
