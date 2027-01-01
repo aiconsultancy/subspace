@@ -102,6 +102,29 @@ which reads it first.
 `rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed`
 counts them for ten rows.
 
+## References
+
+Each issue and decision that a transcript mentions was read as a whole record.
+They now come as cards from `POST /api/v1/resolve`, one call for all that a
+frame shows, and one for all that an open thread reads again every 30 seconds.
+A card has everything that the label and the hover card show, so hovering reads
+nothing. The preview of a document shows the start of its text and is still read
+from the document.
+
+| A transcript with 20 references | Before | After |
+|---|---:|---:|
+| Issues | 20 | 1 |
+| Decisions | 20 | 1 |
+
+`references_that_wait_share_a_call_of_up_to_fifty` and
+`all_decisions_of_a_frame_take_one_call_and_hovering_none` count them.
+
+An API without `referenceCards` in the features of `GET /api/v1/me` is read as
+before. So is a reference that gets no card, or one that lacks any of these
+facts, as from a server of an earlier build. An issue that was only mentioned
+enters the local search index with its title and summary, without its
+description.
+
 ## Screenshots
 
 The menu of a row whose issue has not been read yet. Before, every listed issue

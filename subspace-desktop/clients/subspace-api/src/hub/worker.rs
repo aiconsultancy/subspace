@@ -159,6 +159,10 @@ impl Queue {
             self.ready.notify_one();
         }
     }
+    /// Takes up to `most` of the references that wait.
+    pub fn references(&self, most: usize) -> Vec<Job> {
+        lock(&self.pending).jobs.references(most)
+    }
     fn next(&self) -> Option<Job> {
         let mut pending = lock(&self.pending);
         loop {

@@ -104,26 +104,29 @@ impl Responder {
     }
 
     fn resolve(&self, request: &Resolve) -> Vec<Resolution> {
-        let snapshot = self.hub.irc_snapshot();
-        request
+        let (snapshot, profile) = (self.hub.irc_snapshot(), request.profile_id());
+        let mut pending = Vec::new();
+        let answers = request
             .identifiers()
             .iter()
             .map(|identifier| {
-                let state = answer(&snapshot, request.profile_id(), identifier);
+                let state = answer(&snapshot, profile, identifier);
                 if matches!(state, ResolutionState::Pending) {
-                    self.hub.resolve_reference(identifier, request.profile_id());
+                    pending.push(identifier.as_str());
                 }
                 Resolution::new(identifier, state)
             })
-            .collect()
+            .collect();
+        self.hub.resolve_references(&pending, profile);
+        answers
     }
 
     /// Reads each identifier again after another Space changed it; the
     /// poll announces `changed` when the reads land.
     fn refresh(&self, request: &Refresh) {
-        for identifier in request.identifiers() {
-            self.hub.refresh_reference(identifier, request.profile_id());
-        }
+        let identifiers: Vec<_> = request.identifiers().iter().map(String::as_str).collect();
+        self.hub
+            .refresh_references(&identifiers, request.profile_id());
     }
 }
 
@@ -205,7 +208,7 @@ mod tests {
         let (board, cx) = board_with_hub(&fixture, cx);
         settle_board(&board, cx, |board| board.issue("issue:1").is_some());
         let hub = cx.update(|_, cx| board.read(cx).hub.clone().unwrap());
-        hub.resolve_reference("SUB-1", "subspace-api");
+        hub.resolve_references(&["SUB-1"], "subspace-api");
         wait_for(|| !hub.irc_snapshot().cards().is_empty());
         let snapshot = hub.irc_snapshot();
         let ResolutionState::Available(summary) = super::answer(&snapshot, "subspace-api", "SUB-1")
