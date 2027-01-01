@@ -74120,6 +74120,16 @@
                 "type": "null"
               }
             ]
+          },
+          "savedIssue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

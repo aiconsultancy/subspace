@@ -19,6 +19,8 @@ export type LinkedRelationQuery = Pick<typeof RelationQuery.Type, "kind" | "incl
   readonly issueId: string;
   readonly anchor?: string;
   readonly limit: number;
+  /** Replaces the outgoing duplicate edge in a write reply, including when there was no edge. */
+  readonly savedDuplicateId?: string | null;
   /** Restricts the linked issues to the caller's readable projects. Omitted when all are readable. */
   readonly visible?: SQL;
 };

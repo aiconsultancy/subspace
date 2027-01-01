@@ -137,7 +137,7 @@ function applyTrackerChildren(
 /**
  * Edits an issue in the caller's write transaction, with its tracker children and derived tracker
  * states. Both backends run the same checks in the same order, so a refusal names the same problem
- * wherever the store lives. The caller reads the returned issue's detail in that transaction.
+ * wherever the store lives. The caller reads the returned issue's detail after commit.
  */
 export function editIssueWith(
   store: IssueEditStore,

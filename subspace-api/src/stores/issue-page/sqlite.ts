@@ -23,10 +23,14 @@ export function issueJoinsSqlite(organisationId: string) {
   return issueJoins({ issues, projects, states, cycles }, organisationId);
 }
 
-export function joinedIssuesSqlite(db: Pick<SqliteDatabase, "select">, organisationId: string) {
+export function joinedIssuesSqlite<Fields extends Record<string, SQL> = Record<never, SQL>>(
+  db: Pick<SqliteDatabase, "select">,
+  organisationId: string,
+  fields = {} as Fields,
+) {
   const joins = issueJoinsSqlite(organisationId);
   return db
-    .select({ issue: issues, project: projects, state: states, cycle: cycles })
+    .select({ issue: issues, project: projects, state: states, cycle: cycles, ...fields })
     .from(issues)
     .innerJoin(projects, joins.project)
     .innerJoin(states, joins.state)

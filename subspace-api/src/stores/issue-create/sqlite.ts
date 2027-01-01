@@ -14,7 +14,7 @@ import {
   type AppendSqliteIssueActivity,
   type SqliteIssueActivity,
 } from "../issue-activity/sqlite";
-import { issueDetailSqlite } from "../issue-detail/sqlite";
+import { issueWriteSqlite } from "../issue-detail/sqlite";
 import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 import { invalidParentSqlite } from "../issue-parent/sqlite";
 import { localMediaSqlite } from "../issue-media/sqlite";
@@ -133,7 +133,7 @@ export function issueCreateSqlite(
 /**
  * Creates an issue, or replays its idempotency key, in one BEGIN IMMEDIATE transaction. The
  * activity, audit, inbox and live payload are published only after that transaction commits, and
- * the returned detail is read on the same transaction.
+ * the returned detail is read after that transaction.
  */
 export function createIssueSqlite(
   activity: SqliteIssueActivity,
@@ -141,15 +141,9 @@ export function createIssueSqlite(
   payload: typeof NewIssue.Type,
   idempotencyKey?: string,
 ) {
-  return activity.withIssueActivity((tx, append) =>
-    Effect.gen(function* () {
-      const id = yield* createIssueWith(
-        issueCreateSqlite(tx, member, append),
-        member,
-        payload,
-        idempotencyKey,
-      );
-      return yield* issueDetailSqlite(tx, member, id);
-    }),
-  );
+  return issueWriteSqlite(activity, member, (tx, append) =>
+    createIssueWith(issueCreateSqlite(tx, member, append), member, payload, idempotencyKey).pipe(
+      Effect.map((id) => ({ id })),
+    ),
+  ).pipe(Effect.map(({ issue }) => issue));
 }

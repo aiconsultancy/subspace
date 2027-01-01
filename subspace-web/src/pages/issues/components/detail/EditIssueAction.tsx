@@ -7,6 +7,7 @@ import type { IssueDetail } from "@/integrations/issues/types.ts";
 
 export interface EditIssueActionProps {
   readonly issue: IssueDetail;
+  readonly issueKey: string;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   /** The field the drawer opens on. */
@@ -22,6 +23,7 @@ function focusDescription(event: Event) {
 /** The header's Edit button and the drawer it opens. */
 export function EditIssueAction({
   issue,
+  issueKey,
   open,
   onOpenChange,
   first,
@@ -39,6 +41,7 @@ export function EditIssueAction({
       </Button>
       <EditIssueDrawer
         issue={issue}
+        pageKey={issueKey}
         open={open}
         onOpenChange={onOpenChange}
         first={first}
