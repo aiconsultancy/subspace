@@ -38553,6 +38553,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem500"];
                 };
             };
+            /** @description Problem503 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem503"];
+                };
+            };
         };
     };
     "serviceIdentities.reassignServiceIdentity": {

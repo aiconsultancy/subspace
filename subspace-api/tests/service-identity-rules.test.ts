@@ -12,7 +12,7 @@ describe("service identity rules", () => {
     const operation = OpenApi.fromApi(documentedApi).paths["/api/v1/service-identities"]?.post;
     expect(operation).toBeDefined();
     expect(operation?.requestBody).toBeUndefined();
-    expect(Object.keys(operation!.responses)).toEqual(["401", "403", "409", "500"]);
+    expect(Object.keys(operation!.responses)).toEqual(["401", "403", "409", "500", "503"]);
   });
 
   test("only the decision search, read and create endpoints and their comments are marked", () => {

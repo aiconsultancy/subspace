@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
+import { withExtendedStatementTimeout } from "../../db";
 import {
   agentCredentials,
   agentTokenIds,
@@ -52,17 +53,27 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
           .update(agentCredentials)
           .set({ lastUsedAt: sql`now()` })
           .where(
-            and(
-              eq(agentCredentials.id, credentialId),
-              sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
+            eq(
+              agentCredentials.id,
+              db
+                .select({ id: agentCredentials.id })
+                .from(agentCredentials)
+                .where(
+                  and(
+                    eq(agentCredentials.id, credentialId),
+                    sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
+                  ),
+                )
+                .for("no key update", { skipLocked: true }),
             ),
           );
       }),
     prune: () =>
-      Effect.gen(function* () {
-        yield* db
+      withExtendedStatementTimeout(db, (tx) =>
+        tx
           .delete(agentTokenIds)
-          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`);
-      }),
+          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`)
+          .pipe(Effect.asVoid),
+      ),
   };
 }

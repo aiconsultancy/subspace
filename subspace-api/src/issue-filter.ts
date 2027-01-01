@@ -8,7 +8,7 @@ import { type IssueQuery } from "./issue-contract";
 import { readProject } from "./projects";
 import { scopedInitiativePolicy, waitingForInitiative } from "./initiative-policy";
 import * as schema from "./schema";
-import { issueWhere } from "./stores/issue-list/query";
+import { issueWhere, namedCycles } from "./stores/issue-list/query";
 
 type Db = (typeof Database)["Service"];
 export type IssueFilter = Omit<typeof IssueQuery.Type, "limit" | "cursor" | "parentFor">;
@@ -20,13 +20,20 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
       : null;
     const policy = yield* scopedInitiativePolicy(db, member);
     if (!project && policy?.waiting) return yield* Effect.fail(waitingForInitiative());
+    const named = namedCycles(
+      { tables: schema, calendar: alias(schema.cycles, "calendar") },
+      member.organisationId,
+      filters.cycle,
+      project?.id,
+    );
+    const cycles = named
+      ? yield* db.select({ id: schema.cycles.id }).from(schema.cycles).where(named)
+      : [];
     return {
       project,
       where: issueWhere(
         {
           tables: schema,
-          calendar: alias(schema.cycles, "calendar"),
-          cycleNumber: sql`${schema.cycles.number}::text`,
           stateName: sql`lower(${schema.states.name})`,
           search: postgresLiteralSearch,
           searchColumns: [
@@ -40,6 +47,7 @@ export function issueConditions(db: Db, member: Member, filters: IssueFilter, pa
         member,
         policy,
         filters,
+        cycles.map(({ id }) => id),
         project?.id,
         parent,
       ),

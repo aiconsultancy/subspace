@@ -1,6 +1,6 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
-import { describe, expect, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
+import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -18,6 +18,9 @@ import {
   groupIssuesSqlite,
   listIssuesSqlite,
 } from "../src/stores/issue-list/sqlite";
+import { issueConditions } from "../src/issue-filter";
+import { issueConditionsSqlite } from "../src/stores/issue-list/filter";
+import { boundedIssueCount } from "../src/stores/issue-list/query";
 import { today } from "../src/validation";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
@@ -450,6 +453,36 @@ const groupViews = (names: ReadonlyMap<string, string>) => (page: Groups) =>
 
 const orders = ["manual", "priority", "created", "activity"] as const;
 
+const unplanned = [
+  "OWN-3",
+  "OWN-6",
+  "OWN-7",
+  "OWN-8",
+  "OWN-9",
+  "OWN-10",
+  "OWN-11",
+  "OWN-12",
+  "OWN-13",
+];
+const cycleCases: [tokens: string[], all: string[], inProject?: string[]][] = [
+  [["none"], unplanned],
+  [["unplanned"], unplanned],
+  [["current"], ["OWN-1"]],
+  [["next"], ["OWN-2", "ALT-101"], ["OWN-2"]],
+  [["previous"], ["OWN-4", "ALT-102"]],
+  [[ids.cycles.c3], ["OWN-1"]],
+  [[ids.cycles.a2], ["ALT-101"]],
+  [[ids.cycles.c3.toUpperCase()], []],
+  [["1"], [], ["OWN-15"]],
+  [["01"], [], []],
+  [["unknown"], []],
+  [
+    ["none", "unplanned", "current", "next", "previous", ids.cycles.c1, "5"],
+    ["OWN-1", "OWN-2", "OWN-3", "OWN-4", ...unplanned.slice(1), "OWN-15", "ALT-101", "ALT-102"],
+    ["OWN-1", "OWN-2", "OWN-3", "OWN-4", ...unplanned.slice(1), "OWN-14", "OWN-15"],
+  ],
+];
+
 const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknown }[] = [
   {
     name: "visible issues in manual order",
@@ -740,43 +773,20 @@ const listCases: { name: string; query: typeof IssueQuery.Type; expected: unknow
       "ALT-102",
     ],
   },
-  { name: "current cycle", query: { order: "manual", cycle: ["current"] }, expected: ["OWN-1"] },
-  {
-    name: "next cycle is the earliest upcoming per project",
-    query: { order: "manual", cycle: ["next"] },
-    expected: ["OWN-2", "ALT-101"],
-  },
-  {
-    name: "previous cycle is the latest closed per project",
-    query: { order: "manual", cycle: ["previous"] },
-    expected: ["OWN-4", "ALT-102"],
-  },
-  {
-    name: "next cycle within a project",
-    query: { order: "manual", cycle: ["next"], project: "own" },
-    expected: ["OWN-2"],
-  },
-  { name: "cycle number needs a project", query: { order: "manual", cycle: ["3"] }, expected: [] },
-  {
-    name: "cycle number within a project",
-    query: { order: "manual", cycle: ["3"], project: "own" },
-    expected: ["OWN-1"],
-  },
-  {
-    name: "cycle id",
-    query: { order: "manual", cycle: [ids.cycles.c3] },
-    expected: ["OWN-1"],
-  },
-  {
-    name: "cycle id in uppercase",
-    query: { order: "manual", cycle: [ids.cycles.c3.toUpperCase()] },
-    expected: [],
-  },
-  {
-    name: "unplanned cycle",
-    query: { order: "manual", cycle: ["unplanned"] },
-    expected: ["OWN-3", "OWN-6", "OWN-7", "OWN-8", "OWN-9", "OWN-10", "OWN-11", "OWN-12", "OWN-13"],
-  },
+  ...cycleCases.map(([cycle, expected]) => ({
+    name: `cycles ${cycle}`,
+    query: { order: "manual" as const, cycle },
+    expected,
+  })),
+  ...cycleCases.flatMap(([cycle, , expected]) =>
+    expected
+      ? {
+          name: `cycles ${cycle} within a project`,
+          query: { order: "manual" as const, cycle, project: "own" },
+          expected,
+        }
+      : [],
+  ),
   {
     name: "subscribed issues",
     query: { order: "manual", subscribed: true },
@@ -1142,25 +1152,66 @@ function exercise(engine: Engine, names: ReadonlyMap<string, string>) {
 
 const namesOf = (data: Fixture) => new Map(data.states.map((state) => [state.id, state.name]));
 
+const cycleFilters = [
+  ["none", undefined],
+  ["unplanned", undefined],
+  ["none", "own"],
+  ["unplanned", "own"],
+  [ids.cycles.c3, "own"],
+  ["3", "own"],
+] as const;
+
+/** How SQLite reads the issues of each filter. */
+function scanCycles(db: SqliteDatabase, member: Member) {
+  return Effect.forEach(cycleFilters, ([cycle, project]) =>
+    Effect.gen(function* () {
+      const { where } = yield* issueConditionsSqlite(db, member, { cycle: [cycle], project });
+      const plan = yield* db.all<{ detail: string }>(
+        sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
+      );
+      const access = plan.find(({ detail }) => /\b(?:SCAN|SEARCH) issues\b/u.test(detail))?.detail;
+      return { cycle, project, access };
+    }),
+  );
+}
+
 function runSqlite() {
   return withSqlite((db) =>
     Effect.gen(function* () {
       const data = fixture();
       yield* insertSqlite(db, data);
       const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
-      return yield* exercise(sqliteEngine(db, member!), namesOf(data));
+      const run = yield* exercise(sqliteEngine(db, member!), namesOf(data));
+      return { run, cycleScans: yield* scanCycles(db, member!) };
     }),
   );
 }
 
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
+
+let sqliteRun: ReturnType<typeof runSqlite> | undefined;
+
 test("SQLite issue lists and groups match the fixed fixture", async () => {
-  const run = await runSqlite();
-  expect(run.results).toEqual(expected);
+  sqliteRun = runSqlite();
+  expect((await sqliteRun).run.results).toEqual(expected);
+});
+
+test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numbers", async () => {
+  const { cycleScans } = await (sqliteRun ??= runSqlite());
+  expect<unknown>(cycleScans).toEqual(
+    cycleFilters.map(([cycle, project]) => ({
+      cycle,
+      project,
+      access: expect.stringContaining(
+        "issues_organisation_cycle_idx (organisation_id=? AND cycle_id=?)",
+      ),
+    })),
+  );
 });
 
 describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
   test("match the same expectations and SQLite cursors on the same fixture", async () => {
-    const sqliteRun = await runSqlite();
     const database = await isolatedDatabase("issue_list");
     try {
       const postgresRun = await Effect.runPromise(
@@ -1172,7 +1223,35 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
       expect(postgresRun.results).toEqual(expected);
-      expect(postgresRun).toEqual(sqliteRun);
+      expect(postgresRun).toEqual((await (sqliteRun ?? runSqlite())).run);
+    } finally {
+      await database.drop();
+    }
+  });
+
+  test("find the issues of a few cycles through the cycle index", async () => {
+    const database = await isolatedDatabase("issue_cycle_plan");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const owner = yield* insertPostgres(fixture());
+          const db = yield* Database;
+          // Most issues are in one cycle, which is not asked for.
+          yield* db.execute(sql`insert into issues (organisation_id, project_id, state_id, cycle_id,
+              created_by_id, identifier, number, title, summary)
+            select organisation_id, project_id, state_id, cycle_id, created_by_id,
+              'FILL-' || n, 100000 + n, title, summary
+            from issues, generate_series(1, 3000) as n where cycle_id = ${ids.cycles.c5}`);
+          yield* db.execute(sql`analyze issues`);
+          const { where } = yield* issueConditions(db, owner, {
+            cycle: ["current", ids.cycles.c1],
+          });
+          const plan = JSON.stringify(
+            yield* db.execute(sql`explain ${boundedIssueCount(postgres, ids.org, where)}`),
+          );
+          expect(plan).toMatch(/issues_organisation_cycle_idx.*Index Cond: .*AND \(cycle_id = ANY/);
+        }).pipe(Effect.provide(databaseLayer(database.url))),
+      );
     } finally {
       await database.drop();
     }

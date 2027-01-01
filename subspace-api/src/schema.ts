@@ -23,7 +23,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import { sql } from "drizzle-orm";
+import { desc, sql, type SQLWrapper } from "drizzle-orm";
 import {
   issueDueOrder,
   issueOldestOrder,
@@ -1090,6 +1090,7 @@ export const issues = pgTable(
       .on(table.organisationId, table.createdById, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} is not null`),
     index().on(table.organisationId, table.projectId),
+    index("issues_organisation_cycle_idx").on(table.organisationId, table.cycleId),
     index("issues_created_order_idx").on(
       table.organisationId,
       issueTimeOrder(table.createdAt),
@@ -1278,7 +1279,6 @@ export const issueActivity = pgTable(
     createdAt: createdAt(),
   },
   (table) => [
-    index().on(table.organisationId, table.issueId, table.createdAt),
     index("issue_activity_head_idx").on(
       table.organisationId,
       table.issueId,
@@ -1881,6 +1881,10 @@ export const issueSubscriptions = pgTable(
   ],
 );
 
+// Pin the time zone so the existing millisecond cursor key can be indexed.
+export const notificationTime = (column: SQLWrapper) =>
+  sql`(date_trunc('milliseconds', ${column} at time zone 'UTC') at time zone 'UTC')`;
+
 export const issueNotifications = pgTable(
   "issue_notifications",
   {
@@ -1903,9 +1907,14 @@ export const issueNotifications = pgTable(
   },
   (table) => [
     unique().on(table.organisationId, table.userId, table.changeId),
-    index().on(table.organisationId, table.userId, table.createdAt, table.id),
-    index("issue_notifications_unread_idx")
-      .on(table.organisationId, table.userId, table.createdAt, table.id)
+    index("issue_notifications_inbox_order_idx").on(
+      table.organisationId,
+      table.userId,
+      desc(notificationTime(table.createdAt)),
+      table.id,
+    ),
+    index("issue_notifications_unread_order_idx")
+      .on(table.organisationId, table.userId, desc(notificationTime(table.createdAt)), table.id)
       .where(sql`${table.readAt} is null`),
     foreignKey({
       columns: [table.organisationId, table.userId],

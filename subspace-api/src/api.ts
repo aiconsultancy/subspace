@@ -931,6 +931,11 @@ type ResourceServices =
 
 export type Resources = Layer.Layer<ResourceServices, SqliteError | SqlError>;
 
+export const postgresRuntimeTimeouts = {
+  statement_timeout: "30s",
+  idle_in_transaction_session_timeout: "60s",
+};
+
 function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Resources {
   const database = options.database;
   const runtime: Layer.Layer<IssueChangeSource | SelectedDatabase, SqliteError | SqlError> =
@@ -938,7 +943,12 @@ function resourceLayer(options: Config, store: (typeof Storage)["Service"]): Res
       ? sqliteRuntimeLayer(database.path)
       : postgresChangeSourceLayer().pipe(
           Layer.provideMerge(
-            databaseLayer(database.url, database.poolSize, database.applicationName),
+            databaseLayer(
+              database.url,
+              database.poolSize,
+              database.applicationName,
+              postgresRuntimeTimeouts,
+            ),
           ),
         );
   return Layer.mergeAll(

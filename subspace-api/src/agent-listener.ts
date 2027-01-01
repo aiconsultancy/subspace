@@ -5,7 +5,7 @@ import { type Config } from "./config";
 import type { Database } from "./db";
 import { onBackend, SelectedDatabase } from "./db/selected";
 import { CurrentMember, type Member, otherSignInRoleSource, signedInAs } from "./identity";
-import { BearerAuth } from "./middleware";
+import { BearerAuth, failDatabaseOperation } from "./middleware";
 import { problem } from "./problems";
 import { fleets, organisations, serviceAgents, ships, users } from "./schema";
 import { findAgentsSqlite } from "./stores/agent-directory/sqlite";
@@ -192,7 +192,11 @@ export const agentAuth = (rearAdmiralDocumentWrites: boolean, entraAdminRole: st
               reference && agentReference.test(reference)
                 ? yield* directory
                     .find(reference)
-                    .pipe(Effect.mapError(() => problem(500, "The agent could not be resolved.")))
+                    .pipe(
+                      Effect.catch((error) =>
+                        failDatabaseOperation(error, "The agent could not be resolved."),
+                      ),
+                    )
                 : [];
             const agent = yield* chooseAgent(candidates, reference);
             return yield* next.pipe(

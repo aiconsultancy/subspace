@@ -135,7 +135,7 @@ function pollRepository<E, R>(
       }
       if (!result.next) finished = true;
     }
-    if (!finished) return yield* Effect.fail(new Error("GitHub pull pagination limit"));
+    if (!finished) return yield* Effect.fail("offline" as const);
     if (client.requestEvidence)
       yield* verifyRequests(organisationId, repository, client.requestEvidence, recordPull);
     yield* store.advanceCheckpoint(organisationId, repository, new Date(highest));
@@ -157,12 +157,10 @@ function pollGitHubOnce<E, R>(
     for (const repository of repositories) {
       yield* pollRepository(organisationId, client, store, recordPull, repository).pipe(
         Effect.tap(() => store.recordCoverage(organisationId, repository, "ok")),
-        Effect.tapError((error) =>
-          store.recordCoverage(
-            organisationId,
-            repository,
-            error === "denied" ? "denied" : "offline",
-          ),
+        Effect.tapError((error: unknown) =>
+          error === "denied" || error === "offline"
+            ? store.recordCoverage(organisationId, repository, error)
+            : Effect.void,
         ),
         Effect.catch(() =>
           Effect.sync(() => {

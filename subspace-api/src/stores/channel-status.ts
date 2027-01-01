@@ -23,6 +23,7 @@ import {
 import type { Cutoff, Observations } from "./briefing-cutoff";
 import { briefingExcerpt, orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
+import { withExtendedStatementTimeout } from "../db";
 import type { Reconciliation } from "../channel-status";
 import type { Member } from "../identity";
 import { problem } from "../problems";
@@ -1069,10 +1070,9 @@ export function reconcile<E = never>(
 export const purgeChannelHistory = Effect.suspend(() => {
   const statement = sql`update channel_statuses as s set author='',headline='',body='',next_step='',maintenance=null,phase='',fingerprint='',audience_version='',write_revision=null
  where s.published_at<=${Date.now() - retention} and s.audience_version<>''
- and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)
- returning revision`;
+ and exists(select 1 from channel_statuses h where h.organisation_id=s.organisation_id and h.fleet_id=s.fleet_id and h.channel_key=s.channel_key and h.revision>s.revision)`;
   return onBackend({
-    postgres: (db) => postgresRows(db)(statement),
-    sqlite: ({ db }) => sqliteRows(db)(statement),
+    postgres: (db) => withExtendedStatementTimeout(db, (tx) => tx.execute(statement)),
+    sqlite: ({ db }) => db.run(statement),
   }).pipe(Effect.asVoid);
 });

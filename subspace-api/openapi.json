@@ -65432,6 +65432,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Problem503",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem503"
+                }
+              }
+            }
           }
         },
         "description": "Service identity enrolment is unavailable in this release. Returns 409 for an organisation administrator and 403 for anyone else."
