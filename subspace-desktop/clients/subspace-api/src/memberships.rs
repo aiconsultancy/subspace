@@ -89,7 +89,7 @@ impl Client {
             return Ok(None);
         }
         self.current()?;
-        let me = self.me_afresh()?;
+        let me = self.me()?;
         self.current()?;
         Ok((Scope::Initiative.allows(&me) || Scope::Project.allows(&me)).then_some(me))
     }

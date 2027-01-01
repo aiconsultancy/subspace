@@ -36,7 +36,7 @@ struct Catalogue {
 
 impl Catalogue {
     fn load(client: &Client) -> Result<Self, SettingsError> {
-        let me = client.me_afresh()?;
+        let me = client.me()?;
         let initiatives = client.settings_initiatives()?;
         let fleets = client.settings_fleets()?;
         Ok(Self {

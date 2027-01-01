@@ -15,6 +15,7 @@ mod archived;
 mod conflicts;
 mod device;
 mod discard;
+mod identity;
 mod rebase;
 mod recovery;
 mod refresh;

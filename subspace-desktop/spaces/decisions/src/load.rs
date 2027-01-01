@@ -309,7 +309,7 @@ fn refused(plan: &Plan, error: Error) -> Answer {
 /// The account first: without it nothing else is read. A temporary project
 /// read failure leaves the directory already read in this account available.
 fn read_directory(client: &Client, projects: &[Project]) -> Result<Directory, Error> {
-    let me = client.me_afresh()?;
+    let me = client.me()?;
     let choices = client
         .issue_choices(&ChoiceSource::Assignees)
         .unwrap_or_default();

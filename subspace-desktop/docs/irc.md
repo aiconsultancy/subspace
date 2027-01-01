@@ -1018,8 +1018,8 @@ private message.
   time; a command sent meanwhile is kept with a note. Completion gathers the
   tracker's facts only for a draft that starts with `/`. In reply mode a
   command is refused like any `/command` and kept with a note.
-- **Writing** (`tracker/write.rs`, `flow.rs`): on a background task, check
-  who is signed in and read the issue, repeat the checks on what the tracker returns,
+- **Writing** (`tracker/write.rs`, `flow.rs`): on a background task, read
+  `/v1/me` and the issue, repeat the checks on what the tracker returns,
   then write once at the issue's version. Before anything is sent, the
   client must be Subspace API at the origin the Issues scope names, for an
   account that is still current (`tracker/destination.rs`); otherwise

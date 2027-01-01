@@ -143,7 +143,7 @@ impl Page {
             let result = cx
                 .background_spawn(async move {
                     let api = Client::new()?;
-                    let me = api.me_afresh()?;
+                    let me = api.me()?;
                     let people = me.is_admin.then(|| member_choices(&api, &me.user_id));
                     let options = api.pairing_invite_options();
                     let browser_url = options.as_ref().ok().and_then(|opts| {

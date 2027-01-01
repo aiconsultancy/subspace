@@ -11,7 +11,7 @@ use std::{
 
 pub(super) fn bootstrap(shared: &Shared, job: &Job) {
     let started_at = Instant::now();
-    let me = shared.client.me_afresh();
+    let me = shared.client.me();
     let catalogue = me
         .as_ref()
         .map_err(|error| *error)
@@ -159,7 +159,7 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
 }
 
 fn revalidate_access(shared: &Shared, job: &Job, revision: u64) {
-    let profile = shared.client.me_afresh();
+    let profile = shared.client.me();
     let fresh = profile
         .as_ref()
         .map_err(|error| *error)

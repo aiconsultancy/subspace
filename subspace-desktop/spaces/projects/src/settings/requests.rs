@@ -10,7 +10,7 @@ pub(super) struct Listing {
 impl Listing {
     pub(super) fn read() -> Result<Self, Error> {
         let client = Client::new()?;
-        let me = client.me_afresh()?;
+        let me = client.me()?;
         let projects = client.planning_projects()?;
         Ok(Self { projects, me })
     }

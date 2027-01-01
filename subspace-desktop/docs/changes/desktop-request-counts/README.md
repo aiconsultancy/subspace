@@ -53,33 +53,28 @@ counts the reads on the short clock of the tests. The table gives them for the
 app's 30 seconds and streams of three minutes, and for a person with access to
 the whole organisation; scoped access already followed the stream.
 
-## Who is signed in
+## What the server offers
 
-Every part of the app that needs the person, or the features that the server
-has for them, asked `GET /api/v1/me` itself. One answer now serves all clients
-of a sign-in (`clients/subspace-api/src/whoami.rs`), and those who ask while it
-is on its way wait for it. It is dropped, and the next one to ask reads it
-again, when
+Every read of a document first asked `GET /api/v1/me` which features the server
+has, to choose between its routes. That answer is the same for every person and
+changes with the server. All clients of a sign-in now share it
+(`clients/subspace-api/src/features.rs`) while an update stream is open, since
+only a stream tells of a change. It is asked for again when a stream opens or
+ends, when access changes and after a 401 or 403. An answer that one of these
+overtakes on its way is not used.
 
-- another account signs in;
-- the API says that the access changed;
-- an update stream opens again, as after the server was replaced;
-- the API answers a request with 401 or 403.
-
-Some checks do not rest on an earlier answer and still ask: the hub's own
-reads, whether kept records may be shown, private uploads, the settings that
-depend on a role and, before it is sent, every document write. A write is sent
-once, so a service that cannot be reached has to be found first.
+Nothing else rests on it. Who is signed in, whose draft this is and what
+somebody may see is asked each time, as before, and a document write asks again
+before it is sent. Each write of a draft follows a read of that draft, which
+finds an ended sign-in or a lost service as well.
 
 | Requests for the person | Before | After |
 |---|---:|---:|
-| Eight parts of the app that ask at start-up | 8 | 1 |
-| Opening a project's document | 12 | 1 |
+| Opening a project's document | 12 | 3 |
 
-`everyone_who_asks_at_start_up_shares_one_answer` and
-`opening_a_document_asks_at_most_once_who_is_signed_in` count them. At a real
-start-up the hub asks once more as its stream opens, and once more decides
-whether kept records may be shown.
+`opening_a_document_asks_once_for_the_servers_features` counts them: one for
+the features and two to find out who is signed in. At start-up, those who need
+to know the person still ask for themselves.
 
 ## Inbox rows
 

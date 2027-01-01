@@ -23,7 +23,7 @@ fn shown_text(board: &Entity<Projects>, view: &mut VisualTestContext) -> String 
 }
 
 #[gpui_kit::test]
-fn opening_a_document_asks_at_most_once_who_is_signed_in(cx: &mut TestAppContext) {
+fn opening_a_document_asks_once_for_the_servers_features(cx: &mut TestAppContext) {
     let service = Service::start(Kind::Subspace);
     service.record().comments = Some(Default::default());
     service.record().features = vec!["documentNesting", "documentReviews", "documentFavourites"];
@@ -31,9 +31,11 @@ fn opening_a_document_asks_at_most_once_who_is_signed_in(cx: &mut TestAppContext
     let (board, view) = wide_no_frame(IconButtonSize::Small, Page::Overview, cx);
     open_served(&board, view);
     assert!(shown_text(&board, view).starts_with("Check the build twice."));
-    assert_eq!(service.asked_who(), 1);
+    // The other two find out whose draft and whose comments these are.
+    assert_eq!(service.asked_who(), 1 + 2);
+    // The comments are still there, and the draft is checked each time.
     open_served(&board, view);
-    assert_eq!(service.asked_who(), 1);
+    assert_eq!(service.asked_who(), 1 + 2 + 1);
 }
 
 #[gpui_kit::test]

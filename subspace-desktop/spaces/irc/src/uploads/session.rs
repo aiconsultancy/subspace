@@ -20,7 +20,7 @@ pub(crate) struct Scope {
 }
 impl Scope {
     pub(crate) fn client(&self) -> Result<&Client, UploadError> {
-        if self.client.me_afresh().map_err(UploadError::from)?.user_id != self.user {
+        if self.client.me().map_err(UploadError::from)?.user_id != self.user {
             return Err(UploadError::Access);
         }
         Ok(&self.client)
@@ -117,7 +117,7 @@ pub(crate) fn refresh(hub: &mut Hub, cx: &mut Context<Hub>) {
     let started_at = Instant::now();
     cx.spawn(async move |this, cx| {
         let identity = cx
-            .background_spawn(async move { client.me_afresh().map(|me| me.user_id) })
+            .background_spawn(async move { client.me().map(|me| me.user_id) })
             .await;
         let _ = this.update(cx, |hub, cx| {
             let observation = (started_at, identity);

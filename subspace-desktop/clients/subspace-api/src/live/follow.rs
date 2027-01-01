@@ -119,10 +119,6 @@ impl<T> Follower<'_, T> {
         let mut stream = connect(self.http, self.client, self.projects).await?;
         let badges = stream.ready().await?;
         *ready_at = Some(Instant::now());
-        if resumed {
-            // Nobody was told of a change of access while the stream was away.
-            self.client.whoami.forget();
-        }
         self.forward(News::Open { resumed, badges })?;
         loop {
             self.forward(News::Hint(stream.next().await?))?;

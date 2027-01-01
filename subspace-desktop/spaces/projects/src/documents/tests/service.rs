@@ -185,7 +185,8 @@ impl Service {
     /// does. The service has none.
     pub(crate) fn follow_updates(&self) {
         let api = format!("{}/api", self.mock.base_url());
-        STAND_IN.set(Some(Client::loopback(&api, None).unwrap()));
+        let client = Client::loopback(&api, None).unwrap();
+        STAND_IN.set(Some(client.with_open_stream()));
     }
 
     /// How many times it was asked who is signed in.

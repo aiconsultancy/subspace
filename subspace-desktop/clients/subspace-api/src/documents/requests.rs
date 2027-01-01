@@ -158,7 +158,7 @@ impl Client {
     pub(super) fn supports_document_feature(&self, feature: Feature) -> Result<bool, Error> {
         self.current()?;
         let supported = match self.service() {
-            Backend::Subspace => self.me()?.has_feature(feature.name()),
+            Backend::Subspace => self.server_has(feature.name())?,
             Backend::Nett => self.nett_serves(feature)?,
         };
         self.current()?;
@@ -167,7 +167,7 @@ impl Client {
 
     pub(super) fn shared_document_routes(&self, feature: &str) -> Result<bool, Error> {
         self.current()?;
-        let shared = self.service() == Backend::Nett || self.me()?.has_feature(feature);
+        let shared = self.service() == Backend::Nett || self.server_has(feature)?;
         self.current()?;
         Ok(shared)
     }
@@ -197,10 +197,10 @@ impl Client {
     }
 
     /// A write is sent once, and nobody can tell whether one that fails was
-    /// saved. Asking again who is signed in finds a service that cannot be
-    /// reached before anything is sent.
+    /// saved. Asking the server first finds a sign-in that has ended and a
+    /// service that cannot be reached before anything is sent.
     fn document_write<'a>(&self, request: Request<'a>) -> Result<Request<'a>, Error> {
-        self.whoami.forget();
+        self.features.retire();
         self.document_request(request)
     }
 

@@ -1,8 +1,7 @@
 //! Until Issues follows a project the hub waits to be told that access
 //! changed, and asks on a clock only where the API cannot tell.
-use super::{UPDATES, channel_statuses::next, client, server::Server, server::route, sse};
+use super::{UPDATES, client, server::Server, server::route, sse};
 use crate::{
-    channel_status::ChannelUpdate,
     hub::{Hub, LiveStatus},
     tests::wait,
 };
@@ -58,47 +57,4 @@ fn an_api_that_cannot_tell_is_asked_on_the_clock_and_for_its_stream_once() {
         assert_eq!(server.count("GET", UPDATES), 1);
         hub.stop();
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_change_of_access_and_a_gap_in_the_stream_ask_again_who_is_signed_in() {
-    let server = served(200);
-    let client = client(&server);
-    let mut updates = client.follow_channel_statuses().unwrap();
-    let asked = || {
-        client.me().unwrap();
-        client.me().unwrap();
-        server.count("GET", ME)
-    };
-    let mut peer = server.own_peer();
-    peer.announcing();
-    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
-    assert_eq!(asked(), 1);
-    peer.chunk(b"event: accessChanged\ndata: null\n\n");
-    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::AccessChanged));
-    assert_eq!(asked(), 2);
-    peer.close();
-    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
-    server.own_peer().announcing();
-    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
-    assert_eq!(asked(), 3);
-}
-
-#[test]
-fn a_new_stream_asks_an_api_that_may_have_been_replaced() {
-    // This API is too old for the hub to read the access again by itself.
-    let server = Server::new(|seen| match route(&seen.path) {
-        UPDATES => sse(seen),
-        _ => crate::tests::common_path(&seen.path),
-    });
-    let client = client(&server);
-    let hub = Hub::from_client(client.clone(), "Subspace API");
-    let mut peer = server.own_peer();
-    client.me().unwrap();
-    assert_eq!(server.count("GET", ME), 1);
-    peer.ready();
-    wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
-    client.me().unwrap();
-    assert_eq!(server.count("GET", ME), 2);
-    hub.stop();
 }

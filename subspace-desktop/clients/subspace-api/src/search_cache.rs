@@ -326,8 +326,7 @@ fn identity(client: &Client, service: &Service, source: Source, generation: u64)
     }
     // No lock is held over the network. The lease is checked after /me,
     // before the result can authorise this account's retained records.
-    // An earlier answer does not decide who may see what was kept.
-    let me = client.me_afresh().ok()?;
+    let me = client.me().ok()?;
     // The scoped account is verified, but offline records cannot prove its
     // current access. Remember the disabled cache until the next access change.
     let scope = me.scoped_access().is_none().then(|| Scope {

@@ -6,6 +6,7 @@ mod channel_statuses;
 mod decisions;
 mod documents;
 mod during_load;
+mod features;
 mod hints;
 mod logging;
 mod refresh;

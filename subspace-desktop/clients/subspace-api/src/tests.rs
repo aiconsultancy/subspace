@@ -37,7 +37,6 @@ mod summary;
 mod timeline;
 mod transport;
 mod uploads;
-mod whoami;
 
 fn client(mock: &Mock) -> Client {
     Client::loopback(&format!("{}/api", mock.base_url()), None)
