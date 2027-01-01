@@ -50,10 +50,6 @@ pub(super) fn load(shared: &Shared, job: &Job, query: &ListQuery) {
 pub(super) fn head(shared: &Shared, job: &Job, query: &ListQuery) {
     let shown = Shown::of(&lock(&shared.state));
     let sent = Instant::now();
-    if let Some(project) = query.selected_project() {
-        // The rows do not wait for the choices of the workflow.
-        _ = super::connection::ensure_states(shared, job, project);
-    }
     let result = shared
         .client
         .issue_groups(query)
@@ -79,6 +75,10 @@ pub(super) fn head(shared: &Shared, job: &Job, query: &ListQuery) {
     drop(state);
     if read {
         counts(shared, job, query);
+    }
+    if let Some(project) = query.selected_project() {
+        // The rows do not wait for the choices of the workflow.
+        _ = super::connection::ensure_states(shared, job, project);
     }
     land_head(shared, job, &mut lock(&shared.state));
 }

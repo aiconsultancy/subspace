@@ -1,5 +1,5 @@
 //! The live subscription recovers when its project catalogue becomes stale.
-use super::{DETAIL, UPDATES, api, client, server::route};
+use super::{DETAIL, UPDATES, api, client, gate::Gate, server::route};
 use crate::{
     ListQuery,
     hub::{Hub, HubStatus, LiveStatus},
@@ -172,12 +172,16 @@ fn a_new_default_state_leaves_the_choices_until_the_list_read_that_brings_it() {
 
 #[test]
 fn the_rows_do_not_wait_for_the_choices_of_a_workflow_that_cannot_be_read() {
+    let (gate, hold) = Gate::new();
     let failing = Arc::new(AtomicBool::new(false));
     let serving = failing.clone();
     let version = Arc::new(AtomicI64::new(1));
     let rest = api(version.clone());
     let server = super::Server::new(move |seen| match route(&seen.path) {
-        STATES if serving.load(Ordering::SeqCst) => (503, "{}".into()),
+        STATES if serving.load(Ordering::SeqCst) => {
+            hold.pass();
+            (503, "{}".into())
+        }
         PROJECTS if serving.load(Ordering::SeqCst) => {
             let project = json!({"id":"project-1","key":"SUB","name":"Fixture project",
                 "defaultStateId":"state-9"});
@@ -195,6 +199,9 @@ fn the_rows_do_not_wait_for_the_choices_of_a_workflow_that_cannot_be_read() {
     peer.changed("SUB-1", 2);
     let row = |now: &crate::hub::HubSnapshot| now.list().unwrap().groups[0].items[0].fields.version;
     wait(&hub, |now| row(now) == 2);
+    gate.holds(1);
+    drop(gate);
+    wait(&hub, |_| hub.idle());
     assert_eq!(hub.snapshot().projects()[0].states.len(), 1, "as they were");
     hub.stop();
 }

@@ -174,8 +174,7 @@ impl Client {
         let url = transport::endpoint(&self.base, &["projects", project, "evidence"], &parameters)?;
         self.current()?;
         let result = transport::get_response(&self.agent, &url, self.access_jwt.as_ref())
-            .and_then(|response| read_page(response, query.page.cursor.is_some()))
-            .inspect_err(|error| self.features.missed(*error));
+            .and_then(|response| read_page(response, query.page.cursor.is_some()));
         self.current()?;
         match result {
             Ok(ProjectEvidenceRead::Page(page)) if !page.valid_rows() => {
