@@ -26,6 +26,7 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
   const { api } = useServices();
   const { me } = useIdentity();
   const reference = document?.id ?? "";
+  const reviewKey = documentKeys.reviewAtHome(reference, document?.home);
 
   const enabled =
     document !== undefined &&
@@ -34,7 +35,7 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
     me.features.includes("documentReviews");
 
   const query = useQuery({
-    queryKey: documentKeys.reviewAtHome(reference, document?.home),
+    queryKey: reviewKey,
     // Only publication is a live event. Drafts and policies follow the tree refresh.
     refetchInterval: treeRefreshMs,
     enabled,
@@ -57,8 +58,9 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
     },
   });
 
-  useOnDocumentChange((id) => {
-    if (enabled && (id === null || id === reference)) void query.refetch();
+  useOnDocumentChange((id, refreshReads) => {
+    if (enabled && (id === null || id === reference))
+      refreshReads({ queryKey: reviewKey });
   });
 
   return {

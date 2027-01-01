@@ -80,6 +80,7 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
 
   const result = useQuery({
     queryKey: channelKeys.counts,
+    meta: { live: true },
     networkMode: "always",
     enabled,
     refetchInterval: ({

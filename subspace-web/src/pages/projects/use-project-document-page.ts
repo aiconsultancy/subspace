@@ -64,9 +64,8 @@ export function useProjectDocumentPage(
 
   const queryKey = documentKeys.projectDocument(projectKey, documentId);
 
-  useOnDocumentChange((id) => {
-    if (id === null || id === documentId)
-      void queryClient.invalidateQueries({ queryKey });
+  useOnDocumentChange((id, refreshReads) => {
+    if (id === null || id === documentId) refreshReads({ queryKey });
   });
 
   useOnAccessChange(() => {

@@ -34,7 +34,7 @@ describe("live workspace directory", () => {
       }),
     );
     const cache = liveCacheOptions(client, services.api);
-    await cache.reloadIdentity();
+    await cache.reloadIdentity(false);
     cache.refreshWorkScope();
     expect(client.getQueryState(initiativeArchiveKey)).toMatchObject({
       data: ["old"],
@@ -89,7 +89,7 @@ describe("live workspace directory", () => {
     const other = ["initiatives", "list"];
     services.queryClient.setQueryData(other, items);
     items.push({ id: "three", name: "Updated" });
-    await cache.reloadIdentity();
+    await cache.reloadIdentity(false);
     cache.refreshWorkScope();
     unsubscribe();
     expect(reads).toStrictEqual([

@@ -97,8 +97,11 @@ export const stallTimeoutMs = 45_000;
 
 export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
-  /** Reloads identity quietly (after `accessChanged` and reconnections). */
-  readonly reloadIdentity: () => Promise<void>;
+  /**
+   * Reloads identity quietly (after `accessChanged` and reconnections). Unless
+   * access `changed`, a hidden tab can leave it until it is seen again.
+   */
+  readonly reloadIdentity: (changed: boolean) => Promise<void>;
   /** Scoped sessions need their access watch immediately. Other sessions can wait for page watchers. */
   readonly waitForProjects?: () => boolean;
   readonly accessOnlyAllowed: () => boolean;
@@ -529,7 +532,7 @@ export class LiveUpdates {
    */
   async #afterIdentity(event: LiveEvent) {
     try {
-      await this.#options.reloadIdentity();
+      await this.#options.reloadIdentity(event.type === "accessChanged");
     } catch {
       // Identity keeps its last good value until the next reload.
     }
@@ -620,7 +623,7 @@ export class LiveUpdates {
 
     if (this.#notFoundAnnounced !== keys.join(",")) {
       this.#notFoundAnnounced = keys.join(",");
-      await this.#options.reloadIdentity();
+      await this.#options.reloadIdentity(true);
       this.#emit({ type: "accessChanged" });
     }
 

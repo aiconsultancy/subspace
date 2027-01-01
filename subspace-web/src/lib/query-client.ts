@@ -1,7 +1,8 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, focusManager } from "@tanstack/react-query";
 
 import { isApiError } from "@/lib/api/errors.ts";
 
+import type { InvalidateQueryFilters } from "@tanstack/react-query";
 import type { ApiErrorKind } from "@/lib/api/errors.ts";
 
 const maxRetries = 2;
@@ -44,5 +45,20 @@ export function createQueryClient() {
       },
       mutations: { retry: false },
     },
+  });
+}
+
+/**
+ * Marks the queries as old and reads again what is on screen, in place of a
+ * read under way. A hidden tab reads nothing until it is seen again: the
+ * query client then reads all that is old.
+ */
+export async function invalidateShown(
+  client: QueryClient,
+  filters: InvalidateQueryFilters,
+) {
+  return client.invalidateQueries({
+    ...filters,
+    refetchType: focusManager.isFocused() ? "active" : "none",
   });
 }

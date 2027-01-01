@@ -41,23 +41,22 @@ export function useDocumentPage(
     ...(issueId === undefined ? [] : [issueKeys.detail(issueId)]),
   ];
 
-  useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
-    // The issue itself is refreshed for every page.
-    if (change === null || change.issueId === issue?.id)
-      void queryClient.invalidateQueries({
-        queryKey: documentKeys.document(reference),
-      });
-  });
+  useLiveRefresh(
+    issue === undefined ? [] : [issue.projectKey],
+    (change, refreshReads) => {
+      // The issue itself is refreshed for every page.
+      if (change === null || change.issueId === issue?.id)
+        refreshReads({ queryKey: documentKeys.document(reference) });
+    },
+  );
 
   useOnAccessChange(() => {
     for (const queryKey of queryKeys)
       void queryClient.resetQueries({ queryKey });
   });
 
-  useOnDecisionChange(() => {
-    void queryClient.invalidateQueries({
-      queryKey: documentKeys.approvalEvidence(reference),
-    });
+  useOnDecisionChange((refreshReads) => {
+    refreshReads({ queryKey: documentKeys.approvalEvidence(reference) });
   });
 
   const found =

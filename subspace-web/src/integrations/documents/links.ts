@@ -33,8 +33,10 @@ import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 export function useLinkedDocuments(issueId: string) {
   const { api } = useServices();
 
+  const queryKey = issueKeys.documents(issueId);
+
   const query = useQuery({
-    queryKey: issueKeys.documents(issueId),
+    queryKey,
     queryFn: async () => {
       const { items, last } = await collectPages(async (page) =>
         fetchLinkedDocumentPage(
@@ -52,9 +54,9 @@ export function useLinkedDocuments(issueId: string) {
     },
   });
 
-  useOnDocumentChange((id) => {
+  useOnDocumentChange((id, refreshReads) => {
     if (id === null || query.data?.items.some((item) => item.id === id))
-      void query.refetch();
+      refreshReads({ queryKey });
   });
 
   return query;
@@ -113,8 +115,10 @@ export function useDocumentUses(
 ) {
   const { api } = useServices();
 
+  const queryKey = documentKeys.uses(documentId);
+
   const query = useQuery({
-    queryKey: documentKeys.uses(documentId),
+    queryKey,
     queryFn: async () => {
       const { items, last } = await collectPages(async (page) =>
         fetchDocumentUsePage(api, documentId, page),
@@ -124,8 +128,9 @@ export function useDocumentUses(
     },
   });
 
-  useLiveRefresh(watched, (change) => {
-    if (change === null || linkActions.has(change.action)) void query.refetch();
+  useLiveRefresh(watched, (change, refreshReads) => {
+    if (change === null || linkActions.has(change.action))
+      refreshReads({ queryKey });
   });
 
   return query;

@@ -86,9 +86,9 @@ function useItems(refetchInterval: number | false = false) {
 export function useFavourites() {
   const { query, items = [] } = useItems(favouritesRefreshMs);
 
-  useOnDocumentChange((id) => {
+  useOnDocumentChange((id, refreshReads) => {
     if (id === null || query.data?.some((item) => item.id === id))
-      void query.refetch();
+      refreshReads({ queryKey: documentKeys.favourites });
   });
 
   return { items, isLoading: query.isLoading };

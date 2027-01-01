@@ -3,10 +3,23 @@ import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 
 import { changesDecision } from "./decision-actions.ts";
+import { refreshReads } from "./refresh.ts";
 
+import type { QueryFilters } from "@tanstack/react-query";
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
+
+/** Reads the matching queries again, as `refreshReads` does. */
+type Refresh = (filters: QueryFilters) => void;
+
+function useRefresh(): Refresh {
+  const { queryClient } = useServices();
+
+  return (filters) => {
+    refreshReads(queryClient, filters);
+  };
+}
 
 /** Reconcile occasionally on a healthy badge stream. Resume the normal interval on failure. */
 export function useBadgeInterval(fallback: number) {
@@ -41,17 +54,21 @@ export function useWatchProjects(projectKeys: readonly string[]) {
  * the page shows; an empty list watches nothing.
  *
  * ```tsx
- * useLiveRefresh([projectKey], () => {
- *   void queryClient.invalidateQueries({ queryKey: issueKeys.list(projectKey) });
+ * useLiveRefresh([projectKey], (_change, refreshReads) => {
+ *   refreshReads({ queryKey: issueKeys.list(projectKey) });
  * });
  * ```
  */
 export function useLiveRefresh(
   projectKeys: readonly string[],
-  refresh: (change: IssueChange | null) => void,
+  refresh: (change: IssueChange | null, refreshReads: Refresh) => void,
 ) {
   const { live } = useServices();
-  const onRefresh = useEffectEvent(refresh);
+  const reads = useRefresh();
+
+  const onRefresh = useEffectEvent((change: IssueChange | null) => {
+    refresh(change, reads);
+  });
 
   const keyList = projectKeys
     .map((key) => key.toUpperCase())
@@ -104,9 +121,13 @@ export function useLiveConnection() {
 }
 
 /** Refresh data derived from decisions on the shared stream; not for a comment on one. */
-export function useOnDecisionChange(listener: () => void) {
+export function useOnDecisionChange(listener: (refreshReads: Refresh) => void) {
   const { live } = useServices();
-  const onChange = useEffectEvent(listener);
+  const reads = useRefresh();
+
+  const onChange = useEffectEvent(() => {
+    listener(reads);
+  });
 
   useEffect(
     () =>
@@ -118,11 +139,18 @@ export function useOnDecisionChange(listener: () => void) {
   );
 }
 
-type DocumentListener = (documentId: string | null) => void;
+type DocumentListener = (
+  documentId: string | null,
+  refreshReads: Refresh,
+) => void;
 
 function useDocumentEvents(comments: boolean, listener: DocumentListener) {
   const { live } = useServices();
-  const onChange = useEffectEvent(listener);
+  const reads = useRefresh();
+
+  const onChange = useEffectEvent((documentId: string | null) => {
+    listener(documentId, reads);
+  });
 
   useEffect(
     () =>
