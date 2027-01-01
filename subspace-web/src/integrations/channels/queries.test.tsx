@@ -51,15 +51,21 @@ describe("fleet status reads", () => {
     ).toBe(15_000);
   });
 
-  it("checks a lease again after its length when the local clock is far ahead", () => {
-    const readAt = Date.now();
-    const checkedAt = new Date(readAt - 600_000).toISOString();
+  it.each([
+    ["ahead", -600_000],
+    ["behind", 600_000],
+  ])(
+    "checks a lease again after its length when the local clock is far %s",
+    (_case, skewMs) => {
+      const readAt = Date.now();
+      const checkedAt = new Date(readAt + skewMs).toISOString();
 
-    vi.useFakeTimers({ now: readAt });
-    expect(
-      statusInterval([{ checkedAt, freshness: "current" }], Infinity, readAt),
-    ).toBe(185_000);
-  });
+      vi.useFakeTimers({ now: readAt });
+      expect(
+        statusInterval([{ checkedAt, freshness: "current" }], Infinity, readAt),
+      ).toBe(185_000);
+    },
+  );
 
   // A lease ends three minutes after the officer's last check. The read waits five seconds more.
   it("reads a fleet again only when a lease ends, whatever renders in between", async () => {

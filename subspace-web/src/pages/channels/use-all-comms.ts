@@ -45,7 +45,8 @@ export function useAllComms(detailed: boolean) {
     detailed,
   );
 
-  useStatusCheck(detailed && listed.length > 0);
+  // Home shows every fleet, whatever the filter.
+  useStatusCheck(detailed && operated.length > 0);
 
   const messages = useShellChats(operated, listed, dataUpdatedAt, error);
 

@@ -156,10 +156,12 @@ export function statusInterval(
 
     const remaining = Date.parse(item.checkedAt) + leaseMs - readAt;
 
-    // A server-confirmed lease already past the local clock indicates clock skew.
+    // A confirmed lease has time left, and never more than a whole one: what
+    // says otherwise is the local clock, ahead or behind.
     delay = Math.min(
       delay,
       remaining > 0 ? Math.max(15_000, remaining) : leaseMs,
+      leaseMs,
     );
   }
 

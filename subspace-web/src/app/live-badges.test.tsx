@@ -6,6 +6,7 @@ import { channelKeys } from "@/integrations/channels/keys.ts";
 import { badgeRecoveryMs } from "@/integrations/live/hooks.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -158,9 +159,15 @@ describe("live badges", () => {
     expect(other()).toBe(before[1]);
   });
 
-  it.each(["/", "/channels/comms"])(
-    "checks the counts alone on %s every two minutes, and reads the fleet that differs",
-    async (page) => {
+  it.each([
+    { page: "/", filter: "every initiative", initiative: "all" },
+    { page: "/channels/comms", filter: "every initiative", initiative: "all" },
+    // Home shows all fleets, whatever the menu's filter.
+    { page: "/", filter: "no fleet", initiative: initiativeIds.research },
+  ])(
+    "checks the counts alone on $page for $filter every two minutes, and reads the fleet that differs",
+    async ({ page, initiative }) => {
+      localStorage.setItem(`subspace.initiative.${people.ada.id}`, initiative);
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 
       const counts = reads("me/channel-request-counts");
@@ -178,7 +185,7 @@ describe("live badges", () => {
       const client = services.queryClient;
       const rail = within(await screen.findByRole("list", { name: "Work" }));
 
-      await rail.findByRole("link", { name: /^Channels\s*7/u });
+      await rail.findByRole("link", { name: /^Channels/u });
       await waitFor(() => {
         expect(services.live.hasBadges()).toBe(true);
         expect(

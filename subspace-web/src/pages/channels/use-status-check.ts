@@ -1,5 +1,4 @@
-import { focusManager } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { channelKeys } from "@/integrations/channels/keys.ts";
@@ -16,37 +15,34 @@ import type { ChannelStatus } from "@/integrations/channels/types.ts";
  * with the counts every two minutes, and reads only the fleets that differ.
  */
 export function useStatusCheck(enabled: boolean) {
-  const { api, live, queryClient } = useServices();
+  const { api, live } = useServices();
 
-  useEffect(() => {
-    if (!enabled) return;
-
-    const check = async () => {
-      if (!live.hasBadges() || !focusManager.isFocused()) return;
-
-      const counts = await queryClient.query({
-        ...channelRequestCountsQuery(api),
-        staleTime: 0,
-      });
+  useQuery({
+    queryKey: ["channel-status-check"],
+    enabled,
+    // The first check comes after two minutes.
+    initialData: null,
+    staleTime: Infinity,
+    refetchInterval: badgeRecoveryMs,
+    queryFn: async ({ client }) => {
+      const counts = live.hasBadges()
+        ? await client.query({
+            ...channelRequestCountsQuery(api),
+            staleTime: 0,
+          })
+        : [];
 
       for (const { fleetId, count } of counts) {
         const queryKey = channelKeys.statuses(fleetId);
 
         const statuses =
-          queryClient.getQueryData<readonly ChannelStatus[]>(queryKey);
+          client.getQueryData<readonly ChannelStatus[]>(queryKey);
 
         if (statuses && openRequests(statuses).length !== count)
-          refreshReads(queryClient, { queryKey });
+          refreshReads(client, { queryKey });
       }
-    };
 
-    const timer = setInterval(() => {
-      // The next check makes up for one that fails.
-      void Promise.allSettled([check()]);
-    }, badgeRecoveryMs);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, [api, enabled, live, queryClient]);
+      return null;
+    },
+  });
 }
