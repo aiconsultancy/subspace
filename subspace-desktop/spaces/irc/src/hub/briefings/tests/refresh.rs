@@ -59,10 +59,32 @@ fn reconnect_waits_for_a_new_snapshot_without_losing_questions() {
     );
 }
 
+#[test]
+fn keep_only_same_reader_data_on_transient_failures() {
+    let update = |error| {
+        let mut feed = Feed::default();
+        feed.apply([("fleet".into(), Ok(vec![fixture(None)]))].into());
+        assert!(feed.apply([("fleet".into(), Err(error))].into()));
+        feed.items
+    };
+    let offline = update(Error::Network);
+    assert_eq!(offline["fleet"], [fixture(None)]);
+    for failure in [
+        Error::SignInNeeded,
+        Error::Forbidden,
+        Error::NotFound,
+        Error::Unsupported,
+        Error::InvalidResponse,
+    ] {
+        assert!(update(failure).is_empty());
+    }
+}
+
 const FLEETS: [&str; 3] = ["aurora", "borealis", "corona"];
 
-/// A reader's three fleets over ten minutes that pass at once: every fleet
-/// that is due is read, and `answer` is what the API says.
+/// A reader's three fleets over time that passes at once, with Channels out
+/// of sight until [`Session::look`]: every fleet that is due is read, and
+/// `answer` is what the API says.
 struct Session {
     feed: Feed,
     now: Instant,
@@ -94,8 +116,10 @@ impl Session {
     }
 
     fn hear(&mut self, update: ChannelUpdate) {
-        let announced = self.operated.iter().map(|fleet| fleet.to_string());
-        self.feed.hear(update, announced.collect(), self.now);
+        if self.feed.hear(update, self.now) {
+            let operated = self.operated.iter().map(|fleet| fleet.to_string());
+            self.feed.pace.operated = operated.collect();
+        }
     }
 
     fn look(&mut self) {
@@ -111,19 +135,24 @@ impl Session {
             let due = self.feed.due(self.now);
             self.feed.pace.begin(&due);
             for fleet in &due {
-                let answer = (self.answer)();
-                self.feed.apply([(fleet.clone(), answer.clone())].into());
-                // The read ended at this session's time, not the computer's.
-                self.feed.checked.insert(fleet.clone(), self.now);
-                if let Ok(statuses) = answer {
-                    self.feed.confirmed.insert(fleet.clone(), self.now);
-                    let now = DateTime::UNIX_EPOCH;
-                    self.feed.pace.landed(fleet, &statuses, now);
-                }
+                self.land(fleet);
             }
             read.extend(due);
         }
         read
+    }
+
+    /// The reply to a read of `fleet`.
+    fn land(&mut self, fleet: &str) {
+        let answer = (self.answer)();
+        self.feed.apply([(fleet.into(), answer.clone())].into());
+        // The read ended at this session's time, not the computer's.
+        self.feed.checked.insert(fleet.into(), self.now);
+        if let Ok(mut statuses) = answer {
+            self.feed.confirmed.insert(fleet.into(), self.now);
+            let now = DateTime::UNIX_EPOCH;
+            self.feed.pace.landed(fleet, &mut statuses, now);
+        }
     }
 }
 
@@ -135,7 +164,7 @@ fn renewed(seconds: i64) -> Result<Vec<ChannelStatus>, Error> {
 }
 
 #[test]
-fn ten_idle_minutes_read_the_fleets_only_as_the_stream_opens() {
+fn ten_idle_minutes_out_of_sight_read_the_fleets_only_as_the_stream_opens() {
     let mut session = Session::new();
     let mut reads = session.run(1).len();
     // The API ends each stream within three minutes and the next one opens.
@@ -162,32 +191,56 @@ fn an_announcement_reads_its_own_fleet_once_for_a_burst() {
     session.hear(changed("borealis"));
     session.hear(changed("elsewhere"));
     assert_eq!(session.run(60), ["borealis"]);
-    // One that comes during a read is not covered by it.
-    session.hear(changed("corona"));
-    session.feed.pace.begin(&session.feed.due(session.now));
-    session.hear(changed("corona"));
-    assert_eq!(session.run(60), ["corona"]);
     session.hear(ChannelUpdate::AccessChanged);
     assert_eq!(session.run(60), FLEETS);
 }
 
 #[test]
+fn an_announcement_during_a_read_is_not_covered_by_its_reply() {
+    let mut session = Session::new();
+    session.run(1);
+    session.hear(ChannelUpdate::Announcing);
+    session.run(60);
+    let changed = || ChannelUpdate::Changed("corona".into());
+    session.hear(changed());
+    session.feed.pace.begin(&["corona".into()]);
+    session.hear(changed());
+    session.land("corona");
+    assert_eq!(session.run(60), ["corona"]);
+}
+
+#[test]
+fn a_renewal_alone_is_nothing_new_to_show() {
+    let mut feed = Feed::default();
+    let mut read = |seconds| feed.apply([("fleet".into(), renewed(seconds))].into());
+    assert!(read(100));
+    assert!(!read(10));
+}
+
+#[test]
 fn a_fleet_the_reader_only_observes_stays_on_the_clock() {
     let mut session = Session::new();
-    session.operated = &["aurora", "corona"];
+    session.operated = &[];
     session.run(1);
     session.hear(ChannelUpdate::Announcing);
     assert_eq!(session.run(1), FLEETS);
-    assert_eq!(session.run(60), ["borealis"; 4]);
+    assert_eq!(session.run(15), FLEETS);
     // The reader's part in a fleet changes with their access.
     session.operated = &["borealis"];
     session.hear(ChannelUpdate::AccessChanged);
     assert_eq!(session.run(1), FLEETS);
     assert_eq!(session.run(15), ["aurora", "corona"]);
+
+    // A stream that drops holds back the clock of its own fleets alone.
+    session.run(10);
+    session.hear(ChannelUpdate::Lost);
+    assert_eq!(session.run(5), ["aurora", "corona"]);
+    assert!(session.run(9).is_empty());
+    assert_eq!(session.run(1), ["borealis"]);
 }
 
 #[test]
-fn a_status_on_screen_is_read_again_before_its_officer_is_overdue() {
+fn a_status_on_screen_is_read_again_just_after_its_officer_is_overdue() {
     let mut session = Session::new();
     session.answer = || renewed(100);
     session.look();
@@ -195,8 +248,9 @@ fn a_status_on_screen_is_read_again_before_its_officer_is_overdue() {
     session.run(1);
     session.hear(ChannelUpdate::Announcing);
     assert_eq!(session.run(1), FLEETS);
-    assert!(session.run(79).is_empty(), "the lease has 80 seconds left");
-    session.answer = || renewed(179);
+    assert!(session.run(84).is_empty(), "the lease has 80 seconds left");
+    // By the server's clock, which is a little behind, it still holds.
+    session.answer = || renewed(180);
     assert_eq!(session.run(1), FLEETS);
     assert!(session.run(14).is_empty(), "never sooner than the clock");
     session.answer = || renewed(10);

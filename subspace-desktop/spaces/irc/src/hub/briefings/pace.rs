@@ -17,15 +17,19 @@ const BURST: Duration = Duration::from_secs(1);
 pub(super) const POLL: Duration = Duration::from_secs(15);
 /// How old a status on screen may get while its changes are announced.
 const RECOVERY: Duration = Duration::from_secs(120);
-/// An officer that has not renewed its status for this long is overdue.
-const LEASE: Duration = Duration::from_secs(180);
+/// An officer that has not renewed its status for three minutes is overdue.
+/// The server says so by its own clock, so the read comes a little later.
+const LEASE: Duration = Duration::from_secs(180 + 5);
 
 #[derive(Default)]
 pub(super) struct Pace {
-    /// The fleets whose changes the API announces at the moment.
-    announced: BTreeSet<String>,
-    /// When it stopped announcing them. The stream opens again within seconds,
-    /// so the clock starts here and not at the last read, which may be long ago.
+    /// Whether the stream announces changes at the moment. An older API's
+    /// never does.
+    announcing: bool,
+    /// The fleets that it announces to this person.
+    pub(super) operated: BTreeSet<String>,
+    /// When it stopped. It opens again within seconds, so the clock of its
+    /// fleets starts here and not at their last read, which may be long ago.
     lost: Option<Instant>,
     /// Fleets that changed since their last read began.
     changed: BTreeSet<String>,
@@ -34,6 +38,8 @@ pub(super) struct Pace {
     /// The Channels views in front.
     pub(super) views: HashSet<EntityId>,
     pub(super) stream: Option<Task<()>>,
+    /// The read of the operated fleets.
+    pub(super) roles: Option<Task<()>>,
 }
 
 /// How long a read at `now` holds without a word from the API: until the
@@ -62,9 +68,19 @@ impl Pace {
         self.changed.retain(|fleet| !fleets.contains(fleet));
     }
 
-    pub(super) fn landed(&mut self, fleet: &str, statuses: &[ChannelStatus], now: DateTime<Utc>) {
+    /// Takes the renewal times out of `statuses`: they only pace the reads,
+    /// and a renewal alone is nothing new to show.
+    pub(super) fn landed(
+        &mut self,
+        fleet: &str,
+        statuses: &mut [ChannelStatus],
+        now: DateTime<Utc>,
+    ) {
         self.recovery
             .insert(fleet.to_owned(), recovery(statuses, now));
+        for status in statuses {
+            status.checked_at = None;
+        }
     }
 }
 
@@ -85,24 +101,27 @@ impl Feed {
         }
     }
 
-    /// Takes in `update`, and the `announced` fleets when it brings them.
-    pub(super) fn hear(
-        &mut self,
-        update: ChannelUpdate,
-        announced: BTreeSet<String>,
-        now: Instant,
-    ) {
+    /// Takes in `update`. Returns whether the operated fleets may have
+    /// changed and should be read.
+    pub(super) fn hear(&mut self, update: ChannelUpdate, now: Instant) -> bool {
         match update {
-            // Nothing is announced, so the clock covers this as well.
-            ChannelUpdate::AccessChanged if self.pace.announced.is_empty() => {}
-            ChannelUpdate::Announcing | ChannelUpdate::AccessChanged => {
-                self.pace.announced = announced;
+            ChannelUpdate::Announcing => {
+                self.pace.announcing = true;
                 self.pace.lost = None;
                 self.source_changed();
+                return true;
+            }
+            ChannelUpdate::AccessChanged => {
+                // A reply asked for before the change is not shown.
+                self.fetch = None;
+                self.reconnected.clear();
+                self.source_changed();
+                return self.pace.announcing;
             }
             ChannelUpdate::Changed(fleet) => self.fleet_changed(fleet),
             ChannelUpdate::Lost => self.stop_announcing(now),
         }
+        false
     }
 
     fn fleet_changed(&mut self, fleet: String) {
@@ -114,19 +133,22 @@ impl Feed {
 
     fn stop_announcing(&mut self, now: Instant) {
         // Until now the API's silence confirmed what was read.
-        for (fleet, at) in &mut self.confirmed {
-            if self.pace.announced.contains(fleet) && !self.failed_reads.contains(fleet) {
+        let mut confirmed = std::mem::take(&mut self.confirmed);
+        for (fleet, at) in &mut confirmed {
+            if self.announced(fleet) {
                 *at = now;
             }
         }
-        if !std::mem::take(&mut self.pace.announced).is_empty() {
+        self.confirmed = confirmed;
+        if std::mem::take(&mut self.pace.announcing) {
             self.pace.lost = Some(now);
         }
     }
 
     /// Whether the API would have said so, had `fleet` changed since its read.
     pub(super) fn announced(&self, fleet: &str) -> bool {
-        self.pace.announced.contains(fleet) && !self.failed_reads.contains(fleet)
+        let pace = &self.pace;
+        pace.announcing && pace.operated.contains(fleet) && !self.failed_reads.contains(fleet)
     }
 
     /// The fleets to read now.
@@ -146,7 +168,8 @@ impl Feed {
         let (from, delay) = if pace.changed.contains(fleet) {
             (checked, BURST)
         } else if !self.announced(fleet) {
-            (pace.lost.map_or(checked, |lost| lost.max(checked)), POLL)
+            let lost = pace.lost.filter(|_| pace.operated.contains(fleet));
+            (lost.map_or(checked, |lost| lost.max(checked)), POLL)
         } else if pace.views.is_empty() {
             return false;
         } else {

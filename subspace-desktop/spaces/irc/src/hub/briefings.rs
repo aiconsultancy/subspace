@@ -171,21 +171,6 @@ pub(crate) fn history_page(
     Some(page)
 }
 
-/// A transport failure may retain a same-reader snapshot. Refusals,
-/// invalid replies, unsupported routes and lost sessions must evict it.
-/// A fleet that was not read keeps what it had.
-fn refresh(previous: &Items, reads: Reads) -> Items {
-    let mut items = previous.clone();
-    for (fleet, read) in reads {
-        match read {
-            Ok(values) => _ = items.insert(fleet, values),
-            Err(error) if transient(&error) => {}
-            Err(_) => _ = items.remove(&fleet),
-        }
-    }
-    items
-}
-
 impl Feed {
     fn display_coverage(&self, fleet: &str, connected: bool, status: &ChannelStatus) -> Coverage {
         match coverage(!self.failed_reads.contains(fleet), status) {
@@ -212,6 +197,8 @@ impl Feed {
         }
     }
 
+    /// A transport failure may retain a same-reader snapshot. Refusals,
+    /// invalid replies, unsupported routes and lost sessions must evict it.
     fn evict_refused(&mut self, fleet: &str, error: &Error) -> bool {
         if transient(error) {
             return false;
@@ -221,51 +208,52 @@ impl Feed {
         self.items.remove(fleet).is_some()
     }
 
-    /// Takes in one read of some or all fleets; the others keep what they had.
-    fn apply(&mut self, mut reads: Reads) -> bool {
+    /// Takes in one read of some or all fleets; the others keep what they
+    /// had. Returns whether there is anything new to show.
+    fn apply(&mut self, reads: Reads) -> bool {
         let now = Instant::now();
-        let mut first = false;
-        for fleet in reads.keys() {
-            first |= self.checked.insert(fleet.clone(), now).is_none();
-        }
-        // A pre-reconnect result cannot introduce requests or announcements.
-        // Honour access refusals, but retain the previous view on stale success.
-        reads.retain(|fleet, result| result.is_err() || !self.reconnected.contains(fleet));
-        let prior_failed = self.failed_reads.clone();
-        let awaited = !self.awaiting_snapshot.is_empty();
-        for (fleet, read) in &reads {
-            self.record(fleet, read, now);
-        }
-        let result = refresh(&self.items, reads);
-        self.confirmed.retain(|fleet, _| result.contains_key(fleet));
-        let changed = first || awaited || self.failed_reads != prior_failed || self.items != result;
-        self.items = result;
         let reconnected = std::mem::take(&mut self.reconnected);
-        self.checked.retain(|fleet, _| !reconnected.contains(fleet));
-        changed || !reconnected.is_empty()
+        let mut news = !reconnected.is_empty();
+        for (fleet, read) in reads {
+            // A pre-reconnect result cannot introduce requests or announcements.
+            // Honour access refusals, but retain the previous view on stale success.
+            let stale = reconnected.contains(&fleet);
+            if !stale {
+                news |= self.checked.insert(fleet.clone(), now).is_none();
+            }
+            if !stale || read.is_err() {
+                news |= self.land(fleet, read, now);
+            }
+        }
+        news
     }
 
-    fn record(&mut self, fleet: &str, read: &Result<Vec<ChannelStatus>, Error>, now: Instant) {
-        match read {
-            Ok(list) => {
-                let routes = list
-                    .iter()
-                    .filter(|s| s.enabled)
-                    .map(|s| s.ship_id.clone())
-                    .collect();
-                self.enabled.insert(fleet.to_owned(), routes);
-                self.failed_reads.remove(fleet);
-                self.awaiting_snapshot.remove(fleet);
-                self.confirmed.insert(fleet.to_owned(), now);
-                self.pace.landed(fleet, list, chrono::Utc::now());
-            }
+    fn land(
+        &mut self,
+        fleet: String,
+        read: Result<Vec<ChannelStatus>, Error>,
+        now: Instant,
+    ) -> bool {
+        let mut list = match read {
+            Ok(list) => list,
             Err(error) => {
-                self.failed_reads.insert(fleet.to_owned());
-                if !transient(error) {
-                    self.enabled.remove(fleet);
-                }
+                let evicted = self.evict_refused(&fleet, &error);
+                return self.failed_reads.insert(fleet) || evicted;
             }
-        }
+        };
+        let routes = list
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.ship_id.clone())
+            .collect();
+        self.enabled.insert(fleet.clone(), routes);
+        self.confirmed.insert(fleet.clone(), now);
+        self.pace.landed(&fleet, &mut list, chrono::Utc::now());
+        let failed = self.failed_reads.remove(&fleet);
+        let awaited = self.awaiting_snapshot.remove(&fleet);
+        let changed = self.items.get(&fleet) != Some(&list);
+        self.items.insert(fleet, list);
+        failed || awaited || changed
     }
 
     fn expire(&mut self, now: Instant) -> bool {

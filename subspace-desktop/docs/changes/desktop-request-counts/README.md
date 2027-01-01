@@ -20,20 +20,23 @@ and starts no timer, so its tests let ten minutes pass at once. The stream
 says in its `ready` event whether it announces statuses. An older API does
 not, or refuses a stream without a project, and keeps the 15 second clock.
 
-| Ten idle minutes, three fleets | Before | After |
+| Ten idle minutes, three fleets, Channels out of sight | Before | After |
 |---|---:|---:|
 | Status reads | 120 | 15 |
 | Streams opened, and fleet roles read with each | 0 | 4 + 4 |
 
 The API ends a stream within three minutes, and all fleets are read when the
-next one opens. `ten_idle_minutes_read_the_fleets_only_as_the_stream_opens`
-counts both columns.
+next one opens.
+`ten_idle_minutes_out_of_sight_read_the_fleets_only_as_the_stream_opens`
+counts both columns. With Channels in front each fleet is also read at least
+every two minutes.
 
 An officer renews its status about once a minute and the API announces a
 renewal only when a reader would see a difference. A request that comes from
 the tracker rather than from the officer, such as a decision assigned to the
 reader, is announced with that renewal. It can take a minute instead of 15
-seconds unless Issues follows its project.
+seconds unless Issues follows its project, and up to three minutes, when the
+next stream opens, if the officer has stopped.
 
 ## Access before Issues opens
 

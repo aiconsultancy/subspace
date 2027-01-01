@@ -59,28 +59,26 @@ fn listen(cx: &mut Context<Hub>) -> Task<()> {
                 && let Some(mut updates) = client.follow_channel_statuses()
             {
                 while let Some(update) = updates.next().await {
-                    hear(&this, &client, update, cx).await;
+                    _ = this.update(cx, |hub, cx| hear(hub, &client, update, cx));
                 }
-                hear(&this, &client, ChannelUpdate::Lost, cx).await;
+                _ = this.update(cx, |hub, cx| hear(hub, &client, ChannelUpdate::Lost, cx));
             }
             cx.background_executor().timer(ASK_AGAIN).await;
         }
     })
 }
 
-async fn hear(this: &WeakEntity<Hub>, client: &Client, update: ChannelUpdate, cx: &mut AsyncApp) {
-    let announced = match update {
-        ChannelUpdate::Announcing | ChannelUpdate::AccessChanged => {
-            let client = client.clone();
-            let read = cx.background_spawn(async move { client.announced_fleets() });
-            // Without an answer every fleet stays on the clock.
-            read.await.unwrap_or_default()
-        }
-        ChannelUpdate::Changed(_) | ChannelUpdate::Lost => Default::default(),
-    };
-    _ = this.update(cx, |hub, _| {
-        hub.briefings.hear(update, announced, Instant::now());
-    });
+fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>) {
+    if !hub.briefings.hear(update, Instant::now()) {
+        return;
+    }
+    let client = client.clone();
+    let read = cx.background_spawn(async move { client.announced_fleets() });
+    hub.briefings.pace.roles = Some(cx.spawn(async move |this, cx| {
+        // Without an answer every fleet stays on the clock.
+        let operated = read.await.unwrap_or_default();
+        _ = this.update(cx, |hub, _| hub.briefings.pace.operated = operated);
+    }));
 }
 
 async fn read_fleets(

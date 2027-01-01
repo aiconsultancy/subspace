@@ -101,6 +101,9 @@ fn observe_workspace(window: &mut Window, cx: &mut Context<Irc>) -> Vec<Subscrip
         }),
         cx.observe_window_activation(window, |board, window, cx| {
             board.window_active = window.is_window_active();
+            if board.active && board.window_active {
+                read_statuses_again(board, cx);
+            }
             publish_visible(board, cx);
         }),
         // A fleet's own channels' rows take the universe's words on Save.
@@ -110,6 +113,14 @@ fn observe_workspace(window: &mut Window, cx: &mut Context<Irc>) -> Vec<Subscrip
             }
         }),
     ]
+}
+
+/// The computer may have slept or changed networks. Ages stand still
+/// meanwhile, and a stream that is gone counts as open for a while.
+fn read_statuses_again(board: &Irc, cx: &mut Context<Irc>) {
+    if let Some(hub) = &board.hub {
+        hub.update(cx, |hub, _| hub.briefings.source_changed());
+    }
 }
 
 /// Follows the process hub: it starts after the board in some launches and

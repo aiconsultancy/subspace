@@ -62,25 +62,6 @@ fn refreshing_a_catalogue_does_not_repeat_alerts_or_revive_expired_data() {
     assert!(!feed.expire(Instant::now()));
 }
 
-#[test]
-fn keep_only_same_reader_data_on_transient_failures() {
-    use subspace_api_client::Error;
-    let base = super::Items::from([("fleet".into(), vec![fixture(None)])]);
-    let update = |error| super::refresh(&base, [("fleet".into(), Err(error))].into());
-    let offline = update(Error::Network);
-    assert_eq!(offline["fleet"][0].freshness, "current");
-    assert_eq!(offline["fleet"][0].current, base["fleet"][0].current);
-    for failure in [
-        Error::SignInNeeded,
-        Error::Forbidden,
-        Error::NotFound,
-        Error::Unsupported,
-        Error::InvalidResponse,
-    ] {
-        assert!(update(failure).is_empty());
-    }
-}
-
 fn fixture(ship: Option<&str>) -> ChannelStatus {
     serde_json::from_value(json!({
         "shipId":ship,"enabled":true,"freshness":"current",

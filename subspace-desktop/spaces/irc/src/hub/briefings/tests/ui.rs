@@ -77,17 +77,57 @@ fn announced_statuses_are_read_by_age_only_while_channels_shows(cx: &mut gpui_ki
         assert_eq!(hub.briefings.due(now), fleets);
         hub.briefings
             .apply([("aurora".into(), Ok(vec![fixture(None)]))].into());
-        let announced = fleets.clone().into();
-        hub.briefings
-            .hear(ChannelUpdate::Announcing, announced, now);
+        hub.briefings.hear(ChannelUpdate::Announcing, now);
+        hub.briefings.pace.operated = fleets.clone().into();
         hub.briefings.pace.begin(&fleets);
         assert!(hub.briefings.due(soon).is_empty());
         assert_eq!(hub.briefings.due(later), fleets);
     });
+    let soon_due = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.run_until_parked();
+        hub.update(cx, |hub, _| {
+            let due = hub.briefings.due(soon);
+            hub.briefings.pace.begin(&due);
+            due
+        })
+    };
+    // The computer may have slept before the window came back to the front.
+    cx.deactivate_window();
+    assert!(soon_due(cx).is_empty());
+    cx.update(|window, _| window.activate_window());
+    assert_eq!(soon_due(cx), ["aurora"]);
+
     board.update_in(cx, |board, window, cx| board.deactivate(window, cx));
     hub.read_with(cx, |hub, _| assert!(hub.briefings.due(later).is_empty()));
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    assert!(soon_due(cx).is_empty(), "Channels is not in front");
     board.update_in(cx, |board, window, cx| board.activate(window, cx));
     hub.read_with(cx, |hub, _| assert_eq!(hub.briefings.due(soon), ["aurora"]));
+}
+
+#[gpui_kit::test]
+fn a_reply_asked_for_before_an_access_change_is_not_shown(cx: &mut gpui_kit::TestAppContext) {
+    use std::time::{Duration, Instant};
+    use subspace_api_client::channel_status::ChannelUpdate;
+
+    let (_board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
+    hub.update(cx, |hub, cx| {
+        hub.briefings.scope = Scope::read(hub, cx);
+        hub.briefings.fetch = Some(cx.spawn(async move |this, cx| {
+            let reply = cx.background_executor().timer(Duration::from_secs(1));
+            reply.await;
+            _ = this.update(cx, |hub, _| {
+                hub.briefings
+                    .apply([("aurora".into(), Ok(vec![fixture(None)]))].into())
+            });
+        }));
+        hub.briefings
+            .hear(ChannelUpdate::AccessChanged, Instant::now());
+    });
+    cx.executor().advance_clock(Duration::from_secs(2));
+    cx.run_until_parked();
+    hub.read_with(cx, |hub, _| assert!(hub.briefings.actions().is_empty()));
 }
 
 #[gpui_kit::test]

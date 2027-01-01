@@ -85,9 +85,11 @@ While it runs with verified fleet memberships, Channels follows
 that its statuses changed. It reads every fleet when that stream opens, when
 access changes, when a person opens or returns to Channels or opens Status, and
 on live issue and decision hints in the subscribed projects and local pull
-request changes. Bursts within one second share a read. While Channels is in
-front, a fleet is also read again before the first of its officers is overdue,
-at least every two minutes: an officer that stops renewing announces nothing.
+request changes. Bursts within one second share a read. A reply that was asked
+for before access changed is dropped. While Channels is in front, a fleet is
+also read again just after the first of its officers is overdue and at least
+every two minutes, since an officer that stops renewing announces nothing, and
+when its window comes back to the front, as after the computer slept.
 Behind another Space nothing is read by age. The API announces the fleets a
 person operates (`GET /api/v1/me/fleets`). One they only observe is read every
 15 seconds, and so is every fleet after a failed read, while the stream is down
