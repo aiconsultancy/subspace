@@ -2,7 +2,7 @@
 use gpui_kit::TestAppContext;
 
 use super::fixture;
-use crate::hub::briefings::Scope;
+use crate::hub::briefings::{Error, Feed, Scope};
 
 #[gpui_kit::test]
 fn announced_statuses_are_read_by_age_only_while_channels_shows(cx: &mut TestAppContext) {
@@ -98,4 +98,92 @@ fn returning_to_status_requests_fresh_actions_without_sending_a_message(cx: &mut
         assert_eq!(h.briefings.due(soon), ["aurora"]);
         assert_eq!(h.sent().len(), before);
     });
+}
+
+fn three_fleets() -> Scope {
+    Scope {
+        account: Some(1),
+        actor: "alice".into(),
+        selection: "first".into(),
+        revision: 1,
+        fleets: ["aurora", "borealis", "corona"].map(String::from).into(),
+    }
+}
+
+#[test]
+fn a_sign_in_that_ended_hides_every_fleet_and_no_access_to_one_hides_that_one() {
+    use std::time::{Duration, Instant};
+    use subspace_api_client::channel_status::ChannelUpdate;
+
+    let fleets = three_fleets().fleets;
+    let mut feed = Feed::default();
+    feed.rebind(Some(three_fleets()));
+    feed.hear(ChannelUpdate::Announcing, Instant::now());
+    feed.pace.operated = fleets.iter().cloned().collect();
+    let read = |feed: &mut Feed, refusal: Option<Error>| {
+        let reads = fleets.iter().map(|fleet| match refusal {
+            Some(error) if fleet == "borealis" => (fleet.clone(), Err(error)),
+            _ => (fleet.clone(), Ok(vec![fixture(None)])),
+        });
+        feed.apply(reads.collect());
+    };
+    // The fleets shown, and those due soon and after a turn of the clock.
+    let state = |feed: &mut Feed| {
+        feed.pace.begin(&fleets);
+        let due = |after| feed.due(Instant::now() + Duration::from_secs(after)).len();
+        [feed.items.len(), due(5), due(20)]
+    };
+    for error in [Error::Forbidden, Error::NotFound] {
+        read(&mut feed, None);
+        assert_eq!(state(&mut feed), [3, 0, 0]);
+        read(&mut feed, Some(error));
+        assert_eq!(state(&mut feed), [2, 0, 1]);
+    }
+    assert!(feed.sign_in_ended(Instant::now()));
+    assert_eq!(state(&mut feed), [0, 0, 3]);
+    assert!(!feed.sign_in_ended(Instant::now()), "nothing new to show");
+    read(&mut feed, None);
+    assert_eq!(state(&mut feed), [3, 0, 0]);
+}
+
+#[gpui_kit::test]
+fn a_refused_sign_in_clears_the_screen_and_a_refused_fleet_leaves_the_other(
+    cx: &mut TestAppContext,
+) {
+    use crate::hub::briefings::polling::poll;
+    use subspace_framework::client_test_support::Mock;
+
+    let (_board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
+    for (status, shown) in [(404, 1), (401, 0)] {
+        let mock = Mock::new(move |request| match request.path.as_str() {
+            "/api/v1/me/initiatives" => (
+                200,
+                r#"{"items":[{"id":"initiative-aurora","name":"Fallow Reach","channels":"",
+                    "effectiveFleetIds":["aurora","borealis"]}]}"#
+                    .into(),
+            ),
+            "/api/v1/fleets/aurora" => (200, r#"{"id":"aurora","name":"Aurora"}"#.into()),
+            "/api/v1/fleets/borealis" => (200, r#"{"id":"borealis","name":"Borealis"}"#.into()),
+            path if path.contains("borealis") => (status, String::new()),
+            _ => (503, String::new()),
+        });
+        let client =
+            subspace_api_client::Client::loopback(&format!("{}/api", mock.base_url()), None)
+                .unwrap();
+        hub.update(cx, |hub, cx| {
+            let initiatives = client.member_initiatives();
+            hub.initiatives.catalog.clone().update(cx, |catalog, cx| {
+                catalog.set_memberships_for_test(Some("fixture-user".into()), initiatives, cx)
+            });
+            hub.briefings.rebind(Scope::read(hub, cx));
+            let read = |fleet: &str| (fleet.to_owned(), Ok(vec![fixture(None)]));
+            hub.briefings.apply(["aurora", "borealis"].map(read).into());
+            hub.briefings.checked.clear();
+            poll(hub, || Ok(client), cx);
+            assert!(hub.briefings.fetch.is_some());
+        });
+        cx.run_until_parked();
+        let items = hub.read_with(cx, |hub, _| hub.briefings.items.len());
+        assert_eq!(items, shown, "after {status}");
+    }
 }

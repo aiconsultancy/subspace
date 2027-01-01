@@ -5639,6 +5639,7 @@ export interface components {
             title: string;
             /** @enum {string} */
             status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+            version: number;
             decidedOn: string;
             madeBy: components["schemas"]["ReferenceCardPerson"] | null;
             madeByAgentName: string | null;
@@ -5676,8 +5677,41 @@ export interface components {
                 total: number;
                 done: number;
             } | null;
-            assignee: components["schemas"]["ReferenceCardPerson"] | null;
-            owner: components["schemas"]["ReferenceCardPerson"] | null;
+            assignee: components["schemas"]["ReferenceCardMember"] | null;
+            owner: components["schemas"]["ReferenceCardMember"] | null;
+            priority: number;
+            dueDate: string | null;
+            readyForAgents: boolean;
+            pullRequestSummary: {
+                total: number;
+                open: number;
+                closed: number;
+                merged: number;
+                closingPending: number;
+                lastObservedAt: string;
+            } | null;
+            lastActivity: {
+                kind: string;
+                occurredAt: string;
+                actor: {
+                    /** @enum {string} */
+                    type: "human" | "agent" | "integration";
+                    person: components["schemas"]["ReferenceCardMember"] | null;
+                    label: string | null;
+                };
+            } | null;
+        };
+        ReferenceCardMember: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+            isFormerMember: boolean;
+            /** @enum {string} */
+            kind: "human" | "agent";
+            agent: {
+                /** @enum {string} */
+                rank: "rearAdmiral" | "captain" | "crew";
+            } | null;
         };
         PullRequestCard: {
             repository: string;

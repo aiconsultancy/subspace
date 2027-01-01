@@ -102,7 +102,8 @@ A disabled, missing or unsupported route leaves the transcript available.
 A transient failure keeps the last successful projection for that reader
 and marks it unverified for up to ten minutes from the last successful
 read, or from when the stream that vouched for it dropped. A refusal, account change or loss of verified membership removes
-access to the projection. No briefing or request body
+access to the projection. No access to one fleet removes that fleet; a sign-in
+that ended removes all of them at once. No briefing or request body
 is written to the transcript or its local cache. History reads use
 `GET /api/v1/fleets/{id}/channel-status` with an optional ship ID and
 exclusive revision cursor.

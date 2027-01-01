@@ -7,6 +7,14 @@ use subspace_api_client::{Client, Error};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
 pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
+    poll(hub, Client::new, cx);
+}
+
+pub(super) fn poll(
+    hub: &mut Hub,
+    connect: impl FnOnce() -> Result<Client, Error> + Send + 'static,
+    cx: &mut Context<Hub>,
+) {
     if hub.briefings.expire(Instant::now()) {
         cx.notify();
     }
@@ -28,12 +36,11 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     }
     feed.pace.begin(&fleets);
     feed.fetch = Some(cx.spawn(async move |this, cx| {
-        let mut reads = read_fleets(&this, &scope, &fleets, cx).await;
-        // Fleets are left out only when the account is gone.
-        for fleet in fleets {
-            let gone = || Answer::now(Err(Error::SignInNeeded));
-            reads.entry(fleet).or_insert_with(gone);
-        }
+        let client = cx.background_spawn(async move { connect().ok() }).await;
+        let reads = match client {
+            Some(client) => read_fleets(&this, &client, (&scope, &fleets), cx).await,
+            None => None,
+        };
         _ = this.update(cx, |hub, cx| {
             if hub.briefings.scope.as_ref() != Some(&scope) {
                 return;
@@ -42,7 +49,11 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
             if Scope::read(hub, cx).as_ref() != Some(&scope) {
                 return;
             }
-            if hub.briefings.take_in(reads) {
+            let news = match reads {
+                Some(reads) => hub.briefings.take_in(reads),
+                None => hub.briefings.sign_in_ended(Instant::now()),
+            };
+            if news {
                 announce(hub, cx);
                 cx.notify();
             }
@@ -82,24 +93,22 @@ fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>
     }));
 }
 
+/// None when the sign-in has ended, and then also for the fleets already read.
 async fn read_fleets(
     this: &WeakEntity<Hub>,
-    scope: &Scope,
-    fleets: &[String],
+    client: &Client,
+    (scope, fleets): (&Scope, &[String]),
     cx: &mut AsyncApp,
-) -> Reads {
+) -> Option<Reads> {
     let mut result = BTreeMap::new();
-    let Some(client) = cx.background_spawn(async { Client::new().ok() }).await else {
-        return result;
-    };
     for fleet in fleets {
         let reader = client.clone();
         let id = fleet.clone();
         let read = cx
             .background_spawn(async move { reader.channel_statuses(&id) })
             .await;
-        if client.account_changed() {
-            return BTreeMap::new();
+        if client.account_changed() || matches!(read, Err(Error::SignInNeeded)) {
+            return None;
         }
         // Honour refusals immediately, but announce successful reads together.
         if let Err(error) = &read {
@@ -114,7 +123,7 @@ async fn read_fleets(
         // The others may take long, and this one ages meanwhile.
         result.insert(fleet.clone(), Answer::now(read));
     }
-    result
+    Some(result)
 }
 
 fn announce(hub: &mut Hub, cx: &mut Context<Hub>) {

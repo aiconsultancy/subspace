@@ -13,7 +13,6 @@ type Tables = Pick<
   | "labels"
   | "comments"
   | "todos"
-  | "issueActivity"
   | "issueRelations"
   | "states"
   | "pullRequestLinks"
@@ -42,7 +41,6 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     labels,
     comments,
     todos,
-    issueActivity,
     issueRelations,
     states,
     pullRequestLinks,
@@ -50,7 +48,7 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     projectRepositories,
   } = schema;
 
-  /** The organisation and issue-id scope shared by the label, worker and head reads. */
+  /** The organisation and issue-id scope shared by the label and worker reads. */
   const issueScope = (table: Scoped, ids: readonly string[]) =>
     and(eq(table.organisationId, organisationId), inArray(table.issueId, ids));
 
@@ -128,7 +126,6 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
       filter: (ids: readonly string[]) => issueScope(issueLabels, ids),
     },
     workerFilter: (workers: Scoped, ids: readonly string[]) => issueScope(workers, ids),
-    headFilter: (ids: readonly string[]) => issueScope(issueActivity, ids),
     pulls: {
       join: and(
         eq(pullRequests.organisationId, organisationId),

@@ -1,12 +1,13 @@
 //! A verified captain's IRC message points to a proposal the API can answer.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, Task};
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::{DecisionDetail, DecisionStatus};
+use subspace_api_client::reference_cards::{Answer, DecisionCard};
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::{DECISION_QUESTION_TAG, Line, Target};
 
@@ -16,10 +17,16 @@ use crate::markup::Ref;
 use crate::state::Entry;
 use crate::transcript::RowContext;
 
+mod clock;
 mod view;
+pub(crate) use clock::Clock;
 
 const RECENT_QUESTIONS: usize = 12;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(20);
+/// How long a decision goes without being read in full while its version stays
+/// the same. A version says nothing of who may see what it asks to approve, of
+/// an archived project or of a captain's new IRC account.
+const WHOLE_FOR: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Default)]
 pub(crate) struct Questions(HashMap<i64, Entity<Question>>);
@@ -81,6 +88,7 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         conversation.decision_questions.0.clear();
         return;
     };
+    let person = hub.decision_support.is_person();
     let Some(buffer) = hub.state.buffer(&conversation.buffer) else {
         return;
     };
@@ -97,6 +105,7 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         sources.contains_key(seq) && !question.read(cx).client.account_changed()
     });
     let owner = cx.entity().downgrade();
+    let mut added = Vec::new();
     for (seq, source) in sources {
         conversation
             .decision_questions
@@ -109,8 +118,24 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
                         cx.emit(ConversationEvent::Open(Ref::Decision(decision)))
                     });
                 };
-                cx.new(|cx| Question::new(source, client.clone(), Box::new(open), cx))
+                let question =
+                    cx.new(|cx| Question::new(source, client.clone(), Box::new(open), cx));
+                added.push(question.downgrade());
+                question
             });
+    }
+    // Who is signed in can be known later than what was asked.
+    for question in conversation.decision_questions.0.values() {
+        question.update(cx, |question, cx| {
+            if question.may_answer != person {
+                question.may_answer = person;
+                cx.notify();
+            }
+        });
+    }
+    if !added.is_empty() {
+        let hub = conversation.hub.clone();
+        hub.update(cx, |hub, cx| clock::add(hub, added, cx));
     }
 }
 
@@ -130,53 +155,18 @@ struct Question {
     selected: Option<String>,
     may_answer: bool,
     error: Option<&'static str>,
-    _refresh: Task<()>,
+    /// Whether the decision is not this message's, or cannot be read.
+    refused: bool,
+    /// When it was last read in full. None when it is to be read again.
+    whole: Option<Instant>,
+    reading: Option<Task<()>>,
     _expiry: Option<Task<()>>,
     sending: Option<Task<()>>,
 }
 
 impl Question {
     fn new(source: Source, client: Client, open: OpenDecision, cx: &mut Context<Self>) -> Self {
-        let reference = source.decision.clone();
-        let reader = client.clone();
-        let refresh = cx.spawn(async move |this, cx| {
-            let profile = reader.clone();
-            let human = cx
-                .background_spawn(async move { profile.me().is_ok_and(|me| me.kind == "human") })
-                .await;
-            loop {
-                if reader.account_changed() {
-                    break;
-                }
-                let client = reader.clone();
-                let id = reference.clone();
-                let detail = cx
-                    .background_spawn(async move { client.decision(&id) })
-                    .await;
-                let pending = this.update(cx, |this, cx| {
-                    this.may_answer = human;
-                    match detail {
-                        Ok(detail) if this.source.matches(&detail) => this.apply(detail, cx),
-                        Ok(_) | Err(Error::NotFound | Error::Forbidden) => {
-                            this.detail = None;
-                            this._expiry = None;
-                            cx.notify();
-                            return false;
-                        }
-                        Err(_) => {}
-                    }
-                    cx.notify();
-                    this.detail
-                        .as_ref()
-                        .is_none_or(|detail| detail.status == DecisionStatus::Proposed)
-                });
-                if !matches!(pending, Ok(true)) {
-                    break;
-                }
-                cx.background_executor().timer(REFRESH_INTERVAL).await;
-            }
-        });
-        Self {
+        let mut question = Self {
             source,
             client,
             open,
@@ -184,9 +174,69 @@ impl Question {
             selected: None,
             may_answer: false,
             error: None,
-            _refresh: refresh,
+            refused: false,
+            whole: None,
+            reading: None,
             _expiry: None,
             sending: None,
+        };
+        question.read(cx);
+        question
+    }
+
+    fn read(&mut self, cx: &mut Context<Self>) {
+        let (client, id) = (self.client.clone(), self.source.decision.clone());
+        let read = cx.background_spawn(async move { client.decision(&id) });
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let detail = read.await;
+            _ = this.update(cx, |this, cx| this.land(detail, cx));
+        }));
+    }
+
+    fn land(&mut self, detail: Result<DecisionDetail, Error>, cx: &mut Context<Self>) {
+        self.reading = None;
+        match detail {
+            Ok(detail) if self.source.matches(&detail) => {
+                self.whole = Some(cx.background_executor().now());
+                self.apply(detail, cx);
+            }
+            Ok(_) | Err(Error::NotFound | Error::Forbidden) => {
+                self.refused = true;
+                self.detail = None;
+                self._expiry = None;
+            }
+            Err(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// The decision, while it waits for an answer as far as is known.
+    fn waits_for(&self) -> Option<String> {
+        let detail = self.detail.as_ref();
+        let waits = detail.is_none_or(|detail| detail.status == DecisionStatus::Proposed);
+        (waits && !self.refused && !self.client.account_changed())
+            .then(|| self.source.decision.clone())
+    }
+
+    /// Reads the decision in full unless `card` shows that it is as held.
+    fn check(&mut self, card: Answer<DecisionCard>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let fresh = |at: &Instant| now.duration_since(*at) < WHOLE_FOR;
+        let held = self
+            .detail
+            .as_ref()
+            .filter(|_| self.whole.is_some_and(|at| fresh(&at)));
+        let current = match card {
+            Some(Ok(card)) => held.is_some_and(|held| {
+                card.version.is_some() && (held.version, held.status) == (card.version, card.status)
+            }),
+            // It is asked for again on the next turn of the clock.
+            Some(Err(error)) => !matches!(error, Error::NotFound | Error::Forbidden),
+            None => false,
+        };
+        // The person may have answered while the card was on its way.
+        if !current && self.reading.is_none() && self.waits_for().is_some() {
+            self.read(cx);
         }
     }
 
@@ -257,15 +307,17 @@ impl Question {
                 this.sending = None;
                 match result {
                     Ok(detail) => this.apply(detail, cx),
-                    Err(_)
+                    Err(_) => {
+                        this.whole = None;
                         if this
                             .detail
                             .as_ref()
-                            .is_some_and(|detail| this.active(detail)) =>
-                    {
-                        this.error = Some("The answer could not be confirmed. Check the decision.")
+                            .is_some_and(|detail| this.active(detail))
+                        {
+                            this.error =
+                                Some("The answer could not be confirmed. Check the decision.")
+                        }
                     }
-                    Err(_) => {}
                 }
                 cx.notify();
             });

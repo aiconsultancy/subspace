@@ -97,8 +97,8 @@ only a stream tells of a change. It is asked for again when a stream opens that
 does not resume, when access changes and after a 401 or 403. An answer that one
 of these overtakes on its way is not used.
 
-Nothing else rests on it. Who is signed in, whose draft this is and what
-somebody may see is asked each time, as before, and a document write asks again
+The calls for cards below also rest on it, and nothing else does. Who is signed
+in, whose draft this is and what somebody may see is asked each time, as before, and a document write asks again
 before it is sent. Each write of a draft follows a read of that draft, which
 finds an ended sign-in or a lost service as well.
 
@@ -127,6 +127,52 @@ which reads it first.
 
 `rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed`
 counts them for ten rows.
+
+## References
+
+Each issue and decision that a transcript mentions was read as a whole record.
+They now come as cards from `POST /api/v1/resolve`, one call for all that a
+frame shows, and one for all that an open thread reads again every 30 seconds.
+A card has everything that the label and the hover card show, so hovering reads
+nothing. The preview of a document shows the start of its text and is still read
+from the document.
+
+| A transcript with 20 references | Before | After |
+|---|---:|---:|
+| Issues | 20 | 1 |
+| Decisions | 20 | 1 |
+
+`the_references_of_one_request_take_one_call` and
+`all_decisions_of_a_frame_take_one_call_and_hovering_none` count them.
+
+An API without `referenceCards` among its features is read as before, and so is
+one that cannot tell its features for the moment. So is a reference that gets no
+card that the desktop can read, and every one when the call itself is not found,
+as from a server of an earlier build.
+
+## Decision questions
+
+A captain's question was read every 20 seconds for as long as it was open, up to
+12 in each conversation. All open questions of all conversations now share one
+clock (`decision_questions/clock.rs`) and one call for their cards. Only one
+whose card has another version or status is read in full, as is one that could
+not be read before, or whose answer could not be confirmed.
+
+| Ten minutes, 12 open questions | Before | After |
+|---|---:|---:|
+| Decisions read | 372 | 12 |
+| Calls for cards | 0 | 30 |
+| Reads of who is signed in | 12 | 1 |
+
+`ten_minutes_take_one_small_call_for_each_turn_of_the_clock` counts them, and
+one more read of `GET /api/v1/me` for the features, which all calls share until
+a stream opens that does not resume. Without a stream, each call asks for them
+first.
+
+A version says nothing of an archived project, of a document to approve that
+the person may no longer see or of a captain's new IRC account. Each open
+question is therefore read in full every 15 minutes as well. Until then its card
+can offer an answer that the API refuses.
 
 ## Screenshots
 

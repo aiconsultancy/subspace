@@ -1,5 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/sqlite-core";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { sqliteReferenceIds } from "../../db/reference-ids";
 import type { SqliteDatabase } from "../../db/sqlite";
@@ -55,40 +54,21 @@ function labelRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly str
     .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
 }
 
-/** The newest activity per issue, by creation time and then ID, as PostgreSQL's DISTINCT ON picks it. */
-export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) {
-  const other = alias(sqlite.issueActivity, "other");
-  return db
-    .select()
-    .from(sqlite.issueActivity)
-    .where(
-      and(
-        facts.headFilter(batch),
-        eq(
-          sqlite.issueActivity.id,
-          db
-            .select({ id: other.id })
-            .from(other)
-            .where(
-              and(
-                eq(other.organisationId, sqlite.issueActivity.organisationId),
-                eq(other.issueId, sqlite.issueActivity.issueId),
-                // Keep the ordered lookup on the covering head index. Only candidates
-                // for the latest entry need a primary-key check for import bookkeeping.
-                sql`not exists (select 1 from ${sqlite.issueActivity} as imported
-                   where imported.id = ${other.id} and imported.organisation_id = ${other.organisationId}
-                   and imported.kind = 'comment.created'
-                   and imported.data->>'imported' is not null)`,
-              ),
-            )
-            .orderBy(desc(other.createdAt), desc(other.id))
-            .limit(1),
-        ),
-      ),
-    );
-}
+/** The newest activity of each issue, as PostgreSQL picks it: one step into the index for each. */
+export const headRowsQuery = (db: SqliteReader, organisationId: string, batch: readonly string[]) =>
+  db.select().from(sqlite.issueActivity).where(sql`${sqlite.issueActivity.id} in (select (
+      select entry.id from ${sqlite.issueActivity} as entry
+      where entry.organisation_id = ${sqlite.issues.organisationId}
+        and entry.issue_id = ${sqlite.issues.id}
+        and (entry.kind <> 'comment.created' or entry.data->>'imported' is null)
+      order by entry.created_at desc, entry.id desc limit 1
+    ) from ${sqlite.issues}
+    where ${and(
+      eq(sqlite.issues.organisationId, organisationId),
+      inArray(sqlite.issues.id, [...batch]),
+    )})`);
 
-function pullRows(
+export function pullRows(
   db: SqliteReader,
   facts: SnapshotQueries,
   batch: readonly string[],
@@ -123,7 +103,7 @@ function readSqliteIssueFacts(
     const counts = yield* db.all<SnapshotCount>(
       facts.counts(sqliteReferenceIds, ids, parents, visible),
     );
-    const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, facts, batch));
+    const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, organisationId, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferencesWith(
       sqliteWorkReferenceStore(db),
