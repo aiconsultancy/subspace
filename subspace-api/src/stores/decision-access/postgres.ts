@@ -11,6 +11,7 @@ import {
   readableProjectIds,
 } from "../../initiative-policy";
 import { documents, issueDocuments, issues, users } from "../../schema";
+import { issueDocumentVisible } from "../documents/issue-home";
 import { type ApprovalTargetRef, approvalTargetQueries } from "./query";
 import { hasDesignApprovalEvidenceWith } from "../human-approvals/policy";
 import type { ApprovalDocument } from "./policy";
@@ -103,7 +104,8 @@ export function decisionApprovalReadsPostgres(
         .where(
           and(
             target.scope(org, ref),
-            target.visible(
+            issueDocumentVisible(
+              { issueDocuments },
               readableProjectIds(member, policy),
               readableIssueExists(member, policy, documents.homeIssueId),
             ),

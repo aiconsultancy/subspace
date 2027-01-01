@@ -3,14 +3,12 @@ import { expect, onTestFinished, vi } from "vitest";
 import { keepSharedReads } from "@/app/shared-reads.ts";
 
 import { liveTestTransport } from "./live-transport.ts";
-import { createTestServices, signInAs } from "./services.ts";
+import { createPageServices } from "./services.ts";
 
 /** A session whose stream is open and shared reads are kept, with the reads that `show` puts on screen. */
 export async function openSession() {
   const live = liveTestTransport();
-  const services = createTestServices({ transport: live.transport });
-
-  await signInAs(services);
+  const services = await createPageServices({ transport: live.transport });
 
   const stops = [
     keepSharedReads(services),

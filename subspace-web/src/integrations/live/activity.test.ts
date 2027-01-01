@@ -21,6 +21,7 @@ const issue = (action: string): LiveEvent => ({
 const decision = (action: string | null): LiveEvent => ({
   type: "decisionChanged",
   decisionId: "decision-1",
+  identifier: "D-00001-PLAT",
   action,
 });
 

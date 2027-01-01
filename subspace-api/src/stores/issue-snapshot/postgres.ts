@@ -158,7 +158,7 @@ function readPostgresIssueFacts(
 }
 
 /** Traverses active descendants in the database and returns at most `maxProgressSamples` per issue. */
-function readPostgresIssueProgress(
+export function readPostgresIssueProgress(
   db: PgDatabase,
   organisationId: string,
   ids: readonly string[],

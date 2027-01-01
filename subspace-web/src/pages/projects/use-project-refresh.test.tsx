@@ -66,7 +66,7 @@ describe("an open project's overview", () => {
     act(() => {
       live.change("PLAT", "issue-1", "PLAT-1", "commentCreated");
       live.change("PLAT", "issue-1", "PLAT-1", "issueTodoCompleted");
-      live.decisionChanged("decision-1", "comment.created");
+      live.decisionChanged("decision-1", "D-00001-PLAT", "comment.created");
     });
     await act(told);
     await settled();

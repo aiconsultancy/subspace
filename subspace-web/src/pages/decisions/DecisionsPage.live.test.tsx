@@ -64,7 +64,11 @@ describe("the decisions log while the stream is open", () => {
     const counts = countRequests(server.events, "/api/v1/decisions/counts");
 
     act(() => {
-      live.decisionChanged("logged-elsewhere", "comment.created");
+      live.decisionChanged(
+        "logged-elsewhere",
+        "D-90001-PLAT",
+        "comment.created",
+      );
     });
     await act(told);
     await waitFor(() => {
@@ -73,7 +77,11 @@ describe("the decisions log while the stream is open", () => {
     expect([lists(), counts()]).toStrictEqual([0, 0]);
 
     act(() => {
-      live.decisionChanged("logged-elsewhere", "decision.logged");
+      live.decisionChanged(
+        "logged-elsewhere",
+        "D-90001-PLAT",
+        "decision.logged",
+      );
     });
 
     await expect(newRow()).resolves.toBeVisible();

@@ -251,12 +251,20 @@ describe("LiveUpdates", () => {
     live.watch(["PLAT"]);
     await settle(250);
 
-    for (const change of [{ decisionId, action: "comment.created" }, {}])
+    const identifier = "D-00001-PLAT";
+    const comment = { decisionId, identifier, action: "comment.created" };
+
+    for (const change of [comment, {}])
       streams[0]?.send("decisionChanged", JSON.stringify(change));
 
     expect(events).toStrictEqual([
-      { type: "decisionChanged", decisionId, action: "comment.created" },
-      { type: "decisionChanged", decisionId: null, action: null },
+      { type: "decisionChanged", ...comment },
+      {
+        type: "decisionChanged",
+        decisionId: null,
+        identifier: null,
+        action: null,
+      },
     ]);
   });
 

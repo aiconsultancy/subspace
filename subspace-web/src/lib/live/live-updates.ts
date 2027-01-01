@@ -71,6 +71,7 @@ export type LiveEvent =
   | {
       readonly type: "decisionChanged";
       readonly decisionId: string | null;
+      readonly identifier: string | null;
       /** What happened, such as `comment.created`; null from an API that does not say. */
       readonly action: string | null;
     }
@@ -477,10 +478,13 @@ export class LiveUpdates {
       }
 
       case "decisionChanged": {
-        const { decisionId, action } = parseChange(event.data) ?? {};
+        const { decisionId, identifier, action } =
+          parseChange(event.data) ?? {};
+
         this.#emit({
           type: "decisionChanged",
           decisionId: typeof decisionId === "string" ? decisionId : null,
+          identifier: typeof identifier === "string" ? identifier : null,
           action: typeof action === "string" ? action : null,
         });
 

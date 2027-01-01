@@ -10,7 +10,6 @@ import {
   deleteChatWith,
   digest,
   readChatUploadWith,
-  resolveChatUploadWith,
 } from "../src/media";
 import { type Member } from "../src/identity";
 import { Database, databaseLayer } from "../src/db";
@@ -475,19 +474,11 @@ function chatUploadStoreTests(open: () => Promise<Store>) {
     });
   });
 
-  test("resolves references as available, missing or expired", async () => {
+  test("refuses an upload once it has expired", async () => {
     const created = await create(fixture.uploader, input(id()));
-    const resolve = () =>
-      store.run(({ chats, reads }) =>
-        Effect.forEach([created.reference, "missing"], (reference) =>
-          resolveChatUploadWith(reads, chats, fixture.uploader, reference),
-        ),
-      );
-    expect((await resolve()).map(({ status }) => status)).toEqual(["available", "missing"]);
 
     setSystemTime(new Date(Date.now() + 31 * dayMilliseconds));
     try {
-      expect((await resolve()).map(({ status }) => status)).toEqual(["expired", "missing"]);
       await expect(lookup(fixture.uploader, created.reference)).rejects.toMatchObject({
         status: 410,
         detail: "This upload has expired.",

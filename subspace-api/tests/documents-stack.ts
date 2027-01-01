@@ -4,6 +4,7 @@
  */
 import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
+import type { Tracer } from "effect";
 import type { mcpTools } from "../src/mcp-tools";
 import { agentKey, agentToken } from "./certificates";
 import { entraTenant, isolatedDatabase, signedInPerson, startApi } from "./entra-stack";
@@ -58,13 +59,16 @@ async function database(engine: Engine) {
   };
 }
 
-export async function documentsStack(engine: Engine) {
+export async function documentsStack(engine: Engine, tracer?: Tracer.Tracer) {
   const tenant = await entraTenant();
   const { drop, url, env, run } = await database(engine);
   const api = await startApi(
     url,
     { ...tenant.env, ...env, ENTRA_ADMIN_ROLE: adminRole, AGENT_TOKEN_AUDIENCE: audience },
     tenant.fetchRemote,
+    undefined,
+    undefined,
+    tracer,
   );
   const person = async (name: string, roles: string[] = []): Promise<Caller> => {
     const { id, token } = await signedInPerson(tenant, api, name, roles);

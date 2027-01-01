@@ -4421,7 +4421,21 @@ input in order, including duplicates.
   `approved`. In other cases the review is null. A `missing` card has a
   null `pullRequest`.
 
-Inaccessible references have the same status as unknown references.
+- An `issue` card answers an issue key such as `PLAT-12`, or an earlier key of a
+  moved issue. It has the current key, type, title, summary, state, archive and
+  last activity times, parent, assignee and owner, and a tracker's progress.
+- A `decision` card answers an identifier such as `D-00042-PLAT`, or a UUID. It
+  has the identifier, title, status, date and maker, and the design revision
+  that the decision approves when the caller can read that document.
+- A `document` card answers a reference such as `PLAT-DOC-4`. It has the
+  reference, title, type and latest revision number.
+- These three cards are `available` when the record's own endpoint would answer
+  the caller, archived records included. A `missing` card has a null `issue`,
+  `decision` or `document`. `GET /api/v1/me` lists `referenceCards` in
+  `features` when they are served.
+
+Any other text gives a `missing` `chatUpload` card. Inaccessible references have
+the same status as unknown references.
 
 ## Images and files in IRC
 

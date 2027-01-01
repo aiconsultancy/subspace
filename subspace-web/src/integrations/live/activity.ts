@@ -26,7 +26,7 @@ export const affectsInbox: Affects = ({ type }, badges) =>
  * only with a new report.
  */
 export const affectsChannelStatuses: Affects = (event) =>
-  changesDecision(event) ||
+  (event.type === "decisionChanged" && changesDecision(event.action)) ||
   (event.type === "issueChanged" &&
     changedPart(event.change.action) === "issue");
 

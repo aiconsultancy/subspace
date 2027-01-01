@@ -8,18 +8,15 @@ import { refQuery } from "@/integrations/refs/queries.ts";
 import { openSession } from "@/test/live-session.ts";
 import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
+import { withoutReferenceCards } from "@/test/reference-cards.ts";
 
-import type { IssueDetail } from "@/integrations/issues/types.ts";
-
-describe("an issue and its tile", () => {
-  it.each([
-    { read: "first", cached: [] },
-    { read: "later", cached: [{ title: "Cached title" }] },
-  ])(
-    "both show the title that changed during a $read read",
-    async ({ cached }) => {
+describe("an issue's tile, from an API without cards", () => {
+  it.each(["change", "reconnect"] as const)(
+    "has the new title after a %s while an older read of the issue is slow",
+    async (event) => {
+      await withoutReferenceCards();
+      const { body } = await call<object>("/issues/PLAT-31");
       const { api, queryClient, show, stream } = await openSession();
-      const { body } = await call<IssueDetail>("/issues/PLAT-31");
       const detail = issueQuery(api, "PLAT-31");
 
       const tile = refQuery(apiRefResolver(api, queryClient), {
@@ -28,42 +25,43 @@ describe("an issue and its tile", () => {
       });
 
       const started = Promise.withResolvers<undefined>();
-      const answer = Promise.withResolvers<undefined>();
-      const titles = ["Old title"];
+      const slow = Promise.withResolvers<undefined>();
+
+      const title = (query: typeof detail | typeof tile) =>
+        queryClient.getQueryData<{ title: string }>(query.queryKey)?.title;
 
       server.use(
-        http.get("*/api/v1/issues/PLAT-31", async () => {
-          const title = titles.at(-1);
+        http.get(
+          "*/api/v1/issues/PLAT-31",
+          async () => {
+            started.resolve(undefined);
+            await slow.promise;
 
-          started.resolve(undefined);
-          await answer.promise;
-
-          return HttpResponse.json({ ...body, title });
-        }),
+            return HttpResponse.json({ ...body, title: "Old title" });
+          },
+          { once: true },
+        ),
+        http.get("*/api/v1/issues/PLAT-31", () =>
+          HttpResponse.json({ ...body, title: "New title" }),
+        ),
       );
-
-      for (const data of cached)
-        queryClient.setQueryData<unknown>(detail.queryKey, data, {
-          updatedAt: 1,
-        });
 
       // The tile is idle: it has what an earlier page read.
       queryClient.setQueryData<unknown>(tile.queryKey, { title: "Old title" });
-      show(new QueryObserver(queryClient, { ...detail, staleTime: 1000 }));
       show(new QueryObserver(queryClient, tile));
+      show(new QueryObserver(queryClient, detail));
       await started.promise;
 
-      titles.push("New title");
-      stream.change("PLAT", body.id, "PLAT-31");
-      answer.resolve(undefined);
-
+      stream[event]("PLAT", "issue-31", "PLAT-31");
       await vi.waitFor(() => {
-        expect(queryClient.getQueryData(detail.queryKey)?.title).toBe(
-          "New title",
-        );
-        expect(queryClient.isFetching()).toBe(0);
+        expect(title(tile)).toBe("New title");
       });
-      expect(queryClient.getQueryData(tile.queryKey)?.title).toBe("New title");
+      expect(title(detail)).toBeUndefined();
+
+      slow.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(title(detail)).toBe("New title");
+      });
     },
   );
 });
