@@ -12,6 +12,7 @@ import { useFleetScope } from "./use-fleet-scope.ts";
 import { countComms } from "./comms-count.ts";
 import { openRequests } from "./requests.ts";
 import { useShellChats } from "./use-shell-chats.ts";
+import { useStatusCheck } from "./use-status-check.ts";
 
 /** How often the roles and the count are read; an open Channels page reads the count more often. */
 const refreshMs = 60_000;
@@ -43,6 +44,8 @@ export function useAllComms(detailed: boolean) {
     refreshMs,
     detailed,
   );
+
+  useStatusCheck(detailed && listed.length > 0);
 
   const messages = useShellChats(operated, listed, dataUpdatedAt, error);
 

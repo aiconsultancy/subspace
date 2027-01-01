@@ -72,6 +72,22 @@ function keepResult({
   );
 }
 
+/** How many requests wait in each fleet that the person operates, in one read. */
+export function channelRequestCountsQuery(api: ApiClient) {
+  return queryOptions({
+    queryKey: channelKeys.counts,
+    meta: { live: true },
+    networkMode: "always",
+    queryFn: async ({ signal }) => {
+      const { items } = await api.unwrap(
+        api.client.GET("/api/v1/me/channel-request-counts", { signal }),
+      );
+
+      return items;
+    },
+  });
+}
+
 /** One request for the rail, refreshed by the same events as full statuses. */
 export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const { api } = useServices();
@@ -79,9 +95,7 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const interval = useBadgeInterval(refreshMs);
 
   const result = useQuery({
-    queryKey: channelKeys.counts,
-    meta: { live: true },
-    networkMode: "always",
+    ...channelRequestCountsQuery(api),
     enabled,
     refetchInterval: ({
       state,
@@ -92,13 +106,6 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
         return refreshMs;
 
       return Math.max(1000, state.dataUpdatedAt + interval - Date.now());
-    },
-    queryFn: async ({ signal }) => {
-      const { items } = await api.unwrap(
-        api.client.GET("/api/v1/me/channel-request-counts", { signal }),
-      );
-
-      return items;
     },
   });
 
@@ -158,7 +165,9 @@ export function statusInterval(
 /**
  * The statuses of every channel in these fleets, by fleet. Callers share one
  * read per fleet: the shortest `refreshMs` on screen sets the pace, and
- * nothing is read while the page is hidden.
+ * nothing is read while the page is hidden. While the stream sends the counts,
+ * a fleet is read only when one of its leases ends: `useStatusCheck` covers
+ * the rest.
  */
 export function useChannelStatuses(
   fleetIds: readonly string[],
@@ -183,7 +192,7 @@ export function useChannelStatuses(
         };
       }) =>
         state.error === null && state.dataUpdatedAt && interval > refreshMs
-          ? statusInterval(state.data, interval, state.dataUpdatedAt)
+          ? statusInterval(state.data, Infinity, state.dataUpdatedAt)
           : refreshMs,
     })),
     combine: (results) =>
