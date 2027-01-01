@@ -67,7 +67,6 @@ impl Decisions {
             DecisionUpdate::Changed(hint) if hint.touches_comments() => self.read_comments(cx),
             // A page read reads the comments again too.
             DecisionUpdate::Changed(_) | DecisionUpdate::Resumed => self.read_page(cx),
-            DecisionUpdate::Opened | DecisionUpdate::AccessChanged | DecisionUpdate::Lost => {}
         }
     }
 }

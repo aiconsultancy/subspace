@@ -73,7 +73,6 @@ pub(crate) struct Hub {
     pub issues: IssueReferences,
     pub pull_requests: PullRequestReferences,
     pub decision_support: crate::decision_references::Support,
-    pub decision_questions: crate::decision_questions::Changes,
     /// Which message keeps each reference's tile, per conversation.
     pub tiles: crate::tiles::Sessions,
     /// Clock sampled by the existing drain timer, never by tile rendering.
@@ -308,7 +307,6 @@ impl Hub {
             issues: IssueReferences::default(),
             pull_requests: PullRequestReferences::default(),
             decision_support: Default::default(),
-            decision_questions: Default::default(),
             tiles: crate::tiles::Sessions::default(),
             now: Utc::now(),
             captain_notifications: Default::default(),
@@ -525,7 +523,7 @@ impl Hub {
         self.state.apply(event, now)
     }
 
-    pub(crate) fn in_view(&self, buffer: &BufferKey) -> bool {
+    fn in_view(&self, buffer: &BufferKey) -> bool {
         self.visible.as_ref() == Some(buffer) || self.delivery.shown.contains(buffer)
     }
 

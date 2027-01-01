@@ -134,29 +134,6 @@ label that says less is marked `IssueSummary::partial`. An issue that was only
 mentioned enters the local search index with its title and summary, without its
 description.
 
-## Decision questions
-
-A question from a captain was read every 20 seconds for as long as it was open,
-up to 12 in each conversation. The hub now follows one update stream for the
-projects of all open questions (`decision_questions/changes.rs`). A question is
-read when the stream announces it, when access changes, as a stream opens, when
-its time for an answer in chat runs out, and when the person comes back to the
-conversation after more than 20 seconds.
-
-| Ten minutes, 12 open questions | Before | After |
-|---|---:|---:|
-| Questions read | 372 | 60 |
-| Reads of who is signed in | 12 | 1 |
-| Streams opened | 0 | 4 |
-
-`ten_minutes_read_the_open_questions_only_as_a_stream_opens` counts them. 48 of
-the 60 are the reads after each of the four streams opened.
-
-The clock of 20 seconds stays where nothing tells of a change: for an API
-without `referenceCards`, which may be older than the announcements, for a
-project that is archived, after a read that failed, and while the stream is down
-or refused. A stream that was refused is asked for again after five minutes.
-
 ## Screenshots
 
 The menu of a row whose issue has not been read yet. Before, every listed issue
