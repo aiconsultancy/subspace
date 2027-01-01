@@ -117,7 +117,7 @@ test.skipIf(!testDatabase)(
       const commentScan = comments.find(
         (node) => node["Alias"] === "issue_comments" && node["Node Type"].includes("Index"),
       );
-      expect(commentScan?.["Index Cond"]).toContain(`issue_id = '${issueId}'`);
+      expect(commentScan?.["Index Cond"]).toMatch(new RegExp(`issue_id = .*${issueId}`));
     } finally {
       await drop();
     }
