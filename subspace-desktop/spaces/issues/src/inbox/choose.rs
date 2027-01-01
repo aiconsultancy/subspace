@@ -27,7 +27,7 @@ impl Issues {
         } else if event.modifiers().secondary(cx) {
             self.inbox.selection.toggle(id);
         } else {
-            self.select_inbox_row(id, cx);
+            return self.select_inbox_row(id, cx);
         }
         self.preview_selection(false, cx);
         cx.notify();
