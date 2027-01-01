@@ -22,17 +22,9 @@ export function RefText({ text }: RefTextProps) {
   const pattern = useRefPattern();
   const tokens = useMemo(() => tokeniseRefs(text, pattern), [text, pattern]);
 
-  const projectKeys = useMemo(
-    () =>
-      tokens.flatMap((token) =>
-        token.type === "ref" && token.ref.kind === "issue"
-          ? [token.ref.projectKey]
-          : [],
-      ),
-    [tokens],
+  useLiveRefs(
+    tokens.flatMap((token) => (token.type === "ref" ? [token.ref] : [])),
   );
-
-  useLiveRefs(projectKeys);
 
   return (
     <span>

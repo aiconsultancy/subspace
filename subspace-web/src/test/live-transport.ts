@@ -46,10 +46,10 @@ export function liveTestTransport(badges = false) {
     accessChanged: () => {
       streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
     },
-    decisionChanged: (decisionId?: string) => {
+    decisionChanged: (decisionId?: string, identifier?: string) => {
       streams.at(-1)?.onEvent({
         event: "decisionChanged",
-        data: JSON.stringify({ decisionId }),
+        data: JSON.stringify({ decisionId, identifier }),
         id: null,
       });
     },

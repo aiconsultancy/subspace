@@ -1,8 +1,9 @@
+import { readDecisionCard, readDetail } from "@/integrations/refs/cards.ts";
+import { isApiError } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
-  ApprovalTarget,
   ChangeAnswerBody,
   DecisionFilters,
   DecisionQuery,
@@ -98,12 +99,31 @@ export async function fetchDecision(
   );
 }
 
+/** What a decision's card says, from its detail: null when the person cannot open it. */
+async function readInFull(api: ApiClient, id: string, signal: AbortSignal) {
+  try {
+    const { choices, ...detail } = await fetchDecision(api, id, signal);
+
+    return detail.id === id
+      ? { ...detail, designApproval: choices?.designApproval ?? null }
+      : null;
+  } catch (error) {
+    if (isApiError(error, "notFound") || isApiError(error, "forbidden"))
+      return null;
+
+    throw error;
+  }
+}
+
 /** An issue can have proposed design decisions even without a required approval policy.
- * Only the detail has the target. Limit concurrent reads and recheck status on each one. */
+ * The list has no targets, so read each candidate's card and recheck its status there.
+ * Read those without one in full: all of them on an API without `cards`. Any other failure
+ * fails the whole check, so that the approvals of the last one stay. */
 export async function fetchDesignProposals(
   api: ApiClient,
   issue: string,
   signal: AbortSignal,
+  cards: boolean,
 ) {
   const { items, more } = await collectPages(
     async (page) =>
@@ -111,46 +131,40 @@ export async function fetchDesignProposals(
     { limit: decisionPageSize },
   );
 
-  const candidates = items.filter(
-    (item) => item.status === "proposed" && item.hasChoices,
+  const failure = new AbortController();
+  const ended = AbortSignal.any([signal, failure.signal]);
+
+  const proposals = await Promise.all(
+    items
+      .filter((item) => item.status === "proposed" && item.hasChoices)
+      .map(async ({ id }) => {
+        try {
+          const card = cards ? await readDecisionCard(api, id) : undefined;
+
+          return card === undefined
+            ? await readDetail(api, async () => {
+                ended.throwIfAborted();
+
+                return readInFull(api, id, ended);
+              })
+            : card;
+        } catch (error) {
+          // The reads that are left would only keep the page's tiles waiting.
+          failure.abort();
+          throw error;
+        }
+      }),
   );
 
-  const approvals: { identifier: string; target: ApprovalTarget }[] = [];
-  let incomplete = more;
-  const batchSize = 4;
+  const approvals = proposals.flatMap((proposal) => {
+    const target = proposal?.designApproval;
 
-  async function readBatch(start: number): Promise<void> {
-    signal.throwIfAborted();
-    const batch = candidates.slice(start, start + batchSize);
+    return proposal?.status === "proposed" && target?.issueId === issue
+      ? [{ identifier: proposal.identifier, target }]
+      : [];
+  });
 
-    if (batch.length === 0) return;
-
-    const details = await Promise.allSettled(
-      batch.map(async (item) => fetchDecision(api, item.id, signal)),
-    );
-
-    for (const [index, result] of details.entries()) {
-      if (
-        result.status === "rejected" ||
-        result.value.id !== batch[index]?.id
-      ) {
-        incomplete = true;
-        continue;
-      }
-
-      const { identifier, status, choices } = result.value;
-      const target = choices?.designApproval;
-
-      if (status === "proposed" && target?.issueId === issue)
-        approvals.push({ identifier, target });
-    }
-
-    await readBatch(start + batchSize);
-  }
-
-  await readBatch(0);
-
-  return { approvals, incomplete };
+  return { approvals, incomplete: more || proposals.includes(null) };
 }
 
 /** A decision's revisions, oldest first, every page up to the cap. */
