@@ -1,27 +1,53 @@
-import { describe, expect, test, setSystemTime } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  spyOn,
+  test,
+  setSystemTime,
+} from "bun:test";
 import { eq, sql, type SQL } from "drizzle-orm";
-import { Effect, Fiber, Option } from "effect";
+import { Effect, Exit, Fiber, Layer, Option, Scope, Tracer } from "effect";
 import { decodePull, recordPullRequestEvent } from "../src/github";
 import { githubConfig } from "../src/github-app";
 import { githubPollState, pollGitHubPass } from "../src/github-poll";
 import { recordReview } from "../src/stores/pull-reviews";
-import type { Maintenance, Publication, RequestLedger } from "../src/stores/channel-maintenance";
+import {
+  requestId,
+  storeRequests,
+  type Maintenance,
+  type Publication,
+  type RequestLedger,
+  type SavedAsk,
+} from "../src/stores/channel-maintenance";
+import { approvalTarget } from "../src/decision-choices";
+import { decisionApprovalReadsPostgres } from "../src/stores/decision-access/postgres";
+import { decisionApprovalReadsSqlite } from "../src/stores/decision-access/sqlite";
+import { postgresInitiativeAuthorisation } from "../src/stores/initiative-access/postgres";
+import { sqliteInitiativeAuthorisation } from "../src/stores/initiative-access/sqlite";
+import { getDecisionPostgres } from "../src/stores/decision-reads/postgres";
+import { getDecisionSqlite } from "../src/stores/decision-reads/sqlite";
 import {
   channelRequestCounts,
   channelStatus,
   channelStatuses,
   reconcileChannelStatus,
 } from "../src/channel-status";
-import { digest } from "../src/channel-status-sources";
+import { digest, requestOwner } from "../src/channel-status-sources";
 import { Database, databaseLayer } from "../src/db";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
 import { SelectedDatabase, onBackend } from "../src/db/selected";
+import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { decisionTextValues } from "../src/db/sqlite-decision-text";
 import { issueTextValues, workflowStateNameValues } from "../src/db/sqlite-issue-text";
 import * as sqlite from "../src/db/sqlite-schema";
 import { shipNameValues } from "../src/db/sqlite-ship-name";
 import type { Member } from "../src/identity";
+import { moveIssue as moveBetweenProjects, previewMove } from "../src/moves";
 import * as postgres from "../src/schema";
 import {
   deadline,
@@ -32,7 +58,7 @@ import {
 } from "../src/stores/channel-status";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
-import { withSqlite } from "./local-sqlite";
+import { isolatedSqliteDatabase } from "./local-sqlite";
 import { verifyTerminalTransitions } from "./channel-terminal-transitions";
 
 const minute = 60_000;
@@ -223,6 +249,632 @@ function alter<Row extends Record<string, unknown> = Record<string, unknown>>(st
     sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
   });
 }
+function measured<A, E>(read: Effect.Effect<A, E, SelectedDatabase>) {
+  return Effect.gen(function* () {
+    const spans: Tracer.Span[] = [];
+    const result = yield* Effect.withTracer(
+      read,
+      Tracer.make({
+        span(options) {
+          const span = Tracer.nativeTracer.span(options);
+          spans.push(span);
+          return span;
+        },
+      }),
+    );
+    return {
+      result,
+      statements: spans.flatMap((span) => {
+        const statement = span.attributes.get("db.query.text");
+        return typeof statement === "string" ? [statement] : [];
+      }),
+    };
+  });
+}
+
+function addProject(
+  f: ReturnType<typeof fixture>,
+  key: string,
+  initiativeId: string | null = f.initiative.id,
+) {
+  return Effect.gen(function* () {
+    const project = {
+      ...f.project,
+      id: crypto.randomUUID(),
+      initiativeId,
+      key,
+      name: key,
+      defaultStateId: crypto.randomUUID(),
+      nextIssueNumber: 2,
+    };
+    const state = { ...f.states[0]!, id: project.defaultStateId, projectId: project.id };
+    const issue = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      projectId: project.id,
+      stateId: state.id,
+      identifier: `${key}-1`,
+    };
+    yield* onBackend({
+      postgres: (db) =>
+        db
+          .insert(postgres.projects)
+          .values(project)
+          .pipe(
+            Effect.andThen(db.insert(postgres.states).values(state)),
+            Effect.andThen(db.insert(postgres.issues).values(issue)),
+          ),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.projects)
+          .values(project)
+          .pipe(
+            Effect.andThen(
+              db.insert(sqlite.states).values({ ...state, ...workflowStateNameValues(state) }),
+            ),
+            Effect.andThen(
+              db.insert(sqlite.issues).values({ ...issue, ...issueTextValues(issue) }),
+            ),
+          ),
+    });
+    return issue;
+  });
+}
+
+function insertDecisions(rows: (typeof postgres.decisions.$inferInsert)[]) {
+  return onBackend({
+    postgres: (db) => db.insert(postgres.decisions).values(rows),
+    sqlite: ({ db }) =>
+      db
+        .insert(sqlite.decisions)
+        .values(rows.map((row) => ({ ...row, ...decisionTextValues(row) }))),
+  });
+}
+
+function insertApprovals(
+  f: ReturnType<typeof fixture>,
+  reader: Member,
+  approvals: readonly {
+    issue: typeof f.issue;
+    originalProjectId?: string;
+    projectId?: string;
+    number: number;
+    design?: boolean;
+  }[],
+) {
+  return Effect.gen(function* () {
+    const org = f.organisation.id;
+    const entries = approvals.map(({ issue, number, projectId, originalProjectId, design }) => {
+      const document = crypto.randomUUID();
+      const identifier = `D-${number}-WEB`;
+      const field = design ? "designApproval" : "documentApproval";
+      return {
+        document: {
+          id: document,
+          organisationId: org,
+          homeIssueId: issue.id,
+          authorId: f.owner.id,
+        },
+        metadata: {
+          id: document,
+          organisationId: org,
+          originalProjectId: originalProjectId ?? issue.projectId,
+          reference: `${issue.identifier}-S${number}`,
+          type: design ? ("design" as const) : ("spec" as const),
+        },
+        decision: {
+          ...f.decision,
+          id: crypto.randomUUID(),
+          identifier,
+          projectId: projectId ?? issue.projectId,
+          primaryIssueId: projectId ? null : issue.id,
+          assigneeId: reader.id,
+          choices: {
+            options: [
+              { id: "approve", label: "Approve" },
+              { id: "request-changes", label: "Request changes" },
+            ],
+            recommendedOptionId: "approve",
+            [field]: { issueId: issue.id, documentId: document, documentRevision: 1 },
+          },
+        },
+      };
+    });
+    const documents = entries.map((entry) => entry.document);
+    const metadata = entries.map((entry) => entry.metadata);
+    yield* onBackend({
+      postgres: (db) =>
+        db
+          .insert(postgres.documents)
+          .values(documents)
+          .pipe(Effect.andThen(db.insert(postgres.issueDocuments).values(metadata))),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.documents)
+          .values(documents)
+          .pipe(Effect.andThen(db.insert(sqlite.issueDocuments).values(metadata))),
+    });
+    yield* insertDecisions(entries.map((entry) => entry.decision));
+    return entries;
+  });
+}
+
+function channelReader(f: ReturnType<typeof fixture>, subject: string) {
+  const person = {
+    ...f.owner,
+    id: crypto.randomUUID(),
+    subject,
+    displayName: subject,
+    role: "member" as const,
+  };
+  return onBackend({
+    postgres: (db) => db.insert(postgres.users).values(person).returning(),
+    sqlite: ({ db }) => db.insert(sqlite.users).values(person).returning(),
+  }).pipe(Effect.map(([reader]) => reader!));
+}
+
+const decisionDetail = (reader: Member, id: string) =>
+  onBackend({
+    postgres: (db) => getDecisionPostgres(db, reader, id),
+    sqlite: ({ db }) => getDecisionSqlite(db, reader, id),
+  });
+
+function moveToProject(
+  owner: Member,
+  issue: ReturnType<typeof fixture>["issue"],
+  projectId: string,
+) {
+  const input = { destinationProjectId: projectId, version: 1 };
+  return previewMove(owner, issue.id, input).pipe(
+    Effect.flatMap(({ token }) => moveBetweenProjects(owner, issue.id, { ...input, token })),
+  );
+}
+
+function verifyApprovalPreload(
+  reader: Member,
+  decision: Effect.Success<ReturnType<typeof insertApprovals>>[number]["decision"],
+  otherIssue: ReturnType<typeof fixture>["issue"],
+  reference: string,
+) {
+  return Effect.gen(function* () {
+    const selected = yield* SelectedDatabase;
+    const { reads, policy } =
+      selected.backend === "postgres"
+        ? {
+            reads: decisionApprovalReadsPostgres(selected.db, reader),
+            policy: yield* postgresInitiativeAuthorisation(selected.db).load(reader),
+          }
+        : {
+            reads: decisionApprovalReadsSqlite(selected.db, reader),
+            policy: yield* sqliteInitiativeAuthorisation(selected.db).load(reader),
+          };
+    const approval = approvalTarget(decision.choices)!;
+    const { projectId } = decision;
+    const target = approval.target;
+    const changedIssue = { ...target, issueId: otherIssue.id };
+    const missingDocument = { ...target, documentId: crypto.randomUUID() };
+    const valid = { projectId, approval };
+    const requests = [
+      valid,
+      { ...valid, projectId: otherIssue.projectId },
+      { ...valid, approval: { ...approval, field: "documentApproval" as const } },
+      { ...valid, approval: { ...approval, target: { ...target, documentRevision: 2 } } },
+      { ...valid, approval: { ...approval, target: changedIssue } },
+      { ...valid, approval: { ...approval, target: missingDocument } },
+    ];
+    yield* reads.preloadTargets(
+      policy,
+      requests.map(({ approval }) => approval.target),
+    );
+    const hidden = { ...policy, grants: new Map(), projectGrants: new Map() };
+    yield* reads.preloadTargets(hidden, [target]);
+
+    const { result, statements } = yield* measured(
+      Effect.gen(function* () {
+        const documents = yield* Effect.forEach(requests, ({ projectId, approval }) =>
+          reads.currentDocument(projectId, approval),
+        );
+        const visibility = yield* Effect.all([
+          reads.canReadTarget(policy, target),
+          reads.canReadTarget(policy, changedIssue),
+          reads.canReadTarget(policy, missingDocument),
+          reads.canReadTarget(hidden, target),
+        ]);
+        return { documents: documents.map((document) => document?.reference), visibility };
+      }),
+    );
+    expect(result).toEqual({
+      documents: [reference, undefined, undefined, undefined, undefined, undefined],
+      visibility: [true, false, false, false],
+    });
+    expect(statements).toHaveLength(0);
+  });
+}
+
+function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
+  return Effect.gen(function* () {
+    const org = f.organisation.id;
+    const fleet = f.fleet.id;
+    const reader = yield* channelReader(f, "Reviewer");
+    const extra = yield* Effect.forEach(["DOC", "LOG", "OPS"], (key) => addProject(f, key));
+    const issues = [f.issue, ...extra];
+    yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role)
+      values (${org}, ${f.initiative.id}, ${reader.id}, 'contributor') returning user_id`);
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+      values (${org}, ${fleet}, ${reader.id}, 'admiral') returning user_id`);
+    let previous = 0;
+    let one = 0;
+    const approvals: Effect.Success<ReturnType<typeof insertApprovals>> = [];
+    for (const count of [0, 1, 20, 50]) {
+      if (count > previous) {
+        const batch = yield* insertApprovals(
+          f,
+          reader,
+          Array.from({ length: count - previous }, (_, offset) => {
+            const index = previous + offset;
+            return {
+              issue: issues[index % issues.length]!,
+              number: index + 100,
+              design: index === 0,
+            };
+          }),
+        );
+        approvals.push(...batch);
+      }
+      const { result, statements } = yield* measured(channelStatuses(reader, fleet));
+      if (count === 1) {
+        const approvalId = approvals[0]!.decision.id;
+        const detail = yield* decisionDetail(reader, approvalId);
+        const badge = yield* channelRequestCounts(reader, fleet);
+        expect(detail.canAnswer).toBe(true);
+        expect({ page: result.items[0]?.actions.map(({ id }) => id), badge: badge.items }).toEqual({
+          page: [approvalId],
+          badge: [{ fleetId: fleet, count: 1 }],
+        });
+      }
+      expect(result.items[0]?.actions).toHaveLength(count);
+      if (count === 1) one = statements.length;
+      if (count > 1) expect(statements).toHaveLength(one);
+      previous = count;
+    }
+
+    const first = approvals[0]!;
+    yield* verifyApprovalPreload(reader, first.decision, extra[0]!, first.metadata.reference);
+
+    // One named reviewer across four projects exercises the candidate policy as well.
+    yield* alter(sql`update projects set human_approval_approvers=${JSON.stringify({ spec: reader.id })}
+      where organisation_id=${org} returning id`);
+    const named = yield* measured(channelStatuses(reader, fleet));
+    expect(named.result.items[0]?.actions).toHaveLength(50);
+    yield* alter(
+      sql`update project_documents set revision_number=2 where id=${approvals[0]!.document.id} returning id`,
+    );
+    yield* alter(
+      sql`update issue_documents set type='design' where id=${approvals[1]!.document.id} returning id`,
+    );
+    yield* alter(
+      sql`update project_documents set archived_at=created_at where id=${approvals[2]!.document.id} returning id`,
+    );
+    const { items } = yield* channelStatuses(reader, fleet);
+    expect(items[0]?.actions.map((action) => action.reference).sort()).toEqual(
+      Array.from({ length: 47 }, (_, i) => `D-${i + 103}-WEB`),
+    );
+
+    const archivedIssue = issues[3]!;
+    const archived = approvals[3]!.decision;
+    const custom = approvals[5]!;
+    const typeId = crypto.randomUUID();
+    const catalogued = { id: typeId, organisationId: org, name: "Runbook" };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.projectDocumentTypes).values(catalogued),
+      sqlite: ({ db }) =>
+        db.insert(sqlite.projectDocumentTypes).values({
+          ...catalogued,
+          ...workflowStateNameValues(catalogued),
+        }),
+    });
+    yield* alter(sql`update projects
+      set human_approval_approvers=${JSON.stringify({ spec: reader.id, [typeId]: f.owner.id })}
+      where id=${custom.decision.projectId} returning id`);
+    yield* alter(sql`update project_documents set type_id=${typeId}
+      where id=${custom.document.id} returning id`);
+    yield* alter(
+      sql`update issues set archived_at=created_at where id=${archivedIssue.id} returning id`,
+    );
+    expect((yield* decisionDetail(reader, archived.id)).canAnswer).toBe(false);
+    expect((yield* decisionDetail(reader, custom.decision.id)).canAnswer).toBe(false);
+    const remaining = approvals
+      .slice(3)
+      .map(({ decision }) => decision)
+      .filter((d) => d.primaryIssueId !== archivedIssue.id && d.id !== custom.decision.id);
+    const page = yield* channelStatuses(reader, fleet);
+    const badge = yield* channelRequestCounts(reader, fleet);
+    expect(page.items[0]?.actions.map(({ id }) => id).sort()).toEqual(
+      remaining.map(({ id }) => id).sort(),
+    );
+    expect(badge.items).toEqual([{ fleetId: fleet, count: remaining.length }]);
+  });
+}
+
+const question = (assigneeId: string, issue?: { id: string; identifier: string }): SavedAsk => ({
+  id: crypto.randomUUID(),
+  assigneeId,
+  kind: "question",
+  reference: issue?.identifier ?? "channel",
+  title: "Which date?",
+  origin: "fixture",
+  issueId: issue?.id ?? null,
+  issue: issue?.identifier ?? null,
+  createdAt: "2026-01-02T00:00:00.000Z",
+});
+
+const saveAsks = (org: string, fleet: string, actions: RequestLedger["actions"]) =>
+  onBackend({
+    postgres: (db) => storeRequests({ backend: "postgres", db }, org, fleet, null, { actions }),
+    sqlite: ({ db }) =>
+      db.transaction((tx) =>
+        storeRequests({ backend: "sqlite", db: tx }, org, fleet, null, { actions }),
+      ),
+  });
+
+function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral: Member) {
+  return Effect.gen(function* () {
+    const org = owner.organisationId;
+    const fleet = f.fleet.id;
+    const fleets = [fleet, ...Array.from({ length: 4 }, () => crypto.randomUUID())];
+    const second = fleets[1]!;
+    const third = fleets[2]!;
+    for (const [i, id] of fleets.slice(1).entries()) {
+      yield* alter(sql`insert into fleets (id, organisation_id, slug, name)
+        values (${id}, ${org}, ${`fleet-${i}`}, ${`Fleet ${i}`}) returning id`);
+      yield* alter(sql`insert into initiative_fleets (organisation_id, initiative_id, fleet_id)
+        values (${org}, ${f.initiative.id}, ${id}) returning fleet_id`);
+    }
+    const extraIssues = fleets.slice(1).map((_, index) => ({
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: index + 2,
+      identifier: `WEB-${index + 2}`,
+    }));
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(extraIssues),
+      sqlite: ({ db }) =>
+        db
+          .insert(sqlite.issues)
+          .values(extraIssues.map((issue) => ({ ...issue, ...issueTextValues(issue) }))),
+    });
+    const issues = [f.issue, ...extraIssues];
+    const pulls = issues.map((_, index) => ({
+      id: crypto.randomUUID(),
+      organisationId: org,
+      repository: "example/app",
+      number: index + 8,
+      title: "Change",
+      state: "open" as const,
+      isDraft: false,
+      headBranch: "task",
+      baseBranch: "main",
+      githubUpdatedAt: new Date("2026-01-02T00:00:00Z"),
+    }));
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.pullRequests).values(pulls),
+      sqlite: ({ db }) => db.insert(sqlite.pullRequests).values(pulls),
+    });
+    const asks: SavedAsk[] = [];
+    for (const [index, pull] of pulls.entries()) {
+      const issue = issues[index]!;
+      yield* alter(sql`insert into issue_pull_request_links
+        (organisation_id, issue_id, pull_request_id, kind, sources)
+        values (${org}, ${issue.id}, ${pull.id}, 'mentions', '[]') returning issue_id`);
+      asks.push({
+        ...question(owner.id, issue),
+        kind: "merge",
+        reference: `${pull.repository}#${pull.number}`,
+        pullId: pull.id,
+      });
+    }
+    let previous = 0;
+    let withLinks = 0;
+    for (const count of [0, 1, 2, 5]) {
+      for (let i = previous; i < count; i++) yield* saveAsks(org, fleets[i]!, [asks[i]!]);
+      const { result, statements } = yield* measured(channelRequestCounts(owner));
+      expect(result.items).toHaveLength(fleets.length);
+      expect(new Map(result.items.map(({ fleetId, count }) => [fleetId, count]))).toEqual(
+        new Map(fleets.map((id, index) => [id, index < count ? 2 : 1])),
+      );
+      if (count === 1) withLinks = statements.length;
+      if (count > 1) expect(statements).toHaveLength(withLinks);
+      previous = count;
+    }
+    expect((yield* channelStatus(owner, fleet, {})).actions.map(({ id }) => id).sort()).toEqual(
+      [f.decision.id, requestId(null, asks[0]!.id)].sort(),
+    );
+    for (const issue of extraIssues)
+      yield* alter(sql`delete from issues where id=${issue.id} returning id`);
+    yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
+    yield* alter(
+      sql`delete from initiative_fleets where initiative_id=${f.initiative.id} returning fleet_id`,
+    );
+
+    const reader = yield* channelReader(f, "Admiral");
+    const observer = yield* channelReader(f, "Observer");
+    const projectReader = yield* channelReader(f, "Project reader");
+    const moved = crypto.randomUUID();
+    const hidden = crypto.randomUUID();
+    yield* alter(sql`insert into initiatives (id, organisation_id, owner_id, fleet_id, name) values
+      (${moved}, ${org}, ${owner.id}, ${fleet}, 'Moved'),
+      (${hidden}, ${org}, ${owner.id}, null, 'Hidden') returning id`);
+    const movedIssue = yield* addProject(f, "MOVED", moved);
+    const hiddenIssue = yield* addProject(f, "HIDDEN", hidden);
+    const localIssue = yield* addProject(f, "LOCAL");
+    yield* alter(sql`insert into initiative_memberships (organisation_id, initiative_id, user_id, role) values
+      (${org}, ${f.initiative.id}, ${reader.id}, 'contributor'),
+      (${org}, ${moved}, ${reader.id}, 'contributor'),
+      (${org}, ${f.initiative.id}, ${observer.id}, 'viewer') returning user_id`);
+    yield* alter(sql`insert into project_memberships (organisation_id, project_id, user_id, role)
+      values (${org}, ${localIssue.projectId}, ${projectReader.id}, 'viewer') returning user_id`);
+    yield* alter(sql`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role) values
+      (${org}, ${fleet}, ${reader.id}, 'admiral'),
+      (${org}, ${second}, ${reader.id}, 'admiral'),
+      (${org}, ${third}, ${reader.id}, 'admiral'),
+      (${org}, ${fleet}, ${observer.id}, 'observer'),
+      (${org}, ${fleet}, ${projectReader.id}, 'admiral') returning user_id`);
+    const addressed = {
+      ...question(reader.id),
+      origin: requestOwner(fleet, admiral.id, "rearAdmiral", null),
+    };
+    const other = question(observer.id);
+    const stale = question(reader.id, movedIssue);
+    const local = question(reader.id, localIssue);
+    const unrouted = question(reader.id);
+    const direct = question(projectReader.id, localIssue);
+    const neighbour = question(projectReader.id, f.issue);
+    yield* saveAsks(org, fleet, [addressed, other, stale, local, direct, neighbour]);
+    yield* saveAsks(org, third, [unrouted]);
+    const directPage = yield* channelStatus(projectReader, fleet, {});
+    expect(directPage.actions.map(({ id }) => id)).toEqual([requestId(null, direct.id)]);
+    expect((yield* channelRequestCounts(projectReader, fleet)).items).toEqual([
+      { fleetId: fleet, count: 1 },
+    ]);
+    const beforeMove = yield* measured(channelStatus(reader, fleet, {}));
+    const beforeCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect(beforeMove.result.actions.map(({ id }) => id)).toContain(requestId(null, local.id));
+    expect(beforeCount.result.items).toEqual([{ fleetId: fleet, count: 3 }]);
+    const readsPulls = ({ statements }: { statements: string[] }) =>
+      statements.some((statement) => statement.includes("join issue_pull_request_links"));
+    expect([beforeMove, beforeCount].map(readsPulls)).toEqual([false, false]);
+
+    const linkAsk = (ask: SavedAsk, issue: typeof localIssue) =>
+      Effect.gen(function* () {
+        const pull = pulls[0]!;
+        yield* alter(sql`insert into project_repositories (organisation_id, project_id, repository)
+          values (${org}, ${issue.projectId}, ${pull.repository}) returning project_id`);
+        yield* alter(sql`insert into issue_pull_request_links
+          (organisation_id, issue_id, pull_request_id, kind, sources)
+          values (${org}, ${issue.id}, ${pull.id}, 'mentions', '[]') returning issue_id`);
+        return {
+          ...ask,
+          kind: "merge" as const,
+          reference: `${pull.repository}#${pull.number}`,
+          pullId: pull.id,
+        };
+      });
+    const localPull = yield* linkAsk(local, localIssue);
+    yield* saveAsks(org, fleet, [addressed, other, stale, localPull]);
+    const linkedCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect(linkedCount.result.items).toEqual([{ fleetId: fleet, count: 3 }]);
+    expect(readsPulls(linkedCount)).toBe(true);
+    yield* moveToProject(owner, localIssue, movedIssue.projectId);
+    const afterMove = yield* measured(channelStatus(reader, fleet, {}));
+    const afterCount = yield* measured(channelRequestCounts(reader, fleet));
+    expect({
+      page: afterMove.result.actions.map(({ id }) => id).sort(),
+      badge: afterCount.result.items,
+      pullReads: [afterMove, afterCount].map(readsPulls),
+    }).toEqual({
+      page: [requestId(null, addressed.id), requestId(null, stale.id)].sort(),
+      badge: [{ fleetId: fleet, count: 2 }],
+      pullReads: [false, false],
+    });
+    const routedPull = yield* linkAsk(stale, movedIssue);
+    yield* saveAsks(org, fleet, [
+      addressed,
+      other,
+      stale,
+      { ...routedPull, id: crypto.randomUUID() },
+    ]);
+    expect((yield* channelRequestCounts(reader, fleet)).items).toEqual([
+      { fleetId: fleet, count: 3 },
+    ]);
+    yield* alter(sql`update initiatives set fleet_id=${second} where id=${moved} returning id`);
+
+    const decision = {
+      ...f.decision,
+      id: crypto.randomUUID(),
+      identifier: "D-00002-MOVED",
+      projectId: movedIssue.projectId,
+      primaryIssueId: movedIssue.id,
+      assigneeId: reader.id,
+    };
+    yield* insertDecisions([decision]);
+    const approvals = yield* insertApprovals(f, reader, [
+      { issue: movedIssue, projectId: f.project.id, number: 200 },
+      { issue: f.issue, originalProjectId: hiddenIssue.projectId, number: 201 },
+      {
+        issue: hiddenIssue,
+        originalProjectId: f.project.id,
+        projectId: f.project.id,
+        number: 203,
+      },
+    ]);
+    // The reader sees the decision, but not what it asks about a document whose issue is hidden.
+    const hiddenTarget = approvals[2]!.decision.id;
+    expect((yield* decisionDetail(reader, hiddenTarget)).choices).toBeNull();
+    const first = yield* channelStatus(reader, fleet, {});
+    expect(first.actions.map(({ id }) => id)).toEqual([requestId(null, addressed.id)]);
+    const next = yield* channelStatus(reader, second, {});
+    expect(next.actions.map(({ id }) => id)).toEqual([decision.id]);
+    const rerouted = yield* measured(channelRequestCounts(reader));
+    expect(rerouted.result.items).toEqual([
+      { fleetId: fleet, count: first.actions.length },
+      { fleetId: second, count: next.actions.length },
+      { fleetId: third, count: 0 },
+    ]);
+    expect(readsPulls(rerouted)).toBe(false);
+    for (const { decision: approval } of approvals) {
+      const single = yield* decisionDetail(reader, approval.id);
+      expect(single.canAnswer).toBe(false);
+      expect(first.actions.some(({ id }) => id === approval.id)).toBe(single.canAnswer);
+    }
+    const observed = yield* measured(channelStatus(observer, fleet, {}));
+    expect(observed.result.actions.map(({ id }) => id)).toEqual([requestId(null, other.id)]);
+    expect(observed.statements.some((s) => s.includes("identifier as reference from issues"))).toBe(
+      false,
+    );
+    expect(observed.statements.some((s) => s.includes("join issue_pull_request_links"))).toBe(
+      false,
+    );
+    expect(yield* channelRequestCounts(observer)).toEqual({ items: [] });
+    expect((yield* channelStatus(signed(admiral), fleet, {})).actions.map(({ id }) => id)).toEqual([
+      addressed.id,
+    ]);
+    expect(yield* channelRequestCounts(signed(admiral))).toEqual({ items: [] });
+
+    yield* alter(sql`delete from initiative_memberships
+      where initiative_id=${moved} and user_id=${reader.id} returning user_id`);
+    expect(yield* Effect.flip(channelStatus(reader, second, {}))).toMatchObject({ status: 404 });
+    expect(
+      (yield* channelRequestCounts(reader)).items.find(({ fleetId }) => fleetId === second)?.count,
+    ).toBe(0);
+
+    expect(yield* Effect.flip(channelStatus(reader, third, {}))).toMatchObject({ status: 404 });
+    yield* alter(sql`update organisations set initiative_access_mode='organisation'
+      where id=${org} returning id`);
+    const unroutedPage = yield* channelStatus(reader, third, {});
+    const unroutedBadge = yield* channelRequestCounts(reader, third);
+    expect({
+      page: unroutedPage.actions.map(({ id }) => id),
+      badge: unroutedBadge.items,
+    }).toEqual({ page: [requestId(null, unrouted.id)], badge: [{ fleetId: third, count: 1 }] });
+    const unplaced = yield* addProject(f, "UNPLACED", null);
+    const [transferred] = yield* insertApprovals(f, reader, [
+      { issue: unplaced, projectId: movedIssue.projectId, number: 202 },
+    ]);
+    yield* moveToProject(owner, unplaced, movedIssue.projectId);
+    const approvalId = transferred!.decision.id;
+    expect((yield* decisionDetail(reader, approvalId)).canAnswer).toBe(true);
+    const transferredPage = yield* channelStatus(reader, second, {});
+    const transferredBadge = yield* channelRequestCounts(reader, second);
+    expect({
+      page: transferredPage.actions.map(({ id }) => id).sort(),
+      badge: transferredBadge.items,
+    }).toEqual({
+      page: [decision.id, approvalId].sort(),
+      badge: [{ fleetId: second, count: 2 }],
+    });
+  });
+}
+
 const moveIssue = (id: string, stateId: string, updatedAt: Date) =>
   onBackend({
     postgres: (db) =>
@@ -652,7 +1304,16 @@ function verifyOfficer(
       });
     // Before publication a private request and turn start must leave the
     // public page empty, even when the response is lost and retried.
-    const empty = yield* read();
+    const expectBadge = () =>
+      Effect.gen(function* () {
+        const page = yield* starbase();
+        const badge = yield* channelRequestCounts(owner, fleet);
+        expect(badge.items).toEqual([{ fleetId: fleet, count: page.actions.length }]);
+      });
+    const emptyPage = yield* measured(read());
+    const empty = emptyPage.result;
+    const readsWork = (statement: string) => statement.includes('as "lastClosure"');
+    expect(emptyPage.statements.some(readsWork)).toBe(false);
     // No officer ledger yet. The batched decision path must count this ask.
     expect(
       (yield* channelRequestCounts(owner)).items.find((item) => item.fleetId === fleet),
@@ -835,6 +1496,7 @@ function verifyOfficer(
       yield* reconcileChannelStatus(signed(captain), fleet, {});
       expect((yield* read()).actions).toHaveLength(4);
       expect((yield* read()).freshness).toBe("unverified");
+      yield* expectBadge();
       yield* refresh();
       expect((yield* read()).actions).toHaveLength(3);
       setSystemTime(submittedAt + 5 * minute);
@@ -857,6 +1519,7 @@ function verifyOfficer(
       freshness: "unverified",
     });
     expect((yield* starbase()).current).toBeNull();
+    yield* expectBadge();
     expect((yield* read()).actions.map((a) => a.kind).sort()).toEqual(["decision", "question"]);
     yield* alter(sql`update issue_pull_request_links set active=true returning issue_id`);
     yield* alter(
@@ -921,6 +1584,7 @@ function verifyOfficer(
     yield* observe("closed", sha, true, new Date(now + 2 * minute).toISOString());
     expect((yield* read()).confirmed).toBe(false);
     expect((yield* read()).actions.map((a) => a.kind)).toEqual(["question"]);
+    yield* expectBadge();
     yield* pollGitHubPass(pollState, owner.organisationId, {
       async pulls() {
         throw new Error("offline");
@@ -1092,33 +1756,43 @@ function verifyIssueCorrection(
   });
 }
 
+function observeChannelPull(
+  org: string,
+  number: number,
+  state: "open" | "closed",
+  at: number,
+  head = "a",
+) {
+  return recordPullRequestEvent(
+    {
+      repository: { full_name: "example/app" },
+      pull_request: Option.getOrThrow(
+        decodePull({
+          number,
+          title: "WEB-1 release",
+          body: null,
+          user: null,
+          head: { ref: "task", sha: head.repeat(40) },
+          base: { ref: "main" },
+          state,
+          draft: false,
+          updated_at: new Date(at).toISOString(),
+          merged_at: null,
+          closed_at: null,
+        }),
+      ),
+    },
+    org,
+  );
+}
+
 function verifyPullBindings(owner: Member, admiral: Member, captain: Member) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
     const shipId = captain.agentShipId!;
     const start = Date.now() - minute;
     const observe = (number: number, state: "open" | "closed", offset = 0, head = "a") =>
-      recordPullRequestEvent(
-        {
-          repository: { full_name: "example/app" },
-          pull_request: Option.getOrThrow(
-            decodePull({
-              number,
-              title: "WEB-1 release",
-              body: null,
-              user: null,
-              head: { ref: "task", sha: head.repeat(40) },
-              base: { ref: "main" },
-              state,
-              draft: false,
-              updated_at: new Date(start + offset).toISOString(),
-              merged_at: null,
-              closed_at: null,
-            }),
-          ),
-        },
-        owner.organisationId,
-      );
+      observeChannelPull(owner.organisationId, number, state, start + offset, head);
     const base = {
       headline: "Ready after example/app#20.",
       body: "",
@@ -1290,6 +1964,69 @@ function secondShip(f: ReturnType<typeof fixture>) {
   };
 }
 
+function expectShipWork(statements: string[]) {
+  const sources = [
+    ['as "lastClosure"', /u\.agent_ship_id in \((?:\$\d+|\?)\)/u],
+    ["join issue_pull_request_links", /u\.agent_ship_id in \((?:\$\d+|\?)\)/u],
+    [
+      "d.superseded_by_id as superseded",
+      /coalesce\(u\.agent_ship_id,w\.agent_ship_id\) in \((?:\$\d+|\?)\)/u,
+    ],
+  ] as const;
+  for (const [source, condition] of sources) {
+    const queries = statements.filter((statement) => statement.includes(source));
+    expect(queries, source).toHaveLength(1);
+    expect(queries[0], source).toMatch(condition);
+  }
+}
+
+function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: Member) {
+  return Effect.gen(function* () {
+    const shipId = captain.agentShipId!;
+    const officer = signed(captain);
+    const fleet = f.fleet.id;
+    const excluded = {
+      ...f.issue,
+      id: crypto.randomUUID(),
+      number: 2,
+      identifier: "WEB-2",
+      assigneeId: other.id,
+    };
+    yield* onBackend({
+      postgres: (db) => db.insert(postgres.issues).values(excluded),
+      sqlite: ({ db }) =>
+        db.insert(sqlite.issues).values({ ...excluded, ...issueTextValues(excluded) }),
+    });
+    const read = () => channelStatus(officer, fleet, { shipId });
+    const renew = () => reconcileChannelStatus(officer, fleet, {});
+    yield* observeChannelPull(f.organisation.id, 21, "open", Date.now() - minute);
+    const groupBy = spyOn(Map, "groupBy");
+    yield* Effect.gen(function* () {
+      expectShipWork((yield* measured(read())).statements);
+      expect(
+        groupBy.mock.calls.some(
+          ([rows]) => Array.isArray(rows) && rows.some((row) => row.reference === "example/app#21"),
+        ),
+      ).toBe(false);
+    }).pipe(Effect.ensuring(Effect.sync(() => groupBy.mockRestore())));
+
+    expectShipWork((yield* measured(renew())).statements);
+    const before = fence(yield* read());
+    const observations = () =>
+      alter<{ maintenance: string }>(sql`
+      select maintenance from channel_statuses where ship_id=${shipId} order by revision`);
+    const stored = yield* observations();
+    expect(stored).toHaveLength(1);
+    const ownIssue = digest([f.issue.id, shipId, f.issue.identifier]);
+    const maintenance: Maintenance = JSON.parse(stored[0]!.maintenance);
+    expect(Object.keys(maintenance.observations ?? {})).toEqual([ownIssue]);
+    yield* moveIssue(excluded.id, f.completed, new Date("2026-01-03T00:00:00Z"));
+    expect(fence(yield* read())).toEqual(before);
+    expect((yield* renew()).changed).toBe(false);
+    expect(yield* observations()).toEqual(stored);
+  });
+}
+
 function verifyCondensed(
   owner: Member,
   admiral: Member,
@@ -1320,6 +2057,14 @@ function verifyCondensed(
     // A missed lease keeps this boundary due. Only the ship being repaired
     // may supply a replacement after that boundary.
     yield* publish(captain, "Before repair.");
+    const firstPublication = yield* measured(channelStatuses(owner, fleet));
+    expect(
+      firstPublication.result.items.find(({ shipId }) => shipId === captain.agentShipId)?.current,
+    ).toMatchObject({ headline: "Before repair." });
+    expect(
+      firstPublication.result.items.find(({ shipId }) => shipId === other.agentShipId)?.current,
+    ).toBeNull();
+    expectShipWork(firstPublication.statements);
     yield* publish(other, "Original update.");
     const initial = yield* refresh();
     const tick = Date.now();
@@ -1610,7 +2355,7 @@ function verifyQuietRenewal(
           },
         });
       });
-    try {
+    yield* Effect.gen(function* () {
       setSystemTime(started);
       yield* push(reviewed, 0);
       yield* publish({});
@@ -1710,15 +2455,7 @@ function verifyQuietRenewal(
         yield* change;
         yield* expectAnnouncedOnce(captain);
       }
-    } finally {
-      setSystemTime();
-      yield* releaseWrites;
-      yield* alter(sql`update issues set assignee_id=${captain.id}, archived_at=null
-        where id=${f.issue.id} returning id`);
-      yield* alter(sql`delete from channel_requests returning channel_key`);
-      yield* alter(sql`delete from github_pull_reviews where number=78 returning number`);
-      yield* alter(sql`delete from github_pull_requests where number=78 returning number`);
-    }
+    }).pipe(Effect.ensuring(Effect.orDie(releaseWrites)));
   });
 }
 
@@ -1778,6 +2515,7 @@ function verifyIdleShip(
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
     const shipId = captain.agentShipId!;
+    yield* observeChannelPull(f.organisation.id, 21, "open", Date.now() - minute);
     const view = () => channelStatus(owner, fleet, { shipId });
     const officer = () => channelStatus(signed(captain), fleet, { shipId }).pipe(Effect.map(fence));
     const renew = () => reconcileChannelStatus(signed(captain), fleet, {});
@@ -1932,14 +2670,11 @@ function verifyIdleShip(
   });
 }
 
-function verify(
+function verifyReconciliation(
   owner: Member,
   admiral: Member,
   captain: Member,
   f: ReturnType<typeof fixture>,
-  complete: Effect.Effect<unknown, unknown>,
-  resolve: Effect.Effect<unknown, unknown>,
-  revoke: Effect.Effect<unknown, unknown>,
 ) {
   return Effect.gen(function* () {
     const fleet = admiral.agentFleetId!;
@@ -1981,10 +2716,12 @@ function verify(
     expect(active.current?.phase).toBe("started");
     expect(active.actions).toMatchObject([{ reference: "D-00001-WEB", urgent: true }]);
     expect((yield* channelStatus(owner, fleet, { shipId })).actions).toEqual(active.actions);
-    yield* resolve;
+    yield* alter(
+      sql`update project_decisions set status='accepted' where id=${f.decision.id} returning id`,
+    );
     expect((yield* channelStatuses(owner, fleet)).items.flatMap((row) => row.actions)).toEqual([]);
     expect(yield* refresh()).toEqual({ ...initial, changed: false });
-    yield* complete;
+    yield* moveIssue(f.issue.id, f.completed, new Date());
     expect((yield* read()).freshness).toBe("pending");
     expect(yield* publish()).toEqual({ ...initial, changed: false });
     expect(yield* refresh()).toEqual({ ...initial, revision: 2 });
@@ -2000,7 +2737,7 @@ function verify(
       sqlite: ({ db }) =>
         db.transaction((tx) => verifyTerminalTransitions({ backend: "sqlite", db: tx }, owner, f)),
     });
-    yield* revoke;
+    yield* alter(sql`update users set active=false where id=${captain.id} returning id`);
     expect(yield* Effect.flip(reconcileChannelStatus(signed(captain), fleet, {}))).toMatchObject({
       status: 403,
     });
@@ -2013,318 +2750,360 @@ function verify(
   });
 }
 
-test("SQLite scopes officers and reconciles each channel independently", async () => {
-  await withSqlite((db) =>
-    Effect.gen(function* () {
-      const f = fixture();
-      yield* db.insert(sqlite.organisations).values(f.organisation);
-      const [owner] = yield* db.insert(sqlite.users).values(f.owner).returning();
-      yield* db.insert(sqlite.fleets).values(f.fleet);
-      yield* db
-        .insert(sqlite.fleetAccess)
-        .values({ fleetId: f.fleet.id, allMembersObserver: true });
-      yield* db.insert(sqlite.ships).values({ ...f.ship, ...shipNameValues(f.ship) });
-      const [ra, captain] = yield* db.insert(sqlite.users).values(f.agents).returning();
-      yield* db.insert(sqlite.agentCredentials).values([credential(ra!), credential(captain!)]);
-      yield* db.insert(sqlite.initiatives).values(f.initiative);
-      yield* db.insert(sqlite.initiativeMemberships).values(
-        f.agents.map((a) => ({
-          organisationId: f.owner.organisationId,
-          initiativeId: f.initiative.id,
-          userId: a.id,
-          role: "contributor" as const,
-        })),
-      );
-      yield* db.insert(sqlite.projects).values(f.project);
-      yield* db
-        .insert(sqlite.states)
-        .values(f.states.map((s) => ({ ...s, ...workflowStateNameValues(s) })));
-      yield* db.insert(sqlite.issues).values({ ...f.issue, ...issueTextValues(f.issue) });
-      yield* db
-        .insert(sqlite.decisions)
-        .values({ ...f.decision, ...decisionTextValues(f.decision) });
-      yield* db.insert(sqlite.projectRepositories).values({
-        organisationId: f.organisation.id,
-        projectId: f.project.id,
-        repository: "example/app",
-      });
-      yield* verifyCutoff(f, owner!, ra!).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      yield* verifyOfficer(owner!, ra!, captain!, f).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      yield* db.delete(sqlite.channelStatuses);
-      yield* verifyQuietRenewal(owner!, ra!, captain!, f).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      yield* db.delete(sqlite.channelStatuses);
-      yield* verifyPullBindings(owner!, ra!, captain!).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      yield* db.delete(sqlite.channelStatuses);
-      yield* verifyIdleShip(owner!, ra!, captain!, f).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      const second = secondShip(f);
-      yield* db.insert(sqlite.ships).values({ ...second.ship, ...shipNameValues(second.ship) });
-      const [secondCaptain] = yield* db.insert(sqlite.users).values(second.officer).returning();
-      yield* db.insert(sqlite.agentCredentials).values(credential(secondCaptain!));
-      yield* db.insert(sqlite.initiativeMemberships).values(second.membership);
-      yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!, f).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      yield* db
-        .delete(sqlite.initiativeMemberships)
-        .where(eq(sqlite.initiativeMemberships.userId, secondCaptain!.id));
-      yield* db
-        .delete(sqlite.agentCredentials)
-        .where(eq(sqlite.agentCredentials.userId, secondCaptain!.id));
-      yield* db.delete(sqlite.users).where(eq(sqlite.users.id, secondCaptain!.id));
-      yield* db.delete(sqlite.ships).where(eq(sqlite.ships.id, second.ship.id));
-      yield* verify(
-        owner!,
-        ra!,
-        captain!,
-        f,
-        db
-          .update(sqlite.issues)
-          .set({ stateId: f.completed })
-          .where(eq(sqlite.issues.id, f.issue.id)),
-        db
-          .update(sqlite.decisions)
-          .set({ status: "accepted" })
-          .where(eq(sqlite.decisions.id, f.decision.id)),
-        db.update(sqlite.users).set({ active: false }).where(eq(sqlite.users.id, captain!.id)),
-      ).pipe(
-        Effect.provideService(SelectedDatabase, {
-          backend: "sqlite",
-          ...sqliteIssueActivity(db, () => Effect.void),
-        }),
-      );
-      const selected = SelectedDatabase.of({
-        backend: "sqlite",
-        ...sqliteIssueActivity(db, () => Effect.void),
-      });
-      const [reader] = yield* db
-        .insert(sqlite.users)
-        .values({
-          organisationId: f.owner.organisationId,
-          subject: "reader",
-          displayName: "Viewer",
-        })
-        .returning();
-      const read = () =>
-        channelStatus(reader!, f.fleet.id, {}).pipe(
-          Effect.provideService(SelectedDatabase, selected),
-        );
-      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
-      yield* db.insert(sqlite.initiativeMemberships).values({
-        organisationId: f.owner.organisationId,
-        initiativeId: f.initiative.id,
-        userId: reader!.id,
-        role: "viewer",
-      });
-      expect(yield* read()).toMatchObject({ current: null, history: [] });
-      yield* reconcileChannelStatus(signed(ra!), f.fleet.id, { intervalMinutes: 240 }).pipe(
-        Effect.provideService(SelectedDatabase, selected),
-      );
-      expect((yield* read()).current?.author).toBe("osprey");
-      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
-      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
-      expect(
-        yield* Effect.flip(
-          channelStatuses(
-            { ...owner!, roleSource: "token", tokenGrant: "member" },
-            f.fleet.id,
-          ).pipe(Effect.provideService(SelectedDatabase, selected)),
-        ),
-      ).toMatchObject({ status: 404 });
-      const inherited = yield* channelStatuses(owner!, f.fleet.id).pipe(
-        Effect.provideService(SelectedDatabase, selected),
-      );
-      expect(inherited.items.length).toBeGreaterThan(0);
-      const observer = (userId: string) =>
-        db.insert(sqlite.fleetAccessGrants).values({
-          organisationId: f.organisation.id,
-          fleetId: f.fleet.id,
-          userId,
-          role: "observer",
+type StatusFixture = {
+  f: ReturnType<typeof fixture>;
+  owner: Member;
+  ra: Member;
+  captain: Member;
+};
+
+const scenarioTimeout = 60_000;
+
+function channelStatusChecks(
+  seed: () => StatusFixture,
+  run: <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) => Promise<A>,
+) {
+  function scenario<A, E>(
+    name: string,
+    verify: (fixture: StatusFixture) => Effect.Effect<A, E, SelectedDatabase>,
+  ) {
+    test(name, () => run(verify(seed())), scenarioTimeout);
+  }
+
+  scenario("batches approval targets and preserves answer eligibility", ({ f }) =>
+    verifyApprovalBatch(f),
+  );
+  scenario("batches fleet badges and agrees with routed channel actions", ({ f, owner, ra }) =>
+    verifyFleetCounts(f, owner, ra),
+  );
+  scenario("limits work sources to the observed ship", ({ f, captain, ra }) =>
+    verifyWorkScope(f, captain, ra),
+  );
+  scenario("routes and rolls up work at the publication cutoff", ({ f, owner, ra }) =>
+    verifyCutoff(f, owner, ra),
+  );
+  scenario("scopes officer publications and rejects stale writes", ({ f, owner, ra, captain }) =>
+    verifyOfficer(owner, ra, captain, f),
+  );
+  scenario("renews quietly until a source changes", ({ f, owner, ra, captain }) =>
+    verifyQuietRenewal(owner, ra, captain, f),
+  );
+  scenario("binds saved pull request asks to current issues", ({ owner, ra, captain }) =>
+    verifyPullBindings(owner, ra, captain),
+  );
+  scenario("reconciles an idle ship and its retained briefing", ({ f, owner, ra, captain }) =>
+    verifyIdleShip(owner, ra, captain, f),
+  );
+  scenario(
+    "observes first publications and condenses multiple ship briefings",
+    ({ f, owner, ra, captain }) =>
+      Effect.gen(function* () {
+        const second = secondShip(f);
+        const other = yield* onBackend({
+          postgres: (db) =>
+            Effect.gen(function* () {
+              yield* db.insert(postgres.ships).values(second.ship);
+              const [officer] = yield* db.insert(postgres.users).values(second.officer).returning();
+              yield* db.insert(postgres.agentCredentials).values(credential(officer!));
+              yield* db.insert(postgres.initiativeMemberships).values(second.membership);
+              return officer!;
+            }),
+          sqlite: ({ db }) =>
+            Effect.gen(function* () {
+              yield* db
+                .insert(sqlite.ships)
+                .values({ ...second.ship, ...shipNameValues(second.ship) });
+              const [officer] = yield* db.insert(sqlite.users).values(second.officer).returning();
+              yield* db.insert(sqlite.agentCredentials).values(credential(officer!));
+              yield* db.insert(sqlite.initiativeMemberships).values(second.membership);
+              return officer!;
+            }),
         });
-      yield* observer(reader!.id);
-      expect((yield* read()).history).toHaveLength(0);
-      yield* db.delete(sqlite.fleetAccessGrants);
-      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
-      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: true });
-      yield* db
-        .update(sqlite.channelStatuses)
-        .set({ checkedAt: Date.now() - 3 * minute })
-        .where(eq(sqlite.channelStatuses.channelKey, "starbase"));
-      expect(yield* read()).toMatchObject({ enabled: true, freshness: "unverified" });
-      yield* db
-        .update(sqlite.channelStatuses)
-        .set({ checkedAt: Date.now() - 10 * minute })
-        .where(eq(sqlite.channelStatuses.channelKey, "starbase"));
-      expect(yield* read()).toMatchObject({ enabled: false, freshness: "unverified" });
-      yield* db
-        .delete(sqlite.initiativeMemberships)
-        .where(eq(sqlite.initiativeMemberships.userId, reader!.id));
-      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
-      const other = {
-        ...f.project,
-        id: crypto.randomUUID(),
-        name: "Other",
-        key: "APP",
-        defaultStateId: crypto.randomUUID(),
-      };
-      yield* db.insert(sqlite.projects).values(other);
-      yield* db.insert(sqlite.projectMemberships).values({
-        organisationId: f.organisation.id,
-        projectId: other.id,
-        userId: reader!.id,
-        role: "viewer",
-      });
-      const refresh = () =>
-        reconcileChannelStatus(signed(ra!), f.fleet.id, { intervalMinutes: 240 }).pipe(
-          Effect.provideService(SelectedDatabase, selected),
+        yield* verifyCondensed(owner, ra, captain, other, f);
+      }),
+  );
+  scenario(
+    "publishes, revises and revokes each channel independently",
+    ({ f, owner, ra, captain }) => verifyReconciliation(owner, ra, captain, f),
+  );
+}
+
+describe("SQLite channel statuses", () => {
+  let scope: Scope.Closeable;
+  let database: Awaited<ReturnType<typeof isolatedSqliteDatabase>>;
+  let db: SqliteDatabase;
+  let seeded: StatusFixture;
+  let organisationId: string;
+  const run = <A, E>(effect: Effect.Effect<A, E, SelectedDatabase>) =>
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      ),
+    );
+
+  beforeAll(async () => {
+    scope = await Effect.runPromise(Scope.make());
+    database = await isolatedSqliteDatabase();
+    db = await Effect.runPromise(openSqlite(database.path).pipe(Scope.provide(scope)));
+  }, scenarioTimeout);
+
+  beforeEach(async () => {
+    const f = fixture();
+    organisationId = f.organisation.id;
+    seeded = await run(
+      Effect.gen(function* () {
+        yield* db.insert(sqlite.organisations).values(f.organisation);
+        const [owner] = yield* db.insert(sqlite.users).values(f.owner).returning();
+        yield* db.insert(sqlite.fleets).values(f.fleet);
+        yield* db
+          .insert(sqlite.fleetAccess)
+          .values({ fleetId: f.fleet.id, allMembersObserver: true });
+        yield* db.insert(sqlite.ships).values({ ...f.ship, ...shipNameValues(f.ship) });
+        const [ra, captain] = yield* db.insert(sqlite.users).values(f.agents).returning();
+        yield* db.insert(sqlite.agentCredentials).values([credential(ra!), credential(captain!)]);
+        yield* db.insert(sqlite.initiatives).values(f.initiative);
+        yield* db.insert(sqlite.initiativeMemberships).values(
+          f.agents.map((a) => ({
+            organisationId: f.owner.organisationId,
+            initiativeId: f.initiative.id,
+            userId: a.id,
+            role: "contributor" as const,
+          })),
         );
-      yield* refresh();
-      expect((yield* read()).current?.phase).toBe("idle");
-      const partial = yield* read();
-      const writeBase = fence(
-        yield* channelStatus(signed(ra!), f.fleet.id, {}).pipe(
-          Effect.provideService(SelectedDatabase, selected),
-        ),
-      );
-      expect(
-        yield* Effect.flip(
-          reconcileChannelStatus(signed(ra!), f.fleet.id, {
+        yield* db.insert(sqlite.projects).values(f.project);
+        yield* db
+          .insert(sqlite.states)
+          .values(f.states.map((s) => ({ ...s, ...workflowStateNameValues(s) })));
+        yield* db.insert(sqlite.issues).values({ ...f.issue, ...issueTextValues(f.issue) });
+        yield* db
+          .insert(sqlite.decisions)
+          .values({ ...f.decision, ...decisionTextValues(f.decision) });
+        yield* db.insert(sqlite.projectRepositories).values({
+          organisationId: f.organisation.id,
+          projectId: f.project.id,
+          repository: "example/app",
+        });
+        return { f, owner: owner!, ra: ra!, captain: captain! };
+      }),
+    );
+  }, scenarioTimeout);
+
+  afterEach(() => {
+    setSystemTime();
+    return run(alter(sql`delete from organisations where id=${organisationId} returning id`));
+  }, scenarioTimeout);
+
+  afterAll(async () => {
+    if (scope) await Effect.runPromise(Scope.close(scope, Exit.void));
+    await database?.drop();
+  });
+
+  channelStatusChecks(() => seeded, run);
+
+  test(
+    "routes briefings by audience and pages retained history",
+    () =>
+      run(
+        Effect.gen(function* () {
+          const { f, owner, ra, captain } = seeded;
+          yield* reconcileChannelStatus(signed(ra), f.fleet.id, { intervalMinutes: 240 });
+          yield* reconcileChannelStatus(signed(captain), f.fleet.id, {});
+          yield* moveIssue(f.issue.id, f.completed, new Date());
+          yield* reconcileChannelStatus(signed(ra), f.fleet.id, {
             intervalMinutes: 240,
-            briefing: {
-              ...writeBase,
-              headline: "Mixed audience.",
-              body: "",
-              nextStep: "",
-              confirmed: true,
-              issueReferences: [],
-            },
-          }).pipe(Effect.provideService(SelectedDatabase, selected)),
-        ),
-      ).toMatchObject({ status: 403 });
-      const manual = {
-        id: crypto.randomUUID(),
-        assigneeId: reader!.id,
-        kind: "question" as const,
-        reference: "channel",
-        title: "When should we resume?",
-      };
-      const deliver = (target: typeof manual) =>
-        reconcileChannelStatus(signed(ra!), f.fleet.id, {
-          intervalMinutes: 240,
-          briefing: {
-            ...writeBase,
+            refresh: true,
+          });
+          yield* db
+            .update(sqlite.users)
+            .set({ active: false })
+            .where(eq(sqlite.users.id, captain.id));
+          const [reader] = yield* db
+            .insert(sqlite.users)
+            .values({
+              organisationId: f.owner.organisationId,
+              subject: "reader",
+              displayName: "Viewer",
+            })
+            .returning();
+          const read = () => channelStatus(reader!, f.fleet.id, {});
+          expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+          yield* db.insert(sqlite.initiativeMemberships).values({
+            organisationId: f.owner.organisationId,
+            initiativeId: f.initiative.id,
+            userId: reader!.id,
+            role: "viewer",
+          });
+          expect(yield* read()).toMatchObject({ current: null, history: [] });
+          yield* reconcileChannelStatus(signed(ra), f.fleet.id, { intervalMinutes: 240 });
+          expect((yield* read()).current?.author).toBe("osprey");
+          yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
+          expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+          expect(
+            yield* Effect.flip(
+              channelStatuses({ ...owner, roleSource: "token", tokenGrant: "member" }, f.fleet.id),
+            ),
+          ).toMatchObject({ status: 404 });
+          const inherited = yield* channelStatuses(owner, f.fleet.id);
+          expect(inherited.items.length).toBeGreaterThan(0);
+          const observer = (userId: string) =>
+            db.insert(sqlite.fleetAccessGrants).values({
+              organisationId: f.organisation.id,
+              fleetId: f.fleet.id,
+              userId,
+              role: "observer",
+            });
+          yield* observer(reader!.id);
+          expect((yield* read()).history).toHaveLength(0);
+          yield* db.delete(sqlite.fleetAccessGrants);
+          expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+          yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: true });
+          yield* db
+            .update(sqlite.channelStatuses)
+            .set({ checkedAt: Date.now() - 3 * minute })
+            .where(eq(sqlite.channelStatuses.channelKey, "starbase"));
+          expect(yield* read()).toMatchObject({ enabled: true, freshness: "unverified" });
+          yield* db
+            .update(sqlite.channelStatuses)
+            .set({ checkedAt: Date.now() - 10 * minute })
+            .where(eq(sqlite.channelStatuses.channelKey, "starbase"));
+          expect(yield* read()).toMatchObject({ enabled: false, freshness: "unverified" });
+          yield* db
+            .delete(sqlite.initiativeMemberships)
+            .where(eq(sqlite.initiativeMemberships.userId, reader!.id));
+          expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+          const other = {
+            ...f.project,
+            id: crypto.randomUUID(),
+            name: "Other",
+            key: "APP",
+            defaultStateId: crypto.randomUUID(),
+          };
+          yield* db.insert(sqlite.projects).values(other);
+          yield* db.insert(sqlite.projectMemberships).values({
+            organisationId: f.organisation.id,
+            projectId: other.id,
+            userId: reader!.id,
+            role: "viewer",
+          });
+          const refresh = () =>
+            reconcileChannelStatus(signed(ra), f.fleet.id, { intervalMinutes: 240 });
+          yield* refresh();
+          expect((yield* read()).current?.phase).toBe("idle");
+          const partial = yield* read();
+          const writeBase = fence(yield* channelStatus(signed(ra), f.fleet.id, {}));
+          expect(
+            yield* Effect.flip(
+              reconcileChannelStatus(signed(ra), f.fleet.id, {
+                intervalMinutes: 240,
+                briefing: {
+                  ...writeBase,
+                  headline: "Mixed audience.",
+                  body: "",
+                  nextStep: "",
+                  confirmed: true,
+                  issueReferences: [],
+                },
+              }),
+            ),
+          ).toMatchObject({ status: 403 });
+          const manual = {
+            id: crypto.randomUUID(),
+            assigneeId: reader!.id,
+            kind: "question" as const,
+            reference: "channel",
+            title: "When should we resume?",
+          };
+          const deliver = (target: typeof manual) =>
+            reconcileChannelStatus(signed(ra), f.fleet.id, {
+              intervalMinutes: 240,
+              briefing: {
+                ...writeBase,
+                headline: "",
+                body: "",
+                nextStep: "",
+                confirmed: false,
+                issueReferences: [],
+                actions: [target],
+              },
+            });
+          expect((yield* deliver(manual)).changed).toBe(false);
+          const personal = yield* read();
+          expect(personal.current).toEqual(partial.current);
+          expect(personal.confirmed).toBe(false);
+          expect(personal.actions.map((a) => a.title)).toEqual([manual.title]);
+          // The project-only reader must stop narrowing the briefing as soon as
+          // fleet access is removed, even though the project grant is unchanged.
+          const ownerView = () => channelStatus(owner, f.fleet.id, {});
+          yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
+          expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
+          expect((yield* ownerView()).current).toBeNull();
+          yield* refresh();
+          expect((yield* ownerView()).current?.phase).toBe("completed");
+          yield* observer(reader!.id);
+          yield* refresh();
+          expect((yield* ownerView()).current?.phase).toBe("idle");
+          yield* db
+            .update(sqlite.users)
+            .set({ active: false })
+            .where(eq(sqlite.users.id, reader!.id));
+          expect((yield* refresh()).changed).toBe(true);
+          const full = yield* ownerView();
+          expect(full.current?.phase).toBe("completed");
+          yield* db
+            .update(sqlite.users)
+            .set({ agentShipId: null })
+            .where(eq(sqlite.users.id, captain.id));
+          yield* db.delete(sqlite.ships).where(eq(sqlite.ships.id, f.ship.id));
+          expect((yield* ownerView()).current).toBeNull();
+          const refreshed = yield* refresh();
+          const remaining = yield* db.select().from(sqlite.channelStatuses);
+          expect(remaining.map((r) => r.channelKey)).toEqual(Array(8).fill("starbase"));
+
+          // Keep just the latest audience and follow an exclusive cursor across the page boundary.
+          const latest = remaining.find((row) => row.revision === refreshed.revision)!;
+          yield* db
+            .update(sqlite.channelStatuses)
+            .set({ publishedAt: Date.now() - 31 * 24 * 60 * minute });
+          yield* db.insert(sqlite.channelStatuses).values(
+            Array.from({ length: 22 }, (_, index) => ({
+              ...latest,
+              revision: latest.revision + index + 1,
+            })),
+          );
+          const page = (before?: number) => channelStatus(owner, f.fleet.id, { before });
+          const first = yield* page();
+          expect(first.history).toHaveLength(20);
+          expect(first.nextBefore).toBe(latest.revision + 2);
+          const last = yield* page(first.nextBefore!);
+          expect(last.history.map((entry) => entry.revision)).toEqual([latest.revision + 1]);
+          expect(last.nextBefore).toBeNull();
+          expect((yield* refresh()).changed).toBe(false);
+          yield* purgeChannelHistory;
+          const rows = yield* db.select().from(sqlite.channelStatuses);
+          expect(rows.filter((r) => r.audienceVersion)).toHaveLength(22);
+          expect(rows.find((r) => !r.audienceVersion)).toMatchObject({
             headline: "",
             body: "",
-            nextStep: "",
-            confirmed: false,
-            issueReferences: [],
-            actions: [target],
-          },
-        }).pipe(Effect.provideService(SelectedDatabase, selected));
-      expect((yield* deliver(manual)).changed).toBe(false);
-      const personal = yield* read();
-      expect(personal.current).toEqual(partial.current);
-      expect(personal.confirmed).toBe(false);
-      expect(personal.actions.map((a) => a.title)).toEqual([manual.title]);
-      // The project-only reader must stop narrowing the briefing as soon as
-      // fleet access is removed, even though the project grant is unchanged.
-      const ownerView = () =>
-        channelStatus(owner!, f.fleet.id, {}).pipe(
-          Effect.provideService(SelectedDatabase, selected),
-        );
-      yield* db.update(sqlite.fleetAccess).set({ allMembersObserver: false });
-      expect(yield* Effect.flip(read())).toMatchObject({ status: 404 });
-      expect((yield* ownerView()).current).toBeNull();
-      yield* refresh();
-      expect((yield* ownerView()).current?.phase).toBe("completed");
-      yield* observer(reader!.id);
-      yield* refresh();
-      expect((yield* ownerView()).current?.phase).toBe("idle");
-      yield* db.update(sqlite.users).set({ active: false }).where(eq(sqlite.users.id, reader!.id));
-      expect((yield* refresh()).changed).toBe(true);
-      const full = yield* ownerView();
-      expect(full.current?.phase).toBe("completed");
-      yield* db
-        .update(sqlite.users)
-        .set({ agentShipId: null })
-        .where(eq(sqlite.users.id, captain!.id));
-      yield* db.delete(sqlite.ships).where(eq(sqlite.ships.id, f.ship.id));
-      expect((yield* ownerView()).current).toBeNull();
-      const refreshed = yield* refresh();
-      const remaining = yield* db.select().from(sqlite.channelStatuses);
-      expect(remaining.map((r) => r.channelKey)).toEqual(Array(8).fill("starbase"));
-
-      // Keep just the latest audience and follow an exclusive cursor across the page boundary.
-      const latest = remaining.find((row) => row.revision === refreshed.revision)!;
-      yield* db
-        .update(sqlite.channelStatuses)
-        .set({ publishedAt: Date.now() - 31 * 24 * 60 * minute });
-      yield* db.insert(sqlite.channelStatuses).values(
-        Array.from({ length: 22 }, (_, index) => ({
-          ...latest,
-          revision: latest.revision + index + 1,
-        })),
-      );
-      const page = (before?: number) =>
-        channelStatus(owner!, f.fleet.id, { before }).pipe(
-          Effect.provideService(SelectedDatabase, selected),
-        );
-      const first = yield* page();
-      expect(first.history).toHaveLength(20);
-      expect(first.nextBefore).toBe(latest.revision + 2);
-      const last = yield* page(first.nextBefore!);
-      expect(last.history.map((entry) => entry.revision)).toEqual([latest.revision + 1]);
-      expect(last.nextBefore).toBeNull();
-      expect((yield* refresh()).changed).toBe(false);
-      yield* purgeChannelHistory.pipe(Effect.provideService(SelectedDatabase, selected));
-      const rows = yield* db.select().from(sqlite.channelStatuses);
-      expect(rows.filter((r) => r.audienceVersion)).toHaveLength(22);
-      expect(rows.find((r) => !r.audienceVersion)).toMatchObject({
-        headline: "",
-        body: "",
-        author: "",
-        maintenance: null,
-      });
-      // A move writes an alias even when the reader cannot see the destination.
-      yield* db.insert(sqlite.issueAliases).values({
-        organisationId: f.organisation.id,
-        issueId: f.issue.id,
-        identifier: f.issue.identifier,
-      });
-      expect(yield* page()).toMatchObject({ enabled: false, current: null, history: [] });
-      expect((yield* refresh()).changed).toBe(true);
-      expect((yield* page()).history).toEqual([]);
-    }),
+            author: "",
+            maintenance: null,
+          });
+          // A move writes an alias even when the reader cannot see the destination.
+          yield* db.insert(sqlite.issueAliases).values({
+            organisationId: f.organisation.id,
+            issueId: f.issue.id,
+            identifier: f.issue.identifier,
+          });
+          expect(yield* page()).toMatchObject({ enabled: false, current: null, history: [] });
+          expect((yield* refresh()).changed).toBe(true);
+          expect((yield* page()).history).toEqual([]);
+        }),
+      ),
+    scenarioTimeout,
   );
-}, 60_000);
+});
 
 // Block each transaction after it takes its repeatable-read snapshot. The
 // private turn goes first, so a first renewal must advance past its cursor.
@@ -2351,111 +3130,98 @@ function verifyConcurrentRenewal(
         throw new Error("Status writers did not queue behind the officer lock");
       });
     yield* Effect.promise(() => client.query("begin"));
-    yield* Effect.promise(() =>
-      client.query("select id from users where id=$1 for update", [captain.id]),
-    );
-    const begin = yield* Effect.forkChild(reconcileChannelStatus(officer, fleet, turn));
-    yield* waitFor(1);
-    const renewal = yield* Effect.forkChild(
-      reconcileChannelStatus(officer, fleet, {
-        expectedOfficerId: captain.id,
-        expectedFleetId: fleet,
-        expectedShipId: shipId,
-      }),
-    );
-    yield* waitFor(2);
-    yield* Effect.promise(() => client.query("rollback"));
+    const [begin, renewal] = yield* Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        client.query("select id from users where id=$1 for update", [captain.id]),
+      );
+      const begin = yield* Effect.forkChild(reconcileChannelStatus(officer, fleet, turn));
+      yield* waitFor(1);
+      const renewal = yield* Effect.forkChild(
+        reconcileChannelStatus(officer, fleet, {
+          expectedOfficerId: captain.id,
+          expectedFleetId: fleet,
+          expectedShipId: shipId,
+        }),
+      );
+      yield* waitFor(2);
+      return [begin, renewal] as const;
+    }).pipe(Effect.ensuring(Effect.promise(() => client.query("rollback"))));
     expect((yield* Fiber.join(begin)).baseRevision).toBe(1);
     expect(yield* Fiber.join(renewal)).toMatchObject({ baseRevision: 2, revision: 1 });
     expect((yield* read()).baseRevision).toBe(2);
-    yield* db.delete(postgres.channelStatuses);
-    yield* alter(sql`delete from channel_requests returning channel_key`);
   });
 }
 
 describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
-  test("scopes officers and reconciles each channel independently", async () => {
-    const database = await isolatedDatabase("channel_status");
-    try {
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          const db = yield* Database;
-          const f = fixture();
-          yield* db.insert(postgres.organisations).values(f.organisation);
-          const [owner] = yield* db.insert(postgres.users).values(f.owner).returning();
-          yield* db.insert(postgres.fleets).values(f.fleet);
-          // Exercise officer actions with inherited admin access alone.
-          yield* db.insert(postgres.ships).values(f.ship);
-          const [ra, captain] = yield* db.insert(postgres.users).values(f.agents).returning();
-          yield* db
-            .insert(postgres.agentCredentials)
-            .values([credential(ra!), credential(captain!)]);
-          yield* db.insert(postgres.initiatives).values(f.initiative);
-          yield* db.insert(postgres.initiativeMemberships).values(
-            f.agents.map((a) => ({
-              organisationId: f.owner.organisationId,
-              initiativeId: f.initiative.id,
-              userId: a.id,
-              role: "contributor" as const,
-            })),
-          );
-          yield* db.insert(postgres.projects).values(f.project);
-          yield* db.insert(postgres.states).values(f.states);
-          yield* db.insert(postgres.issues).values(f.issue);
-          yield* db.insert(postgres.decisions).values(f.decision);
-          yield* db.insert(postgres.projectRepositories).values({
-            organisationId: f.organisation.id,
-            projectId: f.project.id,
-            repository: "example/app",
-          });
-          yield* verifyCutoff(f, owner!, ra!);
-          yield* verifyConcurrentRenewal(database.client, captain!);
-          yield* verifyOfficer(owner!, ra!, captain!, f);
-          yield* db.delete(postgres.channelStatuses);
-          yield* verifyQuietRenewal(owner!, ra!, captain!, f);
-          yield* db.delete(postgres.channelStatuses);
-          yield* verifyPullBindings(owner!, ra!, captain!);
-          yield* db.delete(postgres.channelStatuses);
-          yield* verifyIdleShip(owner!, ra!, captain!, f);
-          const second = secondShip(f);
-          yield* db.insert(postgres.ships).values(second.ship);
-          const [secondCaptain] = yield* db
-            .insert(postgres.users)
-            .values(second.officer)
-            .returning();
-          yield* db.insert(postgres.agentCredentials).values(credential(secondCaptain!));
-          yield* db.insert(postgres.initiativeMemberships).values(second.membership);
-          yield* verifyCondensed(owner!, ra!, captain!, secondCaptain!, f);
-          yield* db
-            .delete(postgres.initiativeMemberships)
-            .where(eq(postgres.initiativeMemberships.userId, secondCaptain!.id));
-          yield* db
-            .delete(postgres.agentCredentials)
-            .where(eq(postgres.agentCredentials.userId, secondCaptain!.id));
-          yield* db.delete(postgres.users).where(eq(postgres.users.id, secondCaptain!.id));
-          yield* db.delete(postgres.ships).where(eq(postgres.ships.id, second.ship.id));
-          yield* verify(
-            owner!,
-            ra!,
-            captain!,
-            f,
-            db
-              .update(postgres.issues)
-              .set({ stateId: f.completed })
-              .where(eq(postgres.issues.id, f.issue.id)),
-            db
-              .update(postgres.decisions)
-              .set({ status: "accepted" })
-              .where(eq(postgres.decisions.id, f.decision.id)),
-            db
-              .update(postgres.users)
-              .set({ active: false })
-              .where(eq(postgres.users.id, captain!.id)),
-          );
-        }).pipe(Effect.provide(databaseLayer(database.url))),
-      );
-    } finally {
-      await database.drop();
-    }
-  }, 60000);
+  let scope: Scope.Closeable;
+  let database: Awaited<ReturnType<typeof isolatedDatabase>>;
+  let run: ReturnType<typeof Effect.runPromiseWith<Database | SelectedDatabase>>;
+  let seeded: StatusFixture;
+  let organisationId: string;
+
+  beforeAll(async () => {
+    scope = await Effect.runPromise(Scope.make());
+    database = await isolatedDatabase("channel_status");
+    const context = await Effect.runPromise(
+      Layer.buildWithScope(databaseLayer(database.url), scope),
+    );
+    run = Effect.runPromiseWith(context);
+  }, scenarioTimeout);
+
+  beforeEach(async () => {
+    const f = fixture();
+    organisationId = f.organisation.id;
+    seeded = await run(
+      Effect.gen(function* () {
+        const db = yield* Database;
+        yield* db.insert(postgres.organisations).values(f.organisation);
+        const [owner] = yield* db.insert(postgres.users).values(f.owner).returning();
+        yield* db.insert(postgres.fleets).values(f.fleet);
+        // Exercise officer actions with inherited admin access alone.
+        yield* db.insert(postgres.ships).values(f.ship);
+        const [ra, captain] = yield* db.insert(postgres.users).values(f.agents).returning();
+        yield* db.insert(postgres.agentCredentials).values([credential(ra!), credential(captain!)]);
+        yield* db.insert(postgres.initiatives).values(f.initiative);
+        yield* db.insert(postgres.initiativeMemberships).values(
+          f.agents.map((a) => ({
+            organisationId: f.owner.organisationId,
+            initiativeId: f.initiative.id,
+            userId: a.id,
+            role: "contributor" as const,
+          })),
+        );
+        yield* db.insert(postgres.projects).values(f.project);
+        yield* db.insert(postgres.states).values(f.states);
+        yield* db.insert(postgres.issues).values(f.issue);
+        yield* db.insert(postgres.decisions).values(f.decision);
+        yield* db.insert(postgres.projectRepositories).values({
+          organisationId: f.organisation.id,
+          projectId: f.project.id,
+          repository: "example/app",
+        });
+        return { f, owner: owner!, ra: ra!, captain: captain! };
+      }),
+    );
+  }, scenarioTimeout);
+
+  afterEach(() => {
+    setSystemTime();
+    return run(alter(sql`delete from organisations where id=${organisationId} returning id`));
+  }, scenarioTimeout);
+
+  afterAll(async () => {
+    if (scope) await Effect.runPromise(Scope.close(scope, Exit.void));
+    await database?.drop();
+  });
+
+  channelStatusChecks(
+    () => seeded,
+    (effect) => run(effect),
+  );
+
+  test(
+    "serialises a first renewal behind a concurrent officer turn",
+    () => run(verifyConcurrentRenewal(database.client, seeded.captain)),
+    scenarioTimeout,
+  );
 });
