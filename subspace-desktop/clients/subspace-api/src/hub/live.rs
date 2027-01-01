@@ -2,6 +2,7 @@
 //! independent, so a slow connection cannot hold up updates to the open issue.
 mod catalogue;
 mod flight;
+mod following;
 mod hints;
 mod nett_stream;
 mod pace;
@@ -168,10 +169,10 @@ fn scope(weak: &Weak<Shared>) -> Option<StreamScope> {
         .snapshot
         .me
         .as_ref()
-        .map_or_else(BTreeSet::new, |_| hints::wanted(&state));
+        .map_or_else(BTreeSet::new, |_| following::wanted(&state));
     Some(StreamScope {
         generation: state.snapshot.generation,
-        projects: hints::bounded(projects, &state),
+        projects: following::bounded(projects, &state),
         own: shared.client.service() == crate::Backend::Subspace && state.snapshot.me.is_some(),
     })
 }

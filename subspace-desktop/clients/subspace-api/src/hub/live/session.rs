@@ -1,6 +1,6 @@
 //! One subscription catches up on ready and coalesces subsequent issue hints.
 use super::{
-    LiveStatus, SLICE, hints,
+    LiveStatus, SLICE, following, hints,
     pace::{Due, ISSUE_SPACING, LIST_SPACING, STABLE},
     set_status,
 };
@@ -151,7 +151,7 @@ impl Session {
         if !state.current(self.generation) {
             return false;
         }
-        if !self.position.open(projects, stream) && hints::covers(state, projects) {
+        if !self.position.open(projects, stream) && following::covers(state, projects) {
             confirm(state, now);
             return false;
         }
