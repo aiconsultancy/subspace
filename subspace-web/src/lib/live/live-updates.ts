@@ -72,6 +72,8 @@ export type LiveEvent =
       readonly type: "decisionChanged";
       readonly decisionId: string | null;
       readonly identifier: string | null;
+      /** What happened, such as `comment.created`; null from an API that does not say. */
+      readonly action: string | null;
     }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** A comment on a project or initiative document, or without its ID a new revision of one. */
@@ -309,20 +311,20 @@ export class LiveUpdates {
   }
 
   #keysChanged() {
-    const union = new Set<string>();
-
-    for (const keys of this.#watchers.values())
-      for (const key of keys) union.add(key);
+    // Should there be too many, a page of one project comes before what
+    // follows them all, such as a count.
+    const union = new Set(
+      [...this.#watchers.values()]
+        .toSorted((one, other) => one.length - other.length)
+        .flat(),
+    );
 
     this.#unreadable = new Set(
       [...this.#unreadable].filter((key) => union.has(key)),
     );
 
-    const wanted = [...union]
-      .filter((key) => !this.#unreadable.has(key))
-      .toSorted();
-
-    const next = wanted.slice(0, maxWatchedProjects);
+    const wanted = [...union].filter((key) => !this.#unreadable.has(key));
+    const next = wanted.slice(0, maxWatchedProjects).toSorted();
 
     if (wanted.length > maxWatchedProjects)
       console.warn(
@@ -476,11 +478,14 @@ export class LiveUpdates {
       }
 
       case "decisionChanged": {
-        const { decisionId, identifier } = parseChange(event.data) ?? {};
+        const { decisionId, identifier, action } =
+          parseChange(event.data) ?? {};
+
         this.#emit({
           type: "decisionChanged",
           decisionId: typeof decisionId === "string" ? decisionId : null,
           identifier: typeof identifier === "string" ? identifier : null,
+          action: typeof action === "string" ? action : null,
         });
 
         break;

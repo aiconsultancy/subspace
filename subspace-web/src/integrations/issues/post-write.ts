@@ -1,8 +1,10 @@
+import { showSaved } from "@/integrations/live/refresh.ts";
 import { invalidateProjectEvidence } from "@/integrations/project-evidence/invalidation.ts";
 
 import { issueKeys } from "./keys.ts";
 
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type { IssueDetail } from "./types.ts";
 
 const evidenceLists = {
   queryKey: issueKeys.all,
@@ -13,6 +15,15 @@ const evidenceLists = {
     "hasEvidence" in filters &&
     filters.hasEvidence !== undefined,
 };
+
+/** Shows a saved issue wherever it was read by `reference`. */
+export function cacheSaved(
+  client: QueryClient,
+  reference: string,
+  saved: IssueDetail,
+) {
+  showSaved(client, issueKeys.detail(reference), saved);
+}
 
 /** Lists, counts and tracker lists may show the issue: read them again. */
 export async function refreshIssueLists(client: QueryClient) {

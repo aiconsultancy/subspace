@@ -2,6 +2,8 @@ import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 
 import { useServices } from "@/app/services-context.ts";
 
+import { changesDecision } from "./decision-actions.ts";
+
 import type { IssueChange } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
@@ -19,6 +21,17 @@ export function useLiveStatus() {
   const { live } = useServices();
 
   return useSyncExternalStore(live.subscribeStatus, live.getStatus);
+}
+
+/** Keeps the events of `projectKeys` coming, for reads that follow them everywhere. */
+export function useWatchProjects(projectKeys: readonly string[]) {
+  const { live } = useServices();
+  const keyList = projectKeys.join(",");
+
+  useEffect(
+    () => (keyList === "" ? undefined : live.watch(keyList.split(","))),
+    [live, keyList],
+  );
 }
 
 /**
@@ -90,15 +103,16 @@ export function useLiveConnection() {
   useEffect(() => live.start(), [live]);
 }
 
-/** Refresh data derived from decisions on the shared stream. */
-export function useOnDecisionChange(listener: (id: string | null) => void) {
+/** Refresh data derived from decisions on the shared stream; not for a comment on one. */
+export function useOnDecisionChange(listener: () => void) {
   const { live } = useServices();
   const onChange = useEffectEvent(listener);
 
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (event.type === "decisionChanged") onChange(event.decisionId);
+        if (event.type === "decisionChanged" && changesDecision(event.action))
+          onChange();
       }),
     [live],
   );

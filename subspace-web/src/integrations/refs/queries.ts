@@ -1,7 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { createContext, use, useEffect, useMemo } from "react";
+import { createContext, use, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useWatchProjects } from "@/integrations/live/hooks.ts";
 import { projectDirectoryQuery } from "@/integrations/projects/directory.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
@@ -82,19 +83,9 @@ export function useRefPattern(): RefPattern | null {
  * No live change refreshes the tiles of other kinds.
  */
 export function useLiveRefs(refs: readonly Ref[]) {
-  useLiveProjects(
+  useWatchProjects(
     refs.flatMap((ref) =>
       ref.kind === "issue" || ref.kind === "decision" ? [ref.projectKey] : [],
     ),
-  );
-}
-
-/** Tiles contribute watched projects. One session listener refreshes all tiles. */
-export function useLiveProjects(projectKeys: readonly string[]) {
-  const { live } = useServices();
-  const keys = projectKeys.join(",");
-  useEffect(
-    () => (keys === "" ? undefined : live.watch(keys.split(","))),
-    [keys, live],
   );
 }

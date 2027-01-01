@@ -1,24 +1,23 @@
-import { decisionCommentKey } from "@/integrations/decisions/comments.ts";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
-import { invalidateDesignHistory } from "@/integrations/issues/design-cache.ts";
+import { refreshDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
-  useOnDecisionChange,
 } from "@/integrations/live/hooks.ts";
 
+import { readLatest, refreshReads } from "@/integrations/live/refresh.ts";
 import { designIssueId } from "./lifecycle.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
 /**
- * Keeps one decision's page current. A reconnection, or a change to one
- * of its linked issues (which may rename it), reads it and its history
- * again in place; an access change clears every decision and reads again
- * after `onAccessChange`.
+ * Keeps one decision's page current. The shared reads follow the decision
+ * itself and its comments. A change to one of its linked issues (which may
+ * rename it) reads it and its history again in place; an access change clears
+ * every decision and reads again after `onAccessChange`.
  */
 export function useDecisionRefresh(
   reference: string,
@@ -28,50 +27,22 @@ export function useDecisionRefresh(
   const { api, queryClient } = useServices();
   const projectKey = decision?.projectKey;
 
-  const refreshHistory = async (id: string | undefined) => {
-    if (id !== undefined)
-      await queryClient.invalidateQueries({
-        queryKey: decisionKeys.revisions(id),
-      });
-  };
-
-  const refreshComments = () => {
-    if (decision)
-      void queryClient.invalidateQueries({
-        queryKey: decisionCommentKey(decision.id),
-      });
-  };
-
-  useOnDecisionChange((id) => {
-    if (id !== null && decision && decision.id !== id) return;
-    refreshComments();
-    void queryClient.invalidateQueries({
-      queryKey: decisionKeys.detail(reference),
-    });
-  });
-
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
-    if (change === null) refreshComments();
-
     const issueId = decision && designIssueId(decision);
 
     if (issueId && (change === null || change.issueId === issueId)) {
-      invalidateDesignHistory(queryClient, issueId, "decision");
-      void queryClient.invalidateQueries({
-        queryKey: issueKeys.detail(issueId),
-      });
+      refreshDesignHistory(queryClient, issueId);
+      refreshReads(queryClient, { queryKey: issueKeys.detail(issueId) });
     }
 
-    const linked =
-      change === null ||
-      decision?.issues.items.some((issue) => issue.id === change.issueId);
+    if (!decision?.issues.items.some(({ id }) => id === change?.issueId))
+      return;
 
-    if (linked !== true) return;
-
-    void queryClient.invalidateQueries({
-      queryKey: decisionKeys.detail(reference),
-    });
-    void refreshHistory(decision?.id);
+    for (const queryKey of [
+      decisionKeys.detail(reference),
+      decisionKeys.revisions(decision.id),
+    ])
+      refreshReads(queryClient, { queryKey });
   });
 
   useOnAccessChange(() => {
@@ -83,12 +54,14 @@ export function useDecisionRefresh(
     /** Reads the decision again, keeping it on screen; the latest, or null if gone. */
     reread: async () => {
       try {
-        const latest = await queryClient.query({
-          ...decisionQuery(api, reference),
-          staleTime: 0,
-        });
+        const latest = await readLatest(
+          queryClient,
+          decisionQuery(api, reference),
+        );
 
-        await refreshHistory(latest.id);
+        await queryClient.invalidateQueries({
+          queryKey: decisionKeys.revisions(latest.id),
+        });
 
         return latest;
       } catch {

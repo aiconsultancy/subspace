@@ -42,9 +42,11 @@ export function useDocumentPage(
   ];
 
   useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
+    // The issue itself is refreshed for every page.
     if (change === null || change.issueId === issue?.id)
-      for (const queryKey of queryKeys)
-        void queryClient.invalidateQueries({ queryKey });
+      void queryClient.invalidateQueries({
+        queryKey: documentKeys.document(reference),
+      });
   });
 
   useOnAccessChange(() => {

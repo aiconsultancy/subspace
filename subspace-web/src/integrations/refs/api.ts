@@ -1,7 +1,7 @@
 import { fetchDecision } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { documentQuery } from "@/integrations/documents/queries.ts";
-import { issueQuery } from "@/integrations/issues/queries.ts";
+import { fetchIssue } from "@/integrations/issues/api.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
@@ -123,7 +123,7 @@ async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
 
 /**
  * Resolves keys through their cards. On an API without cards it reads the
- * records in full, through the queries that their own pages use.
+ * records in full.
  */
 export function apiRefResolver(
   api: ApiClient,
@@ -148,8 +148,10 @@ export function apiRefResolver(
   }: RefTarget): Promise<ResolvedRef | null> {
     switch (kind) {
       case "issue": {
+        // Not through the issue page's query: a read of that which is under way
+        // may be older than the event that asked for this one.
         const issue = await read<IssueCard>(key, readIssueCard, async () =>
-          queryClient.query(issueQuery(api, key)),
+          fetchIssue(api, key),
         );
 
         return issue === null ? null : issueRef(issue);

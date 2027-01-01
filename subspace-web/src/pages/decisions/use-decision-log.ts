@@ -10,8 +10,8 @@ import {
 } from "@/integrations/decisions/queries.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
 import {
-  useLiveRefresh,
   useOnAccessChange,
+  useWatchProjects,
 } from "@/integrations/live/hooks.ts";
 import { useServices } from "@/app/services-context.ts";
 import {
@@ -24,7 +24,7 @@ import { useWaitingOnPhone } from "./use-waiting-decisions.ts";
 
 /**
  * The decisions log's state: the filters from the address, the pages and
- * counts, what the person may do, and the live and access refreshes.
+ * counts, what the person may do, and the access refresh.
  */
 export function useDecisionLog() {
   const filterState = useDecisionFilters();
@@ -63,13 +63,7 @@ export function useDecisionLog() {
       ? [...liveProjectKeys(projects)]
       : [filters.project];
 
-  // After a reconnection, read again what is shown, keeping it on screen.
-  useLiveRefresh(watched, (change) => {
-    if (change !== null) return;
-
-    void queryClient.invalidateQueries({ queryKey: decisionKeys.lists });
-    void queryClient.invalidateQueries({ queryKey: decisionKeys.allCounts });
-  });
+  useWatchProjects(watched);
 
   // Access changed: what was shown may be out of reach now.
   useOnAccessChange(() => {

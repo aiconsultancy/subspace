@@ -1,7 +1,10 @@
 import { useLocation } from "@tanstack/react-router";
 import { channelKeys } from "@/integrations/channels/keys.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useActivityRefresh } from "@/integrations/live/activity.ts";
+import {
+  affectsChannelStatuses,
+  useActivityRefresh,
+} from "@/integrations/live/activity.ts";
 import { useObservedFleets } from "@/pages/channels/crew/use-observed-fleets.ts";
 import { commsCountText } from "@/pages/channels/comms-count.ts";
 import { useAllComms } from "@/pages/channels/use-all-comms.ts";
@@ -34,7 +37,7 @@ export function ChannelsRailItem({
   const { me } = useIdentity();
   const { hasEntry } = useObservedFleets(me.userId);
 
-  useActivityRefresh(channelKeys.allStatuses);
+  useActivityRefresh(channelKeys.allStatuses, affectsChannelStatuses);
 
   if (!hasEntry) return null;
 

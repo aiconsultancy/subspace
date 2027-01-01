@@ -13,20 +13,15 @@ import {
   reloadProjectDirectory,
 } from "@/integrations/projects/directory.ts";
 
-import { issueKeys } from "@/integrations/issues/keys.ts";
-import {
-  refreshDecisionCards,
-  refreshTiles,
-} from "@/integrations/refs/refresh.ts";
 import { hashKey } from "@tanstack/react-query";
 
 import { identityKeys } from "@/integrations/identity/keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
 
-import type { Query, QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { LiveEvent, LiveUpdatesOptions } from "@/lib/live/live-updates.ts";
+import type { LiveUpdatesOptions } from "@/lib/live/live-updates.ts";
 
 export type LiveCacheOptions = Pick<
   LiveUpdatesOptions,
@@ -120,50 +115,4 @@ export function watchStreamScope(
     scope = next;
     onChange();
   });
-}
-
-/** Refreshes what a live event may have changed on the tiles. */
-export function refreshReferences(client: QueryClient, event: LiveEvent) {
-  if (event.type === "issueChanged")
-    refreshIssues(client, event.change.identifier);
-
-  if (event.type === "decisionChanged")
-    refreshDecisionCards(client, [event.decisionId, event.identifier]);
-
-  if (event.type === "ready" && event.reconnected) refreshIssues(client);
-}
-
-/** Tiles read cards of their own, but on an API without cards an issue's tile
- * resolves through the detail cache. Restart pre-event reads there once, without
- * touching nested activity, evidence, comments or attachment queries. */
-function refreshIssues(client: QueryClient, identifier?: string) {
-  // Navigation can keep the stream open while list hooks are unmounted.
-  // Leave their reads stale for the next visit, with no background fetch.
-  void client.invalidateQueries({
-    queryKey: issueKeys.all,
-    type: "inactive",
-    refetchType: "none",
-  });
-
-  const issues = {
-    queryKey: identifier
-      ? [...issueKeys.details, identifier]
-      : issueKeys.details,
-    exact: identifier !== undefined,
-    predicate: (query: Query) =>
-      query.queryKey.length === issueKeys.details.length + 1,
-  };
-
-  void client.invalidateQueries({ ...issues, refetchType: "none" });
-
-  // A refetch would join a first read, though it may predate the event. Cancel
-  // silently, so that whoever waits for the old read gets the new one.
-  for (const query of client
-    .getQueryCache()
-    .findAll({ ...issues, fetchStatus: "fetching" })) {
-    void query.cancel({ silent: true });
-    void Promise.allSettled([query.fetch()]);
-  }
-
-  refreshTiles(client, identifier);
 }
