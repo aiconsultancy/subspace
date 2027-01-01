@@ -19,11 +19,13 @@ export async function fetchMe(api: ApiClient): Promise<Me> {
  */
 export async function fetchIdentity(
   api: ApiClient,
+  signal: AbortSignal | null = null,
   prime?: (directory: NonNullable<Me["directory"]>["items"]) => void,
 ): Promise<Identity> {
   const { directory, ...me } = await api.unwrap(
     api.client.GET("/api/v1/me", {
       params: { query: { includeDirectory: "true" } },
+      signal,
     }),
   );
 

@@ -18,7 +18,8 @@ export function identityQuery(api: ApiClient) {
     queryFn: async ({ client, signal }) => {
       const previous = client.getQueryState(initiativeArchiveKey);
 
-      return fetchIdentity(api, (items) => {
+      // The signal also ends it with the session, whose position in the stream it brings.
+      return fetchIdentity(api, signal, (items) => {
         // Leave an independent refresh or a later access reset in control.
         if (
           !signal.aborted &&

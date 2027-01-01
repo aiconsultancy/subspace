@@ -96,6 +96,30 @@ describe("services", () => {
       },
     ],
     [
+      "after the session ended, though its reply comes later",
+      async (services) => {
+        const asked = Promise.withResolvers<undefined>();
+        const answer = Promise.withResolvers<undefined>();
+
+        server.use(
+          http.get("*/api/v1/me", async () => {
+            asked.resolve(undefined);
+            await answer.promise;
+          }),
+        );
+
+        const late = services.queryClient.query(identityQuery(services.api));
+
+        await asked.promise;
+        await services.auth.signOut();
+        await signInAs(services);
+        answer.resolve(undefined);
+        await Promise.allSettled([late]);
+        // By the end of a whole request the first has its reply too.
+        await services.api.client.GET("/api/v1/projects");
+      },
+    ],
+    [
       "once a reply of `/me` has none",
       async ({ api }) => {
         server.use(http.get("*/api/v1/me", () => HttpResponse.json({})));
