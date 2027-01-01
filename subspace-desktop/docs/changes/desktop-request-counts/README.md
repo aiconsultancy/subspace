@@ -125,6 +125,27 @@ facts, as from a server of an earlier build. An issue that was only mentioned
 enters the local search index with its title and summary, without its
 description.
 
+## Decision questions
+
+A captain's question was read every 20 seconds for as long as it was open, up to
+12 in each conversation. All open questions of all conversations now share one
+clock (`decision_questions/clock.rs`) and one call for their cards. Only one
+whose card has another version or status is read in full, as is one that could
+not be read before.
+
+| Ten minutes, 12 open questions | Before | After |
+|---|---:|---:|
+| Decisions read | 372 | 12 |
+| Calls for cards | 0 | 30 |
+| Reads of who is signed in | 12 | 1 |
+
+`ten_minutes_take_one_small_call_for_each_turn_of_the_clock` counts them.
+
+A version says nothing of an archived project, of a document to approve that
+the person may no longer see or of a captain's new IRC account. Each open
+question is therefore read in full every 15 minutes as well. Until then its card
+can offer an answer that the API refuses.
+
 ## Screenshots
 
 The menu of a row whose issue has not been read yet. Before, every listed issue
