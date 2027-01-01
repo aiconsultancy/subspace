@@ -103,12 +103,14 @@ impl Client {
         struct Reply {
             items: Vec<Value>,
         }
+        if self.backend != Backend::Subspace {
+            return Ok(Vec::new());
+        }
         let features = match self.known_features() {
             Err(error @ (Error::SignInNeeded | Error::Forbidden)) => return Err(error),
             features => features.unwrap_or_default(),
         };
-        let cards = features.iter().any(|name| name == "referenceCards");
-        if self.backend != Backend::Subspace || !cards {
+        if !features.iter().any(|name| name == "referenceCards") {
             return Ok(Vec::new());
         }
         let url = self.endpoint(&["resolve"], &[])?;

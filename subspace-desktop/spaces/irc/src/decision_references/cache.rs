@@ -19,6 +19,8 @@ pub(super) struct Cards {
     held: HashMap<String, Card>,
     /// What the rows of this frame show, to be asked for together.
     wanted: BTreeSet<String>,
+    /// The decision last hovered, which is read before the others.
+    hovered: Option<String>,
 }
 
 struct Card {
@@ -109,19 +111,25 @@ pub(crate) fn want(hub: &mut Hub, keys: Vec<String>, cx: &mut Context<Hub>) {
 fn preload(hub: &mut Hub, cx: &mut Context<Hub>) {
     let cards = &mut hub.decision_support.cards;
     let wanted = std::mem::take(&mut cards.wanted);
-    let (single, together): (Vec<_>, Vec<_>) = wanted.into_iter().partition(|id| {
+    let (mut single, together): (Vec<_>, Vec<_>) = wanted.into_iter().partition(|id| {
         let held = cards.held.get(id);
         held.is_some_and(|card| card.requested.is_none())
     });
+    // The call was still out when it was hovered, so it starts beside the limit.
+    let hovered = cards.hovered.take_if(|id| single.contains(id));
+    single.sort_by_key(|id| Some(id) != hovered.as_ref());
     let pending = cards.held.values().filter(|card| card.pending).count();
-    for key in single.into_iter().take(CONCURRENCY.saturating_sub(pending)) {
-        read(hub, key, cx);
+    let free = CONCURRENCY.saturating_sub(pending) + usize::from(hovered.is_some());
+    for key in single.into_iter().take(free) {
+        ask(hub, vec![key], read_previews, cx);
     }
     ask(hub, together, Client::decision_cards, cx);
 }
 
-/// Reads one decision now, whatever else is on its way.
+/// Reads the decision under the pointer now, whatever else is on its way, or
+/// as soon as the call for its card brings none.
 pub(super) fn read(hub: &mut Hub, key: String, cx: &mut Context<Hub>) {
+    hub.decision_support.cards.hovered = Some(key.clone());
     ask(hub, vec![key], read_previews, cx);
 }
 
@@ -199,7 +207,10 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let mock = Mock::new(|request| match request.path.as_str() {
-            "/api/v1/me" => (200, r#"{"userId":"me","kind":"human"}"#.into()),
+            "/api/v1/me" => (
+                200,
+                r#"{"userId":"me","kind":"human","displayName":"Ada"}"#.into(),
+            ),
             path if path.starts_with("/api/v1/decisions/") => (503, String::new()),
             _ => (200, r#"{"items":[{"identifier":"D-00042-EXA"}]}"#.into()),
         });
@@ -215,12 +226,20 @@ mod tests {
             let reads = requests.iter().filter(|it| it.path.contains("/decisions/"));
             reads.count()
         };
-        // Each frame reads some of its decisions and leaves the others to a later one.
-        for (first, reads) in [(100, CONCURRENCY), (200, 2 * CONCURRENCY)] {
+        // Each frame reads some of its decisions and leaves the others to a
+        // later one, apart from one that is hovered while the call is out.
+        for (first, hovered) in [(100, 1), (200, 0)] {
+            let before = read();
             hub.update(cx, |hub, cx| want(hub, frame(first).collect(), cx));
+            if hovered == 1 {
+                hub.update(cx, |hub, cx| super::read(hub, "D-00119-EXA".into(), cx));
+                assert_eq!(read(), before, "the call is out");
+            }
             cx.run_until_parked();
-            assert_eq!(read(), reads);
+            assert_eq!(read(), before + CONCURRENCY + hovered);
         }
+        let requests = mock.requests();
+        assert!(requests.iter().any(|it| it.path.ends_with("D-00119-EXA")));
         hub.update(cx, |hub, cx| {
             let pending = |hub: &Hub| {
                 let held = hub.decision_support.cards.held.values();

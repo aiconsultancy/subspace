@@ -12,7 +12,6 @@ use subspace_api_client::{Client, Error};
 use subspace_client_irc::{DECISION_QUESTION_TAG, Line, Target};
 
 use crate::conversation::{Conversation, ConversationEvent};
-use crate::decision_references::is_person;
 use crate::fleet::{Rank, Roster};
 use crate::markup::Ref;
 use crate::state::Entry;
@@ -89,7 +88,7 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         conversation.decision_questions.0.clear();
         return;
     };
-    let account = (client, hub.decision_support.person());
+    let person = hub.decision_support.is_person();
     let Some(buffer) = hub.state.buffer(&conversation.buffer) else {
         return;
     };
@@ -120,10 +119,19 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
                     });
                 };
                 let question =
-                    cx.new(|cx| Question::new(source, account.clone(), Box::new(open), cx));
+                    cx.new(|cx| Question::new(source, client.clone(), Box::new(open), cx));
                 added.push(question.downgrade());
                 question
             });
+    }
+    // Who is signed in can be known later than what was asked.
+    for question in conversation.decision_questions.0.values() {
+        question.update(cx, |question, cx| {
+            if question.may_answer != person {
+                question.may_answer = person;
+                cx.notify();
+            }
+        });
     }
     if !added.is_empty() {
         let hub = conversation.hub.clone();
@@ -145,8 +153,7 @@ struct Question {
     open: OpenDecision,
     detail: Option<Box<DecisionDetail>>,
     selected: Option<String>,
-    /// Whether a person is signed in, who can answer. None until the API tells.
-    person: Option<bool>,
+    may_answer: bool,
     error: Option<&'static str>,
     /// Whether the decision is not this message's, or cannot be read.
     refused: bool,
@@ -158,19 +165,14 @@ struct Question {
 }
 
 impl Question {
-    fn new(
-        source: Source,
-        (client, person): (Client, Option<bool>),
-        open: OpenDecision,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(source: Source, client: Client, open: OpenDecision, cx: &mut Context<Self>) -> Self {
         let mut question = Self {
             source,
             client,
             open,
             detail: None,
             selected: None,
-            person,
+            may_answer: false,
             error: None,
             refused: false,
             whole: None,
@@ -184,16 +186,10 @@ impl Question {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), self.source.decision.clone());
-        let person = self.person;
-        let read = cx.background_spawn(async move {
-            (person.or_else(|| is_person(&client)), client.decision(&id))
-        });
+        let read = cx.background_spawn(async move { client.decision(&id) });
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let (person, detail) = read.await;
-            _ = this.update(cx, |this, cx| {
-                this.person = person;
-                this.land(detail, cx);
-            });
+            let detail = read.await;
+            _ = this.update(cx, |this, cx| this.land(detail, cx));
         }));
     }
 
@@ -229,7 +225,7 @@ impl Question {
         let held = self
             .detail
             .as_ref()
-            .filter(|_| self.person.is_some() && self.whole.is_some_and(|at| fresh(&at)));
+            .filter(|_| self.whole.is_some_and(|at| fresh(&at)));
         let current = match card {
             Some(Ok(card)) => held.is_some_and(|held| {
                 card.version.is_some() && (held.version, held.status) == (card.version, card.status)
@@ -279,7 +275,7 @@ impl Question {
     }
 
     fn active(&self, detail: &DecisionDetail) -> bool {
-        self.person == Some(true)
+        self.may_answer
             && self.sending.is_none()
             && detail.status == DecisionStatus::Proposed
             && detail

@@ -28,6 +28,8 @@ fn identifier(number: usize) -> String {
 /// What the API holds of a decision: its status and version, or the status of
 /// a failed reply.
 type Held = Result<(&'static str, u32), u16>;
+/// What the API says of itself: one with cards.
+const CARDS: Held = Ok(("referenceCards", 1));
 type Decisions = Arc<Mutex<HashMap<String, Held>>>;
 
 fn decision(identifier: &str, (status, version): (&str, u32)) -> Value {
@@ -45,6 +47,15 @@ fn decision(identifier: &str, (status, version): (&str, u32)) -> Value {
         "choices": {"options": [{"id": "yes", "label": "Yes"}], "recommendedOptionId": "yes"},
         "chatExpiresAt": expires.to_rfc3339(),
     })
+}
+
+fn me(held: Held) -> (u16, String) {
+    let me = |(feature, _): (&str, u32)| {
+        let me = json!({"userId": "me", "kind": "human", "displayName": "Ada",
+            "features": [feature]});
+        (200, me.to_string())
+    };
+    held.map_or_else(|status| (status, String::new()), me)
 }
 
 fn cards(request: &Request, held: impl Fn(&str) -> Held, versions: bool) -> (u16, String) {
@@ -76,13 +87,9 @@ struct Session {
 }
 
 impl Session {
-    fn open<'a>(
-        feature: &'static str,
-        versions: bool,
-        cx: &'a mut TestAppContext,
-    ) -> (Self, &'a mut VisualTestContext) {
+    fn open(api: Held, versions: bool, cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
         let (board, hub, cx) = ship(cx);
-        let offered = HashMap::from([("me".to_owned(), Ok((feature, 1)))]);
+        let offered = HashMap::from([("me".to_owned(), api)]);
         let decisions: Decisions = Arc::new(Mutex::new(offered));
         let known = decisions.clone();
         let held = move |id: &str| {
@@ -93,11 +100,7 @@ impl Session {
                 .unwrap_or(&Ok(("proposed", 1)))
         };
         let mock = Mock::new(move |request| match request.path.as_str() {
-            "/api/v1/me" => {
-                let me = json!({"userId": "me", "kind": "human", "displayName": "Ada",
-                    "features": [held("me").unwrap().0]});
-                (200, me.to_string())
-            }
+            "/api/v1/me" => me(held("me")),
             "/api/v1/resolve" => match held("resolve") {
                 Ok(_) => cards(request, &held, versions),
                 Err(status) => (status, String::new()),
@@ -199,7 +202,7 @@ fn shown(session: &Session, cx: &mut VisualTestContext) -> [usize; 2] {
 
 #[gpui_kit::test]
 fn ten_minutes_take_one_small_call_for_each_turn_of_the_clock(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let (mut session, cx) = Session::open(CARDS, true, cx);
     assert_eq!(session.turns(30, cx), [30, 0]);
     let requests = session.mock.requests();
     let me = requests.iter().filter(|it| it.path == "/api/v1/me");
@@ -215,7 +218,7 @@ fn ten_minutes_take_one_small_call_for_each_turn_of_the_clock(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn a_question_is_read_when_its_card_differs(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let (mut session, cx) = Session::open(CARDS, true, cx);
     hold(&session, &identifier(3), Ok(("proposed", 2)));
     assert_eq!(session.turns(3, cx), [3, 1], "its choices changed");
     hold(&session, &identifier(3), Ok(("accepted", 3)));
@@ -242,7 +245,7 @@ fn a_question_is_read_when_its_card_differs(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_clock_stops_when_nothing_waits_and_starts_for_a_new_question(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let (mut session, cx) = Session::open(CARDS, true, cx);
     for number in 1..=QUESTIONS {
         hold(&session, &identifier(number), Ok(("accepted", 2)));
     }
@@ -254,52 +257,68 @@ fn the_clock_stops_when_nothing_waits_and_starts_for_a_new_question(cx: &mut Tes
 
 #[gpui_kit::test]
 fn an_api_without_cards_is_asked_for_each_question_until_it_has_them(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("none", true, cx);
+    let (mut session, cx) = Session::open(Ok(("none", 1)), true, cx);
     assert_eq!(session.turns(2, cx), [0, 2 * QUESTIONS]);
     hold(&session, &identifier(3), Ok(("accepted", 2)));
     assert_eq!(session.turns(2, cx), [0, 2 * QUESTIONS - 1]);
     assert_eq!(shown(&session, cx), [1, 11]);
     // The upgrade ends the stream, and another opens.
-    hold(&session, "me", Ok(("referenceCards", 1)));
+    hold(&session, "me", CARDS);
     session.stream.1 = session.stream.0.open_stream();
     assert_eq!(session.turns(2, cx), [2, 0]);
 }
 
 #[gpui_kit::test]
 fn a_question_whose_card_has_no_version_is_read(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", false, cx);
+    let (mut session, cx) = Session::open(CARDS, false, cx);
     assert_eq!(session.turns(2, cx), [2, 2 * QUESTIONS]);
+}
+
+/// Whether `question` can be answered on its card.
+fn offers(question: &Entity<Question>, cx: &mut VisualTestContext) -> bool {
+    question.read_with(cx, |it, _| {
+        it.error.is_none() && it.detail.as_ref().is_some_and(|detail| it.active(detail))
+    })
+}
+
+#[gpui_kit::test]
+fn questions_wait_for_no_word_on_who_is_signed_in_and_then_offer_options(cx: &mut TestAppContext) {
+    let (mut session, cx) = Session::open(Err(503), true, cx);
+    let asked = |session: &Session| {
+        let requests = session.mock.requests();
+        requests.iter().filter(|it| it.path == "/api/v1/me").count()
+    };
+    assert_eq!(asked(&session), 1, "once for all of them");
+    let all = questions(&session, cx);
+    assert!(!all.iter().any(|it| offers(it, cx)));
+    hold(&session, "me", CARDS);
+    assert_eq!(session.turns(1, cx), [1, 0]);
+    assert_eq!(asked(&session), 3, "the person, and the server's features");
+    assert!(all.iter().all(|it| offers(it, cx)));
 }
 
 #[gpui_kit::test]
 fn an_answer_that_fails_offers_the_options_again_on_the_next_turn(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let (mut session, cx) = Session::open(CARDS, true, cx);
     let question = questions(&session, cx).remove(0);
-    let offers = |cx: &mut VisualTestContext| {
-        question.read_with(cx, |it, _| {
-            it.error.is_none() && it.detail.as_ref().is_some_and(|detail| it.active(detail))
-        })
-    };
-    assert!(offers(cx));
-    // Nobody can answer while the API has not told who is signed in.
-    question.update(cx, |it, _| it.person = None);
-    assert!(!offers(cx));
-    assert_eq!(session.turns(1, cx), [1, 1]);
-    assert!(offers(cx));
+    assert!(offers(&question, cx));
     let decision = question.read_with(cx, |it, _| it.source.decision.clone());
     hold(&session, &format!("{decision}/status"), Err(503));
     question.update(cx, |it, cx| it.answer(1, DecisionReview::Reject, cx));
     cx.run_until_parked();
-    assert!(!offers(cx), "it says that the answer is not confirmed");
+    assert!(
+        !offers(&question, cx),
+        "it says that the answer is not confirmed"
+    );
     // The attempt itself, and the decision that it was for.
     assert_eq!(session.turns(1, cx), [1, 1 + 1]);
-    assert!(offers(cx));
+    assert!(offers(&question, cx));
     assert_eq!(session.turns(2, cx), [2, 0]);
 }
 
 #[gpui_kit::test]
 fn a_card_from_before_an_answer_reads_nothing_after_it(cx: &mut TestAppContext) {
-    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let (mut session, cx) = Session::open(CARDS, true, cx);
     let question = questions(&session, cx).remove(0);
     let decision = question.read_with(cx, |it, _| it.source.decision.clone());
     hold(&session, &format!("{decision}/status"), Ok(("accepted", 2)));

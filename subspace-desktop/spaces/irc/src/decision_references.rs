@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    AnyView, App, AppContext as _, AsyncApp, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, WeakEntity, Window, div, rems,
 };
@@ -23,6 +23,7 @@ use subspace_framework::lucide::{IconName, SvgIcon};
 use crate::{ID, Irc, back, hub::Hub};
 
 const CAPABILITY_RETRY: Duration = Duration::from_secs(60);
+const PERSON_RETRY: Duration = Duration::from_secs(20);
 const CARD_WIDTH_REM: f32 = 320. / subspace_framework::dashboard::density::REFERENCE_REM;
 
 mod cache;
@@ -32,8 +33,8 @@ pub(crate) use cache::want;
 struct Observation {
     client: Option<Client>,
     supported: bool,
-    /// None when the API could not tell.
-    person: Option<bool>,
+    /// Whether the account is known to be a person, who can answer a question.
+    person: bool,
     checked: Instant,
 }
 
@@ -54,9 +55,9 @@ impl Support {
             .filter(|client| !client.account_changed())
     }
 
-    /// Whether the account is a person, as far as is known.
-    pub(crate) fn person(&self) -> Option<bool> {
-        self.observed.as_ref()?.person
+    pub(crate) fn is_person(&self) -> bool {
+        let observed = self.observed.as_ref();
+        observed.is_some_and(|observed| observed.person)
     }
 
     pub(crate) fn probe(
@@ -71,6 +72,7 @@ impl Support {
             .is_some_and(Client::account_changed)
         {
             self.observed = None;
+            self.read = None;
             self.cards = cache::Cards::default();
             cx.notify();
         }
@@ -83,18 +85,30 @@ impl Support {
                 .as_ref()
                 .is_some_and(|client| client.supports_decision_identifiers() == Ok(true));
             Observation {
-                person: client.as_ref().filter(|_| supported).and_then(is_person),
                 client,
                 supported,
+                person: false,
                 checked: Instant::now(),
             }
         });
         self.read = Some(cx.spawn(async move |hub, cx| {
             let observed = read.await;
+            let client = observed.client.clone().filter(|_| observed.supported);
             _ = hub.update(cx, |hub, cx| {
-                hub.decision_support.read = None;
                 hub.decision_support.observed = Some(observed);
                 hub.decision_support.cards = cache::Cards::default();
+                cx.notify();
+            });
+            // The links do not wait for this, which can take long.
+            let person = match client {
+                Some(client) => is_person(client, cx).await,
+                None => false,
+            };
+            _ = hub.update(cx, |hub, cx| {
+                hub.decision_support.read = None;
+                if let Some(observed) = &mut hub.decision_support.observed {
+                    observed.person = person;
+                }
                 cx.notify();
             });
         }));
@@ -112,9 +126,16 @@ impl Support {
     }
 }
 
-/// Whether the account of `client` is a person, who can answer a question.
-pub(crate) fn is_person(client: &Client) -> Option<bool> {
-    client.me().ok().map(|me| me.kind == "human")
+/// Whether the account of `client` is a person. Asks until the API tells.
+async fn is_person(client: Client, cx: &mut AsyncApp) -> bool {
+    while !client.account_changed() {
+        let reader = client.clone();
+        if let Ok(me) = cx.background_spawn(async move { reader.me() }).await {
+            return me.kind == "human";
+        }
+        cx.background_executor().timer(PERSON_RETRY).await;
+    }
+    false
 }
 
 pub(crate) fn available(hub: &Hub, cx: &App) -> bool {

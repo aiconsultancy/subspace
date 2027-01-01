@@ -1,6 +1,7 @@
 //! The references of one request share one call, and a server without cards, or
 //! whose cards say too little, is asked for each record.
 use super::{client, common, detail, live::gate::Gate, wait};
+use crate::Client;
 use crate::hub::{Hub, HubStatus, IrcSnapshot, ReadError};
 use serde_json::{Value, json};
 use std::sync::{
@@ -239,6 +240,15 @@ fn features_that_cannot_be_told_give_no_cards_and_a_refusal_is_one() {
         let answer = client(&mock).issue_cards(&["SUB-1"]).remove(0);
         assert_eq!(answer.is_some_and(|it| it.is_err()), refused, "{status}");
     }
+}
+
+#[test]
+fn a_nett_server_is_not_asked_who_is_signed_in_before_its_records_are_read() {
+    let mock = Mock::new(|_| (401, String::new()));
+    let url = format!("{}/api", mock.base_url());
+    let nett = Client::nett_loopback(&url, None, None).unwrap();
+    assert!(nett.issue_cards(&["SUB-1"]).remove(0).is_none());
+    assert!(mock.requests().is_empty());
 }
 
 #[test]
