@@ -1,9 +1,13 @@
 import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
+import { SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { asc, eq } from "drizzle-orm";
+import * as PgDrizzle from "drizzle-orm/effect-postgres";
+import * as SqliteDrizzle from "drizzle-orm/effect-sqlite-bun";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
-import type { SelectedDatabase } from "../src/db/selected";
+import { SelectedDatabase } from "../src/db/selected";
+import { issueTextValues } from "../src/db/sqlite-issue-text";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
 import type { Member } from "../src/identity";
@@ -13,18 +17,19 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
-import { previewMoveSqlite } from "../src/stores/move-planning/sqlite";
+import { movePlanningSqlite, previewMoveSqlite } from "../src/stores/move-planning/sqlite";
+import { movePlanningPostgres } from "../src/stores/move-planning/postgres";
 import type { MoveRequest } from "../src/stores/move-writes/policy";
 import { moveIssueSqlite } from "../src/stores/move-writes/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
-import { isolatedSqliteDatabase } from "./local-sqlite";
+import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
 import { id, ids, seedPostgres, seedSqlite } from "./issue-write-fixture";
 
 // One move fixture, seeded into a migrated SQLite file and a migrated PostgreSQL database. Each
 // scenario gets a fresh database, so the same writes can be compared across the two engines.
 
 type Outcome<A> = { readonly value: A } | { readonly error: unknown };
-type Preview = { readonly token: string };
+type Preview = { readonly token: string; readonly issues: readonly Moved[] };
 type MoveQuery = { readonly destinationProjectId: string; readonly version: number };
 type WriteResult = {
   readonly issue: { readonly id: string; readonly identifier: string };
@@ -66,7 +71,8 @@ type Backend = {
     requests: readonly { readonly reference: string; readonly input: MoveRequest }[],
   ) => Promise<Outcome<WriteResult>[]>;
   readonly state: () => Promise<State>;
-  readonly advanceDestinationCounter: () => Promise<void>;
+  readonly addDescendants: (projectId: string, start: number, count: number) => Promise<void>;
+  readonly setDestinationCounter: (nextIssueNumber: number) => Promise<void>;
   readonly blockDestinationIdentifier: () => Promise<void>;
   readonly requireDestinationApproval: () => Promise<void>;
   readonly events: readonly string[];
@@ -132,6 +138,25 @@ const outcome = <A, R>(effect: Effect.Effect<A, unknown, R>): Effect.Effect<Outc
 
 const byId = <T extends { readonly id: string }>(rows: readonly T[]) =>
   [...rows].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+function descendantRows(projectId: string, start: number, count: number) {
+  const source = projectId === ids.src;
+  return Array.from({ length: count }, (_, index) => {
+    const number = start + index;
+    return {
+      id: id(1000 + number),
+      organisationId: ids.org,
+      projectId,
+      stateId: source ? ids.srcBacklog : ids.dstBacklog,
+      createdById: ids.member,
+      parentId: ids.root,
+      number,
+      identifier: `${source ? "SRC" : "DST"}-${number}`,
+      title: "Sub-issue",
+      summary: "Move boundary fixture.",
+    };
+  });
+}
 
 function stateOf(rows: {
   readonly issues: readonly IssueRow[];
@@ -233,11 +258,23 @@ async function openSqliteBackend(): Promise<Backend> {
           }),
         ),
       ),
-    advanceDestinationCounter: () =>
+    addDescendants: (projectId, start, count) =>
+      run((db) =>
+        db
+          .insert(sqlite.issues)
+          .values(
+            descendantRows(projectId, start, count).map((row) => ({
+              ...row,
+              ...issueTextValues(row),
+            })),
+          )
+          .pipe(Effect.asVoid),
+      ),
+    setDestinationCounter: (nextIssueNumber) =>
       run((db) =>
         db
           .update(sqlite.projects)
-          .set({ nextIssueNumber: 6 })
+          .set({ nextIssueNumber })
           .where(eq(sqlite.projects.id, ids.dst))
           .pipe(Effect.asVoid),
       ),
@@ -338,12 +375,21 @@ async function openPostgresBackend(): Promise<Backend> {
           }),
         ),
       ),
-    advanceDestinationCounter: () =>
+    addDescendants: (projectId, start, count) =>
+      run(
+        Effect.flatMap(Database, (db) =>
+          db
+            .insert(postgres.issues)
+            .values(descendantRows(projectId, start, count))
+            .pipe(Effect.asVoid),
+        ),
+      ),
+    setDestinationCounter: (nextIssueNumber) =>
       run(
         Effect.flatMap(Database, (db) =>
           db
             .update(postgres.projects)
-            .set({ nextIssueNumber: 6 })
+            .set({ nextIssueNumber })
             .where(eq(postgres.projects.id, ids.dst))
             .pipe(Effect.asVoid),
         ),
@@ -470,11 +516,11 @@ function scenarios(open: () => Promise<Backend>) {
       ]);
     }));
 
-  test("a stale plan is refused before any row changes", () =>
+  test("refuses a stale plan and a 501-issue move without changing rows", () =>
     withBackend(async (b) => {
       const token = await preview(b, ids.root, toDst);
       const before = await b.state();
-      await b.advanceDestinationCounter();
+      await b.setDestinationCounter(6);
       const result = await b.write(ids.root, { ...toDst, token });
       expect(result).toEqual({
         error: expect.objectContaining({ status: 409, detail: staleDetail }),
@@ -484,6 +530,22 @@ function scenarios(open: () => Promise<Backend>) {
       expect(state.aliases).toEqual([]);
       expect(state.nextIssueNumber).toEqual({ SRC: 4, DST: 6 });
       expect(state.movedActivity).toBe(0);
+
+      await b.addDescendants(ids.src, 1000, 498);
+      const boundary = await b.preview(ids.root, toDst);
+      if (!("value" in boundary))
+        throw new Error(`The 500-issue preview failed: ${JSON.stringify(boundary.error)}`);
+      expect(boundary.value.issues).toHaveLength(500);
+      await b.addDescendants(ids.src, 1498, 1);
+      const oversized = await b.state();
+      expect(await b.write(ids.root, { ...toDst, token: boundary.value.token })).toEqual({
+        error: expect.objectContaining({
+          status: 409,
+          detail: "At most 500 issues can move in one request.",
+        }),
+      });
+      expect(await b.state()).toEqual(oversized);
+      expect(b.events).toEqual([]);
     }));
 
   test("a ready issue cannot move into a project that requires its unapproved specification", () =>
@@ -549,11 +611,19 @@ describe("the SQLite move write", () => {
     try {
       const token = await preview(b, ids.root, toDst);
       await b.write(ids.root, { ...toDst, token });
-      const pairs = b.events
-        .map((payload) => JSON.parse(payload) as { projectKey: string; identifier: string })
-        .map(({ projectKey, identifier }) => `${projectKey} ${identifier}`)
+      const sent = b.events
+        .map((payload) => JSON.parse(payload) as Record<string, string | null>)
+        .map(
+          ({ projectKey, identifier, parentIdentifier }) =>
+            `${projectKey} ${identifier} under ${parentIdentifier}`,
+        )
         .sort();
-      expect(pairs).toEqual(["DST DST-5", "DST DST-6", "SRC DST-5", "SRC DST-6"]);
+      expect(sent).toEqual([
+        "DST DST-5 under null",
+        "DST DST-6 under DST-5",
+        "SRC DST-5 under null",
+        "SRC DST-6 under DST-5",
+      ]);
     } finally {
       await b.close();
     }
@@ -563,3 +633,168 @@ describe("the SQLite move write", () => {
 describe.skipIf(!testDatabase)("the PostgreSQL move write", () => {
   scenarios(openPostgresBackend);
 });
+
+test("SQLite stops probing after a level fills the move limit", () =>
+  withSqlite((connection) =>
+    Effect.gen(function* () {
+      yield* seedSqlite(connection);
+      // The root has 501 children, including SRC-2, with one grandchild under each.
+      yield* connection.$client.unsafe(
+        `with recursive numbers(n) as (select 1000 union all select n + 1 from numbers where n < 2000)
+         insert into issues (
+           id, organisation_id, project_id, state_id, created_by_id, number, identifier,
+           title, title_key, summary, summary_key, parent_id
+         )
+         select printf('00000000-0000-4000-8000-%012x', n), ?, ?, ?, ?, n, 'SRC-' || n,
+           'Issue', 'issue', 'Fixture.', 'fixture.',
+           case when n < 1500 then ? when n = 1500 then ?
+             else printf('00000000-0000-4000-8000-%012x', n - 501) end
+         from numbers`,
+        [ids.org, ids.src, ids.srcBacklog, ids.member, ids.root, ids.child],
+      );
+      const statements: { sql: string; params: unknown[] }[] = [];
+      const db = yield* SqliteDrizzle.make().pipe(
+        Effect.provide(
+          SqliteDrizzle.EffectLogger.layerFromDrizzle({
+            logQuery: (sql, params) => statements.push({ sql, params }),
+          }),
+        ),
+        Effect.provide(SqliteDrizzle.DefaultServices),
+        Effect.provideService(SqliteClient, connection.$client),
+      );
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          const planning = movePlanningSqlite(tx);
+          statements.length = 0;
+          const oversized = yield* planning.subtree(ids.org, ids.root, false);
+          expect(oversized).toHaveLength(501);
+          expect(statements).toHaveLength(2);
+          const [children, issues] = statements;
+          const accesses = yield* Effect.forEach([children!, issues!], ({ sql, params }) =>
+            Effect.map(
+              connection.$client.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${sql}`, params),
+              (plan) => plan.map(({ detail }) => detail).join("\n"),
+            ),
+          );
+          expect(accesses[0]).toMatch(
+            /SEARCH issues USING COVERING INDEX issues_parent_order_idx \(organisation_id=\? AND parent_id=\?\)/,
+          );
+          expect(accesses[1]).toMatch(/SEARCH issues USING .*\(organisation_id=\? AND id=\?\)/);
+          const childRows = yield* connection.$client.unsafe<{ id: string }>(
+            children!.sql,
+            children!.params,
+          );
+          expect(childRows).toHaveLength(500);
+          // With fewer children than the limit, the next level fills only what is left.
+          yield* connection.$client.unsafe(
+            "update issues set parent_id = null where parent_id = ? and number between 1000 and 1002",
+            [ids.root],
+          );
+          statements.length = 0;
+          expect(yield* planning.subtree(ids.org, ids.root, false)).toHaveLength(501);
+          const levels = yield* Effect.forEach(statements.slice(0, -1), ({ sql, params }) =>
+            connection.$client.unsafe<{ id: string }>(sql, params),
+          );
+          expect(levels.map(({ length }) => length)).toEqual([498, 2]);
+          const leaf = yield* planning.subtree(ids.org, ids.standalone, false);
+          expect(leaf.map(({ id }) => id)).toEqual([ids.standalone]);
+          yield* tx
+            .update(sqlite.issues)
+            .set({ parentId: ids.standalone })
+            .where(eq(sqlite.issues.id, ids.standalone));
+          const cyclic = yield* planning.subtree(ids.org, ids.standalone, false);
+          expect(cyclic.map(({ id }) => id)).toEqual([ids.standalone]);
+        }),
+      );
+    }),
+  ));
+
+test.skipIf(!testDatabase)(
+  "a subtree move does not wait on an unrelated issue",
+  async () => {
+    const database = await isolatedDatabase("move_subtree_lock");
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const db = yield* Database;
+          yield* seedPostgres(db);
+          const statements: { sql: string; params: unknown[] }[] = [];
+          const logged = yield* PgDrizzle.make().pipe(
+            Effect.provide(
+              PgDrizzle.EffectLogger.layerFromDrizzle({
+                logQuery: (sql, params) => statements.push({ sql, params }),
+              }),
+            ),
+            Effect.provide(PgDrizzle.DefaultServices),
+          );
+          const leaf = id(11155);
+          yield* Effect.promise(async () => {
+            await database.client.query(
+              `insert into issues (
+                 id, organisation_id, project_id, state_id, created_by_id, number, identifier,
+                 title, summary, parent_id
+               )
+               select ('00000000-0000-4000-8000-' || lpad(to_hex(n), 12, '0'))::uuid,
+                 $1, $2, $3, $4, n, 'SRC-' || n, 'Fixture issue', 'Plan fixture.',
+                 case when n < 7000 then $5::uuid when n < 7050 then $6::uuid end
+               from generate_series(1000, 11155) n order by n`,
+              [ids.org, ids.src, ids.srcBacklog, ids.member, ids.standalone, id(1000)],
+            );
+            await database.client.query("analyze issues");
+          });
+          for (const root of [ids.standalone, leaf]) {
+            const busy = root === ids.standalone;
+            statements.length = 0;
+            const subtree = yield* movePlanningPostgres(logged).subtree(ids.org, root, true);
+            if (busy) expect(subtree).toHaveLength(501);
+            else expect(subtree.map(({ id }) => id)).toEqual([leaf]);
+            expect(statements).toHaveLength(1);
+            const query = statements.at(-1)!;
+            const explained = yield* Effect.promise(() =>
+              database.client.query<{ "QUERY PLAN": string }>(
+                `explain (analyze, buffers) ${query.sql}`,
+                query.params,
+              ),
+            );
+            const plan = explained.rows.map((row) => row["QUERY PLAN"]).join("\n");
+            expect(plan).toMatch(
+              /Index Scan using \S+ on issues\b[^\n]*\n[^\n]*Index Cond: .*\bid = ANY /,
+            );
+            if (busy) {
+              expect(plan).toMatch(/Limit[^\n]*actual [^\n]*rows=500(?:\.00)? loops=1\)/);
+              expect(plan).toMatch(
+                /Index (?:Only )?Scan using issues_parent_order_idx on issues\b[^\n]*rows=500(?:\.00)? loops=1\)[^\n]*\n[^\n]*Index Cond: .*parent_id = subtree\.id/,
+              );
+            }
+          }
+          yield* db.execute("set lock_timeout = '2s'", "objects");
+          const [row] = yield* db
+            .select()
+            .from(postgres.users)
+            .where(eq(postgres.users.id, ids.member));
+          const member: Member = { ...row!, source: "rest" };
+          const before = yield* previewMove(member, ids.root, toDst);
+          const holdUnrelated = Effect.acquireRelease(
+            Effect.promise(async () => {
+              await database.client.query("begin");
+              await database.client.query("select id from issues where id = $1 for update", [
+                ids.standalone,
+              ]);
+            }),
+            () => Effect.promise(() => database.client.query("rollback")),
+          );
+          const moved = yield* Effect.scoped(
+            Effect.andThen(
+              holdUnrelated,
+              moveIssue(member, ids.root, { ...toDst, token: before.token }),
+            ),
+          );
+          expect(moved.moved.map(({ id }) => id)).toEqual([ids.root, ids.child]);
+        }).pipe(Effect.provide(databaseLayer(database.url, 1))),
+      );
+    } finally {
+      await database.drop();
+    }
+  },
+  30_000,
+);

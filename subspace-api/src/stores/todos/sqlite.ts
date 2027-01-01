@@ -12,9 +12,9 @@ import type { TodoReadStore, TodoStore } from "./contract";
 import { addTodos, editTodo, listTodos, reorderTodos, type TodoAdd, type TodoEdit } from "./policy";
 import {
   removeTodoStatement,
+  placeTodosStatement,
   shiftTodoPositionsStatement,
   todoIssueScope,
-  todoPlacementValues,
   todoRowScope,
 } from "./query";
 
@@ -39,6 +39,7 @@ export function sqliteTodoStore(
   return {
     ...sqliteTodoReadStore(tx),
     ...issueScopeWritesSqlite(tx, append),
+    recordActivities: append,
     row: (organisationId, issueId, todoId) =>
       tx
         .select()
@@ -81,11 +82,18 @@ export function sqliteTodoStore(
       tx
         .run(shiftTodoPositionsStatement(sqlite.todos, organisationId, issueId))
         .pipe(Effect.asVoid),
-    place: (organisationId, issueId, placement) =>
+    place: (organisationId, issueId, placements, member) =>
       tx
-        .update(sqlite.todos)
-        .set(todoPlacementValues(sqlite.todos, placement, sqlite.epochMilliseconds))
-        .where(todoRowScope(sqlite.todos, organisationId, issueId, placement.todoId))
+        .run(
+          placeTodosStatement(
+            sqlite.todos,
+            organisationId,
+            issueId,
+            placements,
+            member,
+            sqlite.epochMilliseconds,
+          ),
+        )
         .pipe(Effect.asVoid),
   };
 }

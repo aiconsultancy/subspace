@@ -352,18 +352,21 @@ describe("activity lines", () => {
     });
 
     const entries = [
-      resolution("3", "2026-12-03"),
+      resolution("3", "2026-12-02"),
       resolution("1", "2026-12-01"),
       resolution("2", "2026-12-02"),
     ] as unknown as ActivityEntry[];
 
-    expect(
-      describeActivity(entries, context).map((line) => line.text),
-    ).toStrictEqual([
-      "resolved a thread",
-      "reopened a thread",
-      "resolved a thread",
-    ]);
+    for (const input of [entries, entries.toReversed()]) {
+      expect(
+        describeActivity(input, context).map(({ id, text }) => [id, text]),
+      ).toStrictEqual([
+        ["1", "resolved a thread"],
+        ["2", "reopened a thread"],
+        ["3", "resolved a thread"],
+      ]);
+    }
+
     expect(
       describeEntry({ kind: "comment.resolved", data: {} }, context),
     ).toBeNull();

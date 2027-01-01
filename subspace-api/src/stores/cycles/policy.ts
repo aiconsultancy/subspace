@@ -5,6 +5,7 @@ import { problem } from "../../problems";
 import { type CycleSettings, projectDto } from "../../projects";
 import { cycleStartDays } from "../../schema";
 import { dateTimeOrNull, today } from "../../validation";
+import { issueActivityInput } from "../issue-activity/activity";
 import type {
   CycleOutcome,
   CycleReads,
@@ -50,14 +51,6 @@ function readCycle(store: Pick<CycleReads, "cycle">, id: string) {
     const cycle = yield* store.cycle(id);
     if (!cycle) return yield* Effect.fail(problem(404, "Cycle not found."));
     return cycle;
-  });
-}
-
-function readIssue(store: Pick<CycleReads, "issue">, reference: string) {
-  return Effect.gen(function* () {
-    const issue = yield* store.issue(reference);
-    if (!issue) return yield* Effect.fail(problem(404, "Issue not found."));
-    return issue;
   });
 }
 
@@ -144,21 +137,23 @@ function cycleAudit(
   });
 }
 
-function assignCycle(
-  store: Pick<CycleStore, "assignIssue" | "recordActivity">,
-  issue: IssueRow,
-  next: CycleRow | null,
-  joinedAt?: Date,
+const assignCycle = Effect.fnUntraced(function* (
+  store: CycleStore,
+  issues: readonly IssueRow[],
+  cycleId: string | null,
+  joinedAt: Date | null,
 ) {
-  return Effect.gen(function* () {
-    yield* store.assignIssue(issue, next?.id ?? null, next ? (joinedAt ?? new Date()) : null);
-    yield* store.recordActivity(issue.id, "issue.changed", {
+  const ids = issues.map(({ id }) => id);
+  yield* store.assignIssues(ids, cycleId, joinedAt);
+  const activities = issues.map((issue) =>
+    issueActivityInput(store.member, issue.id, "issue.changed", {
       fields: ["cycleId"],
       previousCycleId: issue.cycleId,
-      cycleId: next?.id ?? null,
-    });
-  });
-}
+      cycleId,
+    }),
+  );
+  yield* store.appendActivities(activities);
+});
 
 function closeCycle(
   store: CycleStore,
@@ -196,9 +191,9 @@ function closeCycle(
       if (!closed) {
         yield* assignCycle(
           store,
-          issue,
-          carry || null,
-          carry ? new Date(carry.startDate) : undefined,
+          [issue],
+          carry ? carry.id : null,
+          carry ? new Date(carry.startDate) : null,
         );
         if (!carry) released++;
       }
@@ -219,7 +214,7 @@ function closeCycle(
 function removePending(store: CycleStore, cycle: CycleRow) {
   return Effect.gen(function* () {
     const enrolled = yield* store.enrolledIssues(cycle.id);
-    for (const issue of enrolled) yield* assignCycle(store, issue, null);
+    for (const issue of enrolled) yield* assignCycle(store, [issue], null, null);
     yield* store.deleteCycle(cycle.projectId, cycle.id);
     yield* cycleAudit(store, cycle, "cycleDeleted");
     return enrolled.length;
@@ -360,7 +355,9 @@ export function addCycleIssuesWith(store: CycleStore, id: string, references: re
       return yield* Effect.fail(
         problem(409, "Choose a current or upcoming cycle in an active project."),
       );
-    const selected = yield* Effect.forEach(references, (ref) => readIssue(store, ref));
+    const selected = yield* store.issues(references);
+    if (!selected.every((issue) => issue !== undefined))
+      return yield* Effect.fail(problem(404, "Issue not found."));
     const ids = selected.map((issue) => issue.id);
     if (new Set(ids).size !== ids.length)
       return yield* Effect.fail(problem(400, "Choose each issue once."));
@@ -397,12 +394,13 @@ export function addCycleIssuesWith(store: CycleStore, id: string, references: re
     }
     if (eligible.length > 500)
       return yield* Effect.fail(problem(400, "Add at most 500 issues at a time."));
-    for (const issue of eligible) yield* assignCycle(store, issue, cycle);
-    if (eligible.length)
+    if (eligible.length) {
+      yield* assignCycle(store, eligible, cycle.id, new Date());
       yield* cycleAudit(store, cycle, "cycleIssuesAdded", {
         added: eligible.length,
         skipped: skipped.length,
       });
+    }
     return {
       cycle: yield* cycleDetailOf(store, cycle, project),
       added: eligible.length,

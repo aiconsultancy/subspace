@@ -1,20 +1,16 @@
 import {
   and,
-  asc,
-  desc,
   eq,
-  gt,
   gte,
   inArray,
   isNotNull,
-  lt,
   lte,
   notInArray,
-  or,
   sql,
   type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
+import { activityPageQuery } from "../../paging";
 import type * as sqlite from "../../db/sqlite-schema";
 import type * as postgres from "../../schema";
 import type { InitiativePolicy } from "../initiative-access/policy";
@@ -46,8 +42,7 @@ export function auditSelection(
   milliseconds = sql`${logs.occurredAt}`,
 ): AuditStore["select"] {
   return (filter) => {
-    const after = filter.after;
-    const afterTime = after ? sql.param(after.createdAt, logs.occurredAt) : undefined;
+    const page = activityPageQuery(milliseconds, logs.occurredAt, logs.id, filter.after);
     return read({
       where: and(
         eq(logs.organisationId, filter.organisationId),
@@ -66,11 +61,9 @@ export function auditSelection(
         filter.actorId ? eq(logs.actorId, filter.actorId) : undefined,
         filter.from ? gte(logs.occurredAt, filter.from) : undefined,
         filter.to ? lte(logs.occurredAt, filter.to) : undefined,
-        after && afterTime
-          ? or(lt(milliseconds, afterTime), and(eq(milliseconds, afterTime), gt(logs.id, after.id)))
-          : undefined,
+        page.where,
       ),
-      orderBy: [desc(milliseconds), asc(logs.id)],
+      orderBy: page.orderBy,
       limit: filter.limit,
     });
   };

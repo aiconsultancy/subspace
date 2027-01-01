@@ -1,6 +1,8 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
+import type { Member } from "../../identity";
 import type { todos } from "../../schema";
+import type { IssueActivity } from "../issue-activity/activity";
 import type { IssueScopeReads, IssueScopeWrites } from "../issue-scope/contract";
 
 /** A todo row as either backend returns it. */
@@ -24,12 +26,11 @@ export type TodoChange = {
   readonly completion?: TodoCompletion | undefined;
 };
 
-/** A todo's new position. A non-null `changedById` bumps the version and records who moved it. */
+/** A todo's new position. Only rows with a changed position get new edit metadata. */
 export type TodoPlacement = {
   readonly todoId: string;
   readonly position: number;
-  readonly changedById: string | null;
-  readonly updatedRelayedCrew: TodoRow["updatedRelayedCrew"];
+  readonly moved: boolean;
 };
 
 type Query<A> = Effect.Effect<A, EffectDrizzleQueryError>;
@@ -60,10 +61,12 @@ export type TodoStore = TodoReadStore &
       change: TodoChange,
     ) => Query<TodoRow | undefined>;
     readonly remove: (organisationId: string, issueId: string, todoId: string) => Query<void>;
+    readonly recordActivities: (activities: readonly IssueActivity[]) => Query<void>;
     readonly shiftPositions: (organisationId: string, issueId: string) => Query<void>;
     readonly place: (
       organisationId: string,
       issueId: string,
-      placement: TodoPlacement,
+      placements: readonly TodoPlacement[],
+      member: Pick<Member, "id" | "relayedCrew">,
     ) => Query<void>;
   };

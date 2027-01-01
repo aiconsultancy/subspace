@@ -4,7 +4,7 @@ import type { commentKinds } from "../../comment-kinds";
 import type { Member } from "../../identity";
 import type { ActivityReferences } from "../../issue-contract";
 import type { mediaDescriptor } from "../../issue-media";
-import type { InboxCursorAnchor } from "../../paging";
+import type { ActivityCursorAnchor, InboxCursorAnchor } from "../../paging";
 import type { problem } from "../../problems";
 import type { comments, issueActivity, issues, users } from "../../schema";
 import type { AuditFields } from "../audit/contract";
@@ -80,7 +80,11 @@ export type IssueCommentReadStore = {
   ) => Effect.Effect<readonly (readonly CommentMedia[])[], EffectDrizzleQueryError | MediaProblem>;
   readonly timeline: (
     issueId: string,
-    page?: { readonly after?: InboxCursorAnchor; readonly limit?: number; readonly kind?: string },
+    page?: {
+      readonly after?: ActivityCursorAnchor;
+      readonly limit?: number;
+      readonly kind?: string;
+    },
   ) => Query<readonly CommentTimelineEntry[]>;
   readonly timelineContext: (
     projectId: string,

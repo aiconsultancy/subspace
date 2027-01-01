@@ -184,7 +184,7 @@ describe("the SQLite issue activity store", () => {
           });
 
         const issueActivity = sqliteIssueActivity(db, publish);
-        const result = yield* issueActivity.withIssueActivity((tx, append) =>
+        yield* issueActivity.withIssueActivity((tx, append) =>
           Effect.gen(function* () {
             yield* tx
               .update(sqlite.issues)
@@ -319,8 +319,6 @@ describe("the SQLite issue activity store", () => {
           actorType: "human",
         });
         expect(issueEvent?.change.occurredAt).toBe(activity!.createdAt.toISOString());
-        expect(result.payloads.map(parseChange)).toEqual([issueEvent!.change]);
-        expect(result.activityId).toBe(activity!.id);
       }),
     );
   }, 20000);
@@ -575,7 +573,7 @@ describe("the SQLite issue activity store", () => {
           const issueActivity = sqliteIssueActivity(db, (payload) =>
             Queue.offer(queue, payload).pipe(Effect.asVoid),
           );
-          const result = yield* issueActivity.withIssueActivity((tx, append) =>
+          yield* issueActivity.withIssueActivity((tx, append) =>
             Effect.gen(function* () {
               yield* tx
                 .update(sqlite.issues)
@@ -604,10 +602,11 @@ describe("the SQLite issue activity store", () => {
               );
             }),
           );
-          expect(result.payloads.map(parseChange)).toMatchObject([
-            { projectId: fixture.other.id, projectKey: "OTH", action: "issueMoved" },
-            { projectId: fixture.home.id, projectKey: "HOM", action: "issueMoved" },
-          ]);
+          const [activity] = yield* db
+            .select({ id: sqlite.issueActivity.id, kind: sqlite.issueActivity.kind })
+            .from(sqlite.issueActivity)
+            .where(eq(sqlite.issueActivity.issueId, fixture.issue));
+          expect(activity?.kind).toBe("issue.moved");
           expect(
             yield* db
               .select()
@@ -627,11 +626,13 @@ describe("the SQLite issue activity store", () => {
             identifier: "OTH-1",
             action: "issueMoved",
             projectKey: "OTH",
+            auditId: activity?.id,
           });
           expect(atOrigin).toMatchObject({
             identifier: "OTH-1",
             action: "issueMoved",
             projectKey: "HOM",
+            auditId: activity?.id,
           });
           expect(yield* changeOf(unrelated.queue, "50 millis")).toBeNull();
           expect(yield* changeOf(foreign.queue, "50 millis")).toBeNull();

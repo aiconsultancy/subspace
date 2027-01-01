@@ -16,10 +16,9 @@ import {
   ascendingTimeKey,
   byKey,
   cursorAfter,
-  encodeInboxCursor,
   page,
+  readActivityCursor,
   readAscendingCursor,
-  readInboxCursor,
 } from "../../paging";
 import { problem } from "../../problems";
 import { person } from "../../projects";
@@ -299,15 +298,19 @@ export function issueTimelineWith(
 ) {
   return Effect.gen(function* () {
     const issue = yield* requireIssue(store, reference);
-    const scope = { org: member.organisationId, timeline: issue.id, kind: query.kind };
-    const after = yield* readInboxCursor(scope, query.cursor);
+    const scope = {
+      org: member.organisationId,
+      timeline: issue.id,
+      kind: query.kind,
+    };
+    const { after, encode } = yield* readActivityCursor(scope, query.cursor);
     const limit = query.limit ?? 50;
     const rows = yield* store.timeline(issue.id, { after, limit: limit + 1, kind: query.kind });
     const pagedItems = rows.slice(0, limit);
     const last = pagedItems.at(-1);
     const nextCursor =
       last !== undefined && rows.length > limit
-        ? encodeInboxCursor(scope, { createdAt: last.event.createdAt, id: last.event.id })
+        ? encode({ createdAt: last.event.createdAt, id: last.event.id })
         : null;
     const { data, references } = yield* store.timelineContext(issue.projectId, pagedItems);
     const timelineCommentId = (event: {
