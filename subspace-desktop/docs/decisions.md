@@ -160,8 +160,9 @@ project's update stream (`GET /updates?project=<id>`), across that project's
 decisions until the page closes: a `decisionChanged` hint for the open
 decision reads its comments again, or the page and comments for any other
 action, keeping what shows until the read lands. Comments are also read
-again with the page on Refresh, after the Space's own writes, and when the
-Space is shown again with comments read over a minute before. @mention
+again with the page when that stream opens without
+[resuming](issues.md#live-updates), on Refresh, after the Space's own writes,
+and when the Space is shown again with comments read over a minute before. @mention
 completion reads `GET /users?project=<id>`, the active people who can see
 the project, through `Client::mention_candidates`; the Framework's
 `MentionCompletion` and `CommentRow` are the same ones the Issues comment

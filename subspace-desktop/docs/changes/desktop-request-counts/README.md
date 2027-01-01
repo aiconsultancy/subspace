@@ -73,22 +73,28 @@ read the access, the list and the open issue again, and Channels every fleet.
 The API now gives each event an ID and says whether a stream that sends the last
 one missed anything. The rules are in [Live updates](../../issues.md#live-updates).
 
-| Requests of the hub, with an issue open | Before | After |
-|---|---:|---:|
-| One renewal, or one broken connection | 8 | 0 |
-| Ten idle minutes | 24 | 0 |
-| An idle hour | 152 | 24 |
-| A project that is added, with its list | 11 | 3 |
+Issues also told the other Spaces to ask again whenever anything in it changed,
+even the word for the connection. Channels read every fleet each time, once as
+the stream dropped and once as it was back. They are now told of what they can
+ask about.
 
-| Reads of three fleets, out of sight: statuses + roles + counts | Before | After |
+| Requests of Issues with an issue open and Channels with three fleets, out of sight | Before | After |
 |---|---:|---:|
-| Ten idle minutes | 15 + 4 + 0 | 6 + 1 + 3 |
-| An idle hour | 63 + 20 + 0 | 15 + 4 + 16 |
+| One renewal, or one broken connection | 18 | 2 |
+| Ten idle minutes | 54 | 6 |
+| An idle hour | 342 | 92 |
+| of these, statuses of a fleet | 171 | 18 |
+| The list of another project, which the stream then follows too | 18 | 20 |
+| An issue opened with a relation in a project that was not followed | 5 to 8 | 18 |
+| Any other issue opened | 5 to 8 | 3 |
 
-An hour has 19 renewals. Every fifth comes 15 minutes after the last full read
-and reads everything (`an_hour_of_streams_reads_everything_three_times_more`).
-`tests/live/resume.rs` counts one renewal of each kind on a fixture whose issue
-takes three requests; a real one takes six to nine.
+Both ran in one process against one server that counted, from when the app had
+settled. An hour has 19 renewals. Every fifth reads everything
+(`an_hour_of_streams_reads_everything_three_times_more`), here 20 requests. The
+two that are left count the person's issues and the requests in all fleets. An
+issue in the fixture takes three requests, a real one six to nine.
+`tests/live/resume.rs` counts every request of the hub for a renewal of each
+kind and checks that the other Spaces are not told.
 
 ## What the server offers
 

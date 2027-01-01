@@ -67,7 +67,7 @@ stream (`GET /updates?project=<id>`) for the signed-in account through
 `Client::follow_decisions`, which reads `decisionChanged` into a typed
 `DecisionChanged` (`decisionId`, `projectId`, `identifier`, `action`,
 `actorType`). A `comment.*` action on the open decision reads its comments
-again; any other action on it, and a stream that resumes after a drop,
+again; any other action on it, and a stream that opens and may have missed one,
 read the page and its comments again. Either way the page keeps what it
 shows until the new read lands, and drafts stay. Hints for other decisions
 are ignored. Browsing to another decision in the same project keeps the
