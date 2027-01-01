@@ -386,6 +386,41 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       }
     });
 
+    test("a member hears of a project that moves to where they have another role, and of no other", async () => {
+      const [one, two, three] = [
+        await api.initiative("One"),
+        await api.initiative("Two"),
+        await api.initiative("Three"),
+      ];
+      // They contribute to the first two and only read the third.
+      await api.grant("initiatives", three.id, api.contributor, "viewer");
+      const { id: project } = await api.project("MOV", one.id);
+      const move = async (to: string) => {
+        const { version } = await api.call<{ version: number }>(200, `/projects/${project}`);
+        const input = { initiativeId: to, version };
+        await api.call(200, `/projects/${project}/initiative`, api.admin, "PUT", input);
+      };
+      const stream = updateEvents(await api.updates("NAV", api.contributor));
+      expect(await stream.next()).toMatchObject({ event: "ready" });
+      await move(two.id);
+      const live = await change("NAV");
+      expect(await stream.next()).toEqual(issueChanged(live));
+      await move(three.id);
+      expect(await stream.next()).toEqual(accessChanged);
+      await move(two.id);
+      expect(await stream.next()).toEqual(accessChanged);
+      const before = stream.position();
+      await stream.close();
+
+      await move(one.id);
+      const missed = await change("NAV");
+      const same = await events(2, "NAV", api.contributor, before);
+      expect(same.received).toEqual([resumed, issueChanged(missed)]);
+      await move(three.id);
+      const other = await events(2, "NAV", api.contributor, same.position);
+      expect(other.received).toEqual([resumed, accessChanged]);
+    });
+
     const newFleet = (slug: string, name: string) =>
       api.post<{ id: string }>(
         "/fleets",
