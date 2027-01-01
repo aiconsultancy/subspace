@@ -3,8 +3,10 @@ import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
+import { badgeRecoveryMs } from "@/integrations/live/hooks.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 import { exampleFleet, trainingFleet } from "@/mocks/fixtures/fleets.ts";
+import { initiativeIds, people } from "@/mocks/fixtures/people.ts";
 import { countRequests, renderLive } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
 
@@ -156,6 +158,53 @@ describe("live badges", () => {
     await waitFor(() => expect(first()).toBe(before[0] + 1));
     expect(other()).toBe(before[1]);
   });
+
+  it.each([
+    { page: "/", filter: "every initiative", initiative: "all" },
+    { page: "/channels/comms", filter: "every initiative", initiative: "all" },
+    // Home shows all fleets, whatever the menu's filter.
+    { page: "/", filter: "no fleet", initiative: initiativeIds.research },
+  ])(
+    "checks the counts alone on $page for $filter every two minutes, and reads the fleet that differs",
+    async ({ page, initiative }) => {
+      localStorage.setItem(`subspace.initiative.${people.ada.id}`, initiative);
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+
+      const counts = reads("me/channel-request-counts");
+
+      const fleets = [exampleFleet, trainingFleet].map(({ id }) => ({
+        statuses: reads(`fleets/${id}/channel-statuses`),
+        key: channelKeys.statuses(id),
+      }));
+
+      const { services } = await renderLive(page, {
+        api: "organisation",
+        badges: true,
+      });
+
+      const client = services.queryClient;
+      const rail = within(await screen.findByRole("list", { name: "Work" }));
+
+      await rail.findByRole("link", { name: /^Channels/u });
+      await waitFor(() => {
+        expect(services.live.hasBadges()).toBe(true);
+        expect(
+          fleets.map(({ key }) => client.getQueryState(key)?.status),
+        ).toStrictEqual(["success", "success"]);
+        expect(client.isFetching()).toBe(0);
+      });
+
+      // The stream lost the event of a new request in one fleet.
+      client.setQueryData(channelKeys.statuses(exampleFleet.id), []);
+      act(() => {
+        vi.advanceTimersByTime(badgeRecoveryMs);
+      });
+      await vi.waitFor(() => {
+        expect(counts()).toBe(1);
+        expect(fleets.map(({ statuses }) => statuses())).toStrictEqual([2, 1]);
+      });
+    },
+  );
 
   it("reconciles an open inbox on change and restores polling when the connection stops", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

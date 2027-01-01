@@ -3,10 +3,35 @@ import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
 import { useServices } from "@/app/services-context.ts";
 
 import { changesDecision } from "./decision-actions.ts";
+import { refreshReads } from "./refresh.ts";
 
-import type { IssueChange } from "@/lib/live/live-updates.ts";
+import type { QueryFilters } from "@tanstack/react-query";
+import type { IssueChange, LiveEvent } from "@/lib/live/live-updates.ts";
 
 export const badgeRecoveryMs = 120_000;
+
+/** Runs `listener` for every event of the live stream. */
+function useOnLive(listener: (event: LiveEvent) => void) {
+  const { live } = useServices();
+  const onEvent = useEffectEvent(listener);
+
+  useEffect(
+    () =>
+      live.subscribe((event) => {
+        onEvent(event);
+      }),
+    [live],
+  );
+}
+
+/** `refreshReads` on the app's own queries, for the listeners below. */
+export function useRefreshReads() {
+  const { queryClient } = useServices();
+
+  return (filters: QueryFilters) => {
+    refreshReads(queryClient, filters);
+  };
+}
 
 /** Reconcile occasionally on a healthy badge stream. Resume the normal interval on failure. */
 export function useBadgeInterval(fallback: number) {
@@ -36,46 +61,36 @@ export function useWatchProjects(projectKeys: readonly string[]) {
 
 /**
  * Keeps a page current: watches `projectKeys` on the live stream and calls
- * `refresh` with the change when an issue in one of them changes, or with
- * null after a reconnection (events may have been missed). Pass the keys
- * the page shows; an empty list watches nothing.
+ * `refresh` with the change when an issue in one of them changes. When all of
+ * it is to be read again, the shell does that. Read with `useRefreshReads`:
+ * that merges a burst, and lets a hidden tab wait until it is seen. Pass the
+ * keys the page shows; an empty list watches nothing.
  *
  * ```tsx
+ * const refreshReads = useRefreshReads();
+ *
  * useLiveRefresh([projectKey], () => {
- *   void queryClient.invalidateQueries({ queryKey: issueKeys.list(projectKey) });
+ *   refreshReads({ queryKey: issueKeys.list(projectKey) });
  * });
  * ```
  */
 export function useLiveRefresh(
   projectKeys: readonly string[],
-  refresh: (change: IssueChange | null) => void,
+  refresh: (change: IssueChange) => void,
 ) {
-  const { live } = useServices();
-  const onRefresh = useEffectEvent(refresh);
+  const keys = projectKeys.map((key) => key.toUpperCase()).toSorted();
 
-  const keyList = projectKeys
-    .map((key) => key.toUpperCase())
-    .toSorted()
-    .join(",");
+  useWatchProjects(keys);
+  useOnIssueChange((change) => {
+    if (keys.includes(change.projectKey.toUpperCase())) refresh(change);
+  });
+}
 
-  useEffect(() => {
-    const keys = keyList === "" ? [] : keyList.split(",");
-    const unwatch = live.watch(keys);
-
-    const unsubscribe = live.subscribe((event) => {
-      if (
-        event.type === "issueChanged" &&
-        keys.includes(event.change.projectKey.toUpperCase())
-      )
-        onRefresh(event.change);
-      else if (event.type === "ready" && event.reconnected) onRefresh(null);
-    });
-
-    return () => {
-      unsubscribe();
-      unwatch();
-    };
-  }, [live, keyList]);
+/** Runs `listener` with each change to an issue, whatever its project. */
+export function useOnIssueChange(listener: (change: IssueChange) => void) {
+  useOnLive((event) => {
+    if (event.type === "issueChanged") listener(event.change);
+  });
 }
 
 /**
@@ -84,16 +99,9 @@ export function useLiveRefresh(
  * runs.
  */
 export function useOnAccessChange(listener: () => void) {
-  const { live } = useServices();
-  const onChange = useEffectEvent(listener);
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "accessChanged") onChange();
-      }),
-    [live],
-  );
+  useOnLive((event) => {
+    if (event.type === "accessChanged") listener();
+  });
 }
 
 /** Holds the live connection open while the calling component is mounted. */
@@ -105,42 +113,25 @@ export function useLiveConnection() {
 
 /** Refresh data derived from decisions on the shared stream; not for a comment on one. */
 export function useOnDecisionChange(listener: () => void) {
-  const { live } = useServices();
-  const onChange = useEffectEvent(listener);
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "decisionChanged" && changesDecision(event.action))
-          onChange();
-      }),
-    [live],
-  );
+  useOnLive((event) => {
+    if (event.type === "decisionChanged" && changesDecision(event.action))
+      listener();
+  });
 }
 
-type DocumentListener = (documentId: string | null) => void;
+type DocumentListener = (documentId: string) => void;
 
 function useDocumentEvents(comments: boolean, listener: DocumentListener) {
-  const { live } = useServices();
-  const onChange = useEffectEvent(listener);
-
-  useEffect(
-    () =>
-      live.subscribe((event) => {
-        if (event.type === "documentChanged") {
-          if ((event.commentId !== null) === comments)
-            onChange(event.documentId);
-        } else if (event.type === "ready" && event.reconnected) onChange(null);
-      }),
-    [live, comments],
-  );
+  useOnLive((event) => {
+    if (
+      event.type === "documentChanged" &&
+      (event.commentId !== null) === comments
+    )
+      listener(event.documentId);
+  });
 }
 
-/**
- * Runs `listener` with the project or initiative document that has a new
- * revision, or with null when that is unknown: after a reconnection changes
- * may have been missed.
- */
+/** Runs `listener` with the project or initiative document that has a new revision. */
 export function useOnDocumentChange(listener: DocumentListener) {
   useDocumentEvents(false, listener);
 }

@@ -575,7 +575,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
         buffer += decoder.decode(value, { stream: true });
       }
     }
-    await through("event: ready\ndata: null\n\n");
+    await through("event: ready\ndata: null\n");
     return { close: () => reader.cancel(), through };
   }
 
@@ -615,7 +615,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
       expect(gained.status).toBe(200);
       const revokedIssue = await createIssue(visibleProject, "After issue access was revoked");
       const keptIssue = await createIssue(otherProject, "After issue access was kept");
-      const control = "event: accessChanged\ndata: null\n\n";
+      const control = "event: accessChanged\ndata: null\n";
       await accessStream.through(control);
       const frames = await workStream.through(control);
       expect(frames).not.toContain(revokedIssue);
@@ -720,7 +720,7 @@ describe.skipIf(!testDatabase)("scoped initiative and project reads", () => {
         "DELETE",
       );
       expect(removed.status).toBe(200);
-      await watching.through("event: accessChanged\ndata: null\n\n");
+      await watching.through("event: accessChanged\ndata: null\n");
       expect((await api.call(`/api/v1/projects/${added}`, person.token)).status).toBe(404);
     } finally {
       await watching.close();

@@ -1,4 +1,5 @@
 import { useChildren } from "@/integrations/issues/queries.ts";
+import { useWatchOthers } from "@/integrations/live/activity.ts";
 import { flatRow } from "@/pages/issues/tree.ts";
 import { IssueRow } from "@/pages/issues/components/list/IssueRow.tsx";
 
@@ -23,6 +24,8 @@ export function SubIssuesPanel({
   const paged = Boolean(first?.nextCursor);
   const more = useChildren(issue.identifier, paged);
   const children = (paged ? more.data : undefined) ?? first?.items ?? [];
+
+  useWatchOthers(children.map(({ projectKey }) => projectKey));
 
   const order = useIssueOrder(
     canEdit && (!paged || more.isSuccess),

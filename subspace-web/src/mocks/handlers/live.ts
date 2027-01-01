@@ -1,13 +1,14 @@
 /**
  * `GET /updates`: the live stream. It checks the watched projects as the
  * API does, sends `ready`, then whatever `emitLive` sends, with a keepalive
- * every 15 s, and ends after three minutes like the real server.
+ * every 15 s, and ends after three minutes like the real server. A client that
+ * comes back has lost nothing if nothing happened. It gets no events again.
  */
 import { HttpResponse, http } from "msw";
 
 import { mockRoute, problem } from "@/mocks/http.ts";
 import { accessMode, canReadProject } from "@/mocks/scope.ts";
-import { onLive } from "@/mocks/state.ts";
+import { livePosition, onLive } from "@/mocks/state.ts";
 
 import type { MockLiveEvent } from "@/mocks/state.ts";
 
@@ -16,10 +17,14 @@ const lifetimeMs = 180_000;
 const maxProjects = 64;
 
 function frame(event: string, data: unknown) {
-  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\nid: ${livePosition()}\n\n`;
 }
 
-function stream(keys: readonly string[], signal: AbortSignal) {
+function stream(
+  keys: readonly string[],
+  signal: AbortSignal,
+  after: string | null,
+) {
   const encoder = new TextEncoder();
   const cleanups: (() => void)[] = [];
 
@@ -71,7 +76,12 @@ function stream(keys: readonly string[], signal: AbortSignal) {
         },
       );
       signal.addEventListener("abort", stop, { once: true });
-      send(frame("ready", { projects: keys }));
+      send(
+        frame("ready", {
+          projects: keys,
+          ...(after === livePosition() && { resumed: true }),
+        }),
+      );
     },
     cancel() {
       stop();
@@ -102,7 +112,9 @@ export const handlers = [
       if (keys.some((key) => !canReadProject(key)))
         return problem(404, "A watched project is archived or not readable.");
 
-      return new HttpResponse(stream(keys, request.signal), {
+      const after = request.headers.get("Last-Event-ID");
+
+      return new HttpResponse(stream(keys, request.signal, after), {
         headers: {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-store",

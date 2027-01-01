@@ -2,8 +2,12 @@ import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
+import { identityKeys } from "@/integrations/identity/keys.ts";
+import { initiativeListKey } from "@/integrations/initiatives/page-keys.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { burstMs } from "@/integrations/live/refresh.ts";
+import { peopleKeys } from "@/integrations/people/keys.ts";
+import { projectReads } from "@/integrations/projects/read-keys.ts";
 import { openSession } from "@/test/live-session.ts";
 
 describe("the shared reads", () => {
@@ -31,6 +35,38 @@ describe("the shared reads", () => {
     accessResets.run();
     await vi.advanceTimersByTimeAsync(burstMs * 2);
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it("read each directory at once and once more for a burst of changes", async () => {
+    const { queryClient, show, stream } = await openSession();
+
+    vi.useFakeTimers();
+
+    const lists = [
+      identityKeys.all,
+      projectReads.directory,
+      initiativeListKey,
+      peopleKeys.access,
+      ["fleets", "directory", "one", "access"],
+      ["admin", "roster", "one"],
+    ].map((queryKey) => {
+      const queryFn = vi.fn<() => string[]>().mockReturnValue([]);
+
+      queryClient.setQueryData(queryKey, []);
+      show(new QueryObserver(queryClient, { queryKey, queryFn }));
+
+      return queryFn;
+    });
+
+    for (let change = 0; change < 4; change += 1) {
+      stream.directoryChanged();
+      await vi.advanceTimersByTimeAsync(burstMs / 10);
+    }
+
+    await vi.advanceTimersByTimeAsync(burstMs * 5);
+    expect(lists.map(({ mock }) => mock.calls.length)).toStrictEqual(
+      lists.map(() => 2),
+    );
   });
 
   it("mark the issue lists that no page shows stale, and read none", async () => {
@@ -78,33 +114,35 @@ describe("the shared reads", () => {
     expect(stale()).toStrictEqual(reads.map(() => true));
   });
 
-  it("read issues and decisions again after a reconnection, and no project's workflow", async () => {
+  it("read all that is shown after a loss, and not what never changes", async () => {
     const { queryClient, show, stream } = await openSession();
 
+    // The first two have no event of their own.
     const shown = [
-      issueKeys.detail("PLAT-31"),
-      decisionKeys.comments("decision-1"),
-      issueKeys.workflow("PLAT"),
-    ].map((queryKey) => {
+      { queryKey: issueKeys.workflow("PLAT"), staleTime: 5 * 60_000 },
+      { queryKey: peopleKeys.lists, staleTime: 5 * 60_000 },
+      { queryKey: issueKeys.detail("PLAT-31"), staleTime: 30_000 },
+      { queryKey: ["files", "one"], staleTime: Infinity },
+    ].map(({ queryKey, staleTime }) => {
       const queryFn = vi.fn<() => string>().mockReturnValue("new");
 
+      // Read a moment ago, so not stale yet.
       queryClient.setQueryData(queryKey, "cached");
-      show(
-        new QueryObserver(queryClient, {
-          queryKey,
-          queryFn,
-          staleTime: Infinity,
-        }),
-      );
+      show(new QueryObserver(queryClient, { queryKey, queryFn, staleTime }));
 
       return queryFn;
     });
 
+    queryClient.setQueryData(issueKeys.labels, "not shown");
     stream.reconnect();
     await vi.waitFor(() => {
-      expect(shown[0]).toHaveBeenCalledTimes(1);
-      expect(shown[1]).toHaveBeenCalledTimes(1);
+      expect(shown.map(({ mock }) => mock.calls.length)).toStrictEqual([
+        1, 1, 1, 0,
+      ]);
     });
-    expect(shown[2]).not.toHaveBeenCalled();
+    expect(queryClient.isFetching()).toBe(0);
+    expect(queryClient.getQueryState(issueKeys.labels)?.isInvalidated).toBe(
+      true,
+    );
   });
 });

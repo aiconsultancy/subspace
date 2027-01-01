@@ -4,6 +4,7 @@ import { useServices } from "@/app/services-context.ts";
 import {
   useLiveRefresh,
   useOnDocumentChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { isApiError } from "@/lib/api/errors.ts";
@@ -16,7 +17,6 @@ import {
 import { documentKeys } from "./keys.ts";
 import { treeRefreshMs } from "./tree.ts";
 
-import type { QueryKey } from "@tanstack/react-query";
 import type { Project } from "@/integrations/projects/types.ts";
 
 export type CatalogueTab = "project" | "issue";
@@ -48,22 +48,21 @@ export function useDocumentCatalogue(
   project: Pick<Project, "id" | "key"> | null,
   { tab, q, cursor }: CatalogueFilters,
 ) {
-  const { api, queryClient } = useServices();
+  const { api } = useServices();
   const { id, key } = project ?? { id: "", key: "" };
   const catalogueKey = documentKeys.catalogue(key);
 
-  const refresh = (...queryKeys: readonly QueryKey[]) => {
-    for (const queryKey of queryKeys)
-      void queryClient.invalidateQueries({ queryKey });
-  };
+  const refreshReads = useRefreshReads();
 
   // The whole tree is not read again for each change to an issue.
   useLiveRefresh(project === null ? [] : [key], () => {
-    refresh([...catalogueKey, "issue"], projectKeys.attachments(key));
+    refreshReads({ queryKey: [...catalogueKey, "issue"] });
+    refreshReads({ queryKey: projectKeys.attachments(key) });
   });
 
   useOnDocumentChange(() => {
-    refresh([...catalogueKey, "project"], documentKeys.projectList(key));
+    refreshReads({ queryKey: [...catalogueKey, "project"] });
+    refreshReads({ queryKey: documentKeys.projectList(key) });
   });
 
   return useQuery({

@@ -19,6 +19,9 @@ import type { ChannelStatus } from "./types.ts";
 /** How long the last good statuses stay on screen while refreshes fail. */
 const retentionMs = 10 * 60_000;
 
+/** An officer's lease, and five seconds as the local clock can be a little ahead. */
+const leaseMs = 185_000;
+
 /** How soon a history without the channel's last status is read again. */
 const catchUpMs = 5000;
 
@@ -72,6 +75,21 @@ function keepResult({
   );
 }
 
+/** How many requests wait in each fleet that the person operates, in one read. */
+export function channelRequestCountsQuery(api: ApiClient) {
+  return queryOptions({
+    queryKey: channelKeys.counts,
+    networkMode: "always",
+    queryFn: async ({ signal }) => {
+      const { items } = await api.unwrap(
+        api.client.GET("/api/v1/me/channel-request-counts", { signal }),
+      );
+
+      return items;
+    },
+  });
+}
+
 /** One request for the rail, refreshed by the same events as full statuses. */
 export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const { api } = useServices();
@@ -79,8 +97,7 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
   const interval = useBadgeInterval(refreshMs);
 
   const result = useQuery({
-    queryKey: channelKeys.counts,
-    networkMode: "always",
+    ...channelRequestCountsQuery(api),
     enabled,
     refetchInterval: ({
       state,
@@ -91,13 +108,6 @@ export function useChannelRequestCounts(enabled: boolean, refreshMs: number) {
         return refreshMs;
 
       return Math.max(1000, state.dataUpdatedAt + interval - Date.now());
-    },
-    queryFn: async ({ signal }) => {
-      const { items } = await api.unwrap(
-        api.client.GET("/api/v1/me/channel-request-counts", { signal }),
-      );
-
-      return items;
     },
   });
 
@@ -144,11 +154,15 @@ export function statusInterval(
   for (const item of items ?? []) {
     if (!item.checkedAt || item.freshness === "unverified") continue;
 
-    // Five seconds more, as the local clock can be a little ahead of the server's.
-    const remaining = Date.parse(item.checkedAt) + 185_000 - readAt;
+    const remaining = Date.parse(item.checkedAt) + leaseMs - readAt;
 
-    // A server-confirmed lease already past the local clock indicates clock skew.
-    if (remaining > 0) delay = Math.min(delay, Math.max(15_000, remaining));
+    // A confirmed lease has time left, and never more than a whole one: what
+    // says otherwise is the local clock, ahead or behind.
+    delay = Math.min(
+      delay,
+      remaining > 0 ? Math.max(15_000, remaining) : leaseMs,
+      leaseMs,
+    );
   }
 
   return Math.max(1000, readAt + delay - Date.now());
@@ -157,7 +171,9 @@ export function statusInterval(
 /**
  * The statuses of every channel in these fleets, by fleet. Callers share one
  * read per fleet: the shortest `refreshMs` on screen sets the pace, and
- * nothing is read while the page is hidden.
+ * nothing is read while the page is hidden. While the stream sends the counts,
+ * a fleet is read only when one of its leases ends: `useStatusCheck` covers
+ * the rest.
  */
 export function useChannelStatuses(
   fleetIds: readonly string[],
@@ -182,7 +198,7 @@ export function useChannelStatuses(
         };
       }) =>
         state.error === null && state.dataUpdatedAt && interval > refreshMs
-          ? statusInterval(state.data, interval, state.dataUpdatedAt)
+          ? statusInterval(state.data, Infinity, state.dataUpdatedAt)
           : refreshMs,
     })),
     combine: (results) =>

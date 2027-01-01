@@ -30,7 +30,7 @@ export function useProjectRefresh(projectKey: string, live: boolean) {
 
   useLiveRefresh(live ? [projectKey] : [], (change) => {
     // The overview shows nothing that a comment or a to-do changes.
-    if (change && changedPart(change.action) !== "issue") return;
+    if (changedPart(change.action) !== "issue") return;
 
     for (const queryKey of ownKeys) refreshReads(queryClient, { queryKey });
   });

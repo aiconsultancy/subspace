@@ -18,8 +18,10 @@ export function useLiveProjectEvidence(project: string | null) {
 
     return live.subscribe((event) => {
       if (
-        event.type === "projectEvidenceChanged" &&
-        event.projectKey.toUpperCase() === project.toUpperCase()
+        // A read of everything begins at page one too.
+        (event.type === "ready" && event.reconnected) ||
+        (event.type === "projectEvidenceChanged" &&
+          event.projectKey.toUpperCase() === project.toUpperCase())
       )
         invalidateProjectEvidence(queryClient, project);
     });

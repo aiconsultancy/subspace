@@ -131,17 +131,16 @@ describe("reading a document opened by its ID", () => {
     const reads = countReads(document.id);
     const { live } = await renderLive(`/documents/${document.id}`);
 
-    // The stream reads everything again when it connects.
     await waitFor(() => {
       expect(live.watched()).toContain("PLAT");
-      expect(reads()).toBe(2);
+      expect(reads()).toBe(1);
     });
     answerDocument(document.id, { ...document, title: "Session store" });
     live.change("PLAT", issueIdOf("PLAT-12"), "PLAT-12");
     await expect(
       screen.findByRole("heading", { name: "Session store Design" }),
     ).resolves.toBeVisible();
-    expect(reads()).toBe(3);
+    expect(reads()).toBe(2);
   });
 
   it("keeps the key of an issue's document that a refresh finds gone", async () => {

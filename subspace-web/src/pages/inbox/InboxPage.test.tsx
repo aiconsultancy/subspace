@@ -290,7 +290,7 @@ describe("Inbox", () => {
     );
 
     act(() => {
-      live.documentChanged();
+      live.documentChanged("document-1");
     });
 
     const row = within(await main().findByRole("listitem"));

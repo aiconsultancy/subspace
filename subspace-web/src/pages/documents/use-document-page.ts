@@ -8,6 +8,7 @@ import {
   useLiveRefresh,
   useOnAccessChange,
   useOnDecisionChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import {
   projectByKey,
@@ -21,8 +22,8 @@ import type { RequestedRevision } from "./document-view.ts";
 
 /**
  * The issue document page's data and behaviour. It watches the issue's
- * project and re-reads in place when that issue changes (or after a
- * reconnection); an access change clears everything and reads again.
+ * project and re-reads in place when that issue changes; an access change
+ * clears everything and reads again.
  */
 export function useDocumentPage(
   reference: string,
@@ -41,12 +42,12 @@ export function useDocumentPage(
     ...(issueId === undefined ? [] : [issueKeys.detail(issueId)]),
   ];
 
+  const refreshReads = useRefreshReads();
+
   useLiveRefresh(issue === undefined ? [] : [issue.projectKey], (change) => {
     // The issue itself is refreshed for every page.
-    if (change === null || change.issueId === issue?.id)
-      void queryClient.invalidateQueries({
-        queryKey: documentKeys.document(reference),
-      });
+    if (change.issueId === issue?.id)
+      refreshReads({ queryKey: documentKeys.document(reference) });
   });
 
   useOnAccessChange(() => {
@@ -55,9 +56,7 @@ export function useDocumentPage(
   });
 
   useOnDecisionChange(() => {
-    void queryClient.invalidateQueries({
-      queryKey: documentKeys.approvalEvidence(reference),
-    });
+    refreshReads({ queryKey: documentKeys.approvalEvidence(reference) });
   });
 
   const found =

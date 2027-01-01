@@ -1,9 +1,18 @@
 import {
   CancelledError,
+  focusManager,
   QueryClient,
   QueryObserver,
 } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { burstMs, dropRefreshes, readLatest, refreshReads } from "./refresh.ts";
 
@@ -84,6 +93,21 @@ describe("refreshReads", () => {
       data: "change 10",
       isInvalidated: false,
     });
+  });
+
+  it("only marks a query old while the tab is hidden, also one that is being read", async () => {
+    const read = openRead();
+
+    focusManager.setFocused(false);
+    onTestFinished(() => {
+      focusManager.setFocused(undefined);
+    });
+    read.change("new");
+    await read.answer();
+    await wait(burstMs * 5);
+
+    expect(read.reads()).toBe(1);
+    expect(read.state()).toMatchObject({ data: "first", isInvalidated: true });
   });
 
   it("reads once for events and filters that match the same query together", async () => {

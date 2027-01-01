@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import {
+  liveProjectKeys,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 import { useServices } from "@/app/services-context.ts";
 
 import { changesDecision } from "./decision-actions.ts";
@@ -31,8 +34,8 @@ export const affectsChannelStatuses: Affects = (event) =>
     changedPart(event.change.action) === "issue");
 
 /**
- * Refreshes the reads under `queryKey` after each event that `affects` them
- * and after a reconnection. Pass a constant key: a new array subscribes again.
+ * Refreshes the reads under `queryKey` after each event that `affects` them.
+ * Pass a constant key: a new array subscribes again.
  */
 export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
   const { live, queryClient } = useServices();
@@ -40,19 +43,26 @@ export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (
-          affects(event, live.hasBadges()) ||
-          (event.type === "ready" && event.reconnected)
-        )
+        if (affects(event, live.hasBadges()))
           refreshReads(queryClient, { queryKey });
       }),
     [affects, live, queryClient, queryKey],
   );
 }
 
+/** The projects that the stream takes, once the directory has loaded: an archived one would end it. */
+function useLiveKeys() {
+  const { data: projects = [] } = useProjectDirectory();
+
+  return [...liveProjectKeys(projects)];
+}
+
 /** For pages that span all projects; the shared stream runs its normal scope and size checks. */
 export function useWatchAllProjects() {
-  const { data: projects } = useProjectDirectory();
+  useWatchProjects(useLiveKeys());
+}
 
-  useWatchProjects(projects?.map((project) => project.key) ?? []);
+/** For what a page shows of other projects, such as an issue's relations or the keys in a text. */
+export function useWatchOthers(projectKeys: readonly string[]) {
+  useWatchProjects(useLiveKeys().filter((key) => projectKeys.includes(key)));
 }

@@ -23,7 +23,7 @@ import {
   UpdateHub,
   updateHubLayer,
   type Subscriber,
-  type Update,
+  type Notice,
 } from "../src/updates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import {
@@ -93,11 +93,13 @@ const actorOf = (
   ...overrides,
 });
 
-const changeOf = (queue: Queue.Queue<Update, Done>, within: Duration.Input = "2 seconds") =>
+const changeOf = (queue: Queue.Queue<Notice, Done>, within: Duration.Input = "2 seconds") =>
   Queue.take(queue).pipe(
     Effect.timeoutOption(within),
     Effect.map((message) =>
-      Option.isSome(message) && message.value !== "accessChanged" ? message.value.data : null,
+      Option.isSome(message) && message.value.update !== "accessChanged"
+        ? message.value.update.data
+        : null,
     ),
   );
 
@@ -115,7 +117,7 @@ async function newSubscriber(
   organisationId: string,
   projects: readonly string[],
 ): Promise<Subscriber> {
-  const queue = await Effect.runPromise(Queue.dropping<Update, Done>(8));
+  const queue = await Effect.runPromise(Queue.dropping<Notice, Done>(8));
   return { organisationId, memberId, projects: new Set(projects), accessRevision: 0, queue };
 }
 
@@ -565,10 +567,16 @@ describe("the SQLite issue activity store", () => {
           const foreign = yield* Effect.promise(() =>
             newSubscriber("foreign", fixture.otherOrg, [fixture.other.id]),
           );
-          expect(yield* Effect.promise(() => admit(hub, destination))).toBe("accepted");
-          expect(yield* Effect.promise(() => admit(hub, origin))).toBe("accepted");
-          expect(yield* Effect.promise(() => admit(hub, unrelated))).toBe("accepted");
-          expect(yield* Effect.promise(() => admit(hub, foreign))).toBe("accepted");
+          expect(yield* Effect.promise(() => admit(hub, destination))).toMatchObject({
+            resumed: false,
+          });
+          expect(yield* Effect.promise(() => admit(hub, origin))).toMatchObject({ resumed: false });
+          expect(yield* Effect.promise(() => admit(hub, unrelated))).toMatchObject({
+            resumed: false,
+          });
+          expect(yield* Effect.promise(() => admit(hub, foreign))).toMatchObject({
+            resumed: false,
+          });
 
           const issueActivity = sqliteIssueActivity(db, (payload) =>
             Queue.offer(queue, payload).pipe(Effect.asVoid),

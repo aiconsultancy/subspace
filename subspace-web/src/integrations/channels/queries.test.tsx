@@ -51,13 +51,26 @@ describe("fleet status reads", () => {
     ).toBe(15_000);
   });
 
-  // Each lease ends three minutes after the officer's last check. The read waits five seconds more.
   it.each([
-    { case: "two minutes after the last read", checked: 30_000 },
-    { case: "when a lease ends sooner", checked: 90_000 },
-  ])("reads a fleet again $case, whatever renders in between", async (t) => {
+    ["ahead", -600_000],
+    ["behind", 600_000],
+  ])(
+    "checks a lease again after its length when the local clock is far %s",
+    (_case, skewMs) => {
+      const readAt = Date.now();
+      const checkedAt = new Date(readAt + skewMs).toISOString();
+
+      vi.useFakeTimers({ now: readAt });
+      expect(
+        statusInterval([{ checkedAt, freshness: "current" }], Infinity, readAt),
+      ).toBe(185_000);
+    },
+  );
+
+  // A lease ends three minutes after the officer's last check. The read waits five seconds more.
+  it("reads a fleet again only when a lease ends, whatever renders in between", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
-    const checked = Date.now() - t.checked;
+    const checked = Date.now() - 30_000;
     const checkedAt = new Date(checked).toISOString();
     const path = `/api/v1/fleets/${exampleFleet.id}/channel-statuses`;
 
@@ -93,16 +106,7 @@ describe("fleet status reads", () => {
     );
     expect(read()).toBe(1);
 
-    // The waits above move the clock too, so count from the read itself.
-    const status = services.queryClient.getQueryState([
-      "channels",
-      "statuses",
-      exampleFleet.id,
-    ]);
-
-    const readAt = Number(status?.dataUpdatedAt);
-
-    const due = Math.min(readAt + 120_000, checked + 185_000);
+    const due = checked + 185_000;
 
     const advanceTo = (time: number) => {
       act(() => {

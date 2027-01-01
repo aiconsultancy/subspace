@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   useLiveRefresh,
   useOnAccessChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 import { useProgressFor } from "@/integrations/projects/queries.ts";
@@ -13,14 +14,10 @@ import type { RowProgress } from "./components/IssuesCell.tsx";
 
 /**
  * Issue progress for the projects a table lists, in one parallel round.
- * A change to a listed project re-reads its counts in place; a
- * reconnection re-reads them all; an access change clears and re-reads.
- * `onReconnect` lets the page refresh its other reads at the same time.
+ * A change to a listed project re-reads its counts in place; an access
+ * change clears and re-reads.
  */
-export function useProjectRows(
-  projects: readonly Project[],
-  onReconnect?: () => void,
-) {
+export function useProjectRows(projects: readonly Project[]) {
   const queryClient = useQueryClient();
 
   const keys = useMemo(
@@ -34,17 +31,10 @@ export function useProjectRows(
     keys.map((key, index) => [key, results[index]] as const),
   );
 
+  const refreshReads = useRefreshReads();
+
   useLiveRefresh(keys, (change) => {
-    if (change === null) {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.perProject });
-      onReconnect?.();
-
-      return;
-    }
-
-    void queryClient.invalidateQueries({
-      queryKey: projectKeys.progress(change.projectKey),
-    });
+    refreshReads({ queryKey: projectKeys.progress(change.projectKey) });
   });
 
   useOnAccessChange(() => {

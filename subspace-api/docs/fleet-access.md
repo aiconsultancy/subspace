@@ -34,8 +34,9 @@ organisation, sorted by name and ID. Each entry in `items` contains `id`,
 `name`, the effective `role`, and `canMessage`. Only a personal admiral
 or fleet administrator grant sets `canMessage` to true. Fleets where the
 person has no role are omitted. Agents receive an empty list. An update stream
-sends `accessChanged` when the person's list changes, which includes a new or
-renamed fleet. Clients should then read the list again.
+sends `accessChanged` when the person gets a fleet, such as a new one, loses one
+or has other rights there. A new name sends `directoryChanged`, and only to people
+who see every project. Clients should then read the list again.
 
 ## Managed IRC
 

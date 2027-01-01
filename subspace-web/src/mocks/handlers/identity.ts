@@ -9,6 +9,7 @@ import {
   signedInPerson,
   waitsForAccess,
 } from "@/mocks/scope.ts";
+import { livePosition } from "@/mocks/state.ts";
 
 import type { Me } from "@/integrations/identity/types.ts";
 
@@ -44,7 +45,11 @@ function me(): Me {
 export const handlers = [
   http.get(
     "*/api/v1/me",
-    mockRoute(() => HttpResponse.json(me())),
+    mockRoute(() =>
+      HttpResponse.json(me(), {
+        headers: { "Updates-Position": livePosition() },
+      }),
+    ),
   ),
 
   http.get(

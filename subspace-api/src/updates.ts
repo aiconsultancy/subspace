@@ -1,7 +1,7 @@
 import { DecisionChangeEvent } from "./decision-activity";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Option, Queue, Schedule, Schema, Stream } from "effect";
-import { HttpServerResponse } from "effect/http";
+import { HttpEffect, HttpServerResponse } from "effect/http";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { type Config } from "./config";
 import { type Database } from "./db";
@@ -30,6 +30,13 @@ import { NullableString, Ref, Timestamp, Uuid } from "./validation";
 import { Version } from "./initiative-contract";
 import { DocumentChangeEvent, DocumentChangeNotice } from "./updates/document-change";
 import { ProjectEvidenceChange, ProjectEvidenceNotice } from "./updates/project-evidence";
+import {
+  formatPosition,
+  noRun,
+  parsePosition,
+  type Position,
+  recentNotices,
+} from "./updates/positions";
 import { shareWaitingReads } from "./updates/waiting-reads";
 import { activeProjectIds } from "./stores/project-lookup/references";
 
@@ -40,6 +47,7 @@ import {
   type BadgeUpdate,
   InboxNotice,
   FleetNotice,
+  type LiveMessage,
 } from "./updates/badges";
 
 const Change = Schema.Struct({
@@ -92,8 +100,11 @@ type DocumentChange = typeof DocumentChangeEvent.Type;
 type DocumentUpdate = { event: "documentChanged"; data: DocumentChange };
 type StreamEvent = BadgeUpdate | IssueUpdate | DecisionUpdate | EvidenceUpdate | DocumentUpdate;
 export type Update = StreamEvent | "accessChanged";
+type DecodedNotice = { readonly organisationId: string; readonly update: Update };
+/** A notice with its number in the listening session. */
+export type Notice = DecodedNotice & { readonly seq: number };
 
-function decodeUpdate(payload: string): { organisationId: string; update: Update } | undefined {
+function decodeUpdate(payload: string): DecodedNotice | undefined {
   const decoded = decodeNotification(payload);
   if (Option.isNone(decoded)) return;
   const { organisationId, ...data } = decoded.value;
@@ -142,8 +153,11 @@ export type Subscriber = {
   accessRevision: number;
   badges?: boolean;
   operated?: Set<string>;
-  queue: Queue.Queue<Update, import("effect/Cause").Done>;
+  queue: Queue.Queue<Notice, import("effect/Cause").Done>;
 };
+
+/** Where a stream begins. `resumed`: its queue holds all that its client missed before that. */
+type Admission = Pick<Position, "run" | "seq"> & { readonly resumed: boolean };
 
 /** Opens the backend's issue change notifications as a scoped payload stream. */
 export class IssueChangeSource extends Context.Service<
@@ -160,7 +174,10 @@ export class IssueChangeSource extends Context.Service<
 export class UpdateHub extends Context.Service<
   UpdateHub,
   {
-    subscribe: (subscriber: Subscriber) => "offline" | "full" | "accepted";
+    /** Adds a stream and queues what its client missed since `from`. No notice falls between the two. */
+    subscribe: (subscriber: Subscriber, from?: Position) => "offline" | "full" | Admission;
+    /** Where a client that reads from now on can start its stream. Null while there is no listener. */
+    position: () => string | null;
     remove: (subscriber: Subscriber) => void;
     readEvent: (
       event: StreamEvent,
@@ -170,12 +187,18 @@ export class UpdateHub extends Context.Service<
   }
 >()("subspace/UpdateHub") {}
 
-function enqueue(subscriber: Subscriber, update: Update) {
-  // Closing drops queued changes and lets a lagging client reload its current access.
-  if (!Queue.offerUnsafe(subscriber.queue, update)) Queue.shutdownUnsafe(subscriber.queue);
+function enqueue(subscriber: Subscriber, notice: Notice) {
+  // Closing drops queued changes. The client reconnects from the last one that it received.
+  if (!Queue.offerUnsafe(subscriber.queue, notice)) Queue.shutdownUnsafe(subscriber.queue);
 }
 
-function accepts(subscriber: Subscriber, update: Update) {
+function deliver(subscriber: Subscriber, notice: Notice) {
+  if (notice.update === "accessChanged") subscriber.accessRevision++;
+  enqueue(subscriber, notice);
+}
+
+function accepts(subscriber: Subscriber, { organisationId, update }: Notice) {
+  if (subscriber.organisationId !== organisationId) return false;
   if (update === "accessChanged") return true;
   if (update.event === "notificationsChanged")
     return subscriber.badges && subscriber.memberId === update.inboxUserId;
@@ -184,36 +207,60 @@ function accepts(subscriber: Subscriber, update: Update) {
   return concerns(subscriber.projects, update);
 }
 
+/** Half of a stream's queue, which leaves the rest for what happens meanwhile. */
+const missedLimit = 64;
+
+/** Access and counts are read when they are sent, so the last notice of each is enough. */
+function subjectOf(notice: Notice) {
+  const { update } = notice;
+  if (update === "accessChanged") return update;
+  if (update.event === "channelStatusChanged") return update.fleetId;
+  return update.event === "notificationsChanged" ? update.event : notice;
+}
+
+/** The notices that concern a stream, or undefined when reading the page again costs less. */
+function missedBy(subscriber: Subscriber, notices: readonly Notice[]) {
+  const missed = new Map<unknown, Notice>();
+  for (const notice of notices) {
+    if (!accepts(subscriber, notice)) continue;
+    missed.delete(subjectOf(notice));
+    missed.set(subjectOf(notice), notice);
+  }
+  return missed.size > missedLimit ? undefined : [...missed.values()];
+}
+
 export function updateHubLayer(limits: Config["updates"]) {
   return Layer.effect(
     UpdateHub,
     Effect.gen(function* () {
       const source = yield* IssueChangeSource;
       const subscribers = new Set<Subscriber>();
-      let online = false;
+      const begin = () => recentNotices<DecodedNotice>();
+      /** Undefined while there is no listener. */
+      let recent: ReturnType<typeof begin> | undefined;
       const listen = Effect.gen(function* () {
         const changes = yield* source.open();
         yield* Effect.acquireRelease(
           Effect.sync(() => {
-            online = true;
+            recent = begin();
           }),
           () =>
             Effect.sync(() => {
-              online = false;
+              recent = undefined;
               for (const subscriber of subscribers) Queue.shutdownUnsafe(subscriber.queue);
             }),
         );
         yield* Stream.runForEach(changes, (payload) =>
           Effect.sync(() => {
-            const notice = decodeUpdate(payload);
-            if (!notice) return;
-            const { organisationId, update } = notice;
-            for (const subscriber of subscribers) {
-              if (subscriber.organisationId !== organisationId || !accepts(subscriber, update))
-                continue;
-              if (update === "accessChanged") subscriber.accessRevision++;
-              enqueue(subscriber, update);
+            const decoded = decodeUpdate(payload);
+            if (!decoded || !recent) {
+              // A newer process can send what this one does not know. Nobody can resume past it.
+              recent = begin();
+              return;
             }
+            const notice = recent.add(decoded);
+            for (const subscriber of subscribers)
+              if (accepts(subscriber, notice)) deliver(subscriber, notice);
           }),
         );
       });
@@ -224,8 +271,10 @@ export function updateHubLayer(limits: Config["updates"]) {
       );
       return {
         readEvent: shareWaitingReads(),
-        subscribe(subscriber) {
-          if (!online) return "offline";
+        position: () =>
+          recent ? formatPosition({ run: recent.run, seq: recent.last(), access: "" }) : null,
+        subscribe(subscriber, from) {
+          if (!recent) return "offline";
           if (subscribers.size >= limits.total) return "full";
           let active = 0;
           for (const current of subscribers) {
@@ -233,7 +282,18 @@ export function updateHubLayer(limits: Config["updates"]) {
               return "full";
           }
           subscribers.add(subscriber);
-          return "accepted";
+          const seq = recent.last();
+          const notices = from && recent.after(from);
+          const missed = notices && missedBy(subscriber, notices);
+          const last = missed?.pop();
+          for (const notice of missed ?? []) deliver(subscriber, notice);
+          // The last one also takes the client past the notices that do not concern it.
+          if (last) deliver(subscriber, { ...last, seq });
+          return {
+            run: recent.run,
+            seq: from && last ? from.seq : seq,
+            resumed: missed !== undefined,
+          };
         },
         remove(subscriber) {
           subscribers.delete(subscriber);
@@ -244,23 +304,26 @@ export function updateHubLayer(limits: Config["updates"]) {
   );
 }
 
+export const StreamData = Schema.NullOr(
+  Schema.Union([
+    Change,
+    DecisionChangeEvent,
+    ProjectEvidenceChange,
+    DocumentChangeEvent,
+    BadgeData,
+  ]),
+);
+
 export const updatesGroup = HttpApiGroup.make("updates")
   .add(
     HttpApiEndpoint.get("subscribe", "/updates", {
+      headers: { "last-event-id": Schema.optional(Schema.String) },
       query: {
         badges: Schema.optional(Schema.Literal("true")),
         project: Schema.optional(Schema.Array(Ref).check(Schema.isMaxLength(64))),
       },
       success: HttpApiSchema.StreamSse({
-        data: Schema.NullOr(
-          Schema.Union([
-            Change,
-            DecisionChangeEvent,
-            ProjectEvidenceChange,
-            DocumentChangeEvent,
-            BadgeData,
-          ]),
-        ),
+        data: StreamData,
         keepAlive: "15 seconds",
       }),
       error: [...endpointErrors, TooManyRequests],
@@ -303,13 +366,24 @@ const operatedIds = (fleets: MyFleets) =>
 
 type MyFleets = Effect.Success<ReturnType<typeof readMyFleets>>;
 
+/** By ID and without names: a fleet that gets another name leaves everybody's access as it was. */
+const fleetRights = ({ items }: MyFleets) =>
+  items.map(({ id, role, canMessage }) => `${id} ${role} ${canMessage}`).sort();
+
+/**
+ * Short, as every event carries it in its position. Clients hold it across an upgrade: when what goes
+ * in here changes, each of them hears once that its access changed.
+ */
+const fingerprintOf = (...access: readonly unknown[]) =>
+  Bun.hash(JSON.stringify(access)).toString(36);
+
 function organisationAccess(actor: Member, fleets: MyFleets, update?: Update): MemberAccess {
   return {
     mode: "organisation",
     isAdmin: true,
     actor,
     operated: operatedIds(fleets),
-    fingerprint: JSON.stringify(["organisation", fleets]),
+    fingerprint: fingerprintOf("organisation", actor.role, fleetRights(fleets)),
     readableProjects: new Set(),
     data: update && update !== "accessChanged" ? update.data : null,
   };
@@ -331,9 +405,10 @@ function scopedAccess<E, R>(
     const ids = [...readable].sort();
     const readableProjects = new Set(ids);
     const admin = isAdministrator(actor);
-    const grants = [...policy.grants.entries()].sort(([left], [right]) =>
-      left.localeCompare(right),
-    );
+    // An administrator sees every project and initiative: another one is a change of the directory.
+    const grants = [...policy.grants.entries()]
+      .filter(([, { source }]) => source !== "organisationAdmin")
+      .sort(([left], [right]) => left.localeCompare(right));
     const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
@@ -360,7 +435,14 @@ function scopedAccess<E, R>(
       isAdmin: admin,
       actor,
       operated: operatedIds(fleets),
-      fingerprint: JSON.stringify(["scoped", actor.role, grants, direct, ids, fleets]),
+      fingerprint: fingerprintOf(
+        "scoped",
+        actor.role,
+        grants,
+        direct,
+        admin || ids,
+        fleetRights(fleets),
+      ),
       readableProjects,
       data,
     };
@@ -496,7 +578,7 @@ const memberAccess = (member: Member, update?: Update) =>
 export const streamAccess = (member: Member, requested: ReadonlySet<string>, update?: Update) =>
   Effect.map(memberAccess(member, update), (access) => requestedAccess(access, requested, update));
 
-type EventAccess<E, R> = Access & { readonly badge?: Effect.Effect<string | null, E, R> };
+type EventAccess<E, R> = Access & { readonly badge?: Effect.Effect<LiveMessage | null, E, R> };
 
 /** What one member may see of an event, for all of their streams. */
 function eventAccess(member: Member, store: NotificationReads, update: StreamEvent) {
@@ -670,8 +752,17 @@ function resolveCachedNonIssueUpdate(
   }
 }
 
+const accessChanged: LiveMessage = { event: "accessChanged", data: null };
+
+/** A server-sent event. Without a message it only moves the client's position. */
+function frame(position: Position, message: LiveMessage | null) {
+  const text = message ? `event: ${message.event}\ndata: ${JSON.stringify(message.data)}\n` : "";
+  return `${text}id: ${formatPosition(position)}\n\n`;
+}
+
 /**
- * Formats queued updates for one SSE subscriber. When `useCache` is enabled (SQLite), uses cached
+ * Formats queued updates for one SSE subscriber. Each notice gives one frame, also when the member
+ * may not see it, so that the client's position keeps up. When `useCache` is enabled (SQLite), uses cached
  * access until `accessChanged` advances `subscriber.accessRevision`, an in-process revocation bumps
  * the organisation's synchronous SQLite access revision, or an external SQLite writer increments
  * `data_version`. Scoped non-admin issue updates verify placement and read the snapshot version in
@@ -682,6 +773,7 @@ function resolveCachedNonIssueUpdate(
 export function subscriberChangesStream<E, R>(
   subscriber: Subscriber,
   initial: {
+    readonly run: string;
     readonly access: Access;
     readonly revision: number;
     readonly externalVersion?: string | number;
@@ -699,7 +791,7 @@ export function subscriberChangesStream<E, R>(
   let cachedRevision = initial.revision;
   let cachedExternalVersion = initial.externalVersion;
   return Stream.fromEffectRepeat(Queue.take(subscriber.queue)).pipe(
-    Stream.mapEffect((update) =>
+    Stream.mapEffect(({ update, seq }) =>
       Effect.gen(function* () {
         const handleRefresh = (refreshUpdate: Update) =>
           Effect.gen(function* () {
@@ -712,18 +804,23 @@ export function subscriberChangesStream<E, R>(
             cachedRevision = confirmed.revision;
             cachedExternalVersion = confirmed.externalVersion;
             const { badge, data, ...current } = confirmed.access;
-            if (current.fingerprint !== access.fingerprint) {
-              access = current;
-              subscriber.operated = access.operated;
-              subscriber.projects = access.projects;
+            const changed = current.fingerprint !== access.fingerprint;
+            access = current;
+            subscriber.operated = access.operated;
+            subscriber.projects = access.projects;
+            if (changed) {
               // The client reloads after this event. Drop stale payloads but preserve a concurrent hint.
               const discarded = yield* Queue.clear(subscriber.queue);
-              if (discarded.includes("accessChanged")) enqueue(subscriber, "accessChanged");
-              return "event: accessChanged\ndata: null\n\n";
+              const hint = discarded.findLast((notice) => notice.update === "accessChanged");
+              if (hint) enqueue(subscriber, hint);
+              return accessChanged;
             }
             if (badge && subscriber.badges) return yield* badge;
-            if (refreshUpdate === "accessChanged" || !data) return null;
-            return `event: ${refreshUpdate.event}\ndata: ${JSON.stringify(data)}\n\n`;
+            // Their own access is as it was, but not the lists of someone who sees everything.
+            if (refreshUpdate === "accessChanged")
+              return access.isAdmin ? { event: "directoryChanged", data: null } : null;
+            if (!data) return null;
+            return { event: refreshUpdate.event, data };
           });
 
         if (!useCache) {
@@ -761,7 +858,7 @@ export function subscriberChangesStream<E, R>(
             return yield* handleRefresh(update);
           }
           if (!resolved.data) return null;
-          return `event: ${update.event}\ndata: ${JSON.stringify(resolved.data)}\n\n`;
+          return { event: update.event, data: resolved.data };
         }
         const externalChanged = readExternalVersion
           ? (yield* readExternalVersion()) !== cachedExternalVersion
@@ -771,14 +868,22 @@ export function subscriberChangesStream<E, R>(
         }
         const data = resolveCachedNonIssueUpdate(access, update);
         if (!data) return null;
-        return `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n`;
-      }),
+        return { event: update.event, data };
+      }).pipe(
+        Effect.map((message: LiveMessage | null) =>
+          frame({ run: initial.run, seq, access: access.fingerprint }, message),
+        ),
+      ),
     ),
-    Stream.filter((event): event is string => event !== null),
+    // An event that cannot be read would fail here again from the client's last position. No stream
+    // goes on from this one, so the client reads everything.
+    Stream.catch(() =>
+      Stream.sync(() => frame({ run: noRun, seq: 0, access: access.fingerprint }, null)),
+    ),
   );
 }
 
-export function subscribe(references: readonly string[], badges: boolean) {
+export function subscribe(references: readonly string[], badges: boolean, lastEventId?: string) {
   return Effect.gen(function* () {
     const hub = yield* UpdateHub;
     const store = yield* Notifications;
@@ -786,7 +891,9 @@ export function subscribe(references: readonly string[], badges: boolean) {
     const member = yield* CurrentMember;
     // The hub needs the projects first, or an opening stream would queue the whole organisation's changes.
     const requested: ReadonlySet<string> = yield* activeProjectIds(member, references);
-    const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(128);
+    // Where to go on from, and maybe a newer position, which says what access the client last heard of.
+    const [from, newest = from] = (lastEventId ?? "").split(",").map(parsePosition);
+    const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(128);
     const subscriber: Subscriber = {
       organisationId: member.organisationId,
       memberId: member.id,
@@ -795,13 +902,14 @@ export function subscribe(references: readonly string[], badges: boolean) {
       accessRevision: 0,
       queue,
     };
-    yield* Effect.acquireRelease(
+    const { run, seq, resumed } = yield* Effect.acquireRelease(
       Effect.gen(function* () {
-        const admission = hub.subscribe(subscriber);
+        const admission = hub.subscribe(subscriber, from);
         if (admission === "offline")
           return yield* Effect.fail(problem(503, "The issue update listener is reconnecting."));
         if (admission === "full")
           return yield* Effect.fail(problem(429, "Too many live update streams."));
+        return admission;
       }),
       () => Effect.sync(() => hub.remove(subscriber)),
     );
@@ -837,19 +945,24 @@ export function subscribe(references: readonly string[], badges: boolean) {
     const lifetime = Math.max(0, Math.min(180_000, member.tokenExpiresAt * 1000 - Date.now()));
     const changes = subscriberChangesStream(
       subscriber,
-      initial,
+      { ...initial, run },
       resolveAccess,
       (update, visible, admin) =>
         visibleIssueOnBackend(member.organisationId, admin, update, visible),
       readVersion,
       selected.backend === "sqlite",
-    ).pipe(
-      Stream.catch(() => Stream.empty),
-      Stream.provideService(SelectedDatabase, selected),
-    );
-    const events = Stream.succeed(
-      badges ? 'event: ready\ndata: {"badges":true}\n\n' : "event: ready\ndata: null\n\n",
-    ).pipe(
+    ).pipe(Stream.provideService(SelectedDatabase, selected));
+    const { fingerprint } = initial.access;
+    // Some changes of access send no notice, so compare it with what the client last heard. When that
+    // is nothing, a missed notice leaves a doubt.
+    const heard = newest?.access || fingerprint;
+    const sure = resumed && (Boolean(newest?.access) || subscriber.accessRevision === 0);
+    const ready = { ...(badges && { badges }), ...(sure && { resumed }) };
+    const opening = [
+      frame({ run, seq, access: heard }, { event: "ready", data: badges || sure ? ready : null }),
+      ...(heard === fingerprint ? [] : [frame({ run, seq, access: fingerprint }, accessChanged)]),
+    ];
+    const events = Stream.fromIterable(opening).pipe(
       Stream.concat(changes),
       Stream.interruptWhen(Effect.sleep(lifetime)),
       Stream.merge(
@@ -868,9 +981,21 @@ export function subscribe(references: readonly string[], badges: boolean) {
   });
 }
 
+/**
+ * Puts the stream's position in the reply's `Updates-Position` header. Ask before the first read: a
+ * client that reads more after this reply and then opens its stream here misses nothing in between.
+ */
+export const replyWithPosition = Effect.gen(function* () {
+  const position = (yield* UpdateHub).position();
+  if (position)
+    yield* HttpEffect.appendPreResponseHandler((_request, response) =>
+      Effect.succeed(HttpServerResponse.setHeader(response, "Updates-Position", position)),
+    );
+});
+
 export const updatesHandlers = (
   handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof updatesGroup>,
 ) =>
-  handlers.handle("subscribe", ({ query }) =>
-    handleDb(subscribe(query.project ?? [], query.badges === "true")),
+  handlers.handle("subscribe", ({ query, headers }) =>
+    handleDb(subscribe(query.project ?? [], query.badges === "true", headers["last-event-id"])),
   );

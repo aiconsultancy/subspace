@@ -163,23 +163,29 @@ export async function decisionStream(
   return updateEvents(response);
 }
 
-/** Reads the events of an update stream one at a time. */
+/** Reads the events of an update stream one at a time, without what only moves the position. */
 export function updateEvents(response: Response) {
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let position = "";
   return {
+    /** Of the last event read, or of a later mark without an event. */
+    position: () => position,
     close: () => reader.cancel(),
-    async next() {
+    async next(): Promise<{ event: string; data: unknown }> {
       while (!buffer.includes("\n\n")) {
         const { done, value } = await reader.read();
         if (done) throw new Error("The event stream closed.");
         buffer += decoder.decode(value, { stream: true });
       }
       const end = buffer.indexOf("\n\n");
-      const [event, data] = buffer.slice(0, end).split("\n");
+      const block = buffer.slice(0, end);
+      const [event, data] = block.split("\n");
+      position = /^id: (.*)$/mu.exec(block)?.[1] ?? position;
       buffer = buffer.slice(end + 2);
-      return { event: event!.slice(7), data: JSON.parse(data!.slice(6)) };
+      if (!data) return this.next();
+      return { event: event!.slice(7), data: JSON.parse(data.slice(6)) };
     },
   };
 }

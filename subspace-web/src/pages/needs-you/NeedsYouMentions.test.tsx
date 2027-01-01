@@ -237,7 +237,9 @@ describe("mentions in Needs you", { timeout: 30_000 }, () => {
     await screen.findByText("New decisions appear here.");
     // The menu's Inbox entry passes live events on to the inbox.
     await screen.findByRole("link", { name: /^Inbox/u });
+    server.resetHandlers();
     server.use(
+      http.get(decisionsPath, empty),
       http.get(notificationsPath, async () => {
         reads += 1;
         await held.promise;

@@ -1,5 +1,3 @@
-import { useServices } from "@/app/services-context.ts";
-import { fleetDirectoryQuery } from "@/integrations/fleets/queries.ts";
 import {
   useInitiative,
   useInitiatives,
@@ -23,7 +21,6 @@ export function useInitiativePage(
   routeId: InitiativeRoute,
   tabTitle: string,
 ) {
-  const { api, queryClient } = useServices();
   const directory = useProjectDirectory();
   const detail = useInitiative(initiativeId);
 
@@ -50,11 +47,7 @@ export function useInitiativePage(
       !project.archived,
   );
 
-  const rowProgress = useProjectRows(projects, () => {
-    void queryClient.invalidateQueries({
-      queryKey: fleetDirectoryQuery(api).queryKey,
-    });
-  });
+  const rowProgress = useProjectRows(projects);
 
   useTabTitle(routeId, tabTitle, initiative?.name ?? "Projects");
 

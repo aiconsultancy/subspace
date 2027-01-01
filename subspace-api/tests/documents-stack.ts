@@ -243,8 +243,10 @@ export async function documentsStack(engine: Engine, tracer?: Tracer.Tracer) {
     runNow,
     send,
     tool,
-    updates: async (project: string, by = admin) =>
-      api.call(`/api/v1/updates?project=${project}`, await by.token()),
+    updates: async (project: string, by = admin, position?: string) =>
+      api.call(`/api/v1/updates?project=${project}`, await by.token(), "GET", undefined, {
+        ...(position !== undefined && { "Last-Event-ID": position }),
+      }),
     /** Creates a document in the home and returns it. */
     async create(home: Named & { kind: Place["kind"] }, title: string, content = "First edition.") {
       const named = home.kind === "project" ? { projectId: home.id } : { initiativeId: home.id };

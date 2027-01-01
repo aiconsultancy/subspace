@@ -2,7 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useIdentity } from "@/integrations/identity/queries.ts";
-import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { projectKeys } from "@/integrations/projects/keys.ts";
 
 import { documentKeys } from "./keys.ts";
@@ -26,6 +29,7 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
   const { api } = useServices();
   const { me } = useIdentity();
   const reference = document?.id ?? "";
+  const reviewKey = documentKeys.reviewAtHome(reference, document?.home);
 
   const enabled =
     document !== undefined &&
@@ -34,7 +38,7 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
     me.features.includes("documentReviews");
 
   const query = useQuery({
-    queryKey: documentKeys.reviewAtHome(reference, document?.home),
+    queryKey: reviewKey,
     // Only publication is a live event. Drafts and policies follow the tree refresh.
     refetchInterval: treeRefreshMs,
     enabled,
@@ -57,8 +61,10 @@ export function useDocumentReview(document: ProjectDocument | undefined) {
     },
   });
 
+  const refreshReads = useRefreshReads();
+
   useOnDocumentChange((id) => {
-    if (enabled && (id === null || id === reference)) void query.refetch();
+    if (enabled && id === reference) refreshReads({ queryKey: reviewKey });
   });
 
   return {

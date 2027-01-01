@@ -1,6 +1,10 @@
 import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
+import {
+  useOnDocumentChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
 import {
@@ -98,15 +102,24 @@ export function documentPlaceQuery(api: ApiClient, id: string) {
   });
 }
 
-/** Where to read this document; pass `byId: false` for a key. */
+/** Where to read this document, kept current; pass `byId: false` for a key. */
 export function useDocumentPlace(id: string, byId: boolean) {
   const { api } = useServices();
 
-  return useQuery({
+  const query = useQuery({
     ...documentPlaceQuery(api, id),
     refetchInterval: treeRefreshMs,
     enabled: ({ state }) => byId && state.data?.kind !== "issue",
   });
+
+  const refreshReads = useRefreshReads();
+
+  useOnDocumentChange((changed) => {
+    if (changed === query.data?.document.id)
+      refreshReads({ queryKey: documentKeys.place(id), exact: true });
+  });
+
+  return query;
 }
 
 /** Hands a document just read to its project page, unless that has a newer copy. */

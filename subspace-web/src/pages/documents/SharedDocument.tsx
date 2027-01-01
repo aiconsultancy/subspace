@@ -1,4 +1,3 @@
-import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
 import { useProjectDirectory } from "@/integrations/projects/directory.ts";
 
 import { useReviewInputs } from "./reviews/review-inputs.ts";
@@ -26,10 +25,6 @@ export function SharedDocument({ place, query, search }: SharedDocumentProps) {
   const directory = useProjectDirectory();
   const { edits, note } = useReviewInputs();
   const project = directory.data?.find(({ id }) => id === place?.projectId);
-
-  useOnDocumentChange((id) => {
-    if (id === null || id === place?.document.id) void query.refetch();
-  });
 
   // An automatic redirect would discard the edits when a project is linked.
   if (place && ((directory.data && !project) || edits || note?.text))

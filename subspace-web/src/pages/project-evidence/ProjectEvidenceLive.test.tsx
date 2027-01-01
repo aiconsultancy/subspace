@@ -11,6 +11,10 @@ import { server } from "@/test/msw-server.ts";
 
 import type { ProjectEvidence } from "@/integrations/project-evidence/types.ts";
 
+type LiveStream = Awaited<ReturnType<typeof renderLive>>["live"];
+
+type Row = ProjectEvidence["items"][number];
+
 const page = "/project-evidence?project=PLAT";
 const pageEndpoint = "*/api/v1/projects/PLAT/evidence";
 const streamIssue = /^PLAT-31 /u;
@@ -34,7 +38,7 @@ async function newestEvidence() {
 
 function serveTwoPages(
   full: ProjectEvidence,
-  ordered: readonly ProjectEvidence["items"][number][],
+  ordered: readonly Row[],
   nextCursor: string,
   firstPageReady = Promise.resolve(),
 ) {
@@ -103,7 +107,20 @@ describe("live project evidence", () => {
     expect(content().queryByText("Offline mode")).toBeNull();
   });
 
-  it("restarts at page one after evidence is added to an issue on page two", async () => {
+  it.each<[string, (live: LiveStream, issue: Row) => void]>([
+    [
+      "evidence is added to an issue on page two",
+      (live, { id, identifier }) => {
+        live.change("PLAT", id, identifier, "issueUpdated");
+      },
+    ],
+    [
+      "events were lost",
+      (live) => {
+        live.reconnect();
+      },
+    ],
+  ])("restarts at page one after %s", async (_case, tell) => {
     const user = userEvent.setup();
     const { full, first, second } = await newestEvidence();
     const firstTarget = `/issues/${first.identifier}#issue-evidence`;
@@ -141,7 +158,7 @@ describe("live project evidence", () => {
     );
 
     act(() => {
-      live.change("PLAT", second.id, second.identifier, "issueUpdated");
+      tell(live, second);
     });
     await waitFor(() => {
       expect(cursors).toStrictEqual([null]);
