@@ -5,6 +5,7 @@ import {
   beforeEach,
   describe,
   expect,
+  spyOn,
   test,
   setSystemTime,
 } from "bun:test";
@@ -469,9 +470,12 @@ function verifyApprovalPreload(
       { ...valid, approval: { ...approval, target: changedIssue } },
       { ...valid, approval: { ...approval, target: missingDocument } },
     ];
-    yield* reads.preloadTargets(policy, requests);
+    yield* reads.preloadTargets(
+      policy,
+      requests.map(({ approval }) => approval.target),
+    );
     const hidden = { ...policy, grants: new Map(), projectGrants: new Map() };
-    yield* reads.preloadTargets(hidden, [valid]);
+    yield* reads.preloadTargets(hidden, [target]);
 
     const { result, statements } = yield* measured(
       Effect.gen(function* () {
@@ -2018,7 +2022,16 @@ function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: 
     });
     const read = () => channelStatus(officer, fleet, { shipId });
     const renew = () => reconcileChannelStatus(officer, fleet, {});
-    expectShipWork((yield* measured(read())).statements);
+    yield* observeChannelPull(f.organisation.id, 21, "open", Date.now() - minute);
+    const groupBy = spyOn(Map, "groupBy");
+    yield* Effect.gen(function* () {
+      expectShipWork((yield* measured(read())).statements);
+      expect(
+        groupBy.mock.calls.some(
+          ([rows]) => Array.isArray(rows) && rows.some((row) => row.reference === "example/app#21"),
+        ),
+      ).toBe(false);
+    }).pipe(Effect.ensuring(Effect.sync(() => groupBy.mockRestore())));
 
     expectShipWork((yield* measured(renew())).statements);
     const before = fence(yield* read());

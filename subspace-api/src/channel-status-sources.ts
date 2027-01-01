@@ -293,9 +293,9 @@ function requests(
     const data = yield* tx.backend === "postgres"
       ? rowData(tx.db, actor, decisionIds, undefined, policy)
       : rowDataSqlite(tx.db, actor, decisionIds, undefined, policy);
-    const targets = data.flatMap(({ decision, project }) => {
-      const approval = approvalTarget(decision.choices);
-      return approval ? [{ projectId: project.id, approval }] : [];
+    const targets = data.flatMap(({ decision }) => {
+      const target = approvalTarget(decision.choices)?.target;
+      return target ? [target] : [];
     });
     // Decision detail uses unrestricted action policy in organisation mode.
     const actionPolicy = policy.mode === "scoped" ? policy : null;
@@ -422,12 +422,12 @@ function requestLinks(
     }
     const scope = or(assigned, pullIds.size ? sql`i.id in (${ids([...pullIds])})` : undefined);
     const linked = projects.length && scope ? yield* pullSources(tx, org, projects, scope) : [];
-    const linkedByIssue = Map.groupBy(linked, (pull) => pull.issueId);
+    const linkedByIssue = pullIds.size ? Map.groupBy(linked, (pull) => pull.issueId) : undefined;
     return {
       linked,
       requestPulls(ask: SavedAsk) {
         const issue = bound.get(ask);
-        return issue ? (linkedByIssue.get(issue) ?? []) : undefined;
+        return issue ? (linkedByIssue?.get(issue) ?? []) : undefined;
       },
     };
   });
