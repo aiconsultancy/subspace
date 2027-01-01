@@ -36,10 +36,13 @@ struct Observation {
     checked: Instant,
 }
 
-/// What the API said of itself.
+/// What the API said of itself and the signed-in account.
 #[derive(Clone, Copy)]
 pub(crate) struct Reader {
-    /// Whether it answers references with cards.
+    /// A person can answer a question; an agent cannot.
+    pub human: bool,
+    /// Whether it answers references with cards. One that does also announces
+    /// changed decisions.
     pub cards: bool,
 }
 
@@ -48,6 +51,7 @@ impl Reader {
         let supported = client.supports_decision_identifiers() == Ok(true);
         let me = supported.then(|| client.me().ok()).flatten()?;
         Some(Self {
+            human: me.kind == "human",
             cards: client.serves_reference_cards(&me),
         })
     }

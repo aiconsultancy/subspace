@@ -1,86 +1,44 @@
 //! A verified captain's IRC message points to a proposal the API can answer.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, Task};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement, Task, WeakEntity};
 use subspace_api_client::decision_writes::DecisionReview;
 use subspace_api_client::model::{DecisionDetail, DecisionStatus};
 use subspace_api_client::{Client, Error};
-use subspace_client_irc::{DECISION_QUESTION_TAG, Line, Target};
 
 use crate::conversation::{Conversation, ConversationEvent};
-use crate::fleet::{Rank, Roster};
+use crate::hub::Hub;
 use crate::markup::Ref;
 use crate::state::Entry;
 use crate::transcript::RowContext;
 
+mod changes;
+mod source;
 mod view;
+pub(crate) use changes::Changes;
+use source::Source;
 
 const RECENT_QUESTIONS: usize = 12;
+/// How often a question is read while nothing announces its changes.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
-pub(crate) struct Questions(HashMap<i64, Entity<Question>>);
-
-struct Source {
-    decision: String,
-    account: String,
-    message: String,
-}
-
-impl Source {
-    fn from_line(line: &Line, roster: &Roster) -> Option<Self> {
-        let account = line.account.as_deref()?;
-        if roster.verified(line.from.as_deref()?, Some(account)) != Some(Rank::Captain) {
-            return None;
-        }
-        let decision = line
-            .client_tags
-            .get(DECISION_QUESTION_TAG)
-            .map(String::as_str)
-            .or_else(|| plain_reference(&line.text))?;
-        subspace_framework::contracts::decisions::link(decision)?;
-        let channel = match &line.buffer.target {
-            Target::Channel(channel) | Target::Query(channel) => channel,
-            Target::Server => return None,
-        };
-        Some(Self {
-            decision: decision.to_owned(),
-            account: account.to_owned(),
-            message: format!("{channel}/{}", line.id.as_deref()?),
-        })
-    }
-
-    fn matches(&self, detail: &DecisionDetail) -> bool {
-        detail
-            .identifier
-            .as_deref()
-            .is_some_and(|id| id.eq_ignore_ascii_case(&self.decision))
-            && detail
-                .recorder_irc_account
-                .as_deref()
-                .is_some_and(|account| account.eq_ignore_ascii_case(&self.account))
-            && detail.choices.is_some()
-            && detail.chat_expires_at.is_some()
-    }
-}
-
-fn plain_reference(text: &str) -> Option<&str> {
-    text.trim_start()
-        .lines()
-        .next()?
-        .strip_prefix("Decision requested: ")
-        .map(str::trim)
+pub(crate) struct Questions {
+    cards: HashMap<i64, Entity<Question>>,
+    /// Whether the conversation was on screen, in a window in front.
+    shown: bool,
 }
 
 pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversation>) {
     let hub = conversation.hub.read(cx);
-    let Some(client) = hub.decision_support.client().cloned() else {
-        conversation.decision_questions.0.clear();
+    let Some((client, reader)) = hub.decision_support.reader() else {
+        conversation.decision_questions.cards.clear();
         return;
     };
+    let client = client.clone();
     let Some(buffer) = hub.state.buffer(&conversation.buffer) else {
         return;
     };
@@ -93,30 +51,46 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         })
         .take(RECENT_QUESTIONS)
         .collect();
-    conversation.decision_questions.0.retain(|seq, question| {
+    let shown = hub.in_view(&conversation.buffer);
+    let questions = &mut conversation.decision_questions;
+    questions.cards.retain(|seq, question| {
         sources.contains_key(seq) && !question.read(cx).client.account_changed()
     });
+    let returned = shown && !questions.shown;
+    questions.shown = shown;
+    for question in questions.cards.values().filter(|_| returned) {
+        question.update(cx, Question::returned);
+    }
     let owner = cx.entity().downgrade();
+    let mut added = Vec::new();
     for (seq, source) in sources {
-        conversation
-            .decision_questions
-            .0
-            .entry(seq)
-            .or_insert_with(|| {
-                let owner = owner.clone();
-                let open = move |decision: String, cx: &mut App| {
-                    _ = owner.update(cx, |_, cx| {
-                        cx.emit(ConversationEvent::Open(Ref::Decision(decision)))
-                    });
-                };
-                cx.new(|cx| Question::new(source, client.clone(), Box::new(open), cx))
-            });
+        questions.cards.entry(seq).or_insert_with(|| {
+            let owner = owner.clone();
+            let open = move |decision: String, cx: &mut App| {
+                _ = owner.update(cx, |_, cx| {
+                    cx.emit(ConversationEvent::Open(Ref::Decision(decision)))
+                });
+            };
+            let hub = conversation.hub.downgrade();
+            let account = (client.clone(), reader.human);
+            let question = cx.new(|cx| Question::new(source, account, hub, Box::new(open), cx));
+            added.push(question.downgrade());
+            question
+        });
+    }
+    if !added.is_empty() {
+        let hub = conversation.hub.clone();
+        hub.update(cx, |hub, _| changes::add(hub, added));
     }
 }
 
 pub(crate) fn view(entry: &Entry, context: &RowContext, cx: &App) -> Option<AnyElement> {
     let conversation = context.conversation.upgrade()?;
-    let question = conversation.read(cx).decision_questions.0.get(&entry.seq)?;
+    let question = conversation
+        .read(cx)
+        .decision_questions
+        .cards
+        .get(&entry.seq)?;
     Some(question.clone().into_any_element())
 }
 
@@ -125,68 +99,123 @@ type OpenDecision = Box<dyn Fn(String, &mut App)>;
 struct Question {
     source: Source,
     client: Client,
+    hub: WeakEntity<Hub>,
     open: OpenDecision,
     detail: Option<Box<DecisionDetail>>,
     selected: Option<String>,
     may_answer: bool,
     error: Option<&'static str>,
+    /// Whether it still waits for an answer, as far as is known.
+    pending: bool,
+    /// When the last read ended, and whether it failed.
+    read: Option<(Instant, bool)>,
     _refresh: Task<()>,
     _expiry: Option<Task<()>>,
     sending: Option<Task<()>>,
 }
 
 impl Question {
-    fn new(source: Source, client: Client, open: OpenDecision, cx: &mut Context<Self>) -> Self {
-        let reference = source.decision.clone();
-        let reader = client.clone();
-        let refresh = cx.spawn(async move |this, cx| {
-            let profile = reader.clone();
-            let human = cx
-                .background_spawn(async move { profile.me().is_ok_and(|me| me.kind == "human") })
-                .await;
-            loop {
-                if reader.account_changed() {
-                    break;
-                }
-                let client = reader.clone();
-                let id = reference.clone();
-                let detail = cx
-                    .background_spawn(async move { client.decision(&id) })
-                    .await;
-                let pending = this.update(cx, |this, cx| {
-                    this.may_answer = human;
-                    match detail {
-                        Ok(detail) if this.source.matches(&detail) => this.apply(detail, cx),
-                        Ok(_) | Err(Error::NotFound | Error::Forbidden) => {
-                            this.detail = None;
-                            this._expiry = None;
-                            cx.notify();
-                            return false;
-                        }
-                        Err(_) => {}
-                    }
-                    cx.notify();
-                    this.detail
-                        .as_ref()
-                        .is_none_or(|detail| detail.status == DecisionStatus::Proposed)
-                });
-                if !matches!(pending, Ok(true)) {
-                    break;
-                }
-                cx.background_executor().timer(REFRESH_INTERVAL).await;
-            }
-        });
-        Self {
+    fn new(
+        source: Source,
+        (client, human): (Client, bool),
+        hub: WeakEntity<Hub>,
+        open: OpenDecision,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut question = Self {
             source,
             client,
+            hub,
             open,
             detail: None,
             selected: None,
-            may_answer: false,
+            may_answer: human,
             error: None,
-            _refresh: refresh,
+            pending: true,
+            read: None,
+            _refresh: Task::ready(()),
             _expiry: None,
             sending: None,
+        };
+        question.read_again(cx);
+        question
+    }
+
+    /// Reads the decision now, and then on a clock for as long as it waits for
+    /// an answer and nothing would announce its changes.
+    fn read_again(&mut self, cx: &mut Context<Self>) {
+        let (client, hub) = (self.client.clone(), self.hub.clone());
+        let id = self.source.decision.clone();
+        self._refresh = cx.spawn(async move |this, cx| {
+            while !client.account_changed() {
+                let (reader, id) = (client.clone(), id.clone());
+                let detail = cx
+                    .background_spawn(async move { reader.decision(&id) })
+                    .await;
+                let pending = this.update(cx, |this, cx| this.land(detail, cx));
+                _ = hub.update(cx, changes::follow);
+                if !matches!(pending, Ok(true)) {
+                    break;
+                }
+                loop {
+                    cx.background_executor().timer(REFRESH_INTERVAL).await;
+                    if !this.read_with(cx, Self::announced).unwrap_or_default() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Takes in the reply to a read. Returns whether the decision still waits
+    /// for an answer.
+    fn land(&mut self, detail: Result<DecisionDetail, Error>, cx: &mut Context<Self>) -> bool {
+        self.read = Some((cx.background_executor().now(), detail.is_err()));
+        self.pending = match detail {
+            Ok(detail) if self.source.matches(&detail) => {
+                self.apply(detail, cx);
+                self.waits()
+            }
+            Ok(_) | Err(Error::NotFound | Error::Forbidden) => {
+                self.detail = None;
+                self._expiry = None;
+                false
+            }
+            Err(_) => self.waits(),
+        };
+        cx.notify();
+        self.pending
+    }
+
+    fn waits(&self) -> bool {
+        let detail = self.detail.as_ref();
+        detail.is_none_or(|detail| detail.status == DecisionStatus::Proposed)
+    }
+
+    /// The project to follow while the decision waits for an answer. The API
+    /// announces nothing of an archived one.
+    fn project(&self) -> Option<&str> {
+        let detail = self.detail.as_ref().filter(|_| self.pending)?;
+        let archived = detail.project.as_ref().is_some_and(|it| it.archived);
+        (!archived).then_some(detail.project_id.as_str())
+    }
+
+    /// Whether the API would have said so, had the decision changed since it
+    /// was read.
+    fn announced(&self, cx: &App) -> bool {
+        let read = self.read.is_some_and(|(_, failed)| !failed);
+        let hub = self.hub.upgrade().filter(|_| read);
+        hub.zip(self.project())
+            .is_some_and(|(hub, project)| hub.read(cx).decision_questions.covers(project))
+    }
+
+    /// The person is back at the conversation. The computer may have slept,
+    /// and a stream that is gone counts as open for a while.
+    fn returned(&mut self, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let due = |(at, _): (Instant, _)| now.duration_since(at) >= REFRESH_INTERVAL;
+        if self.pending && self.read.is_some_and(due) {
+            self.read_again(cx);
         }
     }
 
@@ -217,7 +246,10 @@ impl Question {
                 .map(|wait| {
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(wait).await;
-                        _ = this.update(cx, |_, cx| cx.notify());
+                        _ = this.update(cx, |this, cx| {
+                            cx.notify();
+                            this.read_again(cx);
+                        });
                     })
                 });
         }

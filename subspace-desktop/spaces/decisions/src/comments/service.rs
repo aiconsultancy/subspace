@@ -107,7 +107,9 @@ impl Service {
                 still_signed_in(lease).ok().map(|()| people)
             }),
             follow: Arc::new(|project, lease| {
-                load::bound_client(lease).ok()?.follow_decisions(project)
+                load::bound_client(lease)
+                    .ok()?
+                    .follow_decisions([project.to_owned()].into())
             }),
         }
     }
