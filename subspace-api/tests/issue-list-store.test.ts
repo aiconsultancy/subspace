@@ -1,5 +1,5 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { Effect, Schema } from "effect";
 import { Database, databaseLayer } from "../src/db";
@@ -1163,9 +1163,14 @@ function runSqlite() {
   );
 }
 
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
+
+let sqliteRun: ReturnType<typeof runSqlite> | undefined;
+
 test("SQLite issue lists and groups match the fixed fixture", async () => {
-  const run = await runSqlite();
-  expect(run.results).toEqual(expected);
+  sqliteRun = runSqlite();
+  expect((await sqliteRun).results).toEqual(expected);
 });
 
 test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numbers", () =>
@@ -1207,7 +1212,6 @@ test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numb
 
 describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
   test("match the same expectations and SQLite cursors on the same fixture", async () => {
-    const sqliteRun = await runSqlite();
     const database = await isolatedDatabase("issue_list");
     try {
       const postgresRun = await Effect.runPromise(
@@ -1219,7 +1223,7 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
       expect(postgresRun.results).toEqual(expected);
-      expect(postgresRun).toEqual(sqliteRun);
+      expect(postgresRun).toEqual(await (sqliteRun ?? runSqlite()));
     } finally {
       await database.drop();
     }

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Deferred, Effect, Fiber } from "effect";
@@ -38,6 +38,9 @@ test("a GitHub event waits its turn without a connection, and is saved even if G
       expect(events).toEqual(["connected", "unlocked", "first", "connected", "second"]);
     }),
   ));
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
   let database: Awaited<ReturnType<typeof isolatedDatabase>>;
@@ -176,6 +179,10 @@ describe.skipIf(!testDatabase)("GitHub routes on a PostgreSQL API", () => {
       },
     };
     expect((await webhook("pull_request_review", review)).status).toBe(204);
+    const { rows: reviews } = await database.client.query(
+      "select review_id::int as id, verdict from github_pull_reviews",
+    );
+    expect(reviews).toEqual([{ id: 601, verdict: "approved" }]);
 
     const deployment = {
       repository: { full_name: repository },

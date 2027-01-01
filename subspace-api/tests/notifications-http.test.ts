@@ -178,6 +178,9 @@ for (const engine of ["sqlite", "postgres"] as const) {
         await request(201, `/issues/${assigned.id}/comments`, alex, "POST", {
           body: "Add a citation.",
         });
+        await request(201, `/issues/${assigned.id}/comments`, sam, "POST", {
+          body: "Add a chart.",
+        });
         await request(201, `/issues/${assigned.id}/comments`, alex, "POST", {
           body: `@[Example Reader](member:${reader.id}) please review.`,
         });
@@ -188,6 +191,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const thisIssue = listed.items.filter(({ issueId }) => issueId === assigned.id);
         expect(thisIssue.map(({ type }) => type).sort()).toEqual([
           "issueAssigned",
+          "issueCommentAdded",
           "issueCommentAdded",
           "issueCommentAdded",
           "mentioned",
@@ -206,7 +210,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const readAll = `${inbox}/read-all`;
         const counts = () => request(200, `${inbox}/unread-counts`, reader);
         const unreadBefore = await counts();
-        expect(unreadBefore).toMatchObject({ total: 4 });
+        expect(unreadBefore).toMatchObject({ total: 5 });
         await request(400, readAll, reader, "POST", { type: ["mentioned"] });
         expect(await counts()).toEqual(unreadBefore);
         await request(400, readAll, reader, "POST", { types: [] });
@@ -231,7 +235,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             `${inbox}/unread-counts?types=issueCommentAdded&from=people&important=true`,
             reader,
           ),
-        ).toEqual({ total: 2, groups: [{ type: "issueCommentAdded", from: "people", count: 2 }] });
+        ).toEqual({ total: 3, groups: [{ type: "issueCommentAdded", from: "people", count: 3 }] });
         expect(
           await tool(reader, "subspace_list_notifications", { ...filters, unreadOnly: true }),
         ).toMatchObject({
@@ -253,7 +257,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
             types: ["mentioned"],
           }),
         ).toMatchObject({ isError: false, structuredContent: { count: 1 } });
-        expect(await request(200, readAll, reader, "POST", filters)).toEqual({ count: 2 });
+        expect(await request(200, readAll, reader, "POST", filters)).toEqual({ count: 3 });
         const unread = await request<InboxPage>(200, `${inbox}?unreadOnly=true`, reader);
         expect(unread.items.filter(({ issueId }) => issueId === assigned.id)).toMatchObject([
           { type: "issueAssigned", actorKind: "human", isRead: false },

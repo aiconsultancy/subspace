@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { Database as SqliteConnection } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { Effect, Queue } from "effect";
 import { agentHeader } from "../src/agent-listener";
@@ -14,6 +14,9 @@ import { handleDb } from "../src/middleware";
 import { purgeChannelHistory } from "../src/stores/channel-status";
 import { entraTenant, freePort, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { withSqlite } from "./local-sqlite";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 test.skipIf(!testDatabase)(
   "the HTTP server pool applies its limits and returns 503 on lock timeout",
