@@ -218,8 +218,7 @@ describe("apiRefResolver", () => {
   });
 
   it("does not wait for a design check that has failed", async () => {
-    const { api, queryClient } = await createPageServices();
-    let checked = 0;
+    const { api, auth, queryClient } = await createPageServices();
 
     const items = Array.from({ length: 12 }, (_, index) => ({
       id: `D-${index}`,
@@ -232,12 +231,10 @@ describe("apiRefResolver", () => {
       http.get("*/api/v1/decisions", () =>
         HttpResponse.json({ items, nextCursor: null }),
       ),
-      http.get("*/api/v1/decisions/:id", () => {
-        checked += 1;
-
-        return problem(503, "Unavailable");
-      }),
+      http.get("*/api/v1/decisions/:id", () => problem(503, "Unavailable")),
     );
+    // Every request asks for a token first, also one that is then not sent.
+    const requests = vi.spyOn(auth, "getAccessToken");
     const { signal } = new AbortController();
 
     await expect(
@@ -246,7 +243,7 @@ describe("apiRefResolver", () => {
     // The tile's record is read after every read that waited before it.
     await apiRefResolver(api, queryClient)({ kind: "issue", key: "PLAT-1" });
 
-    expect(checked).toBeLessThan(items.length);
+    expect(requests.mock.calls.length).toBeLessThan(items.length);
   });
 
   it("leaves a record that is already loaded as it is", async () => {

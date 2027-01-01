@@ -142,7 +142,11 @@ export async function fetchDesignProposals(
           const card = cards ? await readDecisionCard(api, id) : undefined;
 
           return card === undefined
-            ? await readDetail(api, async () => readInFull(api, id, ended))
+            ? await readDetail(api, async () => {
+                ended.throwIfAborted();
+
+                return readInFull(api, id, ended);
+              })
             : card;
         } catch (error) {
           // The reads that are left would only keep the page's tiles waiting.
