@@ -9,6 +9,7 @@ import {
 import {
   AddIssueEvidence,
   EditIssueEvidence,
+  type IssueEvidence,
   issueEvidenceImageMaximum,
   RemoveIssueEvidence,
 } from "./issue-evidence-model";
@@ -33,6 +34,23 @@ const UpdateInput = Schema.Struct({
 });
 const screenshotGuidance =
   "Pass chat upload references (UPL-…) for screenshots or use the evidence helper script for a local file. The MCP request limit is 256 KB.";
+const evidenceReceipt = {
+  receipt: ({
+    id,
+    version,
+    pullRequestUrl,
+    commitSha,
+    mediaRevision,
+    media,
+  }: typeof IssueEvidence.Type) => ({
+    id,
+    version,
+    pullRequestUrl,
+    commitSha,
+    mediaRevision,
+    media: media.map(({ id }) => ({ id })),
+  }),
+};
 
 export const evidenceTools = {
   subspace_list_issue_evidence: tool(
@@ -49,9 +67,10 @@ export const evidenceTools = {
       Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
         addEvidenceFromUploads(actor, issue, input, uploads),
       ),
+    evidenceReceipt,
   ),
   subspace_update_issue_evidence: tool(
-    `Edit an evidence entry with its current version. Pass expectedMediaRevision to also check the screenshot collection you read. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. Reuse an idempotencyKey to retry an edit that adds screenshots. ${screenshotGuidance}`,
+    `Edit an evidence entry with its current version. Pass expectedMediaRevision to also check the screenshot collection you read. Use null to clear an optional text field, addUploads to copy screenshots, and removeMediaIds to remove screenshots by UUID. The receipt includes screenshot IDs in media. Reuse an idempotencyKey to retry an edit that adds screenshots. ${screenshotGuidance}`,
     false,
     UpdateInput,
     (
@@ -77,6 +96,7 @@ export const evidenceTools = {
           idempotencyKey,
         ),
       ),
+    evidenceReceipt,
   ),
   subspace_remove_issue_evidence: tool(
     "Remove an evidence entry and its screenshots using the entry's current version.",
@@ -86,6 +106,7 @@ export const evidenceTools = {
       Effect.flatMap(withCrew(member, relayedCrew), (actor) =>
         removeEvidence(actor, issue, evidenceId, version),
       ),
+    evidenceReceipt,
   ),
   subspace_list_project_evidence: tool(
     "Read evidence counts, groups and one page of issue previews for a project key or UUID. Defaults are groupBy tracker, state all, addedBy anyone and limit 50. Use the same filters and nextCursor to continue.",

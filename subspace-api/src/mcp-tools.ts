@@ -5,6 +5,7 @@ import { documentTransferTools } from "./mcp-document-transfer-tools";
 import { documentTools } from "./mcp-document-tools";
 import { evidenceTools } from "./mcp-evidence-tools";
 import { managementTools } from "./mcp-management-tools";
+import { planningTools } from "./mcp-planning-tools";
 import { onBehalfMarker, tool } from "./mcp-tool";
 import type { largeUploadTools } from "./mcp-limits";
 import { issueMediaTools } from "./mcp-issue-media-tools";
@@ -24,7 +25,7 @@ import {
   listShips,
   renameShip,
 } from "./fleets";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 import { changeComment, getComment, locateComment } from "./comment-mutations";
 import { AuditQuery, listAudit } from "./audit";
 import { SetInitiativeMember } from "./initiative-contract";
@@ -123,16 +124,10 @@ import { problem } from "./problems";
 import {
   getProject,
   createLabel,
-  createMilestone,
   LabelInput,
   LabelList,
   DirectorySearch,
-  CycleQuery,
-  listCycles,
   listLabels,
-  MilestoneQuery,
-  listMilestones,
-  MilestoneInput,
   listProjects,
   listUsers,
   ProjectQuery,
@@ -141,39 +136,54 @@ import {
 } from "./projects";
 import { Add, DeleteTodo, Edit, Reorder, add, edit, list, reorder } from "./todos";
 import { Line, PageQuery, Ref, Uuid } from "./validation";
-import { listPullRequests, repoList, SetRepos, setRepos } from "./github";
+import { listPullRequests, repoList } from "./github";
 import { fleetRepositories } from "./fleet-repositories";
 import { changeView, EditView, getView, listViews, NewView } from "./views";
-import {
-  addCycleIssues,
-  AddCycleIssues,
-  advanceCycles,
-  cycleDetail,
-  listCycleResults,
-  listCycleTrackers,
-  reconcileCycles,
-  SetCycleSettings,
-} from "./cycles";
-import {
-  changeEstimateScale,
-  EstimateInput,
-  previewEstimates,
-  replaceWorkflow,
-  ReplaceWorkflow,
-} from "./workflow";
+import { changeEstimateScale, EstimateInput, previewEstimates } from "./workflow";
 import { EstimateScale } from "./estimates";
-import {
-  changeLabel,
-  changeMilestone,
-  changeProjectUpdate,
-  listProjectUpdates,
-  MilestoneChange,
-  ProjectUpdateEdit,
-  ProjectUpdateInput,
-  ProjectUpdateQuery,
-} from "./planning";
+import { changeLabel } from "./planning";
 
 const issue = { issue: Ref };
+const viewReceipt = {
+  receipt: (view: Effect.Success<ReturnType<typeof changeView>>) =>
+    Struct.pick(view, ["id", "name", "visibility", "version"]),
+};
+const todoReceipt = (todo: Effect.Success<ReturnType<typeof edit>>) =>
+  Struct.pick(todo, ["id", "issueId", "position", "done", "version"]);
+const issueReceipt = {
+  receipt: (issue: Effect.Success<ReturnType<typeof editIssue>>) => ({
+    ...Struct.pick(issue, [
+      "id",
+      "identifier",
+      "title",
+      "version",
+      "projectId",
+      "projectKey",
+      "type",
+      "parentId",
+      "priority",
+      "readyForAgents",
+      "archivedAt",
+      "blocked",
+    ]),
+    state: Struct.pick(issue.state, ["id", "type", "name"]),
+    assignee: issue.assignee && Struct.pick(issue.assignee, ["userId", "displayName"]),
+  }),
+};
+const commentReceipt = {
+  receipt: (comment: Effect.Success<ReturnType<typeof createComment>>) =>
+    Struct.pick(comment, [
+      "id",
+      "issueId",
+      "parentCommentId",
+      "version",
+      "kind",
+      "needsAttention",
+      "deletedAt",
+      "resolved",
+      "archivedAt",
+    ]),
+};
 const project = { project: Ref };
 const optionalProject = { project: Schema.optional(Ref) };
 const Issue = Schema.Struct(issue);
@@ -209,9 +219,10 @@ export const mcpInstructions = `This is the Subspace tracker. The subspace-track
 const document = { document: Ref };
 const comment = { ...issue, commentId: Uuid };
 const view = { viewId: Uuid };
-const cycle = { cycleId: Uuid };
-const milestone = { ...project, milestoneId: Uuid };
-const update = { ...project, updateId: Uuid };
+const fleetReceipt = {
+  receipt: (fleet: Effect.Success<ReturnType<typeof createFleet>>) =>
+    Struct.pick(fleet, ["id", "slug", "name", "version"]),
+};
 export const mcpTools = {
   subspace_list_issue_views: tool(
     "List personal and shared issue views.",
@@ -230,12 +241,14 @@ export const mcpTools = {
     false,
     NewView,
     (member, input) => changeView(member, { create: input }),
+    viewReceipt,
   ),
   subspace_update_issue_view: tool(
     "Update a saved issue view using its current version.",
     false,
     Schema.Struct({ ...view, ...EditView.fields }),
     (member, { viewId, ...edit }) => changeView(member, { id: viewId, edit }),
+    viewReceipt,
   ),
   subspace_delete_issue_view: tool(
     "Delete a saved issue view.",
@@ -243,108 +256,9 @@ export const mcpTools = {
     Schema.Struct({ ...view, version: Version, relayedCrew: OptionalRelay }),
     (member, { viewId, version, relayedCrew }) =>
       changeView(member, { id: viewId, remove: version, relayedCrew }),
+    viewReceipt,
   ),
-  subspace_list_milestones: tool(
-    "List a project's milestones by manual order or target date. Supply from and through together as inclusive calendar dates.",
-    true,
-    Schema.Struct({ ...project, ...MilestoneQuery }),
-    (member, { project, ...query }) => listMilestones(member, project, query),
-  ),
-  subspace_create_milestone: tool(
-    "Create a project milestone.",
-    false,
-    Schema.Struct({ ...project, ...MilestoneInput.fields }),
-    (member, { project, ...input }) => createMilestone(member, project, input),
-  ),
-  subspace_update_milestone: tool(
-    "Update a project milestone.",
-    false,
-    Schema.Struct({ ...milestone, ...MilestoneChange.fields }),
-    (member, { project, milestoneId, ...input }) =>
-      changeMilestone(member, project, milestoneId, input),
-  ),
-  subspace_delete_milestone: tool(
-    "Delete a project milestone and remove issue assignments.",
-    false,
-    Schema.Struct({ ...milestone, version: Version, relayedCrew: OptionalRelay }),
-    (member, { project, milestoneId, ...input }) =>
-      changeMilestone(member, project, milestoneId, { ...input, remove: true }),
-  ),
-  subspace_list_project_updates: tool(
-    "Read project progress updates.",
-    true,
-    Schema.Struct({ ...project, ...ProjectUpdateQuery.fields }),
-    (member, { project, ...query }) => listProjectUpdates(member, project, query),
-  ),
-  subspace_create_project_update: tool(
-    "Post a project progress update.",
-    false,
-    Schema.Struct({ ...project, ...ProjectUpdateInput.fields }),
-    (member, { project, ...create }) => changeProjectUpdate(member, project, { create }),
-  ),
-  subspace_update_project_update: tool(
-    "Edit a project progress update.",
-    false,
-    Schema.Struct({ ...update, ...ProjectUpdateEdit.fields }),
-    (member, { project, updateId, ...edit }) =>
-      changeProjectUpdate(member, project, { id: updateId, edit }),
-  ),
-  subspace_delete_project_update: tool(
-    "Delete a project progress update.",
-    false,
-    Schema.Struct({ ...update, version: Version, relayedCrew: OptionalRelay }),
-    (member, { project, updateId, version, relayedCrew }) =>
-      changeProjectUpdate(member, project, { id: updateId, remove: version, relayedCrew }),
-  ),
-  subspace_list_cycles: tool(
-    "List issue cycles by project, stored state and positive number. Finished cycles are returned as closed.",
-    true,
-    Schema.Struct(CycleQuery),
-    listCycles,
-  ),
-  subspace_get_cycle: tool(
-    "Get an issue cycle.",
-    true,
-    Schema.Struct(cycle),
-    (member, { cycleId }) => cycleDetail(member, cycleId),
-  ),
-  subspace_list_cycle_results: tool(
-    "Read the immutable issue outcomes for a finished cycle.",
-    true,
-    Schema.Struct({ ...cycle, ...PageQuery }),
-    (member, { cycleId, ...query }) => listCycleResults(member, cycleId, query),
-  ),
-  subspace_list_cycle_trackers: tool(
-    "List trackers with children in a cycle.",
-    true,
-    Schema.Struct({ ...cycle, ...PageQuery }),
-    (member, { cycleId, ...query }) => listCycleTrackers(member, cycleId, query),
-  ),
-  subspace_update_cycle_settings: tool(
-    "Change a project's issue cycle schedule.",
-    false,
-    Schema.Struct({ ...project, ...SetCycleSettings.fields }),
-    (member, { project, ...input }) => reconcileCycles(member, project, input),
-  ),
-  subspace_reconcile_cycles: tool(
-    "Advance a project's cycle schedule.",
-    false,
-    Schema.Struct({ ...project, relayedCrew: OptionalRelay }),
-    (member, { project, relayedCrew }) => advanceCycles(member, project, relayedCrew),
-  ),
-  subspace_add_issues_to_cycle: tool(
-    "Assign issues to a current or upcoming cycle.",
-    false,
-    Schema.Struct({ ...cycle, ...AddCycleIssues.fields }),
-    (member, { cycleId, issues, relayedCrew }) =>
-      addCycleIssues(member, cycleId, issues, relayedCrew),
-  ),
-  subspace_replace_issue_statuses: tool(
-    "Replace project workflow state settings.",
-    false,
-    Schema.Struct({ ...project, ...ReplaceWorkflow.fields }),
-    (member, { project, ...input }) => replaceWorkflow(member, project, input),
-  ),
+  ...planningTools,
   subspace_preview_estimate_scale: tool(
     "Preview changes from selecting an estimate scale.",
     true,
@@ -356,18 +270,18 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...project, ...EstimateInput.fields }),
     (member, { project, ...input }) => changeEstimateScale(member, project, input),
+    {
+      receipt: ({ project, changes }) => ({
+        project: Struct.pick(project, ["id", "key", "version", "estimateScale"]),
+        changes: Struct.pick(changes, ["issuesMapped"]),
+      }),
+    },
   ),
   subspace_list_project_repositories: tool(
     "List a project's mapped repositories.",
     true,
     Schema.Struct(project),
     (member, { project }) => repoList(member, project),
-  ),
-  subspace_set_project_repositories: tool(
-    "Set a project's mapped repositories.",
-    false,
-    Schema.Struct({ ...project, ...SetRepos.fields }),
-    (member, { project, ...input }) => setRepos(member, project, input),
   ),
   subspace_create_label: tool("Create an issue label.", false, LabelInput, createLabel),
   subspace_update_label: tool(
@@ -395,6 +309,7 @@ export const mcpTools = {
     Schema.Struct({ ...comment, ...EditComment.fields }),
     (member, { issue, commentId, ...input }) =>
       changeComment(member, issue, commentId, { ...input, action: "edit" }),
+    commentReceipt,
   ),
   subspace_delete_comment: tool(
     "Delete a comment while retaining its thread.",
@@ -402,6 +317,7 @@ export const mcpTools = {
     Schema.Struct({ ...comment, ...RemoveComment.fields }),
     (member, { issue, commentId, ...input }) =>
       changeComment(member, issue, commentId, { ...input, action: "remove" }),
+    commentReceipt,
   ),
   subspace_set_comment_archive: tool(
     "Archive or restore a root discussion thread. Only humans with write access may use this.",
@@ -409,6 +325,7 @@ export const mcpTools = {
     Schema.Struct({ ...issue, rootId: Uuid, ...ArchiveComment.fields }),
     (member, { issue, rootId, ...input }) =>
       changeComment(member, issue, rootId, { ...input, action: "archive" }),
+    commentReceipt,
   ),
   subspace_set_comment_resolution: tool(
     "Resolve or reopen a root comment.",
@@ -416,6 +333,7 @@ export const mcpTools = {
     Schema.Struct({ ...issue, rootId: Uuid, ...ResolveComment.fields }),
     (member, { issue, rootId, ...input }) =>
       changeComment(member, issue, rootId, { ...input, action: "resolve" }),
+    commentReceipt,
   ),
   ...issueMediaTools,
   subspace_list_project_attachments: tool(
@@ -548,12 +466,25 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...project, ...RequirementsInput.fields }),
     (member, { project, ...input }) => setRequirements(member, project, input),
+    { receipt: (requirements) => Struct.pick(requirements, ["project", "version"]) },
   ),
   subspace_record_review: tool(
     "Record review evidence for an issue or document revision.",
     false,
     Schema.Struct({ ...issue, ...RecordReview.fields }),
     (member, { issue, ...input }) => recordReview(member, issue, input),
+    {
+      receipt: (review) =>
+        Struct.pick(review, [
+          "id",
+          "kind",
+          "verdict",
+          "subject",
+          "revision",
+          "documentId",
+          "documentRevision",
+        ]),
+    },
   ),
   subspace_list_reviews: tool(
     "List recorded reviews.",
@@ -602,12 +533,14 @@ export const mcpTools = {
     false,
     Schema.Struct({ fleet: CreateFleet }),
     (member, { fleet }) => createFleet(member, fleet),
+    fleetReceipt,
   ),
   subspace_update_fleet: tool(
     "Update a fleet. Requires a human administrator.",
     false,
     Schema.Struct({ reference: FleetRef, changes: UpdateFleet }),
     (member, { reference, changes }) => updateFleet(member, reference, changes),
+    fleetReceipt,
   ),
   subspace_list_ships: tool(
     "List ships in a fleet.",
@@ -776,12 +709,14 @@ export const mcpTools = {
           return yield* Effect.fail(problem(400, "The project references do not match."));
         return yield* createIssue(member, { ...payload, projectId: found.project.id });
       }),
+    issueReceipt,
   ),
   subspace_update_issue: tool(
     `Patch an issue using its current version. Extend an existing issue (description, to-dos, comments) rather than filing a new one for a small follow-up. Keep the one-line summary current when the scope changes, especially after folding or regrouping issues; a tracker's summary says what it groups. Use parentId to group an issue under its dedicated tracker or the project's General updates tracker for one-off work. On a tracker, assigneeId only changes the tracker unless assignUnassignedChildren is true. Ask for confirmation before setting that flag. A tracker state change needs moveOpenChildren: true and a Backlog or Todo stateId; ask for confirmation before moving the open direct issue children. ${asPerson} any description you write with ${onBehalfMarker}; a change with no text of its own needs no comment, as the activity records it; a fleet agent (kind "agent") uses no marker. ${fullRules} A fleet agent that sets a non-null assigneeId or sends readyForAgents receives 403 when the issue's project belongs to another fleet.`,
     false,
     Schema.Struct({ ...issue, changes: EditIssue }),
     (member, args) => editIssue(member, args.issue, args.changes),
+    issueReceipt,
   ),
   subspace_group_issues: tool(
     "Group issues by workflow state or state type. Set parentFor to new or a readable child key or UUID for eligible top-level trackers. Continue via subspace_list_issues with type tracker, parent none, the group state and the same parentFor. Filter with hasEvidence true or false for issues with or without live evidence entries.",
@@ -814,22 +749,32 @@ export const mcpTools = {
     (member, { issue, ...input }) => previewMove(member, issue, input),
   ),
   subspace_move_issue: tool(
-    "Move an issue using a current preview token. A fleet agent receives 403 when the source or destination project belongs to another fleet.",
+    "Move an issue using a current preview token. Each moved entry in the receipt gives its ID, old and new identifiers, and saved version. The preview gives the state mapping and other effects. A fleet agent receives 403 when the source or destination project belongs to another fleet.",
     false,
     Schema.Struct({ ...issue, ...MoveRequest.fields }),
     (member, { issue, ...input }) => moveIssue(member, issue, input),
+    {
+      receipt: ({ issue, moved }) => ({
+        issue: issueReceipt.receipt(issue),
+        moved: moved.map((entry) =>
+          Struct.pick(entry, ["id", "oldIdentifier", "newIdentifier", "version"]),
+        ),
+      }),
+    },
   ),
   subspace_archive_issue: tool(
     "Archive an issue.",
     false,
     Schema.Struct({ ...issue, version: Schema.optional(Version) }),
     (member, args) => setIssueArchived(member, args.issue, true, args.version),
+    issueReceipt,
   ),
   subspace_unarchive_issue: tool(
     "Restore an archived issue.",
     false,
     Schema.Struct({ ...issue, version: Schema.optional(Version) }),
     (member, args) => setIssueArchived(member, args.issue, false, args.version),
+    issueReceipt,
   ),
   subspace_list_comments: tool(
     "List an issue's root comments. Filter roots by from (people or agents) and a kind array (comment, update, status). Reply counts include all replies. Set archived to true for archived threads only.",
@@ -852,39 +797,45 @@ export const mcpTools = {
     false,
     Schema.Struct({ ...issue, ...StatusComment.fields }),
     (member, { issue, ...payload }) => setStatusComment(member, issue, payload),
+    commentReceipt,
   ),
   subspace_create_comment: tool(
     `Add a root comment or reply when a person needs to read or act on a question, blocker, decision request or finished result. Set needsAttention to true for requests that need attention. Keep progress in one status comment with subspace_set_status_comment. Skip acknowledgements and unchanged state. Record a small finding, review note or follow-up as a to-do (subspace_add_todos), or here when a person should read it, on the issue it belongs to rather than in a new issue. Put long records (plans, status tables) in an issue document or to-dos and link them. ${asPerson} it with ${onBehalfMarker}.`,
     false,
     Schema.Struct({ ...issue, ...CommentInput.fields }),
     (member, { issue, ...input }) => createComment(member, issue, input),
+    commentReceipt,
   ),
   subspace_list_todos: tool("List the issue checklist.", true, Issue, (member, args) =>
     list(member, args.issue),
   ),
   subspace_add_todos: tool(
-    "Add checklist items. Use them for small follow-ups on the issue they belong to rather than filing a new issue per item.",
+    "Add checklist items. Use them for small follow-ups on their issue. The receipt gives their new IDs and versions; position follows the order you sent.",
     false,
     Schema.Struct({ ...issue, ...Add.fields }),
     (member, { issue, ...args }) => add(member, issue, args),
+    { receipt: ({ items, nextCursor }) => ({ items: items.map(todoReceipt), nextCursor }) },
   ),
   subspace_update_todo: tool(
     "Edit a checklist item using its version.",
     false,
     Schema.Struct({ ...issue, todoId: Uuid, ...Edit.fields }),
     (member, { issue, todoId, ...args }) => edit(member, issue, todoId, args),
+    { receipt: todoReceipt },
   ),
   subspace_delete_todo: tool(
     "Delete a checklist item using its version.",
     false,
     Schema.Struct({ ...issue, todoId: Uuid, ...DeleteTodo.fields }),
     (member, { issue, todoId, ...args }) => edit(member, issue, todoId, args, true),
+    { receipt: todoReceipt },
   ),
   subspace_reorder_todos: tool(
     "Reorder all checklist items.",
     false,
     Schema.Struct({ ...issue, ...Reorder.fields }),
     (member, { issue, todoIds, relayedCrew }) => reorder(member, issue, todoIds, relayedCrew),
+    { receipt: ({ items, nextCursor }) => ({ items: items.map(todoReceipt), nextCursor }) },
   ),
   [showTool]: tool(showDescription, true, ShowInput, show, {
     advertisedSchema: ShowSchema,

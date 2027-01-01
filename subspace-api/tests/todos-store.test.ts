@@ -14,6 +14,8 @@ import {
   type IssueActivityPublisher,
   sqliteIssueActivity,
 } from "../src/stores/issue-activity/sqlite";
+import { addTodos } from "../src/stores/todos/policy";
+import { sqliteTodoStore } from "../src/stores/todos/sqlite";
 import { add, edit, list, reorder } from "../src/todos";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -299,8 +301,10 @@ async function sqliteHarness() {
     };
   };
   const harness: Harness & {
+    readonly db: SqliteDatabase;
     readonly foreignKeyViolations: () => Promise<number>;
   } = {
+    db,
     fixture,
     ops: opsOn(db),
     other: opsOn(other),
@@ -859,6 +863,32 @@ describe("todos on a migrated SQLite file, beyond the shared scenarios", () => {
       const events = await h.events(h.fixture.issue);
       expect(events).toHaveLength(2);
       expect(events.map((event) => event.auditVisible)).toEqual([2, 2]);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("answers new todos in the order sent, whatever order the insert returns", async () => {
+    const h = await sqliteHarness();
+    try {
+      const admin = await run(h.member(h.fixture.admin));
+      const activity = sqliteIssueActivity(h.db, () => Effect.void);
+      const page = await run(
+        activity.withIssueActivity((tx, append) => {
+          const store = sqliteTodoStore(tx, append);
+          return addTodos(
+            {
+              ...store,
+              insert: (...args) =>
+                store.insert(...args).pipe(Effect.map((rows) => rows.toReversed())),
+            },
+            admin,
+            h.fixture.issue,
+            { items: [{ text: "One" }, { text: "Two" }, { text: "Three" }] },
+          );
+        }),
+      );
+      expect(page.items.map(({ text }) => text)).toEqual(["One", "Two", "Three"]);
     } finally {
       await h.close();
     }

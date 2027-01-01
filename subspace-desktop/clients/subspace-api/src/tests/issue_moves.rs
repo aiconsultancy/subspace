@@ -15,21 +15,20 @@ fn move_requires_the_preview_token_and_validates_the_exact_result() {
             (200, preview().to_string())
         } else {
             let mut issue = detail("1");
+            issue["version"] = json!(2);
             issue["identifier"] = json!("OPS-7");
             issue["projectId"] = json!("project-2");
             issue["projectKey"] = json!("OPS");
-            (
-                200,
-                json!({"issue":issue,"moved":preview()["issues"]}).to_string(),
-            )
+            let mut moved = preview()["issues"].take();
+            moved[0]["version"] = json!(2);
+            (200, json!({"issue":issue,"moved":moved}).to_string())
         }
     });
     let api = client(&mock);
     let preview = api.preview_issue_move("1", "project-2", 1).unwrap();
-    assert_eq!(
-        api.move_issue(&preview).unwrap().issue.fields.identifier,
-        "OPS-7"
-    );
+    let result = api.move_issue(&preview).unwrap();
+    assert_eq!(result.issue.fields.identifier, "OPS-7");
+    assert_eq!(result.moved[0].version, 2);
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
     let sent: serde_json::Value = serde_json::from_str(&requests[1].body).unwrap();
