@@ -76,14 +76,15 @@ function readPostgresIssueFacts(
             .from(issues)
             .where(facts.parents(parents, visible))).map(({ id }) => id)
         : parents;
-    const labelRows = yield* db
-      .select({ issueId: issueLabels.issueId, label: labels })
-      .from(issueLabels)
-      .innerJoin(labels, facts.labels.join)
-      .where(
-        facts.labels.filter(detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids),
-      )
-      .orderBy(asc(labels.name), asc(labels.id));
+    const labelIds = detail?.labelIds ? ids.filter((id) => id !== detail.issue.id) : ids;
+    const labelRows = labelIds.length
+      ? yield* db
+          .select({ issueId: issueLabels.issueId, label: labels })
+          .from(issueLabels)
+          .innerJoin(labels, facts.labels.join)
+          .where(facts.labels.filter(labelIds))
+          .orderBy(asc(labels.name), asc(labels.id))
+      : [];
     if (detail?.labelIds?.length) {
       const savedLabels = yield* db
         .select()

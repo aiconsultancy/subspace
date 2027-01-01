@@ -892,27 +892,45 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)(
       return backend;
     });
 
-    test("an inbox write sees membership deactivated while waiting for the organisation lock", async () => {
-      const { acrossOrganisationLock } = await import("./entra-stack");
-      const { ids, ada } = await backend.seed();
-      await database.client.query(
-        "update organisations set initiative_access_mode = 'scoped' where id = $1",
-        [ids.org],
-      );
-      const result = await acrossOrganisationLock(
-        database.url,
-        ids.org,
-        () =>
-          backend.run(({ store }) => Effect.flip(markNotificationWith(store, ada, ids.n1, true))),
-        () => database.client.query("update users set active = false where id = $1", [ids.ada]),
-      );
-      expect(result).toMatchObject({ status: 403, detail: "This membership is inactive." });
-      const { rows } = await database.client.query(
-        "select read_at from issue_notifications where id = $1",
-        [ids.n1],
-      );
-      expect(rows).toEqual([{ read_at: null }]);
-    });
+    const saved = async () => {
+      const marks = await database.client.query("select id, read_at from issue_notifications");
+      const follows = await database.client.query("select * from issue_subscriptions");
+      return [marks.rows, follows.rows];
+    };
+
+    test.each<
+      [
+        string,
+        (
+          store: NotificationStore,
+          { ids, ada }: Awaited<ReturnType<Backend["seed"]>>,
+        ) => Effect.Effect<unknown, unknown>,
+      ]
+    >([
+      ["a read mark", (store, { ids, ada }) => markNotificationWith(store, ada, ids.n1, true)],
+      ["marking all read", (store, { ada }) => markAllNotificationsWith(store, ada)],
+      ["a follow", (store, { ids, ada }) => chooseSubscriptionWith(store, ada, ids.nav2, true)],
+    ])(
+      "%s sees membership deactivated while waiting for the organisation lock",
+      async (_name, write) => {
+        const { acrossOrganisationLock } = await import("./entra-stack");
+        const seeded = await backend.seed();
+        const { ids } = seeded;
+        await database.client.query(
+          "update organisations set initiative_access_mode = 'scoped' where id = $1",
+          [ids.org],
+        );
+        const before = await saved();
+        const result = await acrossOrganisationLock(
+          database.url,
+          ids.org,
+          () => backend.run(({ store }) => Effect.flip(write(store, seeded))),
+          () => database.client.query("update users set active = false where id = $1", [ids.ada]),
+        );
+        expect(result).toMatchObject({ status: 403, detail: "This membership is inactive." });
+        expect(await saved()).toEqual(before);
+      },
+    );
 
     test("read marks and follows run beside an organisation reader", async () => {
       const { ids, ada, grace } = await backend.seed();
