@@ -88,7 +88,7 @@ export function headRowsQuery(db: SqliteReader, facts: SnapshotQueries, batch: r
     );
 }
 
-function pullRows(
+export function pullRows(
   db: SqliteReader,
   facts: SnapshotQueries,
   batch: readonly string[],

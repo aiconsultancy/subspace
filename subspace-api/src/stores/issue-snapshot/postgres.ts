@@ -61,6 +61,38 @@ export const snapshotCountsPostgres = (
   visible: ReadableProjects | undefined,
 ) => snapshotQueries(tables, organisationId).counts(postgresIdArray, ids, parents, visible);
 
+/** The newest activity of each issue. Its `data` is not scoped to the reader yet. */
+export const readPostgresHeads = (db: PgDatabase, organisationId: string, ids: readonly string[]) =>
+  db
+    .selectDistinctOn([issueActivity.issueId])
+    .from(issueActivity)
+    .where(
+      and(
+        snapshotQueries(tables, organisationId).headFilter(ids),
+        sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
+      ),
+    )
+    .orderBy(asc(issueActivity.issueId), desc(issueActivity.createdAt), desc(issueActivity.id));
+
+export function readPostgresPulls(
+  db: PgDatabase,
+  organisationId: string,
+  ids: readonly string[],
+  scoped: boolean,
+) {
+  const { pulls } = snapshotQueries(tables, organisationId);
+  return db
+    .select({
+      issueId: pullRequestLinks.issueId,
+      kind: pullRequestLinks.kind,
+      state: pullRequests.state,
+      seen: pullRequests.lastObservedAt,
+    })
+    .from(pullRequestLinks)
+    .innerJoin(pullRequests, pulls.join)
+    .where(pulls.filter(ids, scoped));
+}
+
 function readPostgresIssueFacts(
   db: PgDatabase,
   member: Member,
@@ -95,16 +127,7 @@ function readPostgresIssueFacts(
         .orderBy(asc(labels.name), asc(labels.id));
       labelRows.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
     }
-    const heads = yield* db
-      .selectDistinctOn([issueActivity.issueId])
-      .from(issueActivity)
-      .where(
-        and(
-          facts.headFilter(ids),
-          sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
-        ),
-      )
-      .orderBy(asc(issueActivity.issueId), desc(issueActivity.createdAt), desc(issueActivity.id));
+    const heads = yield* readPostgresHeads(db, organisationId, ids);
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferences(
       db,
@@ -112,16 +135,7 @@ function readPostgresIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
-    const linkedPulls = yield* db
-      .select({
-        issueId: pullRequestLinks.issueId,
-        kind: pullRequestLinks.kind,
-        state: pullRequests.state,
-        seen: pullRequests.lastObservedAt,
-      })
-      .from(pullRequestLinks)
-      .innerJoin(pullRequests, facts.pulls.join)
-      .where(facts.pulls.filter(ids, policy !== null));
+    const linkedPulls = yield* readPostgresPulls(db, organisationId, ids, policy !== null);
     return {
       workers: yield* db
         .select()

@@ -4458,10 +4458,14 @@ input in order, including duplicates.
 
 - An `issue` card answers an issue key such as `PLAT-12`, or an earlier key of a
   moved issue. It has the current key, type, title, summary, state, archive and
-  last activity times, parent, assignee and owner, and a tracker's progress.
+  last activity times, parent, assignee and owner, and a tracker's progress. It
+  also has the priority, due date, `readyForAgents`, `pullRequestSummary` and
+  `lastActivity` of the issue's own endpoint. A person on it has a user ID, and
+  an agent its rank.
 - A `decision` card answers an identifier such as `D-00042-PLAT`, or a UUID. It
-  has the identifier, title, status, date and maker, and the design revision
-  that the decision approves when the caller can read that document.
+  has the identifier, title, status, version, date and maker, and the design
+  revision that the decision approves when the caller can read that document. A
+  client that holds the decision reads it again only when the version differs.
 - A `document` card answers a reference such as `PLAT-DOC-4`. It has the
   reference, title, type and latest revision number.
 - These three cards are `available` when the record's own endpoint would answer

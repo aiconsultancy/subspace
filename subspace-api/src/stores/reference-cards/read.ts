@@ -6,6 +6,8 @@ import { sqliteReadSnapshot } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import { DesignApproval } from "../../decision-choices";
 import { memberKind, type Member } from "../../identity";
+import { mentionPeople } from "../../mentions";
+import { person } from "../../projects";
 import * as postgres from "../../schema";
 import { dateTime } from "../../validation";
 import type { UploadRow } from "../chat-uploads/contract";
@@ -26,9 +28,16 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
-import type { SnapshotProgress } from "../issue-snapshot/contract";
-import { readPostgresIssueProgress } from "../issue-snapshot/postgres";
-import { readSqliteIssueProgress } from "../issue-snapshot/sqlite";
+import type { SnapshotActivity, SnapshotProgress, SnapshotPull } from "../issue-snapshot/contract";
+import {
+  readPostgresHeads,
+  readPostgresIssueProgress,
+  readPostgresPulls,
+} from "../issue-snapshot/postgres";
+import { snapshotQueries } from "../issue-snapshot/query";
+import { headRowsQuery, pullRows, readSqliteIssueProgress } from "../issue-snapshot/sqlite";
+import { activityDto, pullRequestSummary } from "../issue-summary/summary";
+import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import {
   chatUploadsWhere,
   referenceCardQueries,
@@ -55,6 +64,9 @@ type Engine = {
   readonly rows: ReadRows;
   readonly queries: ReturnType<typeof referenceCardQueries>;
   readonly progress: (ids: readonly string[]) => Query<readonly SnapshotProgress[]>;
+  readonly heads: (ids: readonly string[]) => Query<readonly SnapshotActivity[]>;
+  readonly pulls: (ids: readonly string[]) => Query<readonly SnapshotPull[]>;
+  readonly people: (ids: string[]) => Query<readonly Member[]>;
   readonly uploads: readonly UploadRow[];
   readonly github: GithubReadReads;
 };
@@ -70,7 +82,44 @@ const time = (milliseconds: number | string) => dateTime(new Date(Number(millise
 const named = (displayName: string | null, agentRank: string | null) =>
   displayName === null ? null : { displayName, kind: memberKind({ agentRank }) };
 
-function issueCard(row: IssueCardRow, progress: SnapshotProgress | undefined) {
+/** Someone on an issue, without an agent's place in its fleet. */
+function cardMember(member: Member | undefined) {
+  const read = person(member);
+  if (!read) return null;
+  const { userId, displayName, isFormerMember, kind, agent } = read;
+  return { userId, displayName, isFormerMember, kind, agent: agent && { rank: agent.rank } };
+}
+
+function cardActivity(event: SnapshotActivity, member: Member | undefined) {
+  const { kind, occurredAt, actor } = activityDto(event, member);
+  const { type, label } = actor;
+  return { kind, occurredAt, actor: { type, person: cardMember(member), label } };
+}
+
+/** What a card says of its issue beside the issue's own row. */
+function issueFacts(engine: Engine, found: readonly IssueCardRow[]) {
+  return Effect.gen(function* () {
+    const ids = found.map(({ id }) => id);
+    const trackers = found.flatMap(({ id, type }) => (type === "tracker" ? [id] : []));
+    const counts = trackers.length ? yield* engine.progress(trackers) : [];
+    const heads = yield* engine.heads(ids);
+    const named = found.flatMap(({ assigneeId, ownerId }) => [assigneeId, ownerId]);
+    for (const { actorId } of heads) named.push(actorId);
+    const people = yield* engine.people([...new Set(named.flatMap((id) => id ?? []))]);
+    return {
+      counts: new Map(counts.map((entry) => [entry.issueId, entry])),
+      heads: new Map(heads.map((event) => [event.issueId, event])),
+      pulls: Map.groupBy(yield* engine.pulls(ids), ({ issueId }) => issueId),
+      people: new Map<string | null, Member>(people.map((member) => [member.id, member])),
+    };
+  });
+}
+type IssueFacts = Effect.Success<ReturnType<typeof issueFacts>>;
+
+function issueCard(row: IssueCardRow, { counts, heads, pulls, people }: IssueFacts) {
+  const progress = counts.get(row.id);
+  const head = heads.get(row.id);
+  const linked = pulls.get(row.id);
   return {
     identifier: row.identifier,
     type: row.type,
@@ -85,12 +134,18 @@ function issueCard(row: IssueCardRow, progress: SnapshotProgress | undefined) {
         : { identifier: row.parentIdentifier, title: row.parentTitle },
     progress:
       row.type === "tracker" ? { total: progress?.total ?? 0, done: progress?.done ?? 0 } : null,
-    assignee: named(row.assigneeName, row.assigneeRank),
-    owner: named(row.ownerName, row.ownerRank),
+    assignee: cardMember(people.get(row.assigneeId)),
+    owner: cardMember(people.get(row.ownerId)),
+    priority: row.priority,
+    dueDate: row.dueDate,
+    readyForAgents: Boolean(row.readyForAgents),
+    pullRequestSummary: linked ? pullRequestSummary(linked) : null,
+    lastActivity: head ? cardActivity(head, people.get(head.actorId)) : null,
   };
 }
 
-function issueCards({ rows, queries, progress }: Engine, keys: readonly string[]) {
+function issueCards(engine: Engine, keys: readonly string[]) {
+  const { rows, queries } = engine;
   return Effect.gen(function* () {
     if (!keys.length) return new Map<string, ReturnType<typeof issueCard>>();
     // A moved issue answers to its old key, which wins over an issue that has that key now.
@@ -105,13 +160,11 @@ function issueCards({ rows, queries, progress }: Engine, keys: readonly string[]
         keys.filter((key) => !moved.has(key)),
       ),
     );
-    const trackers = found.flatMap(({ id, type }) => (type === "tracker" ? [id] : []));
-    const counts = new Map(
-      (trackers.length ? yield* progress(trackers) : []).map((entry) => [entry.issueId, entry]),
-    );
+    if (!found.length) return new Map<string, ReturnType<typeof issueCard>>();
+    const facts = yield* issueFacts(engine, found);
     const cards = new Map(
       found.flatMap((row) => {
-        const card = issueCard(row, counts.get(row.id));
+        const card = issueCard(row, facts);
         return [[row.id, card] as const, [row.identifier, card] as const];
       }),
     );
@@ -129,6 +182,7 @@ function decisionCard(row: DecisionCardRow, designApproval: typeof DesignTarget.
     identifier: row.identifier,
     title: row.title,
     status: row.status,
+    version: row.version,
     decidedOn: row.decidedOn,
     madeBy: named(row.makerName, row.makerRank),
     madeByAgentName: row.madeByAgentName,
@@ -275,6 +329,9 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
                 ),
                 progress: (ids) =>
                   readPostgresIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
+                heads: (ids) => readPostgresHeads(tx, member.organisationId, ids),
+                pulls: (ids) => readPostgresPulls(tx, member.organisationId, ids, policy !== null),
+                people: (ids) => mentionPeople(tx, member, ids),
                 uploads,
                 github: githubReadsPostgres(tx),
               },
@@ -296,6 +353,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
               sqliteInitiativeAuthorisation(tx).scoped(member),
             );
             const projects = policy && readableProjectIdsSqlite(member, policy);
+            const snapshots = snapshotQueries(sqlite, member.organisationId);
             return yield* cardsWith(
               {
                 organisationId: member.organisationId,
@@ -312,6 +370,9 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
                 ),
                 progress: (ids) =>
                   readSqliteIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
+                heads: (ids) => headRowsQuery(tx, snapshots, ids),
+                pulls: (ids) => pullRows(tx, snapshots, ids, policy !== null),
+                people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
                 uploads,
                 github: githubReadsSqlite(tx),
               },

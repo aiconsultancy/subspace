@@ -13,13 +13,26 @@ import { testDatabase } from "./entra-stack";
 type Cards = typeof ReferenceCards.Type;
 type Card = Cards["items"][number];
 type Person = { displayName: string; kind: string } | null;
+type Member = {
+  userId: string;
+  displayName: string;
+  isFormerMember: boolean;
+  kind: string;
+  agent: { rank: string } | null;
+} | null;
 type IssueRead = Versioned & {
   identifier: string;
   state: { type: string; name: string };
   parent: { identifier: string; title: string } | null;
   progress: { total: number; done: number } | null;
-  assignee: Person;
-  owner: Person;
+  assignee: Member;
+  owner: Member;
+  pullRequestSummary: Record<string, unknown> | null;
+  lastActivity: {
+    kind: string;
+    occurredAt: string;
+    actor: { type: string; person: Member; label: string | null };
+  } | null;
 };
 type DecisionRead = {
   id: string;
@@ -32,23 +45,47 @@ type DocumentRead = { id: string; issueId: string; reference: string };
 const pick = <T extends object, K extends keyof T>(from: T, ...keys: K[]) =>
   Object.fromEntries(keys.map((key) => [key, from[key]]));
 const person = (from: Person) => from && pick(from, "displayName", "kind");
+const member = (from: Member) =>
+  from && {
+    ...pick(from, "userId", "displayName", "isFormerMember", "kind"),
+    agent: from.agent && pick(from.agent, "rank"),
+  };
 
 /** The card that a record's own endpoint gives the content of. */
 const cardOf = {
   issue: (read: IssueRead & Record<string, unknown>) => ({
     ...pick(read, "identifier", "type", "title", "summary", "archivedAt", "lastActivityAt"),
+    ...pick(read, "priority", "dueDate", "readyForAgents"),
+    pullRequestSummary:
+      read.pullRequestSummary &&
+      pick(
+        read.pullRequestSummary,
+        "total",
+        "open",
+        "closed",
+        "merged",
+        "closingPending",
+        "lastObservedAt",
+      ),
     state: pick(read.state, "type", "name"),
     parent: read.parent && pick(read.parent, "identifier", "title"),
     progress: read.progress && pick(read.progress, "total", "done"),
-    assignee: person(read.assignee),
-    owner: person(read.owner),
+    assignee: member(read.assignee),
+    owner: member(read.owner),
+    lastActivity: read.lastActivity && {
+      ...pick(read.lastActivity, "kind", "occurredAt"),
+      actor: {
+        ...pick(read.lastActivity.actor, "type", "label"),
+        person: member(read.lastActivity.actor.person),
+      },
+    },
   }),
   document: (read: DocumentRead & Record<string, unknown>) =>
     pick(read, "reference", "title", "type", "revision"),
   decision: (read: DecisionRead & Record<string, unknown>) => {
     const { designApproval: target } = read.choices ?? {};
     return {
-      ...pick(read, "identifier", "title", "status", "decidedOn", "madeByAgentName"),
+      ...pick(read, "identifier", "title", "status", "version", "decidedOn", "madeByAgentName"),
       madeBy: person(read.madeBy),
       designApproval: target ? pick(target, "issueId", "documentId", "documentRevision") : null,
     };
@@ -126,17 +163,18 @@ for (const engine of ["sqlite", "postgres"] as const) {
           ${verified}, ${expiresAt}, ${now})`);
       return shortReference(chatUploadReferencePrefix, id);
     }
-    /** An open pull request of a repository that NAV maps, linked to an issue. */
-    async function pullRequest(issueId: string, name: string) {
+    /** A pull request linked to an issue, of a repository that NAV maps unless it is `foreign`. */
+    async function pullRequest(issueId: string, name: string, state = "open", foreign = false) {
       const id = crypto.randomUUID();
       const repository = `example/${name}`;
       const now = engine === "sqlite" ? Date.now() : "now()";
-      await stack.run(`insert into project_repositories (organisation_id, project_id, repository)
-        values ('${stack.organisationId}', '${nav}', '${repository}')`);
+      if (!foreign)
+        await stack.run(`insert into project_repositories (organisation_id, project_id, repository)
+          values ('${stack.organisationId}', '${nav}', '${repository}')`);
       await stack.run(`insert into github_pull_requests (id, organisation_id, repository, number, title,
           state, is_draft, head_branch, base_branch, github_updated_at, last_observed_at)
         values ('${id}', '${stack.organisationId}', '${repository}', 1, 'Counted change',
-          'open', false, 'feature', 'main', ${now}, ${now})`);
+          '${state}', false, 'feature', 'main', ${now}, ${now})`);
       await stack.run(`insert into issue_pull_request_links (organisation_id, issue_id,
           pull_request_id, kind, sources)
         values ('${stack.organisationId}', '${issueId}', '${id}', 'closes', '["title"]')`);
@@ -173,13 +211,31 @@ for (const engine of ["sqlite", "postgres"] as const) {
         parentId: tracker.id,
         assigneeId: captain.id,
         ownerId: stack.lead.id,
+        priority: 1,
+        dueDate: "2026-11-20",
       });
+      await pullRequest(child.id, "child-open");
+      await pullRequest(child.id, "child-merged", "merged");
+      // Only an unrestricted reader sees one from a repository that the project does not map.
+      await pullRequest(child.id, "child-foreign", "closed", true);
       // The viewer cannot see this sub-issue of a tracker, nor the tracker of the next one.
       await createIssue(hidden, "Secret child", { parentId: tracker.id });
       const secretTracker = await createIssue(hidden, "Secret tracker", { type: "tracker" });
       const adopted = await createIssue(nav, "Under a secret tracker", {
         parentId: secretTracker.id,
+        readyForAgents: true,
       });
+      // GitHub has no person, and an imported comment is not the newest activity.
+      const event = (kind: string, data: string, after: number) => {
+        const at = new Date(Date.now() + after * 1000);
+        const createdAt = engine === "sqlite" ? at.valueOf() : `'${at.toISOString()}'`;
+        return stack.run(`insert into issue_activity (id, organisation_id, issue_id, source, kind,
+            data, created_at)
+          values ('${crypto.randomUUID()}', '${stack.organisationId}', '${adopted.id}', 'github',
+            '${kind}', '${data}', ${createdAt})`);
+      };
+      await event("pull-request.merged", "{}", 60);
+      await event("comment.created", '{"imported":true}', 120);
       const archived = await createIssue(nav, "Archived");
       await stack.post(`/issues/${archived.id}/archive`, { version: archived.version });
       const moved = await createIssue(hidden, "Moved in");
@@ -254,6 +310,29 @@ for (const engine of ["sqlite", "postgres"] as const) {
         seen[name] = wanted.filter(({ status }) => status === "available").length;
       }
       expect(seen).toEqual({ admin: 23, viewer: 16, waiting: 0, captain: 16 });
+      const facts = async (by: Caller) =>
+        (await resolve([child.identifier, adopted.identifier], by)).map((card) =>
+          card.kind === "issue" ? card.issue : null,
+        );
+      const pulls = { open: 1, merged: 1, closingPending: 1 };
+      const [assigned, offered] = await facts(admin);
+      expect(assigned).toMatchObject({
+        priority: 1,
+        dueDate: "2026-11-20",
+        readyForAgents: false,
+        assignee: { userId: captain.id, agent: { rank: "rearAdmiral" } },
+        pullRequestSummary: { total: 3, closed: 1, ...pulls },
+      });
+      expect(offered).toMatchObject({
+        readyForAgents: true,
+        pullRequestSummary: null,
+        lastActivity: {
+          kind: "pull-request.merged",
+          actor: { type: "integration", person: null, label: "GitHub" },
+        },
+      });
+      const [seenByViewer] = await facts(viewer);
+      expect(seenByViewer).toMatchObject({ pullRequestSummary: { total: 2, closed: 0, ...pulls } });
       const [revised, proposal] = await resolve([design.reference, decisions[2]!.id], viewer);
       expect(revised).toMatchObject({
         document: { title: "Shown design, second edition", revision: 2 },
@@ -402,7 +481,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
       const all = await count(each.flat());
       expect(each.flat()).toHaveLength(50);
       expect(all).toBe(await count(each.map(([first]) => first!)));
-      expect(all).toBeLessThanOrEqual(14);
+      expect(all).toBeLessThanOrEqual(17);
       // The caller, the snapshot and the upload: no scope decides who sees this one.
       expect(await count([await upload(null)])).toBeLessThanOrEqual(3);
     }, 30_000);
