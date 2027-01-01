@@ -52,14 +52,24 @@ test("a silent connection ends its turn and is logged, and the next event has it
     );
   return Effect.runPromise(
     Effect.gen(function* () {
-      // As the driver waits for the answer to a BEGIN.
-      const silent = yield* save(() => Effect.uninterruptible(Effect.never));
+      // As the driver waits for the answer to a BEGIN, before it sends the writes.
+      const begun = yield* Deferred.make<void>();
+      const late: string[] = [];
+      const silent = yield* save(() =>
+        Effect.andThen(
+          Effect.uninterruptible(Deferred.await(begun)),
+          Effect.sync(() => late.push("written")),
+        ),
+      );
       const slow = yield* save(() => Effect.as(Effect.sleep("5 minutes"), "saved"));
       yield* Effect.forkChild(Fiber.interrupt(silent), { startImmediately: true });
       yield* TestClock.adjust("11 minutes");
       yield* TestClock.adjust("5 minutes");
       expect<unknown>(yield* Fiber.join(slow)).toBe("saved");
       expect(logs).toEqual([["Database operation failed", { category: "UnexpectedError" }]]);
+      yield* Deferred.succeed(begun, undefined);
+      yield* TestClock.adjust("1 second");
+      expect(late).toEqual([]);
     }).pipe(
       Effect.provide(TestClock.layer()),
       Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
