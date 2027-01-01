@@ -2,13 +2,13 @@
 //! records they are about and who sent them. Each runs off the UI thread
 //! with the hub's account, and an older reply gives way to a newer read.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::model::{Actor, Notification, NotificationFilter, Page, UnreadCounts};
 use subspace_api_client::{Error, PageRequest};
-use subspace_issues_core::inbox::{Counts, Rows};
+use subspace_issues_core::inbox::Counts;
 
 use super::{PAGE, Record, Target, now};
 use crate::Issues;
@@ -188,11 +188,16 @@ impl Issues {
 
     fn adopt_page(&mut self, read: PageRead, page: Page<Notification>, cx: &mut Context<Self>) {
         let inbox = &mut self.inbox;
-        let stale = read.stale(&inbox.rows, &page.items);
+        let listed = inbox.rows.items().iter().map(|row| (&row.id, row));
+        let listed: HashMap<_, _> = listed.collect();
+        let mut stale = Vec::new();
         for item in &page.items {
-            let before = inbox.rows.get(&item.id);
+            let before = listed.get(&item.id).copied();
             if before.is_none_or(|row| row.record_identifier != item.record_identifier) {
                 inbox.records.compare(item);
+            }
+            if read.may_change(before, item) {
+                stale.extend(Target::of(item));
             }
         }
         match read {
@@ -324,19 +329,14 @@ impl Issues {
 }
 
 impl PageRead {
-    /// The records a read says may have changed: every listed one on
-    /// Refresh, and on a hint those of rows that are new or changed.
-    fn stale(self, before: &Rows, fresh: &[Notification]) -> HashSet<Target> {
-        let changed = |item: &&Notification| match self {
+    /// Whether the record of `item`, which was listed as `before`, may have
+    /// changed: on Refresh, and on a hint if the row is new or changed.
+    fn may_change(self, before: Option<&Notification>, item: &Notification) -> bool {
+        match self {
             Self::Refresh => true,
-            Self::Follow => before.get(&item.id) != Some(*item),
+            Self::Follow => before != Some(item),
             Self::Start | Self::More => false,
-        };
-        fresh
-            .iter()
-            .filter(changed)
-            .filter_map(Target::of)
-            .collect()
+        }
     }
 }
 
