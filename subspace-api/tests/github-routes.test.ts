@@ -40,7 +40,7 @@ test("a GitHub event waits its turn without a connection, and is saved even if G
     }),
   ));
 
-test("events whose connection stops answering are logged after GitHub has gone, and end their turns", () => {
+test("a silent connection ends its turn and is logged, and the next event has its full time", () => {
   const logs: unknown[] = [];
   const save = (transaction: () => Effect.Effect<unknown>) =>
     saveEvent(Effect.void).pipe(
@@ -53,15 +53,12 @@ test("events whose connection stops answering are logged after GitHub has gone, 
   return Effect.runPromise(
     Effect.gen(function* () {
       const silent = yield* save(() => Effect.never);
-      yield* save(() => Effect.never);
-      const next = yield* save(() => Effect.succeed("saved"));
+      const slow = yield* save(() => Effect.as(Effect.sleep("5 minutes"), "saved"));
       yield* Effect.forkChild(Fiber.interrupt(silent), { startImmediately: true });
       yield* TestClock.adjust("11 minutes");
-      // The last one has waited for longer than a save may take.
-      yield* TestClock.adjust("11 minutes");
-      expect<unknown>(yield* Fiber.join(next)).toBe("saved");
-      const failed = ["Database operation failed", { category: "UnexpectedError" }];
-      expect(logs).toEqual([failed, failed]);
+      yield* TestClock.adjust("5 minutes");
+      expect<unknown>(yield* Fiber.join(slow)).toBe("saved");
+      expect(logs).toEqual([["Database operation failed", { category: "UnexpectedError" }]]);
     }).pipe(
       Effect.provide(TestClock.layer()),
       Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
