@@ -217,6 +217,38 @@ describe("apiRefResolver", () => {
     expect(most).toBe(4);
   });
 
+  it("does not wait for a design check that has failed", async () => {
+    const { api, queryClient } = await createPageServices();
+    let checked = 0;
+
+    const items = Array.from({ length: 12 }, (_, index) => ({
+      id: `D-${index}`,
+      status: "proposed",
+      hasChoices: true,
+    }));
+
+    answerWithoutCards();
+    server.use(
+      http.get("*/api/v1/decisions", () =>
+        HttpResponse.json({ items, nextCursor: null }),
+      ),
+      http.get("*/api/v1/decisions/:id", () => {
+        checked += 1;
+
+        return problem(503, "Unavailable");
+      }),
+    );
+    const { signal } = new AbortController();
+
+    await expect(
+      fetchDesignProposals(api, "PLAT-12", signal, false),
+    ).rejects.toMatchObject({ status: 503 });
+    // The tile's record is read after every read that waited before it.
+    await apiRefResolver(api, queryClient)({ kind: "issue", key: "PLAT-1" });
+
+    expect(checked).toBeLessThan(items.length);
+  });
+
   it("leaves a record that is already loaded as it is", async () => {
     const { api, queryClient } = await createPageServices();
     const issues = issueQuery(api, "PLAT-3");

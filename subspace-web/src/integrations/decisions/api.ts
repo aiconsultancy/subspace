@@ -131,15 +131,24 @@ export async function fetchDesignProposals(
     { limit: decisionPageSize },
   );
 
+  const failure = new AbortController();
+  const ended = AbortSignal.any([signal, failure.signal]);
+
   const proposals = await Promise.all(
     items
       .filter((item) => item.status === "proposed" && item.hasChoices)
       .map(async ({ id }) => {
-        const card = cards ? await readDecisionCard(api, id) : undefined;
+        try {
+          const card = cards ? await readDecisionCard(api, id) : undefined;
 
-        return card === undefined
-          ? readDetail(api, async () => readInFull(api, id, signal))
-          : card;
+          return card === undefined
+            ? await readDetail(api, async () => readInFull(api, id, ended))
+            : card;
+        } catch (error) {
+          // The reads that are left would only keep the page's tiles waiting.
+          failure.abort();
+          throw error;
+        }
       }),
   );
 
