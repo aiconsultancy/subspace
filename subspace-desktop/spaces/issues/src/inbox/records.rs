@@ -7,7 +7,7 @@
 //! older, and only a new read tells. An older API does not send the rows'
 //! identifiers, and there every listed record is read.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use gpui_kit::SharedString;
 use subspace_api_client::model::{
@@ -78,6 +78,8 @@ struct Asked {
     identifier: String,
     /// The record has become due again since, so the answer is too old.
     overtaken: bool,
+    /// What the API confirmed since, which the answer may be from before.
+    followed: Option<IssueSubscription>,
 }
 
 /// The records read so far, by target, those being read, and those that
@@ -86,13 +88,9 @@ struct Asked {
 pub(crate) struct Records {
     states: HashMap<Target, State>,
     pending: HashMap<Target, Asked>,
-    /// Read again until a read lands; the old record shows meanwhile.
-    stale: HashSet<Target>,
-    /// The stale ones that the list named otherwise.
-    disputed: HashSet<Target>,
-    /// What the API confirmed while a record was being read, whose reply may
-    /// be from before it.
-    followed: HashMap<Target, IssueSubscription>,
+    /// Read again until a read lands; the old record shows meanwhile. True
+    /// for one that the list named otherwise.
+    due: HashMap<Target, bool>,
 }
 
 impl Records {
@@ -141,15 +139,15 @@ impl Records {
             .flatten()
             .any(|known| known != sent)
         {
-            self.disputed.insert(target.clone());
-            self.expire([target]);
+            self.expire([target.clone()]);
+            self.due.insert(target, true);
         }
     }
 
     /// Whether the list named the record of `notification` otherwise, and no
     /// read has landed since.
     pub(crate) fn disputed(&self, notification: &Notification) -> bool {
-        Target::of(notification).is_some_and(|target| self.disputed.contains(&target))
+        Target::of(notification).is_some_and(|target| self.due.get(&target) == Some(&true))
     }
 
     /// The `targets` may have changed: each is due for another read.
@@ -158,7 +156,7 @@ impl Records {
             if let Some(read) = self.pending.get_mut(&target) {
                 read.overtaken = true;
             }
-            self.stale.insert(target);
+            self.due.entry(target).or_insert(false);
         }
     }
 
@@ -181,11 +179,12 @@ impl Records {
             let Some(target) = Target::of(item) else {
                 continue;
             };
-            let due = self.get(&target).is_none() || self.stale.contains(&target);
+            let due = self.get(&target).is_none() || self.due.contains_key(&target);
             if due && !self.pending.contains_key(&target) {
                 let asked = Asked {
                     identifier: self.reference(item).to_owned(),
                     overtaken: false,
+                    followed: None,
                 };
                 self.pending.insert(target.clone(), asked);
                 wanted.push(target);
@@ -200,21 +199,19 @@ impl Records {
     pub(crate) fn finish(&mut self, reads: Vec<(Target, Result<Record, Error>)>) -> bool {
         let mut overtaken = false;
         for (target, read) in reads {
-            let followed = self.followed.remove(&target);
             let asked = self.pending.remove(&target);
-            if asked.is_some_and(|read| read.overtaken) {
+            if asked.as_ref().is_some_and(|read| read.overtaken) {
                 overtaken = true;
                 continue;
             }
             match read {
                 Ok(mut record) => {
                     if let Record::Issue(issue) = &mut record
-                        && followed.is_some()
+                        && let Some(followed) = asked.and_then(|read| read.followed)
                     {
-                        issue.subscription = followed;
+                        issue.subscription = Some(followed);
                     }
-                    self.stale.remove(&target);
-                    self.disputed.remove(&target);
+                    self.due.remove(&target);
                     self.states.insert(target, State::Read(record));
                 }
                 Err(_) => _ = self.states.entry(target).or_insert(State::Failed),
@@ -237,8 +234,8 @@ impl Records {
         if let Some(State::Read(Record::Issue(issue))) = self.states.get_mut(&target) {
             issue.subscription = Some(subscription);
         }
-        if self.pending.contains_key(&target) {
-            self.followed.insert(target, subscription);
+        if let Some(read) = self.pending.get_mut(&target) {
+            read.followed = Some(subscription);
         }
     }
 }
