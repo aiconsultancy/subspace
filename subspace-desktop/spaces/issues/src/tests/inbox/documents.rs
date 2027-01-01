@@ -1,8 +1,10 @@
 //! Notifications about documents, which open in Projects. A service that does
 //! not have comments on documents leaves no trace of them.
+use gpui_kit::{App, Window};
 use subspace_framework::contracts::documents::{OpenDocument, from_link};
 
 use super::*;
+use crate::tests::inbox_sync::requested;
 
 const DOCUMENT: &str = "document-1";
 const DOCUMENTS: BoardContracts = BoardContracts::new(&[Declaration::responds::<OpenDocument>()]);
@@ -30,6 +32,43 @@ fn comment(id: &str, parent: Option<&str>) -> Value {
     })
 }
 
+fn document(kind: &str) -> Value {
+    let home = if kind == "project" {
+        "project-SUB"
+    } else {
+        "example"
+    };
+    json!({
+        "id": DOCUMENT, "orgId": "org-1", "title": "Runbook", "content": "Ship it.",
+        "version": 2, "revisionNumber": 2, "archivedAt": null, "documentType": null,
+        "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": null,
+        "home": {"kind": kind, "id": home, "name": "Subspace fixture"}
+    })
+}
+
+/// A document's row, which the API sends without a key, below three others.
+fn below_the_focus() -> Offline {
+    offline_with(|request| {
+        let data = match request.path.split('?').next().unwrap() {
+            "/api/v1/notifications" => {
+                let row = |id: i64, mut about: Value, key: Value| {
+                    about["recordIdentifier"] = key;
+                    let grace = ("user-grace", "human");
+                    notification(&format!("n-{id}"), "mentioned", grace, id, about)
+                };
+                let issue = |id| row(id, json!({"issueId": "issue-1"}), json!("SUB-1"));
+                let document = row(4, json!({"documentId": DOCUMENT}), Value::Null);
+                json!({"items": [issue(1), issue(2), issue(3), document], "nextCursor": null})
+            }
+            "/api/v1/documents/document-1" => document("project"),
+            "/api/v1/me" => json!({"userId": "fixture-me", "kind": "human",
+                "displayName": "Ada Fixture", "features": ["documents", "documentComments"]}),
+            _ => answer(&request.method, &request.path)?,
+        };
+        Some((200, data.to_string()))
+    })
+}
+
 fn documents() -> Offline {
     with_home("project", false, || false)
 }
@@ -45,12 +84,7 @@ fn with_home(
             ("GET", "/api/v1/me") => json!({"userId": "fixture-me", "kind": "human",
                 "displayName": "Ada Fixture", "features": ["documents", "documentComments"]}),
             ("GET", "/api/v1/notifications") => about_documents(),
-            ("GET", "/api/v1/documents/document-1") => json!({
-                "id": DOCUMENT, "orgId": "org-1", "title": "Runbook", "content": "Ship it.",
-                "version": 2, "revisionNumber": 2, "archivedAt": null, "documentType": null,
-                "lastSavedAt": "2026-12-18T10:00:00Z", "lastSavedBy": null,
-                "home": {"kind": kind, "id": if kind == "project" { "project-SUB" } else { "example" }, "name": "Subspace fixture"}
-            }),
+            ("GET", "/api/v1/documents/document-1") => document(kind),
             ("GET", "/api/v1/documents/document-1/comments/reply") => {
                 comment("reply", Some("root"))
             }
@@ -84,6 +118,37 @@ fn a_document_notification_opens_the_document_at_its_comment(cx: &mut TestAppCon
             opened.as_deref().and_then(from_link),
             Some((DOCUMENT, comment))
         );
+    }
+}
+
+#[gpui_kit::test]
+fn a_document_without_a_key_is_read_only_when_its_row_is_reached(cx: &mut TestAppContext) {
+    const ROW: &str = "issues-inbox-row:n-4";
+    let reach: [fn(&mut Window, &mut App); 2] = [
+        |window, cx| window.hover(ROW, cx),
+        |window, cx| window.click(ROW, cx),
+    ];
+    for reach in reach {
+        let offline = below_the_focus();
+        let reads = || requested(&offline, "GET", "/api/v1/documents/document-1");
+        let (board, cx) = board_with_hub(&offline, cx);
+        settle_board(&board, cx, |board| {
+            board.is_ready() && board.inbox.counts.is_some()
+        });
+        press(cx, "i");
+        settle_board(&board, cx, |board| {
+            let first = board.inbox.notification("n-1");
+            first.is_some_and(|row| board.inbox.records.of(row).is_some())
+                && !board.inbox.actors.is_empty()
+        });
+        render(cx);
+        assert_eq!(reads(), 0);
+        cx.update(reach);
+        settle_board(&board, cx, |board| {
+            let row = board.inbox.notification("n-4").unwrap();
+            board.inbox.records.of(row).is_some()
+        });
+        assert_eq!(reads(), 1);
     }
 }
 

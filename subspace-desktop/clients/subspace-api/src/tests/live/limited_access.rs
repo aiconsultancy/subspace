@@ -33,12 +33,12 @@ fn a_project_list_that_fails_for_a_moment_is_read_again_and_nothing_is_retired()
     let before = server.count("GET", PROJECTS);
     fails.store(true, Ordering::SeqCst);
     hub.recheck_access_for_test();
-    wait(&hub, |_| hub.owes_access());
-    assert_eq!(server.count("GET", PROJECTS), before + 1);
     wait(&hub, |_| {
-        server.count("GET", PROJECTS) == before + 2 && hub.idle()
+        server.count("GET", PROJECTS) >= before + 2 && hub.idle()
     });
-    assert!(!hub.owes_access(), "it was read");
+    assert!(!fails.load(Ordering::SeqCst), "the first read failed");
+    assert_eq!(server.count("GET", PROJECTS), before + 2);
+    assert!(!hub.owes_access(), "the second did not");
     assert!((hub.issue_write_scope().unwrap(), hub.scope_epoch()) == held);
     hub.stop();
 }
