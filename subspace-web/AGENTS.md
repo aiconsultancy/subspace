@@ -142,18 +142,24 @@ mise run e2e        # when routes, the shell or the theme change
   (the top bar's `h1`), an optional description, actions (top right) and
   width (`full` by default, `narrow` for short forms and notices).
 - **Live updates.** Call `useLiveRefresh(projectKeys, refresh)` with the
-  project keys the page shows; `refresh` gets each change to an issue in
-  them. Read again through `useRefreshReads()`, which merges a burst and lets
-  a hidden tab wait until somebody sees it. When events may be lost, and about
-  every 15 minutes on an open page, the shell reads everything again: a page
-  needs no code for that. `useOnAccessChange` runs after the person's access
-  changed. Never open your own stream.
+  project keys the page shows; `refresh` gets the issue changes that the
+  stream sends for them. To read again, call `useRefreshReads()` in the
+  component and pass query filters to the function it returns: it joins
+  repeated refreshes of one query, and lets a hidden tab wait until somebody
+  sees it. A page that shows documents also needs `useOnDocumentChange` or
+  `useOnDocumentComment`. The shell refreshes the decisions of the projects
+  that the page watches. When events may be lost, and when the stream is
+  renewed after about 15 minutes, the shell reads again what shows, so a page
+  needs no code for that. Only a list that must then start at page one does it
+  itself, as `integrations/project-evidence/live.ts` does. `useOnAccessChange`
+  runs when the person's access may have changed. Never open your own stream.
 - **Access resets.** Anything that caches data outside TanStack Query (the
   file-blob cache, for one) registers a reset with
   `services.accessResets.register(fn)`. Resets run on every access change
   and whenever a session ends (sign-out, expiry, a refused paired key) or
-  a different account signs in; the query cache is cleared then too. The shared file-blob cache's
-  `clearAll()` is registered there when the file libraries are merged.
+  a different account signs in. An access change forgets only the queries
+  listed in `app/access-reads.ts`, so add each new read of a record there.
+  The end of a session clears the whole query cache.
 - **Tokens.** Get a bearer token from `services.auth.getAccessToken()` for
   each request, through the API client or the live stream; never cache or
   reuse one. A paired browser's token is valid for one request. Tokens and
