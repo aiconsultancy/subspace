@@ -2,7 +2,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { createContext, use, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import { useWatchProjects } from "@/integrations/live/hooks.ts";
+import { useWatchOthers } from "@/integrations/live/activity.ts";
 import { projectDirectoryQuery } from "@/integrations/projects/directory.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
@@ -83,7 +83,7 @@ export function useRefPattern(): RefPattern | null {
  * No live change refreshes the tiles of other kinds.
  */
 export function useLiveRefs(refs: readonly Ref[]) {
-  useWatchProjects(
+  useWatchOthers(
     refs.flatMap((ref) =>
       ref.kind === "issue" || ref.kind === "decision" ? [ref.projectKey] : [],
     ),

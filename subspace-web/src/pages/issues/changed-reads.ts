@@ -28,7 +28,7 @@ const partReads = {
 const rowReads = [issueKeys.children, issueKeys.relations];
 
 /** The issues that have a row or a link on the issue's page, on any page of rows. */
-export function shownIssues(client: QueryClient, issue: IssueDetail) {
+function shownIssues(client: QueryClient, issue: IssueDetail) {
   const { identifier, parent, children, relations } = issue;
 
   const later = client.getQueryData<InfiniteData<Page<IssueRelation>>>(

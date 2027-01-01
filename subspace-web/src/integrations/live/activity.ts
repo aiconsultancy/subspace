@@ -1,6 +1,9 @@
 import { useEffect } from "react";
 
-import { useProjectDirectory } from "@/integrations/projects/directory.ts";
+import {
+  liveProjectKeys,
+  useProjectDirectory,
+} from "@/integrations/projects/directory.ts";
 import { useServices } from "@/app/services-context.ts";
 
 import { changesDecision } from "./decision-actions.ts";
@@ -47,9 +50,19 @@ export function useActivityRefresh(queryKey: QueryKey, affects: Affects) {
   );
 }
 
+/** The projects that the stream takes, once the directory has loaded: an archived one would end it. */
+function useLiveKeys() {
+  const { data: projects = [] } = useProjectDirectory();
+
+  return [...liveProjectKeys(projects)];
+}
+
 /** For pages that span all projects; the shared stream runs its normal scope and size checks. */
 export function useWatchAllProjects() {
-  const { data: projects } = useProjectDirectory();
+  useWatchProjects(useLiveKeys());
+}
 
-  useWatchProjects(projects?.map((project) => project.key) ?? []);
+/** For what a page shows of other projects, such as an issue's relations or the keys in a text. */
+export function useWatchOthers(projectKeys: readonly string[]) {
+  useWatchProjects(useLiveKeys().filter((key) => projectKeys.includes(key)));
 }

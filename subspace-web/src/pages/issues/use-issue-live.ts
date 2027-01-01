@@ -1,14 +1,16 @@
 import { useServices } from "@/app/services-context.ts";
 import { refreshDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
+import { useWatchOthers } from "@/integrations/live/activity.ts";
 import {
-  useLiveRefresh,
   useOnAccessChange,
   useOnDecisionChange,
+  useOnIssueChange,
+  useWatchProjects,
 } from "@/integrations/live/hooks.ts";
 import { refreshReads } from "@/integrations/live/refresh.ts";
 
-import { changedReads, shownIssues } from "./changed-reads.ts";
+import { changedReads } from "./changed-reads.ts";
 
 import type { IssueDetail } from "@/integrations/issues/types.ts";
 
@@ -32,14 +34,13 @@ export function useIssueLive(
       });
   });
 
-  // The rows can be of other projects.
-  const shown = issue ? [issue, ...shownIssues(queryClient, issue)] : [];
-
-  const projects = new Set(
-    shown.map(({ identifier }) => identifier.replace(/-\d+$/u, "")),
+  useWatchProjects(issue ? [issue.projectKey] : []);
+  // The panels do the same for their rows.
+  useWatchOthers(
+    issue?.parent ? [issue.parent.identifier.replace(/-\d+$/u, "")] : [],
   );
 
-  useLiveRefresh([...projects], (change) => {
+  useOnIssueChange((change) => {
     if (!issue) return;
 
     const reads = changedReads(queryClient, change, issue);

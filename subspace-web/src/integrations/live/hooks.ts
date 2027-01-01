@@ -81,12 +81,15 @@ export function useLiveRefresh(
   const keys = projectKeys.map((key) => key.toUpperCase()).toSorted();
 
   useWatchProjects(keys);
+  useOnIssueChange((change) => {
+    if (keys.includes(change.projectKey.toUpperCase())) refresh(change);
+  });
+}
+
+/** Runs `listener` with each change to an issue, whatever its project. */
+export function useOnIssueChange(listener: (change: IssueChange) => void) {
   useOnLive((event) => {
-    if (
-      event.type === "issueChanged" &&
-      keys.includes(event.change.projectKey.toUpperCase())
-    )
-      refresh(event.change);
+    if (event.type === "issueChanged") listener(event.change);
   });
 }
 
