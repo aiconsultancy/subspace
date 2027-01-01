@@ -103,20 +103,18 @@ struct AccessCatalogue {
 }
 
 fn access_catalogue(client: &crate::Client, me: &Me) -> Result<AccessCatalogue, Error> {
-    let projects = projects_for(client, me)?;
-    let initiatives = if me.scoped_access().is_some() {
-        client
-            .member_initiatives()?
-            .into_iter()
-            .map(|initiative| initiative.id)
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
     Ok(AccessCatalogue {
-        projects,
-        initiatives,
+        projects: projects_for(client, me)?,
+        initiatives: initiatives_for(client, me)?,
     })
+}
+
+fn initiatives_for(client: &crate::Client, me: &Me) -> Result<BTreeSet<String>, Error> {
+    if me.scoped_access().is_none() {
+        return Ok(BTreeSet::new());
+    }
+    let initiatives = client.member_initiatives()?;
+    Ok(initiatives.into_iter().map(|one| one.id).collect())
 }
 
 fn projects_for(client: &crate::Client, me: &Me) -> Result<Vec<Project>, Error> {
@@ -156,19 +154,15 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
 }
 
 pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
-    let profile = shared.client.me();
-    let fresh = profile
-        .as_ref()
-        .map_err(|error| *error)
-        .and_then(|me| access_catalogue(&shared.client, me));
+    let read = read_access(shared);
     let mut state = lock(&shared.state);
     if !job.current(&state) || !state.project_refresh.finish(revision, Instant::now()) {
         return;
     }
-    match compare_access(&state, &profile, fresh) {
-        Access::Same => {}
-        Access::Unread => state.project_refresh.failed(Instant::now()),
-        Access::Changed => {
+    match read {
+        Ok(()) => {}
+        Err(Doubt::Unread) => state.project_refresh.failed(Instant::now()),
+        Err(Doubt::Changed) => {
             shared.reload_project_access(&mut state);
             drop(state);
             crate::search_cache::project_access_changed();
@@ -176,38 +170,51 @@ pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
     }
 }
 
-/// What a new read of the access says of the one held.
+/// Why a new read of the access does not confirm the one held.
 #[derive(Debug, PartialEq, Eq)]
-enum Access {
-    Same,
+enum Doubt {
     /// The service failed for a moment. What is held stays, and with it what
     /// the person is writing.
     Unread,
     Changed,
 }
 
-fn compare_access(
-    state: &super::State,
-    profile: &Result<Me, Error>,
-    fresh: Result<AccessCatalogue, Error>,
-) -> Access {
+impl From<Error> for Doubt {
+    fn from(error: Error) -> Self {
+        if ReadError::from(error).transient() {
+            Self::Unread
+        } else {
+            Self::Changed
+        }
+    }
+}
+
+/// Reads the access and compares each part as soon as it is there, so that a
+/// change does not wait for what comes after it.
+fn read_access(shared: &Shared) -> Result<(), Doubt> {
+    let profile = shared.client.me();
+    unchanged(person_holds(&lock(&shared.state), &profile))?;
+    let me = profile?;
+    let projects = projects_for(&shared.client, &me)?;
+    unchanged(same_project_access(
+        &lock(&shared.state).snapshot.projects,
+        &projects,
+    ))?;
+    let initiatives = initiatives_for(&shared.client, &me)?;
+    unchanged(lock(&shared.state).member_initiatives == initiatives)
+}
+
+fn unchanged(same: bool) -> Result<(), Doubt> {
+    same.then_some(()).ok_or(Doubt::Changed)
+}
+
+fn person_holds(state: &super::State, profile: &Result<Me, Error>) -> bool {
     let held = state.snapshot.me.as_ref();
     let scope = held.and_then(Me::scoped_access);
-    let holds = match profile {
+    match profile {
         Ok(me) => held.is_some_and(|old| old.user_id == me.user_id && scope == me.scoped_access()),
         // Limited access is not kept without the server's word for it.
         Err(_) => scope.is_none(),
-    };
-    match fresh {
-        Ok(catalogue)
-            if holds
-                && state.member_initiatives == catalogue.initiatives
-                && same_project_access(&state.snapshot.projects, &catalogue.projects) =>
-        {
-            Access::Same
-        }
-        Err(error) if holds && ReadError::from(error).transient() => Access::Unread,
-        _ => Access::Changed,
     }
 }
 

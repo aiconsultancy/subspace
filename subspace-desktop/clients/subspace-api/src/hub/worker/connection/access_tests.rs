@@ -1,63 +1,103 @@
-//! What a new read of the access does to the one held.
-use super::{Access, AccessCatalogue, compare_access, same_project_access};
+//! A new read of the access against the one held.
+use super::{Doubt, Project, read_access, same_project_access};
 use crate::{
-    Error,
-    hub::state::State,
-    model::{Me, Project},
+    Client,
+    hub::{Hub, HubStatus},
+    tests::{common, page, wait},
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use subspace_framework::client_test_support::Mock;
 
-fn project(editable: bool) -> Project {
-    serde_json::from_value(json!({
+fn project(editable: bool) -> Value {
+    json!({
         "id": "project-fixture",
         "key": "FIX",
         "name": "Fixture project",
         "defaultStateId": "todo",
         "access": { "source": "direct", "canEditWork": editable }
-    }))
-    .unwrap()
+    })
 }
 
-fn person(user: &str, mode: &str, status: &str) -> Me {
-    serde_json::from_value(json!({
-        "userId": user, "kind": "human", "displayName": "Fixture",
-        "initiativeAccessMode": mode, "accessStatus": status
-    }))
-    .unwrap()
+/// What the API says: the person, and a status for each part.
+#[derive(Clone, Copy)]
+struct Served {
+    user: &'static str,
+    mode: &'static str,
+    access: &'static str,
+    editable: bool,
+    me: u16,
+    projects: u16,
+    initiatives: u16,
 }
 
-fn limited() -> Me {
-    person("first", "scoped", "available")
+const LIMITED: Served = Served {
+    user: "first",
+    mode: "scoped",
+    access: "available",
+    editable: true,
+    me: 200,
+    projects: 200,
+    initiatives: 200,
+};
+const EVERYWHERE: Served = Served {
+    mode: "organisation",
+    ..LIMITED
+};
+/// No answer, and those of a service in trouble.
+const PASSING: [u16; 4] = [0, 429, 500, 503];
+const REFUSED: [u16; 2] = [401, 403];
+
+/// A hub that holds the access as it was served first.
+struct Held {
+    hub: Hub,
+    mock: Mock,
+    served: Arc<Mutex<Served>>,
 }
 
-fn everywhere() -> Me {
-    person("first", "organisation", "available")
-}
+impl Held {
+    fn new(first: Served) -> Self {
+        let served = Arc::new(Mutex::new(first));
+        let now = served.clone();
+        let mock = Mock::new(move |request| {
+            let now = *now.lock().unwrap();
+            let (status, body) = match request.path.split('?').next().unwrap() {
+                "/api/v1/me" => {
+                    let me = json!({"userId": now.user, "kind": "human", "displayName": "Fixture",
+                        "initiativeAccessMode": now.mode, "accessStatus": now.access});
+                    (now.me, me.to_string())
+                }
+                "/api/v1/projects" => (now.projects, page(vec![project(now.editable)], None)),
+                "/api/v1/me/initiatives" => (now.initiatives, page(vec![], None)),
+                _ => common(request),
+            };
+            (status, if status == 200 { body } else { "{}".into() })
+        });
+        let client = Client::loopback(&format!("{}/api", mock.base_url()), None).unwrap();
+        let hub = Hub::from_client(client.without_live(), crate::PROFILE_NAME);
+        wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
+        Self { hub, mock, served }
+    }
 
-fn catalogue(editable: bool) -> AccessCatalogue {
-    AccessCatalogue {
-        projects: vec![project(editable)],
-        initiatives: Default::default(),
+    /// What a read says while the API serves `now`, and how many parts of the
+    /// access it asked for.
+    fn read(&self, now: Served) -> (Result<(), Doubt>, usize) {
+        *self.served.lock().unwrap() = now;
+        let before = self.mock.requests().len();
+        let read = read_access(&self.hub.0);
+        (read, self.mock.requests().len() - before)
     }
 }
 
-/// What `held` becomes after a read that answers so.
-fn after(held: Me, profile: Result<Me, Error>, fresh: Result<AccessCatalogue, Error>) -> Access {
-    let mut state = State::new("https://fixture.example", "Fixture");
-    state.snapshot.me = Some(held);
-    state.snapshot.projects = vec![project(true)];
-    compare_access(&state, &profile, fresh)
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.hub.stop();
+    }
 }
-
-const PASSING: [Error; 4] = [
-    Error::Network,
-    Error::UnexpectedStatus(429),
-    Error::UnexpectedStatus(500),
-    Error::UnexpectedStatus(503),
-];
 
 #[test]
 fn revalidation_detects_demotion_and_revocation() {
+    let project = |editable| -> Project { serde_json::from_value(project(editable)).unwrap() };
     let contributor = [project(true)];
     assert!(same_project_access(&contributor, &[project(true)]));
     assert!(!same_project_access(&contributor, &[project(false)]));
@@ -66,39 +106,73 @@ fn revalidation_detects_demotion_and_revocation() {
 
 #[test]
 fn a_failure_that_passes_keeps_the_access_of_a_confirmed_person() {
-    for held in [limited, everywhere] {
-        assert_eq!(after(held(), Ok(held()), Ok(catalogue(true))), Access::Same);
-        for error in PASSING {
-            let read = after(held(), Ok(held()), Err(error));
-            assert_eq!(read, Access::Unread, "{error:?}");
+    for (first, parts) in [(LIMITED, 3), (EVERYWHERE, 2)] {
+        let held = Held::new(first);
+        assert_eq!(held.read(first), (Ok(()), parts));
+        for projects in PASSING {
+            let (read, _) = held.read(Served { projects, ..first });
+            assert_eq!(read, Err(Doubt::Unread), "{projects}");
+        }
+    }
+    let held = Held::new(LIMITED);
+    for initiatives in PASSING {
+        let now = Served {
+            initiatives,
+            ..LIMITED
+        };
+        assert_eq!(held.read(now).0, Err(Doubt::Unread), "{initiatives}");
+    }
+}
+
+#[test]
+fn a_refusal_retires_the_access() {
+    for first in [LIMITED, EVERYWHERE] {
+        let held = Held::new(first);
+        for status in REFUSED {
+            for now in [
+                Served {
+                    me: status,
+                    ..first
+                },
+                Served {
+                    projects: status,
+                    ..first
+                },
+            ] {
+                assert_eq!(held.read(now).0, Err(Doubt::Changed), "{status}");
+            }
         }
     }
 }
 
 #[test]
-fn a_refusal_or_a_change_retires_the_access_at_once() {
-    for held in [limited, everywhere] {
-        for error in [Error::SignInNeeded, Error::Forbidden] {
-            let read = after(held(), Ok(held()), Err(error));
-            assert_eq!(read, Access::Changed, "{error:?}");
-            assert_eq!(after(held(), Err(error), Err(error)), Access::Changed);
-        }
-        let demoted = after(held(), Ok(held()), Ok(catalogue(false)));
-        assert_eq!(demoted, Access::Changed);
+fn a_change_retires_the_access_before_anything_else_is_asked() {
+    let held = Held::new(LIMITED);
+    let another = Served {
+        user: "second",
+        ..LIMITED
+    };
+    let waiting = Served {
+        access: "waitingForInitiative",
+        ..LIMITED
+    };
+    for now in [another, waiting, EVERYWHERE] {
+        assert_eq!(held.read(now), (Err(Doubt::Changed), 1));
     }
-    let waiting = || person("first", "scoped", "waitingForInitiative");
-    let another = || person("second", "scoped", "available");
-    for now in [everywhere, waiting, another] {
-        for fresh in [Ok(catalogue(true)), Err(Error::Network)] {
-            assert_eq!(after(limited(), Ok(now()), fresh), Access::Changed);
-        }
-    }
+    let demoted = Served {
+        editable: false,
+        initiatives: 503,
+        ..LIMITED
+    };
+    assert_eq!(held.read(demoted), (Err(Doubt::Changed), 2));
 }
 
 #[test]
 fn limited_access_is_not_kept_without_word_of_the_person() {
-    for error in PASSING {
-        assert_eq!(after(limited(), Err(error), Err(error)), Access::Changed);
-        assert_eq!(after(everywhere(), Err(error), Err(error)), Access::Unread);
+    for (first, doubt) in [(LIMITED, Doubt::Changed), (EVERYWHERE, Doubt::Unread)] {
+        let held = Held::new(first);
+        for me in PASSING {
+            assert_eq!(held.read(Served { me, ..first }).0.as_ref(), Err(&doubt));
+        }
     }
 }
