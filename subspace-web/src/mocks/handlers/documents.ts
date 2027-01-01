@@ -30,7 +30,7 @@ import type {
   FixtureSavedDocument,
 } from "@/mocks/fixtures/document-seeds.ts";
 
-function readableIssueDocument(reference: string) {
+export function readableIssueDocument(reference: string) {
   const wanted = reference.toUpperCase();
 
   const document = issueDocuments.find(
@@ -59,7 +59,7 @@ function latestOf(document: FixtureIssueDocument) {
   return latest;
 }
 
-function detail(document: FixtureIssueDocument) {
+export function detail(document: FixtureIssueDocument) {
   const latest = latestOf(document);
   const first = document.revisions[0] ?? latest;
 

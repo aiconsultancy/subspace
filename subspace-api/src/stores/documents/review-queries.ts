@@ -90,7 +90,6 @@ export function reviewQueries(
           rows,
           people,
           new Set(home.kind === "initiative" ? [home.id] : []),
-          Boolean(project && !project.initiativeId),
           true,
           project ? [project] : [],
         );

@@ -14,6 +14,7 @@ import { projectDto } from "../../projects";
 import type { initiatives, initiativeStakeholders, projects, users } from "../../schema";
 import { dateTime, today } from "../../validation";
 import { fleetReadDto } from "../fleet-reads/reads";
+import type { initiativeAuthorisation } from "../initiative-access/policy";
 
 export type InitiativeRow = typeof initiatives.$inferSelect & { fleetIds?: readonly string[] };
 type ContactRow = typeof initiativeStakeholders.$inferSelect;
@@ -257,10 +258,14 @@ function memberships(
   policy: InitiativePolicy,
 ) {
   return Effect.gen(function* () {
-    const ids = new Set(yield* store.memberInitiativeIds(member.organisationId, member.id));
+    // Under scoped access the policy's grants already come from the memberships.
+    const scoped = policy.mode === "scoped";
+    const ids = new Set(
+      scoped ? [] : yield* store.memberInitiativeIds(member.organisationId, member.id),
+    );
     return [...rows.values()].filter(
       ({ initiative }) =>
-        (policy.mode === "scoped"
+        (scoped
           ? policy.grants.has(initiative.id)
           : ids.has(initiative.id) || fleetAgentOf(member, initiative, rows)) &&
         !inArchivedBranch(initiative, rows),
@@ -279,25 +284,15 @@ export function memberInitiativesWith(store: InitiativeReads, member: Member) {
   });
 }
 
-export function listInitiativesWith(
+/** One page of the initiatives that `policy` shows. The rows and policy are of the store's snapshot. */
+function initiativePage(
   store: InitiativeReads,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
+  rows: InitiativeRows,
+  policy: InitiativePolicy,
 ) {
   return Effect.gen(function* () {
-    const rows = yield* store.rows(member.organisationId);
-    const policy = yield* policyOf(store, member, rows);
-    // The shell only primes a complete directory. Retain the paged path for larger organisations.
-    if (includeMembership && (policy.waiting || rows.size > 200))
-      return {
-        items: [],
-        nextCursor: null,
-        totalCount: 0,
-        maxLevel: 0,
-        today: today(),
-        memberIds: undefined,
-      };
     const { search, ownerId, status, includeArchived, rootId, assignable, limit, cursor } = query;
     if (rootId && !policy.grants.has(rootId))
       return yield* Effect.fail(problem(404, "Root initiative not found."));
@@ -338,11 +333,6 @@ export function listInitiativesWith(
     );
     const projects = yield* store.projects(member.organisationId);
     return {
-      ...(includeMembership && {
-        memberIds: (yield* memberships(store, member, rows, policy)).map(
-          ({ initiative }) => initiative.id,
-        ),
-      }),
       items: results.items.map((row) =>
         detail(row, rows, projects, member, policy, includeArchived),
       ),
@@ -354,6 +344,49 @@ export function listInitiativesWith(
       ),
       today: today(),
     };
+  });
+}
+
+export function listInitiativesWith(
+  store: InitiativeReads,
+  member: Member,
+  query: typeof InitiativeQuery.Type,
+) {
+  return Effect.gen(function* () {
+    const rows = yield* store.rows(member.organisationId);
+    const policy = yield* policyOf(store, member, rows);
+    return yield* initiativePage(store, member, query, rows, policy);
+  });
+}
+
+/** The most initiatives that the shell opens with, which one page holds. */
+const shellDirectoryLimit = 200;
+
+/**
+ * `/me` with the initiatives the sidebar opens with, both from one load of the caller's access.
+ * The directory is left out while they wait for access, and where one page cannot hold it.
+ */
+export function shellProfileWith(
+  store: InitiativeReads,
+  authorisation: ReturnType<typeof initiativeAuthorisation>,
+  member: Member,
+) {
+  return Effect.gen(function* () {
+    const access = yield* authorisation.callerAccess(member);
+    const profile = authorisation.profile(member, access);
+    // The policy already holds every initiative, so its number is known before their details are.
+    if (access.policy && (access.policy.waiting || access.policy.rows.size > shellDirectoryLimit))
+      return profile;
+    const rows = yield* store.rows(member.organisationId);
+    if (rows.size > shellDirectoryLimit) return profile;
+    const policy =
+      access.policy ?? (yield* authorisation.load(member, initiativeRowsOf(rows), access.mode));
+    const query = { includeArchived: true, limit: shellDirectoryLimit };
+    const { items } = yield* initiativePage(store, member, query, rows, policy);
+    const memberIds = (yield* memberships(store, member, rows, policy)).map(
+      ({ initiative }) => initiative.id,
+    );
+    return { ...profile, directory: { items, memberIds } };
   });
 }
 

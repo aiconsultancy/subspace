@@ -125,6 +125,7 @@ function projectDocumentReadsPostgres(
     policy,
     project: (reference) => readProject(db, member, reference),
     issue: (reference) => readableIssue(issueScopeReadsPostgres(db), member, reference),
+    issueDocument: documentReadStorePostgres(db, member, policy).document,
     requireProjectWrite: (project) => authorisation.requireProjectWrite(member, project),
     requireInitiativeWrite: (id) => authorisation.requireInitiativeWrite(member, id),
     documents: (filter, order, limit) => {
@@ -240,7 +241,6 @@ function editsPostgres(
   return {
     ...projectDocumentReadsPostgres(tx, member, policy),
     ...treeEdits(organisationId, (statement) => tx.execute(statement, "objects")),
-    issueDocument: documentReadStorePostgres(tx, member).document,
     ...transferQueries(member, (statement) => tx.execute(statement, "objects")),
     ...reviewQueries(member, postgresInitiativeAuthorisation(tx), (statement) =>
       tx.execute(statement, "objects"),

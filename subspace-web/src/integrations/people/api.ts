@@ -3,22 +3,19 @@ import { collectPages } from "@/lib/api/pages.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { UserChoice, UserQuery } from "./types.ts";
 
-/** Everyone `GET /users` lists for `query` (people and agents), every page up to the cap. */
-export async function fetchUsers(
-  api: ApiClient,
-  query: UserQuery,
-): Promise<readonly UserChoice[]> {
-  const batch = await fetchUserBatch(api, query);
-
-  return batch.items;
+/** What `GET /users` lists for a query, up to the page cap. */
+export interface UserBatch {
+  readonly items: readonly UserChoice[];
+  /** Where the list goes on, when the cap cut it off. */
+  readonly nextCursor: string | null;
 }
 
-/** Continue the access directory after a full batch without raising the shared page cap. */
+/** The people and agents that `GET /users` lists for `query`, from `cursor` or the start. */
 export async function fetchUserBatch(
   api: ApiClient,
   query: UserQuery,
   cursor?: string,
-) {
+): Promise<UserBatch> {
   const { items, last } = await collectPages(
     async (page) =>
       api.unwrap(

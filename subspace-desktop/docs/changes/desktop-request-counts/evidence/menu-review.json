@@ -1,0 +1,9 @@
+{
+  "title": "An Inbox row's menu before its issue is read",
+  "description": "Before, every listed issue had been read, so the menu could say Unfollow. Now an issue is read when it is needed. A menu that opens first offers Follow or unfollow. Choosing it reads the issue and does the one that applies.",
+  "crop": [248, 296, 848, 530],
+  "panels": [
+    { "image": "menu-before.png" },
+    { "image": "menu-after.png" }
+  ]
+}

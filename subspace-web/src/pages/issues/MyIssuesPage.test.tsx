@@ -28,13 +28,20 @@ function failLists(outage: { on: boolean }) {
   );
 }
 
-/** The `project` of each people list read, "" for the organisation's. */
+/** The projects each people list read names, "" for the organisation's. */
 function recordPeopleReads() {
   const reads: string[] = [];
 
   server.use(
     http.get("*/api/v1/users", ({ request }) => {
-      reads.push(new URL(request.url).searchParams.get("project") ?? "");
+      const query = new URL(request.url).searchParams;
+
+      const named = [
+        ...query.getAll("project"),
+        ...query.getAll("projectKeys"),
+      ];
+
+      reads.push(...(named.length > 0 ? named : [""]));
     }),
   );
 

@@ -7,9 +7,10 @@ import {
 
 import { useCallback, useState } from "react";
 
+import { readLatest } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
-import { decisionQuery } from "@/integrations/decisions/queries.ts";
+import { servesReferenceCards } from "@/integrations/refs/support.ts";
 
 import {
   countIssues,
@@ -32,7 +33,6 @@ import {
 import { issueKeys } from "./keys.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
-import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 import type { EvidenceIssue, IssueQuery } from "./types.ts";
 
 /**
@@ -136,12 +136,18 @@ export function useRelations(key: string, cursor: string | null) {
 }
 
 export function useDesignProposals(issueId: string, enabled: boolean) {
-  const { api } = useServices();
+  const { api, queryClient } = useServices();
 
   return useQuery({
     enabled,
     queryKey: issueKeys.designProposals(issueId),
-    queryFn: async ({ signal }) => fetchDesignProposals(api, issueId, signal),
+    queryFn: async ({ signal }) =>
+      fetchDesignProposals(
+        api,
+        issueId,
+        signal,
+        servesReferenceCards(queryClient),
+      ),
     staleTime: 0,
   });
 }
@@ -292,31 +298,10 @@ export function useLabels(enabled = true) {
   });
 }
 
-/** Keys of the decisions an issue's activity logged, by id, read through the decisions' cache. */
-export function useDecisionKeys(ids: readonly string[]) {
-  const { api } = useServices();
-
-  const results = useQueries({
-    queries: ids.map((id) => ({
-      ...decisionQuery(api, id),
-      select: (decision: DecisionDetail) => decision.identifier,
-      staleTime: Number.POSITIVE_INFINITY,
-      retry: false,
-    })),
-  });
-
-  return new Map(
-    ids.flatMap((id, index) => {
-      const key = results[index]?.data;
-
-      return key === undefined ? [] : [[id, key] as const];
-    }),
-  );
-}
-
 /**
  * Looks an issue up by its key on demand (a form checking a key), through
- * the issue's own cache entry. `lookUp` rejects with the API's error.
+ * the issue's own cache entry. `lookUp` rejects with the API's error. The form
+ * keeps the answer, so it is never from before a live change.
  */
 export function useIssueLookup() {
   const { api, queryClient } = useServices();
@@ -326,7 +311,7 @@ export function useIssueLookup() {
     async (key: string) => {
       setIsPending(true);
 
-      return queryClient.query(issueQuery(api, key)).finally(() => {
+      return readLatest(queryClient, issueQuery(api, key)).finally(() => {
         setIsPending(false);
       });
     },

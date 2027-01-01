@@ -12,8 +12,20 @@ use crate::{
 use std::{collections::BTreeSet, sync::Weak, time::Instant};
 use tokio::time::{Interval, MissedTickBehavior, interval};
 
+/// How many update-stream hints have arrived in this scope.
+#[derive(Clone, Copy, Default)]
+pub(in crate::hub) struct Hints {
+    pub(in crate::hub) all: u64,
+    /// Those of a stream that follows projects.
+    pub(in crate::hub) followed: u64,
+}
+
 pub(super) struct Session {
     generation: ScopeGeneration,
+    /// Whether the stream follows projects, or the person alone.
+    follows: bool,
+    /// Whether it says itself when the person's notifications changed.
+    badges: bool,
     issue: Due,
     list: Due,
     live_since: Option<Instant>,
@@ -26,6 +38,8 @@ impl Session {
     pub(super) fn new(generation: ScopeGeneration) -> Self {
         Self {
             generation,
+            follows: false,
+            badges: false,
             issue: Due::new(ISSUE_SPACING),
             list: Due::new(LIST_SPACING),
             live_since: None,
@@ -51,8 +65,9 @@ impl Session {
         client: &Client,
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {
+        self.follows = !projects.is_empty();
         let mut stream = live::connect(http, client, projects).await?;
-        stream.ready().await?;
+        self.badges = stream.ready().await?;
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
         }
@@ -61,7 +76,7 @@ impl Session {
         };
         self.note_ready(&mut lock(&shared.state));
         drop(shared);
-        super::catalogue::request(weak, self.generation, true);
+        super::catalogue::request(weak, self.generation, super::catalogue::Reason::Opened);
         self.forward(weak, &mut stream).await
     }
 
@@ -79,9 +94,10 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) => {
+                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) if !self.badges => {
                     self.count_hint(&shared)
                 }
+                Some(Record::NotificationsChanged) => self.count_hint(&shared),
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
@@ -95,21 +111,32 @@ impl Session {
             state.live_reads.latest_ready += 1;
             self.ready_owed = Some(state.live_reads.latest_ready);
         }
+        state.live_reads.follows = self.follows;
         let now = Instant::now();
         self.live_since = Some(now);
         self.issue.note(state.issue_key(), now);
         self.list.note(state.list_key(), now);
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
-        count(state);
+        self.count(state);
     }
 
-    /// Decision and document changes can bring notifications, so readers of
-    /// the counts read again.
+    /// One more hint in this scope. What the person's own stream tells can
+    /// change their notifications, but no record that others follow here.
+    fn count(&self, state: &mut crate::hub::State) {
+        let hints = &mut state.snapshot.hints;
+        hints.all = hints.all.wrapping_add(1);
+        if self.follows {
+            hints.followed = hints.followed.wrapping_add(1);
+        }
+    }
+
+    /// Notifications changed, or a decision or a document did, which can bring
+    /// some: readers of the counts read again.
     fn count_hint(&self, shared: &Shared) {
         let mut state = lock(&shared.state);
         if state.current(self.generation) {
-            count(&mut state);
+            self.count(&mut state);
         }
     }
 
@@ -118,7 +145,7 @@ impl Session {
         if !state.current(self.generation) {
             return;
         }
-        count(&mut state);
+        self.count(&mut state);
         let (issue, list) = hints::affects(&state, event);
         let now = Instant::now();
         if issue {
@@ -169,9 +196,4 @@ async fn receive_or_tick(
         _ = tick.tick() => Ok(None),
         record = stream.next() => record.map(Some),
     }
-}
-
-/// One more update-stream hint in this scope.
-fn count(state: &mut crate::hub::State) {
-    state.snapshot.hints = state.snapshot.hints.wrapping_add(1);
 }

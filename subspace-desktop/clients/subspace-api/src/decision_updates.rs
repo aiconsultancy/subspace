@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::live::{Record, Updates, follow_updates};
+use crate::live::{News, Record, Updates, follow_updates};
 use crate::{Backend, Client};
 
 pub use crate::live::{DecisionAction, DecisionChanged};
@@ -38,10 +38,10 @@ impl Client {
     }
 }
 
-fn decision_update(record: Record) -> Option<DecisionUpdate> {
-    match record {
-        Record::Ready => Some(DecisionUpdate::Resumed),
-        Record::DecisionChanged(hint) => Some(DecisionUpdate::Changed(hint)),
+fn decision_update(news: News) -> Option<DecisionUpdate> {
+    match news {
+        News::Open { resumed: true, .. } => Some(DecisionUpdate::Resumed),
+        News::Hint(Record::DecisionChanged(hint)) => Some(DecisionUpdate::Changed(hint)),
         _ => None,
     }
 }

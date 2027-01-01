@@ -309,6 +309,10 @@ before pagination. Continue with the same project, kind and decision-assignee
 filters. Restart at the first page if a cursor from an earlier version is refused.
 The initiative access roster contains humans only.
 
+With `peopleByProjects` in `/me.features`, repeat `projectKeys` (up to 100) to
+list, once each, everyone who can read any of those projects. A project you
+cannot see adds nobody. Do not combine it with `project`.
+
 An initiative owner or organisation administrator can use
 `GET /api/v1/users?reviewInitiative=<uuid>` to find active people who can
 edit documents in that initiative, including through inherited access. Use
@@ -1377,6 +1381,29 @@ scoped to the local organisation, and composite foreign keys prevent cross-tenan
 links.
 
 ### Configuration
+
+For PostgreSQL, start with the default pool of 10 connections per API
+process. One connection receives updates for all streams on that process.
+Keep the pool size times the number of API processes below the database's
+connection limit and leave room for migrations, administration and other
+clients. Increase the pool only if requests wait for a connection while
+PostgreSQL still has capacity.
+
+The PostgreSQL API pool limits each statement, including time spent waiting
+for locks, to 30 seconds. PostgreSQL closes sessions idle in a transaction
+for 60 seconds. Channel history retention, expired key token cleanup and
+the writes of GitHub webhooks (pull requests, reviews and deployment statuses)
+use a 10-minute statement limit. Host commands use their own connection
+settings.
+Migrations use their own connection and lock policy.
+
+Database timeouts during bearer authentication and request handling return
+HTTP 503, including SQLite writer contention. Use a fresh bearer token when
+retrying a request signed with an agent or device key.
+
+Use a direct PostgreSQL connection or a session pooler that forwards the
+startup parameters. A transaction pooler can reject them and cannot keep the
+session used by `LISTEN` for updates.
 
 | Variable                                                                               | Meaning                                                                                                         |
 | -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -4429,7 +4456,21 @@ input in order, including duplicates.
   `approved`. In other cases the review is null. A `missing` card has a
   null `pullRequest`.
 
-Inaccessible references have the same status as unknown references.
+- An `issue` card answers an issue key such as `PLAT-12`, or an earlier key of a
+  moved issue. It has the current key, type, title, summary, state, archive and
+  last activity times, parent, assignee and owner, and a tracker's progress.
+- A `decision` card answers an identifier such as `D-00042-PLAT`, or a UUID. It
+  has the identifier, title, status, date and maker, and the design revision
+  that the decision approves when the caller can read that document.
+- A `document` card answers a reference such as `PLAT-DOC-4`. It has the
+  reference, title, type and latest revision number.
+- These three cards are `available` when the record's own endpoint would answer
+  the caller, archived records included. A `missing` card has a null `issue`,
+  `decision` or `document`. `GET /api/v1/me` lists `referenceCards` in
+  `features` when they are served.
+
+Any other text gives a `missing` `chatUpload` card. Inaccessible references have
+the same status as unknown references.
 
 ## Images and files in IRC
 

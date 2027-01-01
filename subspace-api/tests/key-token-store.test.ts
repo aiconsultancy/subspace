@@ -1,9 +1,19 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  setSystemTime,
+  test,
+} from "bun:test";
 import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { decodeJwt } from "jose";
 import { Effect, Result } from "effect";
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import {
   type KeyPrincipal,
   type KeyTokenPolicy,
@@ -23,6 +33,9 @@ import { keyTokenStoreSqlite } from "../src/stores/key-token/sqlite";
 import { type AgentKey, agentKey, agentToken, deviceToken } from "./certificates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 const audience = "https://api.example.com";
 const policy: KeyTokenPolicy = {
@@ -257,9 +270,12 @@ async function sqliteBackend(): Promise<Backend> {
   };
 }
 
-async function postgresBackend(): Promise<Backend> {
-  const database = await isolatedDatabase("key_token");
-  const layer = databaseLayer(database.url, 4);
+async function postgresBackend(
+  database?: Awaited<ReturnType<typeof isolatedDatabase>>,
+): Promise<Backend> {
+  database ??= await isolatedDatabase("key_token");
+  const { url, drop } = database;
+  const layer = databaseLayer(url, 4);
   const use = <A>(run: (db: Database["Service"]) => Effect.Effect<A, unknown>) =>
     Effect.runPromise(Effect.flatMap(Database, run).pipe(Effect.provide(layer)));
   return {
@@ -383,18 +399,20 @@ async function postgresBackend(): Promise<Backend> {
           (rows) => rows.map((row) => row.expiresAt.getTime()),
         ),
       ),
-    close: () => database.drop(),
+    close: drop,
   };
 }
 
 function keyTokenTests(open: () => Promise<Backend>) {
   let backend: Backend;
   let fixture: Fixture;
-  beforeEach(async () => {
+  beforeAll(async () => {
     backend = await open();
+  });
+  beforeEach(async () => {
     fixture = await backend.seed();
   });
-  afterEach(async () => {
+  afterAll(async () => {
     await backend.close();
   });
 
@@ -533,6 +551,29 @@ function keyTokenTests(open: () => Promise<Backend>) {
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
   });
 
+  test("lookup and claim timeouts are retryable, and a failed stamp cannot undo a claim", async () => {
+    const timeout = new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) });
+    for (const operation of ["findCredentials", "claim"] as const) {
+      const before = await backend.records(fixture.credential);
+      const token = await agentToken(fixture.key, audience);
+      const result = await backend.verify(token, (store) => ({
+        ...store,
+        [operation]: () => Effect.fail(timeout),
+      }));
+      expect(result, operation).toEqual({ ok: false, status: 503, type: "about:blank" });
+      expect(await backend.records(fixture.credential)).toEqual(before);
+      expect(await backend.verify(token)).toMatchObject({ ok: true });
+    }
+
+    const token = await agentToken(fixture.key, audience);
+    const result = await backend.verify(token, (store) => ({
+      ...store,
+      touch: () => Effect.fail(timeout),
+    }));
+    expect(result).toMatchObject({ ok: true });
+    expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
+  });
+
   test("a credential is touched at most once a minute", async () => {
     const now = Date.now();
     await backend.touch(fixture.credential);
@@ -545,6 +586,45 @@ function keyTokenTests(open: () => Promise<Backend>) {
     await backend.setLastUsed(fixture.credential, now - minute - 1000);
     await backend.touch(fixture.credential);
     expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(now - 30_000);
+  });
+
+  test("a request sends the last used update only when its lookup found it due by the database clock", async () => {
+    let touches = 0;
+    /** Signs in while this process's clock is wrong by `drift` at each decision about the stamp. */
+    const signIn = async (drift: number) => {
+      const token = await agentToken(fixture.key, audience);
+      const wrong = Effect.sync(() => void setSystemTime(new Date(Date.now() + drift)));
+      const right = Effect.sync(() => void setSystemTime());
+      const verdict = await backend
+        .verify(token, (store) => ({
+          ...store,
+          findCredentials: (fingerprint) =>
+            // Suspended, so that a time bound while the query is built is the wrong one too.
+            Effect.ensuring(
+              Effect.andThen(
+                wrong,
+                Effect.suspend(() => store.findCredentials(fingerprint)),
+              ),
+              right,
+            ),
+          claim: (claim) => Effect.tap(store.claim(claim), () => wrong),
+          touch: (id) => {
+            touches++;
+            return store.touch(id);
+          },
+        }))
+        .finally(() => setSystemTime());
+      expect(verdict.ok).toBe(true);
+    };
+    await signIn(0);
+    expect(touches).toBe(1);
+    await signIn(60 * minute);
+    expect(touches).toBe(1);
+    const stale = Date.now() - minute - 1000;
+    await backend.setLastUsed(fixture.credential, stale);
+    await signIn(-60 * minute);
+    expect(touches).toBe(2);
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeGreaterThan(stale);
   });
 
   test("pruning removes records expired more than five minutes ago by the database clock, and keeps the rest", async () => {
@@ -566,5 +646,35 @@ describe("key token verification on a migrated SQLite file", () => {
 });
 
 describe.skipIf(!testDatabase)("key token verification on a fresh PostgreSQL database", () => {
-  keyTokenTests(postgresBackend);
+  keyTokenTests(() => postgresBackend());
+});
+
+test.skipIf(!testDatabase)("sign-in finishes while the credential is still locked", async () => {
+  const database = await isolatedDatabase("key_touch_lock");
+  try {
+    const backend = await postgresBackend(database);
+    const fixture = await backend.seed();
+    const token = await agentToken(fixture.key, audience);
+    await database.client.query("begin");
+    await database.client.query(
+      "select id from agent_credentials where id = $1 for no key update",
+      [fixture.credential],
+    );
+    const layer = databaseLayer(database.url, 1, undefined, { statement_timeout: "5s" });
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const db = yield* Database;
+        return yield* verdict(verifyKeyTokenWith(keyTokenStorePostgres(db), token, policy));
+      }).pipe(Effect.provide(layer), Effect.timeout("2 seconds")),
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      principal: { credential: { id: fixture.credential } },
+    });
+    expect((await backend.credential(fixture.credential)).lastUsedAt).toBeNull();
+    await database.client.query("rollback");
+    expect(await backend.verify(token)).toEqual({ ok: false, status: 401, type: "about:blank" });
+  } finally {
+    await database.drop();
+  }
 });

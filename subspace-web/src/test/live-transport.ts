@@ -2,6 +2,8 @@
  * A live stream for page tests: it records each opened connection, and
  * `change` sends an issue change on the newest one.
  */
+import { onTestFinished } from "vitest";
+
 import { renderApp } from "@/test/render.tsx";
 import { createTestServices } from "@/test/services.ts";
 
@@ -46,10 +48,14 @@ export function liveTestTransport(badges = false) {
     accessChanged: () => {
       streams.at(-1)?.onEvent({ event: "accessChanged", data: "{}", id: null });
     },
-    decisionChanged: (decisionId?: string) => {
+    decisionChanged: (
+      decisionId?: string,
+      identifier?: string,
+      action = "decision.updated",
+    ) => {
       streams.at(-1)?.onEvent({
         event: "decisionChanged",
-        data: JSON.stringify({ decisionId }),
+        data: JSON.stringify({ decisionId, identifier, action }),
         id: null,
       });
     },
@@ -73,6 +79,7 @@ export function liveTestTransport(badges = false) {
       issueId: string,
       identifier: string,
       action: IssueChangeAction = "issueUpdated",
+      parentIdentifier: string | null = null,
     ) => {
       streams.at(-1)?.onEvent({
         event: "issueChanged",
@@ -80,7 +87,7 @@ export function liveTestTransport(badges = false) {
           projectKey,
           issueId,
           identifier,
-          parentIdentifier: null,
+          parentIdentifier,
           version: 2,
           action,
           actorType: "user",
@@ -92,20 +99,25 @@ export function liveTestTransport(badges = false) {
   };
 }
 
-/** Counts the requests whose path is exactly `path`. */
+type OnRequest = (
+  type: "request:start",
+  listener: (args: { readonly request: Request }) => void,
+) => void;
+
+/** Counts the requests whose path is exactly `path`, until the test ends. */
 export function countRequests(
-  events: {
-    readonly on: (
-      type: "request:start",
-      listener: (args: { readonly request: Request }) => void,
-    ) => void;
-  },
+  events: { readonly on: OnRequest; readonly removeListener: OnRequest },
   path: string,
 ) {
   let count = 0;
 
-  events.on("request:start", ({ request }) => {
+  const note = ({ request }: { readonly request: Request }) => {
     if (new URL(request.url).pathname === path) count += 1;
+  };
+
+  events.on("request:start", note);
+  onTestFinished(() => {
+    events.removeListener("request:start", note);
   });
 
   return () => count;

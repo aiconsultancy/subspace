@@ -227,7 +227,6 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     rows: ReadonlyMap<string, InitiativeScopeNode>,
     people: readonly Member[],
     initiativeIds: ReadonlySet<string>,
-    unplacedProject = false,
     contributor = false,
     projects: readonly ProjectScopeTarget[] = [],
   ) {
@@ -247,8 +246,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     const allowed = people.filter((person) => {
       // An administrator by token still has to present that token to read work.
       const caller = person.tokenRole ? { ...person, role: person.tokenRole } : person;
-      if (isAdministrator(caller))
-        return unplacedProject || initiativeIds.size > 0 || projects.length > 0;
+      if (isAdministrator(caller)) return initiativeIds.size > 0 || projects.length > 0;
       const direct = new Map(
         (byUser.get(person.id) ?? []).map(({ initiativeId, role }) => [initiativeId, role]),
       );
@@ -277,15 +275,9 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
   ) {
     if (!people.length || (yield* mode(member)) !== "scoped") return;
     const { rows } = yield* load(member, undefined, "scoped");
-    const allowed = yield* usersInScope(
-      member.organisationId,
-      rows,
-      people,
-      new Set(),
-      !project.initiativeId,
-      false,
-      [project],
-    );
+    const allowed = yield* usersInScope(member.organisationId, rows, people, new Set(), false, [
+      project,
+    ]);
     if (allowed.size !== people.length)
       return yield* Effect.fail(
         problem(400, "The selected owner or assignee cannot access this project."),
@@ -320,12 +312,22 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     return actor;
   });
 
-  const profile = Effect.fnUntraced(function* (member: Member) {
+  /** The access mode, with the caller's policy where that mode limits what they see. */
+  const callerAccess = Effect.fnUntraced(function* (member: InitiativeCaller) {
     const accessMode = yield* mode(member);
-    const waiting =
-      accessMode === "scoped" &&
-      !isAdministrator(member) &&
-      (yield* load(member, undefined, accessMode)).waiting;
+    const limited = accessMode === "scoped" && !isAdministrator(member);
+    return {
+      mode: accessMode,
+      policy: limited ? yield* load(member, undefined, accessMode) : null,
+    };
+  });
+
+  /** What `/me` says about the member, from the access that `callerAccess` read. */
+  const profile = (
+    member: Member,
+    { mode: accessMode, policy }: Effect.Success<ReturnType<typeof callerAccess>>,
+  ) => {
+    const waiting = policy?.waiting ?? false;
     return {
       ...publicProfile(member),
       features: [
@@ -348,11 +350,13 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
         "documentComments",
         "documentReviews",
         "documentTransfer",
+        "peopleByProjects",
+        "referenceCards",
       ],
       initiativeAccessMode: accessMode,
       accessStatus: waiting ? ("waitingForInitiative" as const) : ("available" as const),
     };
-  });
+  };
 
   return {
     mode,
@@ -365,6 +369,7 @@ export function initiativeAuthorisation(reads: InitiativePolicyReads) {
     requireAdmin,
     requireProjectWrite,
     requireInitiativeWrite,
+    callerAccess,
     profile,
   };
 }

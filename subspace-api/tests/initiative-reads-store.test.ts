@@ -13,12 +13,14 @@ import {
   listInitiativesPostgres,
   memberInitiativesPostgres,
   readInitiativePostgres,
+  shellProfilePostgres,
 } from "../src/stores/initiative-reads/postgres";
 import {
   listInitiativeProjectsSqlite,
   listInitiativesSqlite,
   memberInitiativesSqlite,
   readInitiativeSqlite,
+  shellProfileSqlite,
 } from "../src/stores/initiative-reads/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
@@ -405,6 +407,7 @@ type ListQuery = Parameters<typeof listInitiativesSqlite>[2];
 type ProjectQuery = { scope?: "all" | "direct"; limit?: number; cursor?: string };
 type Membership = Effect.Success<ReturnType<typeof memberInitiativesSqlite>>;
 type Listing = Effect.Success<ReturnType<typeof listInitiativesSqlite>>;
+type Shell = Effect.Success<ReturnType<typeof shellProfileSqlite>>;
 type Detail = Effect.Success<ReturnType<typeof readInitiativeSqlite>>;
 type Projects = Effect.Success<ReturnType<typeof listInitiativeProjectsSqlite>>;
 
@@ -412,7 +415,8 @@ type Backend = {
   readonly fixture: Fixture;
   member(id: string): Promise<Member>;
   memberInitiatives(member: Member): Promise<Outcome<Membership>>;
-  list(member: Member, query: ListQuery, includeMembership?: boolean): Promise<Outcome<Listing>>;
+  list(member: Member, query: ListQuery): Promise<Outcome<Listing>>;
+  shell(member: Member): Promise<Outcome<Shell>>;
   detail(member: Member, id: string): Promise<Outcome<Detail>>;
   projects(member: Member, id: string, query?: ProjectQuery): Promise<Outcome<Projects>>;
   close(): Promise<void>;
@@ -455,8 +459,8 @@ async function openSqliteBackend() {
           .pipe(Effect.map(([row]) => row!)),
       ),
     memberInitiatives: (member) => run((db) => settle(memberInitiativesSqlite(db, member))),
-    list: (member, query, includeMembership) =>
-      run((db) => settle(listInitiativesSqlite(db, member, query, includeMembership))),
+    list: (member, query) => run((db) => settle(listInitiativesSqlite(db, member, query))),
+    shell: (member) => run((db) => settle(shellProfileSqlite(db, member))),
     detail: (member, id) => run((db) => settle(readInitiativeSqlite(db, member, id))),
     projects: (member, id, query = {}) =>
       run((db) => settle(listInitiativeProjectsSqlite(db, member, id, query))),
@@ -488,8 +492,8 @@ async function openPostgresBackend() {
           .pipe(Effect.map(([row]) => row!)),
       ),
     memberInitiatives: (member) => run((db) => settle(memberInitiativesPostgres(db, member))),
-    list: (member, query, includeMembership) =>
-      run((db) => settle(listInitiativesPostgres(db, member, query, includeMembership))),
+    list: (member, query) => run((db) => settle(listInitiativesPostgres(db, member, query))),
+    shell: (member) => run((db) => settle(shellProfilePostgres(db, member))),
     detail: (member, id) => run((db) => settle(readInitiativePostgres(db, member, id))),
     projects: (member, id, query = {}) =>
       run((db) => settle(listInitiativeProjectsPostgres(db, member, id, query))),
@@ -616,10 +620,11 @@ function defineScenarios(getBackend: () => Backend) {
       f.archivedChild,
     ]);
     expect(all.totalCount).toBe(8);
-    const shell = valueOf(await backend.list(admin, { includeArchived: true, limit: 200 }, true));
-    expect(shell.items).toEqual(all.items);
     const memberships = valueOf(await backend.memberInitiatives(admin));
-    expect(shell.memberIds).toEqual(memberships.items.map(({ id }) => id));
+    expect(valueOf(await backend.shell(admin))).toHaveProperty("directory", {
+      items: all.items,
+      memberIds: memberships.items.map(({ id }) => id),
+    });
     expect(all.items.at(-1)).toEqual(
       expect.objectContaining({
         id: f.archivedChild,
@@ -1036,6 +1041,32 @@ describe("the SQLite initiative read store", () => {
       ).toEqual(["Alpha Launch"]);
     } finally {
       writer.run("ROLLBACK");
+      writer.close();
+    }
+  });
+
+  // Both stores share this rule, so one of them is enough.
+  test("leaves the shell's directory out where one page cannot hold every initiative", async () => {
+    const { foreignUser, otherOrg } = backend!.fixture;
+    const admin = await backend!.member(foreignUser);
+    const writer = new SqliteFile(path!);
+    const add = (count: number) => {
+      for (let index = 0; index < count; index += 1)
+        writer.run(
+          "INSERT INTO initiatives (id, organisation_id, name, owner_id) VALUES (?, ?, 'Filler', ?)",
+          [crypto.randomUUID(), otherOrg, foreignUser],
+        );
+    };
+    try {
+      writer.run("BEGIN");
+      add(199);
+      writer.run("COMMIT");
+      const full = valueOf(await backend!.shell(admin));
+      expect("directory" in full && full.directory.items).toHaveLength(200);
+      add(1);
+      expect(valueOf(await backend!.shell(admin))).not.toHaveProperty("directory");
+    } finally {
+      writer.run("DELETE FROM initiatives WHERE name = 'Filler'");
       writer.close();
     }
   });

@@ -29,6 +29,9 @@ export const pullReview = sql<PullReview>`(
       )
   )`;
 
+export const hasVerdict = ({ state }: { state: string }) =>
+  ["approved", "changes_requested", "dismissed"].includes(state.toLowerCase());
+
 // A comment does not supersede a verdict. A dismissal wins ties even when
 // the webhook delivery is replayed. Keep evidence scoped to the exact head.
 export function recordReview(
@@ -44,8 +47,8 @@ export function recordReview(
   },
   polledAt?: number,
 ) {
+  if (!hasVerdict(review)) return Effect.void;
   const state = review.state.toLowerCase();
-  if (!["approved", "changes_requested", "dismissed"].includes(state)) return Effect.void;
   const at = new Date(review.submitted_at.epochMilliseconds).toISOString();
   const id = String(review.id).padStart(20, "0");
   const observed = polledAt ?? Math.min(Date.now(), review.submitted_at.epochMilliseconds);

@@ -1,19 +1,12 @@
 import { useState } from "react";
 
 import { useServices } from "@/app/services-context.ts";
-import {
-  describeActivity,
-  loggedDecisionIds,
-} from "@/pages/issues/activity.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useCommentWrites } from "@/pages/issues/components/conversation/use-comment-writes.ts";
-import {
-  useActivity,
-  useDecisionKeys,
-  useThreads,
-} from "@/integrations/issues/queries.ts";
+import { useActivity, useThreads } from "@/integrations/issues/queries.ts";
 import { toApiError } from "@/lib/api/errors.ts";
 import { commentProblem } from "@/lib/comment-problem.ts";
+import { describeActivity } from "@/pages/issues/activity.ts";
 
 import { findComment, useThreadArchive } from "./use-thread-archive.ts";
 
@@ -63,8 +56,11 @@ export function useConversation(
   const threads = useThreads(key, true);
   const archive = useThreadArchive(issue, threads.data?.items);
   const activity = useActivity(issue, true);
-  const entries = activity.data?.items ?? [];
-  const decisionKeys = useDecisionKeys(loggedDecisionIds(entries));
+
+  const lines =
+    activity.data &&
+    describeActivity(activity.data.items, { issueType: issue.type, states });
+
   const writes = useCommentWrites(issue);
   const [replyTo, setReplyTo] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -125,14 +121,7 @@ export function useConversation(
   };
 
   return {
-    lines:
-      activity.data === undefined
-        ? undefined
-        : describeActivity(entries, {
-            issueType: issue.type,
-            states,
-            decisionKeys,
-          }),
+    lines,
     moreActivity: (activity.data?.nextCursor ?? null) !== null,
     threads: archive.active,
     problem:

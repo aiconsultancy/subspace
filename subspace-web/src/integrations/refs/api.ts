@@ -1,14 +1,22 @@
-import { decisionKeys } from "@/integrations/decisions/keys.ts";
+import { fetchDecision } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { documentQuery } from "@/integrations/documents/queries.ts";
-import { issueQuery } from "@/integrations/issues/queries.ts";
+import { fetchIssue } from "@/integrations/issues/api.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 
-import { readPullRequest } from "./pull-requests.ts";
+import {
+  readDecisionCard,
+  readDetail,
+  readDocumentCard,
+  readIssueCard,
+  readPullRequest,
+} from "./cards.ts";
+import { servesReferenceCards } from "./support.ts";
 
 import type {
-  DecisionDetail,
-  IssueDetail,
+  DecisionCard,
+  DocumentCard,
+  IssueCard,
   RefPerson,
   RefResolver,
   RefTarget,
@@ -18,13 +26,12 @@ import type {
   ResolvedRef,
 } from "./types.ts";
 import type { QueryClient } from "@tanstack/react-query";
-import type { IssueDocument } from "@/integrations/documents/types.ts";
 import type { ApiClient } from "@/lib/api/client.ts";
 
 /**
- * Reads keys for tiles. Read-only: one `GET` per issue, decision or
- * document, by the key itself, through the record's own query, and one
- * shared call for the pull requests on the page.
+ * Reads keys for tiles. Read-only: one shared call for the keys on the page.
+ * A card has less than its record, so it stays with the tiles and never
+ * enters the cache of the record's own page.
  */
 
 function person(
@@ -36,7 +43,7 @@ function person(
 }
 
 /** The tile's view of an issue. */
-export function issueRef(issue: IssueDetail): ResolvedIssue {
+export function issueRef(issue: IssueCard): ResolvedIssue {
   const progress = issue.progress;
 
   return {
@@ -62,7 +69,7 @@ export function issueRef(issue: IssueDetail): ResolvedIssue {
 }
 
 /** The tile's view of a decision: who proposed it, never who decided. */
-export function decisionRef(decision: DecisionDetail): ResolvedDecision {
+export function decisionRef(decision: DecisionCard): ResolvedDecision {
   const agentName = decision.madeByAgentName ?? null;
 
   const proposer =
@@ -82,7 +89,7 @@ export function decisionRef(decision: DecisionDetail): ResolvedDecision {
 }
 
 /** The tile's view of a document. */
-export function documentRef(document: IssueDocument): ResolvedDocument {
+export function documentRef(document: DocumentCard): ResolvedDocument {
   return {
     kind: "document",
     key: document.reference,
@@ -103,6 +110,7 @@ function isUnresolvable(error: unknown) {
   );
 }
 
+/** For a record's own endpoint. A failed call for cards says nothing about any one of them. */
 async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
   try {
     return await pending;
@@ -114,51 +122,68 @@ async function settle<Value>(pending: Promise<Value>): Promise<Value | null> {
 }
 
 /**
- * Resolves keys through each record's own query (issues, decisions,
- * documents), so a tile and the record's page share one cache entry.
+ * Resolves keys through their cards. On an API without cards it reads the
+ * records in full.
  */
 export function apiRefResolver(
   api: ApiClient,
   queryClient: QueryClient,
 ): RefResolver {
-  async function resolve(target: RefTarget): Promise<ResolvedRef | null> {
-    const { kind, key } = target;
+  /** The record's card, or the record itself where no card answers. */
+  async function read<Card>(
+    key: string,
+    readCard: (api: ApiClient, key: string) => Promise<Card | null | undefined>,
+    inFull: () => Promise<Card>,
+  ) {
+    const card = servesReferenceCards(queryClient)
+      ? await readCard(api, key)
+      : undefined;
 
+    return card === undefined ? settle(readDetail(api, inFull)) : card;
+  }
+
+  async function resolve({
+    kind,
+    key,
+  }: RefTarget): Promise<ResolvedRef | null> {
     switch (kind) {
       case "issue": {
-        const issue = await settle(queryClient.query(issueQuery(api, key)));
+        // Not through the issue page's query: a read of that which is under way
+        // may be older than the event that asked for this one.
+        const issue = await read<IssueCard>(key, readIssueCard, async () =>
+          fetchIssue(api, key),
+        );
 
         return issue === null ? null : issueRef(issue);
       }
 
       case "decision": {
-        // An activity entry already resolved this identifier via its UUID.
-        // Query that entry so expiry, access resets and invalidations still apply.
-        const cached = queryClient
-          .getQueriesData<DecisionDetail>({ queryKey: decisionKeys.details })
-          .find(([, detail]) => detail?.identifier === key)?.[1];
-
-        const reference = queryClient.getQueryState(decisionKeys.detail(key))
-          ? key
-          : (cached?.id ?? key);
-
-        const decision = await settle(
-          queryClient.query(decisionQuery(api, reference)),
+        const decision = await read<DecisionCard>(
+          key,
+          readDecisionCard,
+          // A live event refreshes only the cards, so the copy that the decision's
+          // own page keeps may be older than the event that asked for this read.
+          async () =>
+            servesReferenceCards(queryClient)
+              ? fetchDecision(api, key)
+              : queryClient.query(decisionQuery(api, key)),
         );
 
         return decision === null ? null : decisionRef(decision);
       }
 
       case "document": {
-        const document = await settle(
-          queryClient.query(documentQuery(api, key)),
+        const document = await read<DocumentCard>(
+          key,
+          readDocumentCard,
+          async () => queryClient.query(documentQuery(api, key)),
         );
 
         return document === null ? null : documentRef(document);
       }
 
       case "pullRequest": {
-        const pull = await settle(readPullRequest(api, key));
+        const pull = await readPullRequest(api, key);
 
         return pull === null ? null : { ...pull, kind, key };
       }

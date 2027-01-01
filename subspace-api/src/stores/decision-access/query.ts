@@ -13,6 +13,7 @@ import {
   homeIssueId,
   homeIssueJoin,
   issueDocumentJoin,
+  issueDocumentVisible,
   type IssueDocumentTables,
 } from "../documents/issue-home";
 
@@ -98,10 +99,7 @@ export function approvalTargetQueries<S extends ApprovalTargetTables>(schema: S)
       const org = member.organisationId;
       const visible = (policy: InitiativePolicy) => {
         const projects = readableProjects(member, policy);
-        return and(
-          inArray(metadata.originalProjectId, projects),
-          inArray(issues.projectId, projects),
-        );
+        return issueDocumentVisible(schema, projects, inArray(issues.projectId, projects));
       };
       const joins = sql`join ${schema.issueDocuments} on ${metadataJoin}
         join ${schema.issues} on ${issueJoin}`;

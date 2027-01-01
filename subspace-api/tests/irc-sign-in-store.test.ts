@@ -2,6 +2,7 @@ import { agentNameValues } from "../src/db/sqlite-agent-name";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { Effect, Redacted } from "effect";
+import { LockTimeoutError, SqlError } from "effect/sql/SqlError";
 import { Database, databaseLayer } from "../src/db";
 import * as sqlite from "../src/db/sqlite-schema";
 import { decideIrcSignInWith, mintIrcCredential } from "../src/irc";
@@ -114,23 +115,47 @@ type CredentialWrites = {
 function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes: CredentialWrites) {
   const secret = Redacted.make(crypto.randomUUID());
   const hook = { provider: "dev" as const, externalOrganisation: localName };
-  const decide = (body: object) =>
-    decideIrcSignInWith(store, hook, secret, [host], JSON.stringify(body));
+  const decide = (body: object, signInStore = store) =>
+    decideIrcSignInWith(signInStore, hook, secret, [host], JSON.stringify(body));
   const password = (id: string, key?: string) =>
     mintIrcCredential(secret, id, host, Date.now(), key).password;
 
   return Effect.gen(function* () {
+    const failingTouch = {
+      ...store,
+      touch: () =>
+        Effect.fail(new SqlError({ reason: new LockTimeoutError({ cause: new Error("locked") }) })),
+    };
+    expect(yield* decide({ certfp: agentFp }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "agent",
+    });
+    const passphrase = password(data.human, data.device);
+    expect(yield* decide({ accountName: "ada", passphrase }, failingTouch)).toMatchObject({
+      ok: true,
+      accountName: "ada",
+    });
     expect(yield* store.administrators(hook)).toEqual([{ username: "ada" }]);
     expect(yield* store.headquarters(hook)).toEqual({
       organisationId: data.organisations[0]!.id,
       multipleFleets: true,
       accounts: ["ada", "rear-admiral"],
     });
-    expect(yield* decide({ certfp: agentFp.toUpperCase() })).toEqual({
-      ok: true,
-      accountName: "agent",
-      userId: data.agentId,
-    });
+    const stamped: string[] = [];
+    const watched = {
+      ...store,
+      touch: (id: string) => {
+        stamped.push(id);
+        return store.touch(id);
+      },
+    };
+    // A key used this minute is not stamped again.
+    for (const certfp of [agentFp.toUpperCase(), agentFp])
+      expect(yield* decide({ certfp }, watched)).toEqual({
+        ok: true,
+        accountName: "agent",
+        userId: data.agentId,
+      });
     expect(yield* writes.lastUsed(data.agentKey)).toBeInstanceOf(Date);
     expect(yield* decide({ certfp: apiOnlyFp })).toMatchObject({ ok: false, reason: "scope" });
     expect(yield* decide({ certfp: humanFp })).toMatchObject({ ok: false, reason: "not an agent" });
@@ -147,13 +172,14 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
       reason: "unknown certificate",
     });
 
-    const passphrase = password(data.human, data.device);
-    expect(yield* decide({ accountName: "ADA@EXAMPLE.COM", passphrase })).toEqual({
-      ok: true,
-      accountName: "ada",
-      userId: data.human,
-    });
+    for (const accountName of ["ADA@EXAMPLE.COM", "ada"])
+      expect(yield* decide({ accountName, passphrase }, watched)).toEqual({
+        ok: true,
+        accountName: "ada",
+        userId: data.human,
+      });
     expect(yield* writes.lastUsed(data.device)).toBeInstanceOf(Date);
+    expect(stamped).toEqual([data.agentKey, data.device]);
     yield* writes.revoke(data.device);
     expect(yield* decide({ accountName: "ada", passphrase })).toMatchObject({
       ok: false,

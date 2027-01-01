@@ -3,11 +3,7 @@ import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresIdArray } from "../../db/reference-ids";
 import { type Member } from "../../identity";
-import {
-  readableProjectIds,
-  scopedInitiativePolicy,
-  type InitiativePolicy,
-} from "../../initiative-policy";
+import { readableProjectIds, type InitiativePolicy } from "../../initiative-policy";
 import { mentionPeople } from "../../mentions";
 import {
   comments,
@@ -141,7 +137,7 @@ function readPostgresIssueFacts(
 }
 
 /** Traverses active descendants in the database and returns at most `maxProgressSamples` per issue. */
-function readPostgresIssueProgress(
+export function readPostgresIssueProgress(
   db: PgDatabase,
   organisationId: string,
   ids: readonly string[],
@@ -183,18 +179,17 @@ function readPostgresIssueProgress(
   });
 }
 
+/** The policy must belong to the caller's read snapshot. */
 export function issueSnapshotPostgres(
   db: PgDatabase,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail?: SnapshotDetail,
-  snapshotPolicy?: InitiativePolicy | null,
+  detail: SnapshotDetail | undefined,
+  policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy =
-      snapshotPolicy === undefined ? yield* scopedInitiativePolicy(db, member) : snapshotPolicy;
     const visible = policy ? readableProjectIds(member, policy) : undefined;
     const facts = yield* readPostgresIssueFacts(db, member, policy, rows, ids, visible, detail);
     const members = yield* mentionPeople(

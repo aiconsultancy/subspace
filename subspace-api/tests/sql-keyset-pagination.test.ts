@@ -554,8 +554,8 @@ describe("SQL keyset pagination", () => {
               version: 1,
             });
             const page = yield* db.transaction((tx) =>
-              listViewsWith(issueViewReadsSqlite(tx), member, {}, (scope, filters) =>
-                countIssuesSqliteInTx(tx, scope, filters),
+              listViewsWith(issueViewReadsSqlite(tx), member, {}, (scope, filters, policy) =>
+                countIssuesSqliteInTx(tx, scope, filters, policy),
               ),
             );
             expect(page.items).toHaveLength(1);

@@ -414,7 +414,7 @@ export const mcpTools = {
       ),
   ),
   subspace_resolve: tool(
-    "Resolve 1–50 references, up to 160 characters each, to chat upload (UPL-…) or pull request (owner/name#number) cards in input order, including duplicates. Missing or inaccessible references return no metadata. Use subspace_read_chat_upload for file contents.",
+    "Resolve 1–50 references, up to 160 characters each, to short cards in input order, including duplicates: issues (PLAT-12), decisions (D-00042-PLAT or a UUID), documents (PLAT-DOC-4), pull requests (owner/name#number) and chat uploads (UPL-…). Missing or inaccessible references return no metadata. Read the record itself for its text, and use subspace_read_chat_upload for file contents.",
     true,
     ResolveInput,
     (member, { references }) => resolveReferences(member, references),

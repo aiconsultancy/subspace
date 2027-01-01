@@ -97,7 +97,10 @@ pub(crate) struct Preview {
 
 // qual:allow(coupling, oi) reason: "The board binds the selected notification to a scoped background read and the current project permissions."
 impl Issues {
+    /// Reads what the inspector shows of the selected notification: its
+    /// record and its comment.
     pub(crate) fn preview_selection(&mut self, refresh: bool, cx: &mut Context<Self>) {
+        self.read_inbox_records(cx);
         let ids = self.chosen_inbox_ids();
         let source = match ids.as_slice() {
             [id] if subspace_api_client::backend() == Backend::Subspace => {

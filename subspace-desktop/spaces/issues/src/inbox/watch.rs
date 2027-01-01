@@ -115,7 +115,7 @@ impl Issues {
             ScopeMove::Same => {}
             ScopeMove::Reread => {
                 // Records may have changed while the stream was down too.
-                self.inbox.records.all_stale();
+                self.inbox.records.expire_all();
                 self.follow_inbox(cx);
             }
             ScopeMove::Reset => self.reset_inbox(cx),
@@ -125,7 +125,7 @@ impl Issues {
     /// Reads the counts again, and the list while it shows, when the update
     /// stream has hinted at a change since the last look.
     fn follow_inbox_hints(&mut self, cx: &mut Context<Self>) {
-        let Some(hints) = self.inbox.hub.as_ref().map(Hub::hints) else {
+        let Some(hints) = self.inbox.hub.as_ref().map(Hub::inbox_hints) else {
             return;
         };
         let seen = self.inbox.hints.replace(hints);

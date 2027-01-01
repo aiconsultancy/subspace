@@ -69,7 +69,6 @@ function references(
               people,
               new Set(projectId ? [] : policy.grants.keys()),
               false,
-              false,
               targets,
             )
           : null;

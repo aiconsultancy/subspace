@@ -1,19 +1,20 @@
 //! A cancellable HTTP stream for issue, decision and document hints.
+mod answer;
 mod backoff;
 mod follow;
 mod protocol;
 
 pub(crate) use backoff::{Backoff, STABLE};
 pub use follow::Updates;
-pub(crate) use follow::follow_updates;
+pub(crate) use follow::{News, follow_updates};
 pub(crate) use protocol::Record;
 pub use protocol::{DecisionAction, DecisionChanged, DocumentChanged, IssueChanged};
 
-use crate::{Client, Error, NativeLease, fixture, native, pacing, transport};
+use crate::{Client, Error, Features, NativeLease, features, fixture, native, pacing, transport};
 use protocol::Records;
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue},
     redirect::Policy,
 };
 use rustls_platform_verifier::BuilderVerifierExt as _;
@@ -30,6 +31,9 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(40);
 /// does meanwhile, so they get the same limit: a shorter one dropped the
 /// stream under them on a busy machine.
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long after an API turned out to have no stream of the person's own it is
+/// asked again: an older one has none until it is replaced.
+pub const ASK_AGAIN: Duration = Duration::from_secs(300);
 
 /// Failures carry no URLs, credentials or response text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -190,6 +194,8 @@ async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, Li
     }
 }
 
+/// Opens the stream of `projects`. Without any, it is the person's own
+/// stream: their access, and the badge counts an API that has them announces.
 pub(crate) async fn connect(
     http: &Http,
     client: &Client,
@@ -200,10 +206,14 @@ pub(crate) async fn connect(
     {
         return Err(LiveError::Refused);
     }
-    let query: Vec<_> = projects
-        .iter()
-        .map(|key| ("project".to_owned(), key.clone()))
-        .collect();
+    let query: Vec<_> = if projects.is_empty() {
+        vec![("badges".to_owned(), "true".to_owned())]
+    } else {
+        projects
+            .iter()
+            .map(|key| ("project".to_owned(), key.clone()))
+            .collect()
+    };
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
@@ -234,8 +244,12 @@ pub(crate) async fn connect(
     if client.account_changed() {
         return Err(LiveError::Refused);
     }
-    check_response(&response, client.backend == crate::Backend::Nett)?;
+    client.features.heed(response.status());
+    let nett = client.backend == crate::Backend::Nett;
+    answer::check(&response, projects.is_empty(), nett)?;
     Ok(EventStream {
+        features: client.features.clone(),
+        watch: None,
         response,
         records: Records::default(),
     })
@@ -253,58 +267,28 @@ async fn private_bearer(url: url::Url, lease: Option<u64>) -> Result<HeaderValue
         .ok_or(LiveError::Refused)
 }
 
-/// Subspace API's refusals keep their meaning; NETT's also say why, so the
-/// hub can wait as asked, renew the bearer or check access again.
-fn check_response(response: &Response, nett: bool) -> Result<(), LiveError> {
-    match response.status() {
-        StatusCode::OK => {}
-        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => {
-            return Err(LiveError::Unavailable);
-        }
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE if nett => {
-            let wait = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<u64>().ok());
-            return Err(LiveError::Busy(wait));
-        }
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-            return Err(LiveError::Network);
-        }
-        StatusCode::UNAUTHORIZED if nett => return Err(LiveError::Unauthorized),
-        StatusCode::FORBIDDEN if nett => return Err(LiveError::Forbidden),
-        _ => return Err(LiveError::Refused),
-    }
-    let mime = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next());
-    if mime.is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE)) {
-        Ok(())
-    } else {
-        Err(LiveError::Refused)
-    }
-}
-
 pub(crate) struct EventStream {
+    features: Features,
+    /// From `ready` on, when the stream has begun to tell of changes.
+    watch: Option<features::Watch>,
     response: Response,
     records: Records,
 }
 
 impl EventStream {
-    pub(crate) async fn ready(&mut self) -> Result<(), LiveError> {
+    /// Waits until the stream is open; true when it also announces badges.
+    pub(crate) async fn ready(&mut self) -> Result<bool, LiveError> {
         tokio::time::timeout(READY_TIMEOUT, async {
             loop {
                 match self.next().await? {
-                    Record::Ready => return Ok(()),
+                    Record::Ready { badges } => return Ok(badges),
                     Record::Changed(_)
                     | Record::DecisionChanged(_)
-                    | Record::DocumentChanged(_) => {
+                    | Record::DocumentChanged(_)
+                    | Record::ChannelStatusChanged(_) => {
                         return Err(LiveError::Protocol);
                     }
-                    Record::AccessChanged | Record::Other => {}
+                    Record::AccessChanged | Record::NotificationsChanged | Record::Other => {}
                 }
             }
         })
@@ -317,7 +301,13 @@ impl EventStream {
             let chunk = chunk(&mut self.response).await?.ok_or(LiveError::Closed)?;
             self.records.push(&chunk)?;
         }
-        self.records.ready.pop_front().ok_or(LiveError::Protocol)
+        let record = self.records.ready.pop_front().ok_or(LiveError::Protocol)?;
+        match record {
+            Record::Ready { .. } => self.watch = Some(self.features.watch()),
+            Record::AccessChanged => self.features.retire(),
+            _ => {}
+        }
+        Ok(record)
     }
 }
 

@@ -3,6 +3,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useServices } from "@/app/services-context.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 
+import { decisionKeys } from "./keys.ts";
+
 import type { components } from "@/lib/api/generated/schema.d.ts";
 
 export type DecisionComment = components["schemas"]["DecisionComment"];
@@ -16,9 +18,6 @@ export type DecisionCommentWrite =
     }
   | { readonly action: "delete"; readonly comment: DecisionComment };
 
-export const decisionCommentKey = (id: string) =>
-  ["decisions", "comments", id] as const;
-
 /** Decision roots or one thread's replies, through the same bounded paging reader. */
 export function useDecisionComments(
   id: string,
@@ -28,7 +27,7 @@ export function useDecisionComments(
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...decisionCommentKey(id), root],
+    queryKey: [...decisionKeys.comments(id), root],
     enabled,
     queryFn: async ({ signal }) =>
       collectPages(async (query) => {
@@ -55,7 +54,7 @@ export function useDecisionComment(id: string, commentId: string | undefined) {
   const { api } = useServices();
 
   return useQuery({
-    queryKey: [...decisionCommentKey(id), "item", commentId],
+    queryKey: [...decisionKeys.comments(id), "item", commentId],
     enabled: commentId !== undefined,
     queryFn: async ({ signal }) =>
       api.unwrap(
@@ -71,7 +70,7 @@ export function useWriteDecisionComment(id: string) {
   const { api, queryClient } = useServices();
 
   const refresh = async () =>
-    queryClient.invalidateQueries({ queryKey: decisionCommentKey(id) });
+    queryClient.invalidateQueries({ queryKey: decisionKeys.comments(id) });
 
   return useMutation({
     // Without a network it fails, and gives the text back.

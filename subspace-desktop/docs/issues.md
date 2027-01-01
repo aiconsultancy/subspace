@@ -130,15 +130,20 @@ rows, the inspector and the context menu. See the
   read one read at a time after a read of the list whose rows name a
   sender not yet named, as at first or after someone joined, and on
   Reload. A sender the last read did not name, such as a removed account,
-  is not asked for again until Reload (`ActorsRead`). The issue or
-  decision a row points to is read with the existing `Client::issue` and
-  `Client::decision` calls, which fill the identifier, the inspector and,
-  for an issue, whether the person follows it. The focused row's record is read first. Refresh reads every listed
-  record again, a hint reads those of new or changed rows, and a record
-  that failed is read again with the next page or when its row is
-  selected. A record that may have changed stays due until a read of it
-  lands, so one that fails is tried again with the next read of the list;
-  the old record shows until the new one lands.
+  is not asked for again until Reload (`ActorsRead`). A row's identifier
+  comes with it (`recordIdentifier`). The issue or decision it points to is
+  read with the existing `Client::issue` and `Client::decision` calls, which
+  fill the inspector and, for an issue, whether the person follows it. The
+  focused row's record is read first, then its neighbours', so that `j` and
+  `k` find them there, and the one's under the pointer. An
+  older API does not send the identifiers, and there every listed record is
+  read. A record that is read gives its rows their identifier. When a page
+  brings another for it, either may be the older, so the record is read
+  again wherever its row is, once for each change in the list. After Refresh
+  every listed record is due again, after a hint those of new or changed
+  rows. A record stays due until a read of it lands, so
+  one that fails is tried again; the old record shows until the new one
+  lands.
 - **Its own hub.** The Inbox keeps the Issues hub it reads with, and its
   own watch attaches it every five seconds whether Issues shows or not.
   So the title-bar badge counts from a fresh start on another Space, and a
@@ -147,14 +152,15 @@ rows, the inspector and the context menu. See the
   service starts or stops naming an inbox, the Inbox starts again from
   nothing: rows, badge, records and the Undo of a mark go, and replies
   still on their way are dropped. A scope epoch that moves alone, as NETT's
-  update stream moves it whenever it ends, reads the rows and every record
-  again in place, since a record may have changed while the stream was
-  down.
-- **Following changes.** The API streams no notification event. The
-  counts, and the listed rows while the Inbox shows, are read again when
+  update stream moves it whenever it ends, reads the rows again in place.
+  Every record may have changed while the stream was down and is due again:
+  it is read when it is shown, as above.
+- **Following changes.** The API tells of a notification only on the
+  person's own stream, which is followed while Issues follows no project.
+  The counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the
   Issues update stream for the same account reports any issue or decision
-  change or becomes ready after a reconnect (`Hub::hints`), and every three
+  change or becomes ready after a reconnect (`Hub::inbox_hints`), and every three
   minutes, since the stream follows only the Issues project scope while
   the Inbox covers every project. The three-minute read runs only while
   `refresh::enabled` holds (Settings › General › Load and refresh Spaces
@@ -337,6 +343,23 @@ it cancels the old stream and opens a new one for the settled scope. The
 `ready` event confirms the subscription. The open issue and list head are
 then read again, including on reconnect.
 
+Until there is a project to follow, as before Issues first opens, the client
+follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
+`accessChanged` event says when to read the projects again, and its
+`notificationsChanged` event when to read the Inbox again. An older API
+refuses it outside scoped access. The client then reads the access every 30 s
+and asks for the stream again after five minutes.
+
+Each stream that opens has the access read again, `/me` first and then the
+projects, since a change may have come while none was open. The API ends a
+stream after three minutes, so this is routine. If the projects cannot be read
+for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
+person and the same kind of access, everything stays, unsaved edits too, and
+the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403,
+another person or other projects start the scope again at once, without waiting
+for the rest of the read. So does a `/me` that cannot be read, for a person with
+limited access.
+
 An `issueChanged` hint queues `Task::Recheck` for the open issue (when it or
 its parent matches) and `Task::ListHead` for the list (when it holds that row
 or shows that project), whatever the hint's `version`: the API keeps the
@@ -359,7 +382,8 @@ reads it (live Activity is not yet streamed).
 
 Reconnects back off from 1 s to 30 s with jitter. The backoff resets after
 60 s live or when the project scope changes. The open issue is read every
-30 s while connecting, reconnecting or polling. An unavailable stream or an
+30 s while connecting, reconnecting or polling, and while no project can be
+followed, as for an issue of an archived project. An unavailable stream or an
 Access refusal shows **Polling every 30 s** and the client retries in the
 background. `HubSnapshot::live()` drives the live word in the status bar
 (`scope::context_line`).

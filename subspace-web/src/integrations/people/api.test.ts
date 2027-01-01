@@ -7,7 +7,7 @@ import { server } from "@/test/msw-server.ts";
 
 import {
   fetchPendingAccess,
-  fetchUsers,
+  fetchUserBatch,
   pendingAccessPageSize,
 } from "./api.ts";
 
@@ -52,7 +52,7 @@ describe("fetchPendingAccess", () => {
   });
 });
 
-describe("fetchUsers", () => {
+describe("fetchUserBatch", () => {
   it("reads past the first page, so no one is cut off at 200", async () => {
     const services = createTestServices();
     const cursors: (string | null)[] = [];
@@ -73,9 +73,9 @@ describe("fetchUsers", () => {
     );
     await signInAs(services, "admin");
 
-    const users = await fetchUsers(services.api, {});
+    const { items } = await fetchUserBatch(services.api, {});
 
-    expect(users.map((user) => user.id)).toStrictEqual(["first", "second"]);
+    expect(items.map((user) => user.id)).toStrictEqual(["first", "second"]);
     expect(cursors).toStrictEqual([null, "200"]);
   });
 });

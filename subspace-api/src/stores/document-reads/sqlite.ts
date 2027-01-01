@@ -1,5 +1,5 @@
 import { readProjectSqlite } from "../../projects";
-import { and, inArray, type SQL } from "drizzle-orm";
+import { and, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
@@ -11,6 +11,7 @@ import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
 } from "../initiative-access/sqlite";
+import { issueDocumentVisible } from "../documents/issue-home";
 import { documentDialect, documentRevisionReadsSqlite } from "../documents/sqlite";
 import type { DocumentReadStore } from "./contract";
 import { documentQueries } from "./queries";
@@ -23,9 +24,14 @@ const canonical = (id: string) => id.toLowerCase();
 /**
  * The SQLite document reads of one caller, on a connection or the caller's transaction. It opens no
  * transaction of its own, so a caller reads them in its snapshot and sees its own writes. Each read
- * takes the caller's initiative scope from that same snapshot.
+ * takes the caller's initiative scope from that same snapshot. A supplied policy must belong to it;
+ * omit it on other reads.
  */
-export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadStore {
+export function documentReadStoreSqlite(
+  db: Db,
+  member: Member,
+  snapshotPolicy?: InitiativePolicy | null,
+): DocumentReadStore {
   const organisation = canonical(member.organisationId);
   const query = documentQueries(sqlite, organisation, documentDialect);
   const {
@@ -37,11 +43,14 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
     users,
   } = sqlite;
   const scoped = <A, E>(use: (policy: InitiativePolicy | null) => Effect.Effect<A, E>) =>
-    Effect.flatMap(sqliteInitiativeAuthorisation(db).scoped(member), use);
+    snapshotPolicy === undefined
+      ? Effect.flatMap(sqliteInitiativeAuthorisation(db).scoped(member), use)
+      : use(snapshotPolicy);
   const visible = (policy: InitiativePolicy | null) =>
     policy
-      ? and(
-          inArray(issueDocuments.originalProjectId, readableProjectIdsSqlite(member, policy)),
+      ? issueDocumentVisible(
+          { issueDocuments },
+          readableProjectIdsSqlite(member, policy),
           readableIssueExistsSqlite(member, policy, stored.homeIssueId),
         )
       : undefined;
@@ -85,7 +94,7 @@ export function documentReadStoreSqlite(db: Db, member: Member): DocumentReadSto
       ),
     projectDocuments: (reference, search, anchor, take) =>
       Effect.gen(function* () {
-        const { project, policy } = yield* readProjectSqlite(db, member, reference);
+        const { project, policy } = yield* readProjectSqlite(db, member, reference, snapshotPolicy);
         const rows = yield* documents(
           query.documentMetadata,
           query.projectDocuments(project.id, visible(policy), anchor, search),

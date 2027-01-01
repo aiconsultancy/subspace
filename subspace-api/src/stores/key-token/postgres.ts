@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
 import { Effect } from "effect";
+import { withExtendedStatementTimeout } from "../../db";
 import {
   agentCredentials,
   agentTokenIds,
@@ -16,13 +17,20 @@ import { claimTokenPostgres } from "../token-replay/postgres";
 import type { KeyTokenStore } from "./store";
 import { activityJoin, credentialQuery } from "../sign-in-queries";
 
+/** Whether the credential's last use is over a minute old, by the database clock. */
+export const stampDue = sql<boolean>`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`;
+
 /** The key token queries and database clock PostgreSQL has always used, behind the store operations. */
 export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
   const query = credentialQuery(schema);
   return {
     findCredentials: (fingerprint) =>
       db
-        .select({ ...query.fields, activityAt: schema.memberActivity.lastActiveAt })
+        .select({
+          ...query.fields,
+          activityAt: schema.memberActivity.lastActiveAt,
+          stampDue,
+        })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
         .leftJoin(schema.memberActivity, activityJoin(schema))
@@ -52,17 +60,22 @@ export function keyTokenStorePostgres(db: EffectPgDatabase): KeyTokenStore {
           .update(agentCredentials)
           .set({ lastUsedAt: sql`now()` })
           .where(
-            and(
-              eq(agentCredentials.id, credentialId),
-              sql`(${agentCredentials.lastUsedAt} is null or ${agentCredentials.lastUsedAt} < now() - interval '1 minute')`,
+            eq(
+              agentCredentials.id,
+              db
+                .select({ id: agentCredentials.id })
+                .from(agentCredentials)
+                .where(and(eq(agentCredentials.id, credentialId), stampDue))
+                .for("no key update", { skipLocked: true }),
             ),
           );
       }),
     prune: () =>
-      Effect.gen(function* () {
-        yield* db
+      withExtendedStatementTimeout(db, (tx) =>
+        tx
           .delete(agentTokenIds)
-          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`);
-      }),
+          .where(sql`${agentTokenIds.expiresAt} < now() - interval '5 minutes'`)
+          .pipe(Effect.asVoid),
+      ),
   };
 }

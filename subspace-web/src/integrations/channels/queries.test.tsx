@@ -26,22 +26,32 @@ describe("fleet status reads", () => {
     vi.useFakeTimers({ now: readAt });
 
     try {
-      expect(due("current")).toBe(30_000);
+      expect(due("current")).toBe(35_000);
       expect(due("unverified")).toBe(120_000);
 
       // A render at any later moment must not postpone either read.
       vi.setSystemTime(readAt + 25_000);
-      expect(due("current")).toBe(5000);
+      expect(due("current")).toBe(10_000);
       expect(due("unverified")).toBe(95_000);
 
-      vi.setSystemTime(readAt + 31_000);
+      vi.setSystemTime(readAt + 36_000);
       expect(due("current")).toBe(1000);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  // Each lease ends three minutes after the officer's last check.
+  it("soon checks again a lease that has ended by the local clock but still reads as current", () => {
+    const readAt = Date.now();
+    const checkedAt = new Date(readAt - 180_000).toISOString();
+
+    vi.useFakeTimers({ now: readAt });
+    expect(
+      statusInterval([{ checkedAt, freshness: "current" }], 120_000, readAt),
+    ).toBe(15_000);
+  });
+
+  // Each lease ends three minutes after the officer's last check. The read waits five seconds more.
   it.each([
     { case: "two minutes after the last read", checked: 30_000 },
     { case: "when a lease ends sooner", checked: 90_000 },
@@ -92,7 +102,7 @@ describe("fleet status reads", () => {
 
     const readAt = Number(status?.dataUpdatedAt);
 
-    const due = Math.min(readAt + 120_000, checked + 180_000);
+    const due = Math.min(readAt + 120_000, checked + 185_000);
 
     const advanceTo = (time: number) => {
       act(() => {

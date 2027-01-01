@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse, http } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
@@ -48,6 +49,79 @@ describe("live badges", () => {
     ).toStrictEqual(data);
     expect([unread(), counts()]).toStrictEqual(before);
   });
+
+  it("counts the menu's requests again when an issue's document is archived, and not for a comment", async () => {
+    const issues = reads("issues");
+    const counts = reads("me/channel-request-counts");
+
+    const { live, services } = await renderLive("/projects/PLAT/issues", {
+      api: "organisation",
+      badges: true,
+    });
+
+    const rail = within(await screen.findByRole("list", { name: "Work" }));
+
+    await rail.findByRole("link", { name: /^Channels\s*7/u });
+    await waitFor(() => {
+      expect(live.watched()).toContain("PLAT");
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    const before = { issues: issues(), counts: counts() };
+
+    act(() => live.change("PLAT", "issue-1", "PLAT-1", "commentCreated"));
+    await waitFor(() => {
+      expect(issues()).toBeGreaterThan(before.issues);
+      expect(services.queryClient.isFetching()).toBe(0);
+    });
+    expect(counts()).toBe(before.counts);
+
+    // An approval of the document counts no more. The stream sends no count.
+    server.use(
+      http.get("*/api/v1/me/channel-request-counts", () =>
+        HttpResponse.json({ items: [{ fleetId: exampleFleet.id, count: 2 }] }),
+      ),
+    );
+    act(() => live.change("PLAT", "issue-1", "PLAT-1", "issueUpdated"));
+    await expect(
+      rail.findByRole("link", { name: /^Channels\s*2/u }),
+    ).resolves.toBeVisible();
+    expect(counts()).toBe(before.counts + 1);
+  });
+
+  it.each(["/", "/channels"])(
+    "reads the fleets again on a return to %s after an issue changed",
+    async (page) => {
+      const statuses = reads(`fleets/${exampleFleet.id}/channel-statuses`);
+
+      const { live, router, services } = await renderLive(page, {
+        badges: true,
+      });
+
+      const settled = async () =>
+        waitFor(() => {
+          expect(live.watched()).toContain("PLAT");
+          expect(services.queryClient.isFetching()).toBe(0);
+          expect(
+            services.queryClient.getQueryData(
+              channelKeys.statuses(exampleFleet.id),
+            ),
+          ).toBeDefined();
+        });
+
+      await settled();
+      await act(async () => router.navigate({ href: "/projects/PLAT/issues" }));
+      await screen.findByRole("heading", { name: "Issues" });
+      await settled();
+      const before = statuses();
+
+      act(() => live.change("PLAT", "issue-1", "PLAT-1", "issueUpdated"));
+      await settled();
+      expect(statuses()).toBe(before);
+
+      await act(async () => router.navigate({ href: page }));
+      await waitFor(() => expect(statuses()).toBeGreaterThan(before));
+    },
+  );
 
   it("skips routine polls and refreshes only the fleet that changed", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });

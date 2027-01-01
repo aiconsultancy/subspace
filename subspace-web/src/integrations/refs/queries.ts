@@ -1,7 +1,8 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { createContext, use, useEffect, useMemo } from "react";
+import { createContext, use, useMemo } from "react";
 
 import { useServices } from "@/app/services-context.ts";
+import { useWatchProjects } from "@/integrations/live/hooks.ts";
 import { projectDirectoryQuery } from "@/integrations/projects/directory.ts";
 import { compileRefPattern } from "@/lib/refs/ref-pattern.ts";
 
@@ -9,7 +10,7 @@ import { apiRefResolver } from "./api.ts";
 import { refKeys } from "./keys.ts";
 
 import type { RefResolver, RefTarget } from "./types.ts";
-import type { RefPattern } from "@/lib/refs/ref-pattern.ts";
+import type { Ref, RefPattern } from "@/lib/refs/ref-pattern.ts";
 
 /**
  * Resolving keys for tiles. Each key is read once and shared by every tile
@@ -77,12 +78,14 @@ export function useRefPattern(): RefPattern | null {
   );
 }
 
-/** Tiles contribute watched projects. One session listener refreshes all tiles. */
-export function useLiveRefs(projectKeys: readonly string[]) {
-  const { live } = useServices();
-  const keys = projectKeys.join(",");
-  useEffect(
-    () => (keys === "" ? undefined : live.watch(keys.split(","))),
-    [keys, live],
+/**
+ * Follows the issues and decisions that a text names, whatever their project.
+ * No live change refreshes the tiles of other kinds.
+ */
+export function useLiveRefs(refs: readonly Ref[]) {
+  useWatchProjects(
+    refs.flatMap((ref) =>
+      ref.kind === "issue" || ref.kind === "decision" ? [ref.projectKey] : [],
+    ),
   );
 }

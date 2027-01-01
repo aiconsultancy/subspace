@@ -243,6 +243,31 @@ describe("LiveUpdates", () => {
     ]);
   });
 
+  it("says what happened to a decision, where the API does", async () => {
+    const { live, streams, events } = setup();
+    const decisionId = "decision-1";
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    const identifier = "D-00001-PLAT";
+    const comment = { decisionId, identifier, action: "comment.created" };
+
+    for (const change of [comment, {}])
+      streams[0]?.send("decisionChanged", JSON.stringify(change));
+
+    expect(events).toStrictEqual([
+      { type: "decisionChanged", ...comment },
+      {
+        type: "decisionChanged",
+        decisionId: null,
+        identifier: null,
+        action: null,
+      },
+    ]);
+  });
+
   it("backs off after a failure", async () => {
     const { live, streams } = setup();
 
@@ -522,6 +547,19 @@ describe("LiveUpdates", () => {
 
     expect(streams[0]?.request.projectKeys).toHaveLength(64);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("covers a page of one project before what follows too many", async () => {
+    const { live, streams } = setup();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    live.start();
+    live.watch(Array.from({ length: 70 }, (_, index) => `A${String(index)}`));
+    live.watch(["PLAT"]);
+    await settle(250);
+
+    expect(streams[0]?.request.projectKeys).toHaveLength(64);
+    expect(streams[0]?.request.projectKeys).toContain("PLAT");
   });
 
   it("closes when the last holder lets go", async () => {

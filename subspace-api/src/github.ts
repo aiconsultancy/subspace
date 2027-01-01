@@ -1,11 +1,11 @@
 import { NoRelay } from "./crew";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { Context, Effect, Option, Redacted, Schema } from "effect";
+import { Context, Effect, Fiber, Option, Redacted, Schema, Semaphore } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
-import type { Database } from "./db";
-import { recordReview, GitSha } from "./stores/pull-reviews";
-import { onBackend } from "./db/selected";
+import { type Database, withExtendedStatementTimeout } from "./db";
+import { hasVerdict, recordReview, GitSha } from "./stores/pull-reviews";
+import { onBackend, SelectedDatabase } from "./db/selected";
 import { listFleetCheckouts } from "./fleet-checkouts";
 import { fleetRepositories } from "./fleet-repositories";
 import { FleetRef } from "./fleets";
@@ -17,7 +17,7 @@ import { Version } from "./initiative-contract";
 import { lockIssues } from "./issues";
 import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middleware";
 import { endpointErrors, problem, Unauthorised } from "./problems";
-import { Repo, ProjectRepository, type PullRequestReference } from "./project-repositories";
+import { Repo, ProjectRepository } from "./project-repositories";
 export { Repo } from "./project-repositories";
 import { Project, ProjectKey } from "./projects";
 import { pullRequestLinks } from "./schema";
@@ -33,7 +33,6 @@ import {
   listDeploymentStatusesWith,
   listPullRequestsWith,
   repoListWith,
-  resolvePullRequestsWith,
   setFleetCheckoutWith,
   setRepositoriesWith,
 } from "./stores/github-read-settings/policy";
@@ -337,9 +336,6 @@ export const listPullRequests = (
   query: { includeInactive?: boolean; cursor?: string; limit?: number },
 ) => readSettings((store) => listPullRequestsWith(store, member, reference, query));
 
-export const resolvePullRequests = (member: Member, references: readonly PullRequestReference[]) =>
-  readSettings((store) => resolvePullRequestsWith(store, member, references));
-
 function listDeploymentStatuses(
   member: Member,
   reference: string,
@@ -502,69 +498,117 @@ export const githubHandlers = (
       ),
     );
 
-export const githubEventHandlers = (
-  handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof githubEventGroup>,
-) =>
-  handlers.handle("githubWebhook", ({ request }) =>
-    handleDb(
-      Effect.gen(function* () {
-        const integration = yield* GithubIntegration;
-        const secret = Redacted.value(integration.secret);
-        const { organisationId, installationId } = integration;
-        if (!secret || !organisationId)
-          return yield* Effect.fail(problem(404, "Webhook unavailable."));
-        const signature = request.headers["x-hub-signature-256"];
-        if (!signature || !/^sha256=[0-9a-f]{64}$/u.test(signature))
-          return yield* Effect.fail(problem(401, "Webhook signature is required."));
-        if (Number(request.headers["content-length"]) > 1_000_000)
-          return yield* Effect.fail(problem(400, "Webhook body is too large."));
-        const raw = yield* request.arrayBuffer.pipe(
-          Effect.mapError(() => problem(400, "Webhook body is unavailable.")),
+/** One event waits for a lock at a time, so that waiting events cannot take every connection. */
+const webhookSlot = Semaphore.makeUnsafe(1);
+
+/**
+ * Ends the turn of a save whose connection no longer answers. The limit of a statement cannot do
+ * that, nor can an interruption of `BEGIN` or `COMMIT`, so the save is left behind.
+ */
+const withinTurn = Effect.fnUntraced(function* <A, E, R>(save: Effect.Effect<A, E, R>) {
+  const saving = yield* Effect.forkDetach(save, { startImmediately: true });
+  return yield* Fiber.join(saving).pipe(
+    Effect.timeout("11 minutes"),
+    Effect.ensuring(Effect.forkDetach(Fiber.interrupt(saving), { startImmediately: true })),
+  );
+});
+
+/**
+ * GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
+ * A failure is logged here: once GitHub has gone, nothing after the save runs.
+ */
+export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
+  onBackend({
+    postgres: (db) =>
+      withExtendedStatementTimeout(db, (tx) =>
+        Effect.provideService(save, SelectedDatabase, { backend: "postgres", db: tx }),
+      ),
+    sqlite: () => save,
+  }).pipe(withinTurn, webhookSlot.withPermit, handleDb, Effect.uninterruptible);
+
+function saveWebhook({
+  type,
+  body,
+  organisationId,
+  installationId,
+}: {
+  type: string | undefined;
+  body: string;
+  organisationId: string;
+  installationId: string | undefined;
+}) {
+  return Effect.gen(function* () {
+    if (type === "pull_request") {
+      const event = decode(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid pull request event."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
         );
-        if (raw.byteLength > 1_000_000)
-          return yield* Effect.fail(problem(400, "Webhook body is too large."));
-        const bytes = Buffer.from(raw);
-        const hmac = createHmac("sha256", secret).update(bytes).digest();
-        if (!timingSafeEqual(Buffer.from(signature.slice(7), "hex"), hmac))
-          return yield* Effect.fail(problem(401, "Webhook signature is invalid."));
-        const type = request.headers["x-github-event"];
-        const body = bytes.toString("utf8");
-        if (type === "pull_request") {
-          const event = decode(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid pull request event."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          yield* recordPullRequestEvent(event.value, organisationId);
-        }
-        if (type === "pull_request_review") {
-          const event = decodeReview(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid pull request review."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          const { repository, pull_request, review } = event.value;
-          yield* recordReview(
+      yield* saveEvent(recordPullRequestEvent(event.value, organisationId));
+    }
+    if (type === "pull_request_review") {
+      const event = decodeReview(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid pull request review."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
+        );
+      const { repository, pull_request, review } = event.value;
+      if (hasVerdict(review))
+        yield* saveEvent(
+          recordReview(
             organisationId,
             repository.full_name.toLowerCase(),
             pull_request.number,
             review,
-          );
-        }
-        if (type === "deployment_status") {
-          const event = decodeDeploymentBody(body);
-          if (Option.isNone(event))
-            return yield* Effect.fail(problem(400, "Invalid deployment status event."));
-          if (installationId && String(event.value.installation?.id) !== installationId)
-            return yield* Effect.fail(
-              problem(403, "Webhook installation does not match this integration."),
-            );
-          yield* recordDeploymentEvent(event.value, organisationId);
-        }
-      }),
-    ),
+          ),
+        );
+    }
+    if (type === "deployment_status") {
+      const event = decodeDeploymentBody(body);
+      if (Option.isNone(event))
+        return yield* Effect.fail(problem(400, "Invalid deployment status event."));
+      if (installationId && String(event.value.installation?.id) !== installationId)
+        return yield* Effect.fail(
+          problem(403, "Webhook installation does not match this integration."),
+        );
+      yield* saveEvent(recordDeploymentEvent(event.value, organisationId));
+    }
+  });
+}
+
+export const githubEventHandlers = (
+  handlers: import("effect/http-api/HttpApiBuilder").Handlers.FromGroup<typeof githubEventGroup>,
+) =>
+  handlers.handle("githubWebhook", ({ request }) =>
+    Effect.gen(function* () {
+      const integration = yield* GithubIntegration;
+      const secret = Redacted.value(integration.secret);
+      const { organisationId, installationId } = integration;
+      if (!secret || !organisationId)
+        return yield* Effect.fail(problem(404, "Webhook unavailable."));
+      const signature = request.headers["x-hub-signature-256"];
+      if (!signature || !/^sha256=[0-9a-f]{64}$/u.test(signature))
+        return yield* Effect.fail(problem(401, "Webhook signature is required."));
+      if (Number(request.headers["content-length"]) > 1_000_000)
+        return yield* Effect.fail(problem(400, "Webhook body is too large."));
+      const raw = yield* request.arrayBuffer.pipe(
+        Effect.mapError(() => problem(400, "Webhook body is unavailable.")),
+      );
+      if (raw.byteLength > 1_000_000)
+        return yield* Effect.fail(problem(400, "Webhook body is too large."));
+      const bytes = Buffer.from(raw);
+      const hmac = createHmac("sha256", secret).update(bytes).digest();
+      if (!timingSafeEqual(Buffer.from(signature.slice(7), "hex"), hmac))
+        return yield* Effect.fail(problem(401, "Webhook signature is invalid."));
+      return {
+        type: request.headers["x-github-event"],
+        body: bytes.toString("utf8"),
+        organisationId,
+        installationId,
+      };
+    }).pipe(Effect.flatMap(saveWebhook)),
   );

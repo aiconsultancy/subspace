@@ -8,11 +8,16 @@ import {
   scopedInitiativePolicy,
 } from "../../initiative-policy";
 import { lockOrganisation } from "../../organisation-lock";
-import { issueNotifications, issueSubscriptions, users } from "../../schema";
+import { issueNotifications, issueSubscriptions, notificationTime, users } from "../../schema";
 import { recordAuditPostgres } from "../audit/postgres";
 import { lookupReadableIssuePostgres } from "../initiative-access/postgres";
 import { readableDocumentExists } from "../documents/access";
-import type { NotificationReads, NotificationStore, NotificationWrites } from "./contract";
+import type {
+  NotificationReads,
+  NotificationStore,
+  NotificationWrites,
+  UnreadGroup,
+} from "./contract";
 import { inboxQueries, subscriberQuery, writeSubscription } from "./query";
 
 type Reader = EffectPgDatabase;
@@ -24,7 +29,7 @@ const inbox = inboxQueries(
   readableProjectIds,
   readableIssueExists,
   readableDocumentExists.postgres,
-  sql`date_trunc('milliseconds', ${issueNotifications.createdAt})`,
+  notificationTime(issueNotifications.createdAt),
 );
 const item = {
   ...getColumns(issueNotifications),
@@ -49,11 +54,11 @@ function readsPostgres(db: Reader): NotificationReads {
         .limit(limit),
     unreadCounts: (actor, policy, filters) =>
       db
-        .select(inbox.counts)
-        .from(issueNotifications)
-        .where(inbox.matches(actor, policy, filters, true))
-        .groupBy(...inbox.groups)
-        .orderBy(...inbox.groups),
+        .execute<Omit<UnreadGroup, "count"> & { count: string }>(
+          inbox.unreadCounts(actor, policy, filters),
+          "objects",
+        )
+        .pipe(Effect.map((rows) => rows.map((row) => ({ ...row, count: Number(row.count) })))),
     lookupIssue: (actor, policy, reference) =>
       lookupReadableIssuePostgres(db, actor, policy, reference),
     selectSubscribers: (organisationId, issueId) => {
