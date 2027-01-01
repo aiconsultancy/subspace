@@ -375,9 +375,12 @@ Three things are read with each stream, as it does not tell of them:
 - The number of the person's open issues, which are in any project, while the
   stream follows one.
 - The detail of the open issue, with its sub-issues and relations as far as they
-  were paged in (`Task::RecheckDetail`). Nothing tells of a relation that was
-  added from the other side, or of a sub-issue, relation or parent in a project
-  that the stream does not follow. A change there shows within three minutes.
+  were paged in (`Task::RecheckDetail`), unless it is being read. The API tells
+  the issue of a link that was made or removed from the other side, which an
+  older one does not. Nothing tells of a change to a sub-issue, relation or
+  parent itself in a project that the stream does not follow. Either shows
+  within three minutes. This read moves `current_at`, which the views show, and
+  not `updated_at`, at which the issue's documents and evidence are read again.
 - How many requests wait in each fleet, for Channels, as an officer that has
   stopped announces none.
 
@@ -425,7 +428,9 @@ relation rows while the fresh first page starts the same way, reads the pull
 request head, merges the timeline head and reads the attachments and images
 again. A media scan that reaches its last page retires items it did not see
 and takes their new metadata; a failed scan keeps what is shown.
-Continuations (list groups, sub-issues, relations, pull requests) apply only
+A `decisionChanged` hint for a decision that the open issue lists reads the
+issue's decisions again, unless only a comment changed. Continuations (list
+groups, sub-issues, relations, pull requests) apply only
 to the cursor they read from. `ListHead` installs the fresh first pages and
 their cursors as a new list installation, so rows paged in before are paged
 in again, and reads the My issues and hidden sub-issue counts again. Failures

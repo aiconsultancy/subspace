@@ -97,6 +97,22 @@ takes three requests in the fixture, a real one six to nine.
 `tests/live/resume.rs` counts every request of the hub for a renewal of each
 kind and checks that the other Spaces are not told.
 
+The whole app was also run on the API itself, with two fleets, behind a proxy
+that logged every request and ended all streams together. Each Space was in
+front for at least one renewal at which no stream was the fifth in a row.
+Besides the streams these were all requests of it:
+
+| In front | Requests |
+|---|---|
+| Channels, before Issues has opened | the requests in all fleets |
+| Issues, with a tracker open that has documents, evidence, a decision, a relation and sub-issues elsewhere | that, the person's issues and the detail of the issue |
+| Inbox, a decision, a document, and Channels again | the requests in all fleets and the person's issues |
+
+In between, clocks that were there before read the Inbox counts every three
+minutes, with the rows while it shows, the fleets of a Channels view in front
+every two, and the address of the fleets' server every five. The PRs Space reads its lists every ten minutes
+in the background and tells Channels, which then reads every fleet.
+
 ## What the server offers
 
 Every read of a document first asked `GET /api/v1/me` which features the server
