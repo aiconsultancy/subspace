@@ -101,3 +101,19 @@ which reads it first.
 
 `rows_that_carry_their_identifiers_read_a_record_only_when_it_is_needed`
 counts them for ten rows.
+
+## Screenshots
+
+The menu of a row whose issue has not been read yet. Before, every listed issue
+had been read by then.
+
+![Before, the menu of WEB-4 says Unfollow WEB-4; after, it says Follow or unfollow WEB-4](evidence/menu-review.png)
+
+[Before](evidence/menu-before.png) · [After](evidence/menu-after.png), both
+with the shared sample data in Twilight Two at 1440 × 900.
+
+Two smaller changes have no picture. Moving fast with `j` and `k` can show the
+inspector's loading line until the record is there. For a person without any
+project, the status bar says **Live**, or **Polling every 30 s** with an older
+API, where it stayed at **Connecting…**. Neither the sample data nor the
+capture fixture has such a person.
