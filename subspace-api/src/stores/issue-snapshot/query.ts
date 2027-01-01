@@ -64,7 +64,8 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
 
   /**
    * What takes one row for each issue, in one statement: its comments, its to-dos, that an open
-   * issue blocks it, and each parent that the reader can see. An issue without any has no row.
+   * issue blocks it, and, for a scoped reader, each parent that they can see. An issue without any
+   * has no row.
    *
    * Two of the forms are for SQLite. The blocked IDs are made distinct on their own, or it reads
    * every blocking relation of the organisation. The parents are bound one by one, since with a
@@ -109,10 +110,14 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
           and ${issueRelations.kind} = 'blocks' and ${issues.archivedAt} is null
           and ${states.type} not in ('completed', 'canceled', 'duplicate')
       ) as blocked
-      union all
+      ${
+        visible
+          ? sql`union all
       select ${issues.id}, 'parent', 1, 0
       from ${issues}
-      where ${visibleIssue} and ${inArray(issues.id, [...parents])}
+      where ${visibleIssue} and ${inArray(issues.id, [...parents])}`
+          : sql.empty()
+      }
     `;
   };
 

@@ -84,13 +84,14 @@ export type SnapshotCount = {
   readonly done: number;
 };
 
-export function countedFacts(rows: readonly SnapshotCount[]) {
+/** `parents` are those of an unrestricted reader, who can see them all. */
+export function countedFacts(rows: readonly SnapshotCount[], parents?: readonly string[]) {
   const of = (fact: SnapshotCount["fact"]) => rows.filter((row) => row.fact === fact);
   return {
     comments: of("comment").map(({ issueId, total }) => ({ issueId, count: total })),
     todos: of("todo"),
     blocked: of("blocker").map(({ issueId }) => issueId),
-    visibleParents: of("parent").map(({ issueId }) => issueId),
+    visibleParents: parents ?? of("parent").map(({ issueId }) => issueId),
   };
 }
 

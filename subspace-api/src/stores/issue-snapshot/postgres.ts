@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
+import { postgresIdArray } from "../../db/reference-ids";
 import { type Member } from "../../identity";
 import {
   readableProjectIds,
@@ -68,8 +69,9 @@ function readPostgresIssueFacts(
       },
       organisationId,
     );
+    const parents = snapshotParentIds(rows);
     const { rows: counts } = yield* db.execute<SnapshotCount>(
-      facts.counts(inArray, ids, snapshotParentIds(rows), visible),
+      facts.counts(postgresIdArray, ids, parents, visible),
     );
     const labelRows = yield* db
       .select({ issueId: issueLabels.issueId, label: labels })
@@ -113,7 +115,7 @@ function readPostgresIssueFacts(
       labels: labelRows,
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
       pulls: linkedPulls,
-      ...countedFacts(counts),
+      ...countedFacts(counts, visible ? undefined : parents),
     } satisfies IssueSnapshotFacts;
   });
 }

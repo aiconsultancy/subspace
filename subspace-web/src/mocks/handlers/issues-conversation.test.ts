@@ -11,11 +11,24 @@ const archive = { method: "PATCH", body: { archived: true, version: 1 } };
 
 describe("the comments mock", () => {
   it("sends the first replies with each root only when asked", async () => {
+    const second = await call(comments, {
+      method: "POST",
+      body: { body: "A second reply", parentCommentId: commentId(1) },
+    });
+
     const plain = await call<{ items: object[] }>(comments);
-    const first = await call<{ items: object[] }>(`${root}/replies?limit=1`);
+
+    const first = await call<{ items: object[]; nextCursor: string }>(
+      `${root}/replies?limit=1`,
+    );
 
     expect(plain.body.items[0]).not.toHaveProperty("replies");
     expect(first.body.items).toHaveLength(1);
+    await expect(
+      call(
+        `${root}/replies?cursor=${encodeURIComponent(first.body.nextCursor)}`,
+      ),
+    ).resolves.toMatchObject({ body: { items: [second.body] } });
     await expect(call(`${comments}?replies=1`)).resolves.toMatchObject({
       body: {
         items: [

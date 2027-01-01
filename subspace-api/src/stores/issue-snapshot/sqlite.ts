@@ -120,8 +120,9 @@ function readSqliteIssueFacts(
     const organisationId = member.organisationId;
     const visible = policy ? readableProjectIdsSqlite(member, policy) : undefined;
     const facts = snapshotQueries(sqlite, organisationId);
+    const parents = snapshotParentIds(rows);
     const counts = yield* db.all<SnapshotCount>(
-      facts.counts(sqliteReferenceIds, ids, snapshotParentIds(rows), visible),
+      facts.counts(sqliteReferenceIds, ids, parents, visible),
     );
     const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, facts, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
@@ -142,7 +143,7 @@ function readSqliteIssueFacts(
       labels: yield* forBatches(ids, (batch) => labelRows(db, facts, batch)),
       heads: heads.map((event, index) => ({ ...event, data: safeActivity[index]! })),
       pulls: yield* forBatches(ids, (batch) => pullRows(db, facts, batch, policy !== null)),
-      ...countedFacts(counts),
+      ...countedFacts(counts, visible ? undefined : parents),
     } satisfies IssueSnapshotFacts;
   });
 }
