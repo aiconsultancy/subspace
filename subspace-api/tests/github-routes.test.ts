@@ -52,7 +52,8 @@ test("a silent connection ends its turn and is logged, and the next event has it
     );
   return Effect.runPromise(
     Effect.gen(function* () {
-      const silent = yield* save(() => Effect.never);
+      // As the driver waits for the answer to a BEGIN.
+      const silent = yield* save(() => Effect.uninterruptible(Effect.never));
       const slow = yield* save(() => Effect.as(Effect.sleep("5 minutes"), "saved"));
       yield* Effect.forkChild(Fiber.interrupt(silent), { startImmediately: true });
       yield* TestClock.adjust("11 minutes");

@@ -1,6 +1,6 @@
 import { NoRelay } from "./crew";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { Context, Effect, Option, Redacted, Schema, Semaphore } from "effect";
+import { Context, Effect, Fiber, Option, Redacted, Schema, Semaphore } from "effect";
 import { marked, type Token } from "marked";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import { type Database, withExtendedStatementTimeout } from "./db";
@@ -506,9 +506,20 @@ export const githubHandlers = (
 const webhookSlot = Semaphore.makeUnsafe(1);
 
 /**
+ * Ends the turn of a save whose connection no longer answers. The limit of a statement cannot do
+ * that, nor can an interruption of `BEGIN` or `COMMIT`, so the save is left behind.
+ */
+const withinTurn = Effect.fnUntraced(function* <A, E, R>(save: Effect.Effect<A, E, R>) {
+  const saving = yield* Effect.forkDetach(save, { startImmediately: true });
+  return yield* Fiber.join(saving).pipe(
+    Effect.timeout("11 minutes"),
+    Effect.ensuring(Effect.forkDetach(Fiber.interrupt(saving))),
+  );
+});
+
+/**
  * GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
- * A failure is logged here: once GitHub has gone, nothing after the save runs. The timeout is
- * for a connection that no longer answers, which the limit of the statement cannot end.
+ * A failure is logged here: once GitHub has gone, nothing after the save runs.
  */
 export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
   onBackend({
@@ -517,7 +528,7 @@ export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
         Effect.provideService(save, SelectedDatabase, { backend: "postgres", db: tx }),
       ),
     sqlite: () => save,
-  }).pipe(Effect.timeout("11 minutes"), webhookSlot.withPermit, handleDb, Effect.uninterruptible);
+  }).pipe(withinTurn, webhookSlot.withPermit, handleDb, Effect.uninterruptible);
 
 function saveWebhook({
   type,
