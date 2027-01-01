@@ -22,7 +22,11 @@ import { issues, projects } from "./schema";
 import { readableDocumentExists } from "./stores/documents/access";
 import { readMyFleets } from "./stores/fleet-access";
 import { postgresRows, sqliteRows } from "./stores/fleet-reads/queries";
-import { projectGrant, type ProjectScopeTarget } from "./stores/initiative-access/policy";
+import {
+  canEditProjectWork,
+  projectGrant,
+  type ProjectScopeTarget,
+} from "./stores/initiative-access/policy";
 import {
   readableProjectIdsSqlite,
   sqliteInitiativeAuthorisation,
@@ -413,8 +417,11 @@ function scopedAccess<E, R>(
     const direct = [...policy.projectGrants.entries()].sort(([left], [right]) =>
       left.localeCompare(right),
     );
-    // Their role too, which a project that moves between two of their initiatives can change alone.
-    const roles = readable.map((project) => `${project.id} ${projectGrant(policy, project)?.role}`);
+    // Whether they may edit it too, which its move between two of their initiatives can change alone.
+    const abilities = readable.map(
+      (project) =>
+        `${project.id} ${canEditProjectWork({ archivedAt: null }, policy, projectGrant(policy, project))}`,
+    );
     let data: Access["data"] = null;
     if (update && update !== "accessChanged" && concerns(readableProjects, update)) {
       switch (update.event) {
@@ -443,7 +450,7 @@ function scopedAccess<E, R>(
         actor.role,
         grants,
         direct,
-        admin || roles.sort(),
+        admin || abilities.sort(),
         fleetRights(fleets),
       ),
       readableProjects,

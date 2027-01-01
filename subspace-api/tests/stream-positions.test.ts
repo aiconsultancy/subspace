@@ -386,39 +386,44 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       }
     });
 
-    test("a member hears of a project that moves to where they have another role, and of no other", async () => {
-      const [one, two, three] = [
-        await api.initiative("One"),
-        await api.initiative("Two"),
-        await api.initiative("Three"),
-      ];
-      // They contribute to the first two and only read the third.
-      await api.grant("initiatives", three.id, api.contributor, "viewer");
-      const { id: project } = await api.project("MOV", one.id);
-      const move = async (to: string) => {
-        const { version } = await api.call<{ version: number }>(200, `/projects/${project}`);
-        const input = { initiativeId: to, version };
-        await api.call(200, `/projects/${project}/initiative`, api.admin, "PUT", input);
-      };
-      const stream = updateEvents(await api.updates("NAV", api.contributor));
-      expect(await stream.next()).toMatchObject({ event: "ready" });
-      await move(two.id);
-      const live = await change("NAV");
-      expect(await stream.next()).toEqual(issueChanged(live));
-      await move(three.id);
-      expect(await stream.next()).toEqual(accessChanged);
-      await move(two.id);
-      expect(await stream.next()).toEqual(accessChanged);
-      const before = stream.position();
-      await stream.close();
+    test("a member hears of a project that moves only if what they may do there changes", async () => {
+      const make = (name: string, ownerId: string, parentId?: string) =>
+        api.post<{ id: string }>("/initiatives", { name, ownerId, parentId }, api.admin, 201);
+      const owned = await make("Owned", api.contributor.id);
+      const shared = await api.initiative("Shared");
+      const viewed = await api.initiative("Viewed");
+      await api.grant("initiatives", viewed.id, api.contributor, "viewer");
+      const closed = await api.initiative("Closed");
+      const below = await make("Below", api.owner.id, closed.id);
+      const { version } = await api.call<{ version: number }>(200, `/initiatives/${closed.id}`);
+      await api.call(200, `/initiatives/${closed.id}/archive`, api.admin, "POST", { version });
+      const project = `/projects/${(await api.project("MOV", owned.id)).id}`;
 
-      await move(one.id);
-      const missed = await change("NAV");
-      const same = await events(2, "NAV", api.contributor, before);
-      expect(same.received).toEqual([resumed, issueChanged(missed)]);
-      await move(three.id);
-      const other = await events(2, "NAV", api.contributor, same.position);
-      expect(other.received).toEqual([resumed, accessChanged]);
+      for (const [to, hears] of [
+        [shared, false],
+        [viewed, true],
+        [shared, true],
+        [owned, false],
+        // Its parent is archived. Nothing moves out again before it is not.
+        [below, true],
+      ] as const) {
+        const stream = updateEvents(await api.updates("NAV", api.contributor));
+        try {
+          expect(await stream.next()).toMatchObject({ event: "ready" });
+          const before = stream.position();
+          const current = await api.call<{ version: number }>(200, project);
+          const input = { initiativeId: to.id, version: current.version };
+          await api.call(200, `${project}/initiative`, api.admin, "PUT", input);
+          // Something to hear either way.
+          const next = issueChanged(await change("NAV"));
+          const expected = hears ? accessChanged : next;
+          expect(await stream.next()).toEqual(expected);
+          const missed = await events(2, "NAV", api.contributor, before);
+          expect(missed.received).toEqual([resumed, expected]);
+        } finally {
+          await stream.close();
+        }
+      }
     });
 
     const newFleet = (slug: string, name: string) =>
