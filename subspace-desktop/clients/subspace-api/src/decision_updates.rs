@@ -40,7 +40,10 @@ impl Client {
 
 fn decision_update(news: News) -> Option<DecisionUpdate> {
     match news {
-        News::Open { resumed: true, .. } => Some(DecisionUpdate::Resumed),
+        // What may no longer be read should not stay on screen.
+        News::Open { again: true, .. } | News::Hint(Record::AccessChanged) => {
+            Some(DecisionUpdate::Resumed)
+        }
         News::Hint(Record::DecisionChanged(hint)) => Some(DecisionUpdate::Changed(hint)),
         _ => None,
     }

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use super::server::Server;
+use super::server::{Server, after};
 use super::{client, sse};
 use crate::channel_status::{ChannelUpdate, ChannelUpdates};
 
@@ -33,6 +33,38 @@ async fn a_follower_hears_each_fleet_a_drop_and_the_stream_opening_again() {
     peer.close();
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
     server.own_peer().announcing();
+    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_goes_on_from_its_last_event_says_that_nothing_was_missed() {
+    let server = Server::new(sse);
+    let client = client(&server);
+    let mut updates = client.follow_channel_statuses().unwrap();
+    let mut peer = server.own_peer();
+    peer.ready_at("a.1", false);
+    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
+    let changed = "event: channelStatusChanged\ndata: {\"fleetId\":\"aurora\"}\n";
+    peer.at("a.2", changed);
+    let aurora = Some(ChannelUpdate::Changed("aurora".into()));
+    assert_eq!(next(&mut updates).await, aurora);
+    // The third one comes a quarter of an hour after the first.
+    let quarter = Duration::from_secs(900);
+    for (later, said) in [
+        (Duration::ZERO, ChannelUpdate::Resumed),
+        (quarter, ChannelUpdate::Announcing),
+    ] {
+        peer.close();
+        assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
+        client.features.wait(later);
+        peer = server.own_peer();
+        assert_eq!(after(&peer), Some("a.2"));
+        peer.ready_at("a.2", true);
+        assert_eq!(next(&mut updates).await, Some(said));
+    }
+    peer.close();
+    assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
+    server.own_peer().ready_at("b.1", false);
     assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Announcing));
 }
 

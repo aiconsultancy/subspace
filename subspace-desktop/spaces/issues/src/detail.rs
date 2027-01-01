@@ -289,7 +289,7 @@ fn adjacent<'a>(
 pub(crate) fn status_line(issue: &IssueSnapshot, context: &str, now: Instant) -> String {
     match issue.status() {
         IssueStatus::Loading => format!("{context} · Loading {}", issue.key()),
-        IssueStatus::Loaded => issue.updated_at().map_or_else(
+        IssueStatus::Loaded => issue.current_at().map_or_else(
             || context.to_owned(),
             |at| format!("{context} · {}", updated(at, now)),
         ),

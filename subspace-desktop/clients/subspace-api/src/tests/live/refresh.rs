@@ -110,7 +110,7 @@ impl Shown {
         page(rows, None)
     }
 
-    fn answer(&self, seen: &Seen) -> (u16, String) {
+    pub(super) fn answer(&self, seen: &Seen) -> (u16, String) {
         match seen.path.split('?').next().unwrap() {
             UPDATES => sse(seen),
             DETAIL => (200, self.detail()),

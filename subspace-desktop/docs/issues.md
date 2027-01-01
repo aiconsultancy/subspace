@@ -160,10 +160,10 @@ rows, the inspector and the context menu. See the
   The counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the
   Issues update stream for the same account reports a notification or any issue
-  or decision change, or becomes ready after a reconnect (`Hub::inbox_hints`),
-  and every three minutes, for an API that does not tell of notifications. The three-minute read runs only while
-  `refresh::enabled` holds (Settings › General › Load and refresh Spaces
-  automatically). A read again covers every listed row,
+  or decision change, or becomes ready without resuming (`Hub::inbox_hints`),
+  and every three minutes, for an API that does not tell of notifications. The
+  three-minute read runs only while `refresh::enabled` holds (Settings ›
+  General › Load and refresh Spaces automatically). A read again covers every listed row,
   through the service's cursors past its 200-row pages, keeps the
   selection and keeps what shows until it lands. Opening the Inbox again
   (`open_inbox`) reads that way (`PageRead::Follow`) once it has been read
@@ -335,12 +335,35 @@ organisation ID.
 
 The Issues client opens one authenticated HTTP event stream at
 `GET {api}/v1/updates?project=SUB&badges=true` once it reads `/me` and has a
-project to follow. Each connection uses the native account's current Subspace API token.
-It subscribes to the selected project or the projects shown in the
+project to follow. Each connection uses the native account's current Subspace
+API token. It subscribes to the selected project or the projects shown in the
 All projects list, and includes the open issue's project. On a scope change
 it cancels the old stream and opens a new one for the settled scope. The
 `ready` event confirms the subscription. The open issue and list head are
-then read again, including on reconnect.
+then read again, unless the stream resumes.
+
+**Resuming.** The API ends a stream after three minutes, so a new one is
+routine. Each event has an ID. The next stream sends the last one in
+`Last-Event-ID`, and when `ready` says `"resumed":true` the API sends what was
+missed and the client reads nothing: no issue, list, access, features, Inbox or
+fleet status. What shows counts as current from then on. `Position`
+(`live/position.rs`) holds the ID for the hub and for the streams of Channels,
+Decisions and Documents.
+
+- For a project that is new to the stream two IDs are sent. The first is from
+  before the last stream opened, and so from before the project was read.
+- Everything is read as on the first stream when the API cannot say what was
+  missed (another process, a restart, too many events, an older API), after a
+  read that failed, and when the last full read is 15 minutes old by the
+  computer's clock, sleep included. Names, workflow states, new people and
+  uploads send no event, so they are 15 to 18 minutes old at most.
+- The same goes for each stream that does not cover all that shows: with 64
+  projects, or an open issue or rows of an archived project.
+- The IDs start again with `accessChanged`, after which everything is read.
+- `directoryChanged` comes to people who see every project when a project or an
+  initiative was added, moved or archived, a fleet was renamed or somebody
+  else's access changed. The projects are then read and replaced in place, which
+  keeps unsaved edits, and the initiatives with their fleets are read again.
 
 Until there is a project to follow, as before Issues first opens, the client
 follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
@@ -349,14 +372,9 @@ follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
 refuses it outside scoped access. The client then reads the access every 30 s
 and asks for the stream again after five minutes.
 
-`directoryChanged` comes to people who see every project when a project or an
-initiative was added, moved or archived, a fleet was renamed or somebody else's
-access changed. The projects are then read and replaced in place, which keeps
-unsaved edits, and the initiatives with their fleets are read again.
-
-Each stream that opens has the access read again, `/me` first and then the
-projects, since a change may have come while none was open. The API ends a
-stream after three minutes, so this is routine. If the projects cannot be read
+Each stream that opens without resuming has the access read again, `/me` first
+and then the projects, since a change may have come while none was open. If the
+projects cannot be read
 for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
 person and the same kind of access, everything stays, unsaved edits too, and
 the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403,

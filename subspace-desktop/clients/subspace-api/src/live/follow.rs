@@ -4,16 +4,19 @@ use std::{collections::BTreeSet, convert::Infallible, time::Instant};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{Backoff, Http, LiveError, Record, STABLE, connect, http_client};
+use super::{Backoff, Http, LiveError, Position, Record, STABLE, connect, http_client};
 use crate::Client;
 
 /// What a follower hears of its stream.
 pub(crate) enum News {
-    /// The stream is open: `resumed` after a drop, and announcing `badges`.
+    /// The stream is open, `again` after a drop, and announces `badges`. What
+    /// changed before was not told.
     Open {
-        resumed: bool,
+        again: bool,
         badges: bool,
     },
+    /// The stream is open again, and nothing was missed.
+    Resumed,
     Hint(Record),
     /// The stream dropped. It is opened again after a pause.
     Lost,
@@ -84,9 +87,11 @@ async fn follow<T>(
     };
     let mut backoff = Backoff::default();
     let mut opened_before = false;
+    let mut position = Position::default();
     loop {
         let mut ready_at = None;
-        let Err(error) = follower.session(opened_before, &mut ready_at).await;
+        let session = follower.session(opened_before, &mut position, &mut ready_at);
+        let Err(error) = session.await;
         if final_error(error, projects.is_empty())
             || client.account_changed()
             || ready_at.is_some() && follower.forward(News::Lost).is_err()
@@ -113,16 +118,21 @@ struct Follower<'a, T> {
 impl<T> Follower<'_, T> {
     async fn session(
         &self,
-        resumed: bool,
+        again: bool,
+        position: &mut Position,
         ready_at: &mut Option<Instant>,
     ) -> Result<Infallible, LiveError> {
-        let own = self.projects.is_empty();
-        let mut stream = connect(self.http, self.client, self.projects, own).await?;
+        let (projects, after) = (self.projects, position.after(self.projects));
+        let own = projects.is_empty();
+        let mut stream = connect(self.http, self.client, projects, own, after).await?;
         let badges = stream.ready().await?;
         *ready_at = Some(Instant::now());
-        self.forward(News::Open { resumed, badges })?;
+        let open = News::Open { again, badges };
+        let all = position.open(projects, &stream);
+        self.forward(if all { open } else { News::Resumed })?;
         loop {
             self.forward(News::Hint(stream.next().await?))?;
+            position.advance(&stream);
         }
     }
 

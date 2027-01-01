@@ -12,6 +12,7 @@ mod hints;
 mod limited_access;
 mod logging;
 mod refresh;
+mod resume;
 mod scope;
 mod server;
 
@@ -49,7 +50,7 @@ fn client(server: &Server) -> Client {
 async fn connect(server: &Server) -> Result<crate::live::EventStream, LiveError> {
     let client = client(server);
     let http = live::http_client(&client)?;
-    live::connect(&http, &client, &BTreeSet::from(["SUB".into()]), false).await
+    live::connect(&http, &client, &BTreeSet::from(["SUB".into()]), false, None).await
 }
 
 /// REST answers like `common`, with a detail version the test can move.
@@ -79,7 +80,11 @@ fn api(version: Arc<AtomicI64>) -> impl Fn(&Seen) -> (u16, String) + Send + Sync
 }
 
 fn hub(server: &Server) -> Hub {
-    let hub = Hub::from_client(client(server), "Subspace API");
+    hub_of(client(server))
+}
+
+fn hub_of(client: Client) -> Hub {
+    let hub = Hub::from_client(client, "Subspace API");
     wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
     hub.activate(ListQuery::default().project(Some("SUB")))
         .unwrap();

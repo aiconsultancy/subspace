@@ -22,12 +22,14 @@ not, or refuses a stream without a project, and keeps the 15 second clock.
 
 | Ten idle minutes, three fleets, Channels out of sight | Before | After |
 |---|---:|---:|
-| Status reads | 120 | 15 |
-| Streams opened, and fleet roles read with each | 0 | 4 + 4 |
+| Status reads | 120 | 6 |
+| Streams opened | 0 | 4 |
+| Fleet roles read | 0 | 1 |
 
-The API ends a stream within three minutes, and all fleets are read when the
-next one opens.
-`ten_idle_minutes_out_of_sight_read_the_fleets_only_as_the_stream_opens`
+The API ends a stream within three minutes. All fleets are read when the next
+one opens only if something may have been missed
+([Streams that resume](#streams-that-resume)).
+`idle_out_of_sight_the_fleets_are_read_only_when_something_may_be_missed`
 counts both columns. With Channels in front each fleet is also read at least
 every two minutes.
 
@@ -35,8 +37,8 @@ An officer renews its status about once a minute and the API announces a
 renewal only when a reader would see a difference. A request that comes from
 the tracker rather than from the officer, such as a decision assigned to the
 reader, is announced with that renewal. It can take a minute instead of 15
-seconds unless Issues follows its project, and up to three minutes, when the
-next stream opens, if the officer has stopped.
+seconds unless Issues follows its project, and up to 18 minutes, until the next
+full read, if the officer has stopped and Channels is out of sight.
 
 ## Access before Issues opens
 
@@ -44,13 +46,13 @@ The shared hub asked who is signed in and which projects they can see every
 30 seconds until Issues followed a project. Only a change of access needs the
 answer: it discards what the tracker Spaces hold and keep offline. The hub now
 follows the person's own update stream until then and reads both when the API
-says that the access changed, and once as each stream opens. The same stream
-tells the Inbox of new notifications, which reads its counts again then and as
-the stream opens.
+says that the access changed, and as a stream opens that does not resume. The
+same stream tells the Inbox of new notifications, which reads its counts again
+then.
 
 | Ten idle minutes without Issues | Before | After |
 |---|---:|---:|
-| Reads of the person and their projects | 40 | 8 |
+| Reads of the person and their projects | 40 | 2 |
 | Streams opened | 0 | 4 |
 
 `before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock`
@@ -61,15 +63,39 @@ the whole organisation; scoped access already followed the stream.
 The API tells such a person that a project was added (`directoryChanged`), and
 the projects are read then.
 
+## Streams that resume
+
+The API ends each stream after three minutes, and every new one made the hub
+read the access, the list and the open issue again, and Channels every fleet.
+The API now gives each event an ID and says whether a stream that sends the last
+one missed anything. The rules are in [Live updates](../../issues.md#live-updates).
+
+| Requests of the hub, with an issue open | Before | After |
+|---|---:|---:|
+| One renewal, or one broken connection | 8 | 0 |
+| Ten idle minutes | 24 | 0 |
+| An idle hour | 152 | 24 |
+| A project that is added, with its list | 11 | 3 |
+
+| Status and role reads of three fleets, out of sight | Before | After |
+|---|---:|---:|
+| Ten idle minutes | 15 + 4 | 6 + 1 |
+| An idle hour | 63 + 20 | 15 + 4 |
+
+An hour has 19 renewals. Every fifth comes 15 minutes after the last full read
+and reads everything (`an_hour_of_streams_reads_everything_three_times_more`).
+`tests/live/resume.rs` counts one renewal of each kind on a fixture whose issue
+takes three requests; a real one takes six to nine.
+
 ## What the server offers
 
 Every read of a document first asked `GET /api/v1/me` which features the server
 has, to choose between its routes. That answer is the same for every person and
 changes with the server. All clients of a sign-in now share it
 (`clients/subspace-api/src/features.rs`) while an update stream is open, since
-only a stream tells of a change. It is asked for again when a stream opens or
-ends, when access changes and after a 401 or 403. An answer that one of these
-overtakes on its way is not used.
+only a stream tells of a change. It is asked for again when a stream opens that
+does not resume, when access changes and after a 401 or 403. An answer that one
+of these overtakes on its way is not used.
 
 Nothing else rests on it. Who is signed in, whose draft this is and what
 somebody may see is asked each time, as before, and a document write asks again

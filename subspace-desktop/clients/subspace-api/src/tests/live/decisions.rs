@@ -2,7 +2,7 @@
 //! opens the stream again after a drop and stops when refused.
 use std::time::Duration;
 
-use super::server::Server;
+use super::server::{Server, after};
 use super::{client, connect, sse};
 use crate::decision_updates::{DecisionAction, DecisionUpdate, DecisionUpdates};
 use crate::live::{LiveError, Record};
@@ -56,6 +56,23 @@ async fn the_follower_forwards_hints_and_resumes_after_a_drop() {
     peer.close();
     let mut again = server.peer();
     again.ready();
+    assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Resumed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_missed_nothing_reads_again_only_when_the_access_changes() {
+    let server = Server::new(sse);
+    let mut updates = client(&server).follow_decisions("SUB").unwrap();
+    let mut peer = server.peer();
+    peer.ready_at("a.1", false);
+    peer.close();
+    let mut again = server.peer();
+    assert_eq!(after(&again), Some("a.1"));
+    again.ready_at("a.1", true);
+    again.at("a.2", &format!("event: decisionChanged\ndata: {HINT}\n"));
+    let first = next(&mut updates).await;
+    assert!(matches!(first, Some(DecisionUpdate::Changed(_))));
+    again.at("a.3", "event: accessChanged\ndata: null\n");
     assert_eq!(next(&mut updates).await, Some(DecisionUpdate::Resumed));
 }
 

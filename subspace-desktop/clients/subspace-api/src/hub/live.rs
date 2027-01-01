@@ -92,9 +92,10 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
 
 async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
+    let mut session = Session::new(super::ScopeGeneration::default());
     while let Some(scope) = settled_scope(weak).await {
         let own = scope.projects.is_empty();
-        let mut session = Session::new(scope.generation);
+        session.generation = scope.generation;
         let result = tokio::select! {
             biased;
             () = wait_for_scope_change(weak, &scope) => {

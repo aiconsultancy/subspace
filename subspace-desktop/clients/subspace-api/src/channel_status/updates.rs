@@ -21,6 +21,9 @@ pub enum ChannelUpdate {
     AccessChanged,
     /// The stream dropped, and nothing is announced until it is open again.
     Lost,
+    /// The stream is open again and nothing was missed. What was announced
+    /// before still is.
+    Resumed,
 }
 
 /// Announcements while it lives. Dropping it stops the stream.
@@ -59,6 +62,7 @@ fn channel_update(news: News) -> Option<ChannelUpdate> {
         }
         News::Hint(Record::AccessChanged) => Some(ChannelUpdate::AccessChanged),
         News::Lost => Some(ChannelUpdate::Lost),
+        News::Resumed => Some(ChannelUpdate::Resumed),
         News::Open { badges: false, .. } | News::Hint(_) => None,
     }
 }

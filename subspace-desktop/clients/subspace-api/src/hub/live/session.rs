@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Client,
     hub::{ScopeGeneration, Shared, lock},
-    live::{self, EventStream, IssueChanged, LiveError, Record},
+    live::{self, EventStream, IssueChanged, LiveError, Position, Record},
 };
 use std::{collections::BTreeSet, sync::Weak, time::Instant};
 use tokio::time::{Interval, MissedTickBehavior, interval};
@@ -22,8 +22,11 @@ pub(in crate::hub) struct Hints {
     pub(in crate::hub) directory: u64,
 }
 
+/// What one stream leaves to the next: where it ended, and the reads that its
+/// last hints asked for.
 pub(super) struct Session {
-    generation: ScopeGeneration,
+    pub(super) generation: ScopeGeneration,
+    position: Position,
     /// Whether the stream follows projects, or the person alone.
     follows: bool,
     /// Whether it says itself when the person's notifications changed.
@@ -40,6 +43,7 @@ impl Session {
     pub(super) fn new(generation: ScopeGeneration) -> Self {
         Self {
             generation,
+            position: Position::default(),
             follows: false,
             badges: false,
             issue: Due::new(ISSUE_SPACING),
@@ -68,18 +72,22 @@ impl Session {
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {
         self.follows = !projects.is_empty();
+        self.live_since = None;
         let badges = client.service() == crate::Backend::Subspace;
-        let mut stream = live::connect(http, client, projects, badges).await?;
+        let after = self.position.after(projects);
+        let mut stream = live::connect(http, client, projects, badges, after).await?;
         self.badges = stream.ready().await?;
-        if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
-            return Ok(());
-        }
         let Some(shared) = weak.upgrade() else {
             return Ok(());
         };
-        self.note_ready(&mut lock(&shared.state));
+        let all = self.note_ready(&mut lock(&shared.state), projects, &stream);
         drop(shared);
-        super::catalogue::request(weak, self.generation, super::catalogue::Reason::Opened);
+        if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
+            return Ok(());
+        }
+        if all {
+            super::catalogue::request(weak, self.generation, super::catalogue::Reason::Opened);
+        }
         self.forward(weak, &mut stream).await
     }
 
@@ -95,25 +103,43 @@ impl Session {
             let Some(shared) = weak.upgrade() else {
                 return Ok(());
             };
+            let Some(record) = record else {
+                self.apply(&shared);
+                continue;
+            };
+            // Everything is read after the access changed, and the next stream
+            // goes on from there.
+            if !lock(&shared.state).current(self.generation) {
+                continue;
+            }
             match record {
-                Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_))
+                Record::AccessChanged => {
+                    access_changed(&shared, self.generation);
+                    self.position.restart(stream);
+                    continue;
+                }
+                Record::DirectoryChanged => directory_changed(weak, &shared, self.generation),
+                Record::Changed(event) => self.hint(&shared, &event),
+                Record::DecisionChanged(_) | Record::DocumentChanged(_)
                     if self.follows || !self.badges =>
                 {
                     self.count_hint(&shared, self.follows);
                 }
-                Some(Record::NotificationsChanged) => self.count_hint(&shared, false),
-                Some(Record::AccessChanged) => access_changed(&shared, self.generation),
-                Some(Record::DirectoryChanged) => {
-                    directory_changed(weak, &shared, self.generation);
-                }
-                Some(_) => {}
-                None => self.apply(&shared),
+                Record::NotificationsChanged => self.count_hint(&shared, false),
+                _ => {}
             }
+            self.position.advance(stream);
         }
     }
 
-    fn note_ready(&mut self, state: &mut crate::hub::State) {
+    /// Returns whether everything is read again. Otherwise the API has said
+    /// that what shows is as it was.
+    fn note_ready(
+        &mut self,
+        state: &mut crate::hub::State,
+        projects: &BTreeSet<String>,
+        stream: &EventStream,
+    ) -> bool {
         #[cfg(test)]
         {
             state.live_reads.latest_ready += 1;
@@ -122,11 +148,19 @@ impl Session {
         state.live_reads.follows = self.follows;
         let now = Instant::now();
         self.live_since = Some(now);
+        if !state.current(self.generation) {
+            return false;
+        }
+        if !self.position.open(projects, stream) && hints::covers(state, projects) {
+            confirm(state, now);
+            return false;
+        }
         self.issue.note(state.issue_key(), now);
         self.list.note(state.list_key(), now);
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
         count(state, self.follows);
+        true
     }
 
     /// Notifications changed, or a decision or a document did, which can bring
@@ -174,6 +208,15 @@ impl Session {
             state.live_reads.caught_up_ready = ready;
         }
     }
+}
+
+/// The API has said that the list and the open issue are as they were read.
+fn confirm(state: &mut crate::hub::State, now: Instant) {
+    state.snapshot.updated_at = state.snapshot.updated_at.map(|_| now);
+    if let Some(issue) = &mut state.snapshot.issue {
+        issue.confirmed_at = Some(now);
+    }
+    state.changed();
 }
 
 /// One more hint in this scope. A change of the person's notifications is no

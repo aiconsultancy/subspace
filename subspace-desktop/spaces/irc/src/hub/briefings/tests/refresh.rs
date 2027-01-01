@@ -165,19 +165,33 @@ fn renewed(seconds: i64) -> Result<Vec<ChannelStatus>, Error> {
     Ok(vec![status])
 }
 
-#[test]
-fn ten_idle_minutes_out_of_sight_read_the_fleets_only_as_the_stream_opens() {
+/// The reads of `streams` of three minutes each, when `full` says which of
+/// them may have missed something.
+fn idle(streams: usize, full: fn(usize) -> bool) -> usize {
     let mut session = Session::new();
     let mut reads = session.run(1).len();
-    // The API ends each stream within three minutes and the next one opens.
-    for _ in 0..4 {
-        session.hear(ChannelUpdate::Announcing);
-        reads += session.run(149).len();
+    for stream in 0..streams {
+        session.hear(if full(stream) {
+            ChannelUpdate::Announcing
+        } else {
+            ChannelUpdate::Resumed
+        });
+        reads += session.run(179).len();
         session.hear(ChannelUpdate::Lost);
         reads += session.run(1).len();
     }
-    assert_eq!(reads, 3 + 4 * 3);
+    assert_eq!(session.feed.items.len(), 3);
+    reads
+}
 
+#[test]
+fn idle_out_of_sight_the_fleets_are_read_only_when_something_may_be_missed() {
+    // Ten minutes, and an hour with a full read every 15 minutes.
+    assert_eq!(idle(4, |stream| stream == 0), 3 + 3);
+    assert_eq!(idle(20, |stream| stream % 5 == 0), 3 + 4 * 3);
+    // An API that cannot say what was missed.
+    assert_eq!(idle(4, |_| true), 3 + 4 * 3);
+    assert_eq!(idle(20, |_| true), 3 + 20 * 3);
     // Without announcements, as on an older API, the clock stays.
     assert_eq!(Session::new().run(600).len(), 40 * 3);
 }
@@ -239,6 +253,11 @@ fn a_fleet_the_reader_only_observes_stays_on_the_clock() {
     assert_eq!(session.run(5), ["aurora", "corona"]);
     assert!(session.run(9).is_empty());
     assert_eq!(session.run(1), ["borealis"]);
+    // Nobody knew which they were, so the next stream asks.
+    session.feed.pace.operated.clear();
+    session.operated = &FLEETS;
+    session.hear(ChannelUpdate::Resumed);
+    assert!(session.run(60).is_empty());
 }
 
 #[test]

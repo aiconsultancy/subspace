@@ -98,7 +98,7 @@ async fn a_stream_that_is_not_ready_yet_keeps_nothing() {
     let client = client(&server);
     let http = live::http_client(&client).unwrap();
     let projects = BTreeSet::new();
-    let mut stream = live::connect(&http, &client, &projects, true)
+    let mut stream = live::connect(&http, &client, &projects, true, None)
         .await
         .unwrap();
     assert_eq!(asked(&client, &server), 2);
@@ -121,7 +121,7 @@ async fn a_refused_request_or_stream_asks_again() {
     let http = live::http_client(&client).unwrap();
     for (status, expected) in [(400, 3), (401, 4), (403, 5)] {
         refused.lock().unwrap().insert(UPDATES, status);
-        let second = live::connect(&http, &client, &BTreeSet::new(), true).await;
+        let second = live::connect(&http, &client, &BTreeSet::new(), true, None).await;
         assert!(second.is_err());
         assert_eq!(asked(&client, &server), expected, "after {status}");
     }

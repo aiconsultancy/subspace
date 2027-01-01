@@ -44,7 +44,7 @@ impl Client {
 
 fn document_update(news: News) -> Option<DocumentUpdate> {
     match news {
-        News::Open { resumed: true, .. } => Some(DocumentUpdate::Resumed),
+        News::Open { again: true, .. } => Some(DocumentUpdate::Resumed),
         News::Hint(Record::DocumentChanged(hint)) => Some(DocumentUpdate::Changed(hint)),
         News::Hint(Record::AccessChanged) => Some(DocumentUpdate::AccessChanged),
         _ => None,

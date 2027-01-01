@@ -121,6 +121,12 @@ impl Feed {
             }
             ChannelUpdate::Changed(fleet) => self.fleet_changed(fleet),
             ChannelUpdate::Lost => self.stop_announcing(now),
+            ChannelUpdate::Resumed => {
+                self.pace.announcing = true;
+                self.pace.lost.clear();
+                // A read of them that failed is tried again.
+                return self.pace.operated.is_empty();
+            }
         }
         false
     }

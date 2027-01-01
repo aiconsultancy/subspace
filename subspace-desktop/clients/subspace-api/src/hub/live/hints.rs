@@ -3,16 +3,16 @@ use super::{Shared, Task, enqueue};
 use crate::{hub::IssueStatus, hub::State, live::IssueChanged};
 use std::{collections::BTreeSet, time::Instant};
 
-/// The selected project and the open issue's project. All projects also
-/// follows the catalogue so a project can send hints before it has any rows.
-pub(super) fn wanted(state: &State) -> BTreeSet<String> {
+/// The projects of what shows: the selected one or those of the rows, and the
+/// open issue's.
+fn shown(state: &State) -> BTreeSet<String> {
     let open = state
         .snapshot
         .issue
         .as_ref()
         .and_then(|issue| issue.detail.as_ref())
         .map(|detail| detail.fields.project_key.clone());
-    let shown: BTreeSet<String> = match &state.snapshot.selected_project {
+    let listed: BTreeSet<String> = match &state.snapshot.selected_project {
         Some(project) => BTreeSet::from([project.clone()]),
         None => state
             .snapshot
@@ -23,15 +23,26 @@ pub(super) fn wanted(state: &State) -> BTreeSet<String> {
             .map(|row| row.fields.project_key.clone())
             .collect(),
     };
+    listed.into_iter().chain(open).collect()
+}
+
+/// Whether the stream of `projects` tells of everything that shows. It tells
+/// nothing of an archived project, and a full one can leave others out.
+pub(super) fn covers(state: &State, projects: &BTreeSet<String>) -> bool {
+    projects.len() < crate::live::MAX_PROJECTS && shown(state).is_subset(projects)
+}
+
+/// The projects to follow. All projects also follows the catalogue so a
+/// project can send hints before it has any rows.
+pub(super) fn wanted(state: &State) -> BTreeSet<String> {
     let catalog = state
         .snapshot
         .projects
         .iter()
         .filter(|_| state.query.is_some() && state.snapshot.selected_project.is_none())
         .map(|project| project.key.clone());
-    shown
+    shown(state)
         .into_iter()
-        .chain(open)
         .chain(catalog)
         .filter(|key| !archived_project(state, key))
         .collect()

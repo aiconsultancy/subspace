@@ -167,7 +167,7 @@ fn client(origin: &str, route: Route) -> crate::Client {
 async fn stream(client: &crate::Client) -> Result<(), LiveError> {
     let http = live::http_client(client)?;
     let projects = BTreeSet::from(["SUB".to_owned()]);
-    timeout(LIMIT, live::connect(&http, client, &projects, false))
+    timeout(LIMIT, live::connect(&http, client, &projects, false, None))
         .await
         .unwrap()
         .map(drop)
