@@ -513,7 +513,7 @@ const withinTurn = Effect.fnUntraced(function* <A, E, R>(save: Effect.Effect<A, 
   const saving = yield* Effect.forkDetach(save, { startImmediately: true });
   return yield* Fiber.join(saving).pipe(
     Effect.timeout("11 minutes"),
-    Effect.ensuring(Effect.forkDetach(Fiber.interrupt(saving))),
+    Effect.ensuring(Effect.forkDetach(Fiber.interrupt(saving), { startImmediately: true })),
   );
 });
 

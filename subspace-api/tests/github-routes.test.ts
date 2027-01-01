@@ -42,6 +42,7 @@ test("a GitHub event waits its turn without a connection, and is saved even if G
 
 test("a silent connection ends its turn and is logged, and the next event has its full time", () => {
   const logs: unknown[] = [];
+  const begun = Deferred.makeUnsafe<void>();
   const save = (transaction: () => Effect.Effect<unknown>) =>
     saveEvent(Effect.void).pipe(
       Effect.provideService(SelectedDatabase, {
@@ -53,7 +54,6 @@ test("a silent connection ends its turn and is logged, and the next event has it
   return Effect.runPromise(
     Effect.gen(function* () {
       // As the driver waits for the answer to a BEGIN, before it sends the writes.
-      const begun = yield* Deferred.make<void>();
       const late: string[] = [];
       const silent = yield* save(() =>
         Effect.andThen(
@@ -67,12 +67,18 @@ test("a silent connection ends its turn and is logged, and the next event has it
       yield* TestClock.adjust("5 minutes");
       expect<unknown>(yield* Fiber.join(slow)).toBe("saved");
       expect(logs).toEqual([["Database operation failed", { category: "UnexpectedError" }]]);
-      yield* Deferred.succeed(begun, undefined);
-      yield* TestClock.adjust("1 second");
       expect(late).toEqual([]);
     }).pipe(
       Effect.provide(TestClock.layer()),
-      Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
+      Effect.provide(
+        Logger.layer([
+          Logger.make(({ message }) => {
+            logs.push(message);
+            // The connection answers at the worst moment: as the turn ends.
+            Deferred.doneUnsafe(begun, Effect.void);
+          }),
+        ]),
+      ),
     ),
   );
 });
