@@ -9,6 +9,7 @@ mod during_load;
 mod features;
 mod gate;
 mod hints;
+mod limited_access;
 mod logging;
 mod refresh;
 mod scope;

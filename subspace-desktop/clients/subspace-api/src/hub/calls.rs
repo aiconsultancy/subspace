@@ -43,6 +43,13 @@ impl Hub {
         lock(&self.0.state).snapshot.generation
     }
 
+    /// Reads the access again, as the hub does each time a stream opens.
+    #[cfg(feature = "test-support")]
+    // qual:test_helper
+    pub fn recheck_access_for_test(&self) {
+        super::live::recheck_access(&self.0);
+    }
+
     /// Moves the scope epoch alone, as NETT's update stream does at each end
     /// of a live stream.
     #[cfg(feature = "test-support")]

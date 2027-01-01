@@ -2,6 +2,7 @@ mod details;
 mod details_fixture;
 mod elsewhere;
 mod leave;
+mod limited_access;
 mod parent;
 mod properties;
 mod ready_for_agents;

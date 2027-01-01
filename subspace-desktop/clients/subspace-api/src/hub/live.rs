@@ -215,7 +215,8 @@ fn set_status(
 }
 
 /// Reads the open issue every `POLL` until the stream is live, independent
-/// of connection setup, readiness and backoff.
+/// of connection setup, readiness and backoff. Whether it is or not, reads the
+/// access again once it could not be read.
 fn poll(weak: &Weak<Shared>) {
     let mut polled = Instant::now();
     loop {
@@ -226,23 +227,33 @@ fn poll(weak: &Weak<Shared>) {
         if !state.is_running() {
             return;
         }
-        let mut recheck = None;
+        let generation = state.snapshot.generation;
+        let retry = state.project_refresh.retry_due(Instant::now());
+        let mut reread = retry.then_some(Reason::Failed);
         if state.snapshot.live == LiveStatus::Live {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();
             if !shared.retry_catalogue(&mut state) {
                 hints::reread_issue(&shared, &mut state);
-                recheck = Some(state.snapshot.generation);
+                reread = Some(Reason::Clock);
             }
         }
         drop(state);
         drop(shared);
-        if let Some(generation) = recheck {
-            catalogue::request(weak, generation, Reason::Clock);
+        if let Some(reason) = reread {
+            catalogue::request(weak, generation, reason);
         }
         std::thread::sleep(SLICE);
     }
+}
+
+/// Reads the access as when a stream opens.
+#[cfg(feature = "test-support")]
+// qual:test_helper
+pub(super) fn recheck_access(shared: &Arc<Shared>) {
+    let generation = lock(&shared.state).snapshot.generation;
+    catalogue::request(&Arc::downgrade(shared), generation, Reason::Opened);
 }
 
 /// Re-reads are queued as visible reads; they share the reader pacing.

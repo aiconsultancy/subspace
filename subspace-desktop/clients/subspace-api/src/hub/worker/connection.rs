@@ -2,7 +2,7 @@ use super::{Job, Shared, Task, lock};
 use crate::{
     Error, PageRequest,
     hub::{HubStatus, IssueStatus, ReadError, ReadPriority},
-    model::{Project, WorkflowState},
+    model::{Me, Project, WorkflowState},
 };
 use std::{
     collections::{BTreeSet, HashSet},
@@ -102,10 +102,7 @@ struct AccessCatalogue {
     initiatives: BTreeSet<String>,
 }
 
-fn access_catalogue(
-    client: &crate::Client,
-    me: &crate::model::Me,
-) -> Result<AccessCatalogue, Error> {
+fn access_catalogue(client: &crate::Client, me: &Me) -> Result<AccessCatalogue, Error> {
     let projects = projects_for(client, me)?;
     let initiatives = if me.scoped_access().is_some() {
         client
@@ -122,7 +119,7 @@ fn access_catalogue(
     })
 }
 
-fn projects_for(client: &crate::Client, me: &crate::model::Me) -> Result<Vec<Project>, Error> {
+fn projects_for(client: &crate::Client, me: &Me) -> Result<Vec<Project>, Error> {
     match client.all_projects() {
         Err(Error::Forbidden)
             if me.scoped_access() == Some(crate::model::ScopedAccess::WaitingForInitiative) =>
@@ -138,7 +135,7 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
         .snapshot
         .me
         .as_ref()
-        .is_some_and(crate::model::Me::supports_access_recheck);
+        .is_some_and(Me::supports_access_recheck);
     if recheck {
         recheck_access(shared, job, revision);
         return;
@@ -168,25 +165,49 @@ pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
     if !job.current(&state) || !state.project_refresh.finish(revision, Instant::now()) {
         return;
     }
-    let previous = state.snapshot.me.as_ref();
-    let previous_scope = previous.and_then(crate::model::Me::scoped_access);
-    let changed = profile.is_ok_and(|me| {
-        previous.is_none_or(|old| old.user_id != me.user_id || previous_scope != me.scoped_access())
-    });
-    // Keep organisation-wide data offline only while no new access boundary
-    // has been learned. A failed catalogue read cannot override a new profile.
-    let still_authorised = !changed
-        && match fresh {
-            Ok(catalogue) => {
-                state.member_initiatives == catalogue.initiatives
-                    && same_project_access(&state.snapshot.projects, &catalogue.projects)
-            }
-            Err(error) => previous_scope.is_none() && ReadError::from(error).transient(),
-        };
-    if !still_authorised {
-        shared.reload_project_access(&mut state);
-        drop(state);
-        crate::search_cache::project_access_changed();
+    match compare_access(&state, &profile, fresh) {
+        Access::Same => {}
+        Access::Unread => state.project_refresh.failed(Instant::now()),
+        Access::Changed => {
+            shared.reload_project_access(&mut state);
+            drop(state);
+            crate::search_cache::project_access_changed();
+        }
+    }
+}
+
+/// What a new read of the access says of the one held.
+#[derive(Debug, PartialEq, Eq)]
+enum Access {
+    Same,
+    /// The service failed for a moment. What is held stays, and with it what
+    /// the person is writing.
+    Unread,
+    Changed,
+}
+
+fn compare_access(
+    state: &super::State,
+    profile: &Result<Me, Error>,
+    fresh: Result<AccessCatalogue, Error>,
+) -> Access {
+    let held = state.snapshot.me.as_ref();
+    let scope = held.and_then(Me::scoped_access);
+    let holds = match profile {
+        Ok(me) => held.is_some_and(|old| old.user_id == me.user_id && scope == me.scoped_access()),
+        // Limited access is not kept without the server's word for it.
+        Err(_) => scope.is_none(),
+    };
+    match fresh {
+        Ok(catalogue)
+            if holds
+                && state.member_initiatives == catalogue.initiatives
+                && same_project_access(&state.snapshot.projects, &catalogue.projects) =>
+        {
+            Access::Same
+        }
+        Err(error) if holds && ReadError::from(error).transient() => Access::Unread,
+        _ => Access::Changed,
     }
 }
 
@@ -373,26 +394,4 @@ mod retry_tests {
 }
 
 #[cfg(test)]
-mod access_tests {
-    use super::{Project, same_project_access};
-    use serde_json::json;
-
-    fn project(editable: bool) -> Project {
-        serde_json::from_value(json!({
-            "id": "project-fixture",
-            "key": "FIX",
-            "name": "Fixture project",
-            "defaultStateId": "todo",
-            "access": { "source": "direct", "canEditWork": editable }
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn revalidation_detects_demotion_and_revocation() {
-        let contributor = [project(true)];
-        assert!(same_project_access(&contributor, &[project(true)]));
-        assert!(!same_project_access(&contributor, &[project(false)]));
-        assert!(!same_project_access(&contributor, &[]));
-    }
-}
+mod access_tests;

@@ -350,6 +350,15 @@ follows the person's own stream, `GET {api}/v1/updates?badges=true`. Its
 refuses it outside scoped access. The client then reads the access every 30 s
 and asks for the stream again after five minutes.
 
+Each stream that opens has the access read again, `/me` first and then the
+projects, since a change may have come while none was open. The API ends a
+stream after three minutes, so this is routine. If the projects cannot be read
+for a moment (no connection, 408, 429 or a 5xx) while `/me` names the same
+person and the same kind of access, everything stays, unsaved edits too, and
+the read is tried again after 1 s to 30 s (`ProjectRefresh`). A 401, a 403,
+another person or other projects start the scope again at once. So does a `/me`
+that cannot be read, for a person with limited access.
+
 An `issueChanged` hint queues `Task::Recheck` for the open issue (when it or
 its parent matches) and `Task::ListHead` for the list (when it holds that row
 or shows that project), whatever the hint's `version`: the API keeps the
