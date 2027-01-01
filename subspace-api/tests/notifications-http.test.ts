@@ -1,6 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { entraTenant, isolatedDatabase, startApi, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 type Member = { id: string; token: string };
 type Issue = { identifier: string; id: string; version: number };

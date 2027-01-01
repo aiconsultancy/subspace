@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { EffectPgDatabase } from "drizzle-orm/effect-postgres";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Logger } from "effect";
+import { TestClock } from "effect/testing";
 import { SelectedDatabase } from "../src/db/selected";
 import { saveEvent } from "../src/github";
 import { entraTenant, isolatedDatabase, lockWaiters, startApi, testDatabase } from "./entra-stack";
@@ -38,6 +39,35 @@ test("a GitHub event waits its turn without a connection, and is saved even if G
       expect(events).toEqual(["connected", "unlocked", "first", "connected", "second"]);
     }),
   ));
+
+test("events whose connection stops answering are logged after GitHub has gone, and end their turns", () => {
+  const logs: unknown[] = [];
+  const save = (transaction: () => Effect.Effect<unknown>) =>
+    saveEvent(Effect.void).pipe(
+      Effect.provideService(SelectedDatabase, {
+        backend: "postgres",
+        db: Object.create({ transaction }) as EffectPgDatabase,
+      }),
+      Effect.forkChild({ startImmediately: true }),
+    );
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const silent = yield* save(() => Effect.never);
+      yield* save(() => Effect.never);
+      const next = yield* save(() => Effect.succeed("saved"));
+      yield* Effect.forkChild(Fiber.interrupt(silent), { startImmediately: true });
+      yield* TestClock.adjust("11 minutes");
+      // The last one has waited for longer than a save may take.
+      yield* TestClock.adjust("11 minutes");
+      expect<unknown>(yield* Fiber.join(next)).toBe("saved");
+      const failed = ["Database operation failed", { category: "UnexpectedError" }];
+      expect(logs).toEqual([failed, failed]);
+    }).pipe(
+      Effect.provide(TestClock.layer()),
+      Effect.provide(Logger.layer([Logger.make(({ message }) => logs.push(message))])),
+    ),
+  );
+});
 
 // Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
 setDefaultTimeout(60_000);

@@ -1,5 +1,13 @@
 import { agentNameValues } from "../src/db/sqlite-agent-name";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from "bun:test";
 import { eq } from "drizzle-orm";
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import { decodeJwt } from "jose";
@@ -24,6 +32,9 @@ import { keyTokenStoreSqlite } from "../src/stores/key-token/sqlite";
 import { type AgentKey, agentKey, agentToken, deviceToken } from "./certificates";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase } from "./local-sqlite";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 const audience = "https://api.example.com";
 const policy: KeyTokenPolicy = {
@@ -394,11 +405,13 @@ async function postgresBackend(
 function keyTokenTests(open: () => Promise<Backend>) {
   let backend: Backend;
   let fixture: Fixture;
-  beforeEach(async () => {
+  beforeAll(async () => {
     backend = await open();
+  });
+  beforeEach(async () => {
     fixture = await backend.seed();
   });
-  afterEach(async () => {
+  afterAll(async () => {
     await backend.close();
   });
 

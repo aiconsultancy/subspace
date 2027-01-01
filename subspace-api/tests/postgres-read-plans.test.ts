@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { EffectLogger } from "drizzle-orm/effect-core";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { Effect, Redacted } from "effect";
@@ -7,6 +7,9 @@ import { organisations, users } from "../src/schema";
 import { issueSnapshotPostgres } from "../src/stores/issue-snapshot/postgres";
 import { postgresNotificationStore } from "../src/stores/notifications/postgres";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 type Plan = {
   readonly "Node Type": string;

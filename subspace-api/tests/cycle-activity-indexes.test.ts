@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,9 @@ import { Effect } from "effect";
 import { postgresMigrationsFolder } from "../src/db/postgres-migrations";
 import { migrateSqlite, sqliteMigrationsFolder } from "../src/db/sqlite-migrations";
 import { applyMigrations, isolatedDatabase, testDatabase } from "./entra-stack";
+
+// Each PostgreSQL test creates and migrates a database, which a busy machine does slowly.
+setDefaultTimeout(60_000);
 
 const cycle = "issues_organisation_cycle_idx";
 const activity = "issue_activity_head_idx";

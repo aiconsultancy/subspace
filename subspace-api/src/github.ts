@@ -507,7 +507,8 @@ const webhookSlot = Semaphore.makeUnsafe(1);
 
 /**
  * GitHub can disconnect while a write waits for a lock and does not redeliver automatically.
- * A failure is logged here: once GitHub has gone, nothing after the save runs.
+ * A failure is logged here: once GitHub has gone, nothing after the save runs. The timeout is
+ * for a connection that no longer answers, which the limit of the statement cannot end.
  */
 export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
   onBackend({
@@ -516,7 +517,7 @@ export const saveEvent = <A, E, R>(save: Effect.Effect<A, E, R>) =>
         Effect.provideService(save, SelectedDatabase, { backend: "postgres", db: tx }),
       ),
     sqlite: () => save,
-  }).pipe(webhookSlot.withPermit, handleDb, Effect.uninterruptible);
+  }).pipe(Effect.timeout("11 minutes"), webhookSlot.withPermit, handleDb, Effect.uninterruptible);
 
 function saveWebhook({
   type,
