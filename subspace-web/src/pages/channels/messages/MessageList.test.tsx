@@ -35,18 +35,20 @@ function newRows() {
   return rows.slice(rows.indexOf("New messages"));
 }
 
-/** Moss says these things, and the chat hears of them. */
+/**
+ * Moss says these things, and the list shows all that comes of it. React draws
+ * the line above the new messages in a later task than the messages, so to wait
+ * for the messages alone is not enough.
+ */
 async function hear(
   { say, read }: OpenedConversation,
   ...texts: readonly string[]
 ) {
-  act(() => {
+  await act(async () => {
     // Before now, so that an answer comes after them.
     texts.forEach((text) => say("example-moss", text, { time: earlier() }));
   });
-  await waitFor(() => {
-    expect(read().view.lines.at(-1)?.text).toBe(texts.at(-1));
-  });
+  expect(read().view.lines.at(-1)?.text).toBe(texts.at(-1));
 }
 
 const earlier = () => Date.now() - 1000;
@@ -293,7 +295,8 @@ describe("MessageList", () => {
     opened.mend();
     act(opened.chat.checkNow);
 
-    await expect(screen.findByText("Second")).resolves.toBeVisible();
+    // Drawn after the messages that it stands above.
+    await expect(screen.findByText("New messages")).resolves.toBeVisible();
     expect(newRows()).toStrictEqual([
       "New messages",
       expect.stringContaining("First"),
