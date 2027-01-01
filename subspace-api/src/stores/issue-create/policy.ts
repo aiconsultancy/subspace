@@ -12,7 +12,7 @@ import { requireFleetOwnershipWith } from "../fleet-ownership/policy";
 import { frontendDesignApprovalRequired, hasFrontendLabelWith } from "../human-approvals/policy";
 import { replaceIssueRelationsWith } from "../issue-relation-writes/policy";
 import { readIssueProjectForWriteWith, readProjectForWriteWith } from "../project-access/policy";
-import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
+import { datesForState, refreshTrackerStates, untoldIssues } from "../tracker-refresh/policy";
 import type { IssueCreateStore } from "./contract";
 
 type IssueRow = typeof issues.$inferSelect;
@@ -214,7 +214,7 @@ export function createIssueWith(
     if (!issue) return yield* Effect.fail(problem(500, "The issue could not be created."));
     yield* store.media(issue.id, editable.description);
     const labels = yield* writeLabelsWith(store, issue.id, labelIds);
-    const relationActivity = relations
+    const related = relations
       ? yield* replaceIssueRelationsWith(
           store.relations,
           member,
@@ -223,7 +223,7 @@ export function createIssueWith(
           null,
           relations.duplicateOf,
         )
-      : {};
+      : undefined;
     const mentionUserIds = yield* validatedMentionsWith(
       (ids) => store.mentionPeople(ids),
       editable.description,
@@ -236,11 +236,14 @@ export function createIssueWith(
       projectId: project.id,
       ...(placement.parentId && { parentId: placement.parentId }),
       ...(labels?.length && { labelIds: labels }),
-      ...relationActivity,
+      ...related?.activity,
       mentionUserIds: provenance ? [] : mentionUserIds,
       ...(issue.assigneeId && { previousAssigneeId: null }),
     });
-    yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);
+    const ancestry = yield* refreshTrackerStates(store.trackers(actor), [issue.id, issue.parentId]);
+    yield* store.hintIssues(
+      untoldIssues(ancestry, [project.id], [issue.parentId], related?.changed),
+    );
     return issue.id;
   });
 }

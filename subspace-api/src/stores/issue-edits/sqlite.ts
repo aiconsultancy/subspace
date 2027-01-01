@@ -69,9 +69,10 @@ export function issueEditsSqlite(
     mentionPeople,
     addWorker,
     recordActivity,
+    hintIssues,
     trackers,
     fleet,
-  } = issueCreateSqlite(tx, member, append);
+  } = issueCreateSqlite(tx, member, append, publishAfterCommit);
   return {
     allocateRank,
     activeUsers,
@@ -87,6 +88,7 @@ export function issueEditsSqlite(
     mentionPeople,
     addWorker,
     recordActivity,
+    hintIssues,
     trackers,
     fleet,
     approvals: humanApprovalReadsSqlite(tx, member),

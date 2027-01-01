@@ -19,7 +19,7 @@ import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, hintIssuesPostgres } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { invalidParentPostgres } from "../issue-parent/postgres";
 import { issueRelationWritesPostgres } from "../issue-relation-writes/postgres";
@@ -124,6 +124,7 @@ export function issueCreatePostgres(db: Db, member: Member): IssueCreateStore {
       appendPostgresIssueActivity(db, issueActivityInput(actor, issueId, kind, data)).pipe(
         Effect.asVoid,
       ),
+    hintIssues: (issueIds) => hintIssuesPostgres(db, member, issueIds),
     trackers: (actor) => postgresTrackerRefreshStore(db, actor),
   };
 }

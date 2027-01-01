@@ -379,7 +379,8 @@ function changeDecisionAs(
       ...(vote && progress ? { approvalVote: vote, ruleVersion: progress.ruleVersion } : {}),
       ...(provenance ? { answerProvenance: provenance } : {}),
     });
-    const links = issueIds ?? (yield* store.linkedIssueIds(id));
+    // An issue that loses its link hears of it too.
+    const links = issueIds ? [...ids, ...existingLinks] : yield* store.linkedIssueIds(id);
     yield* notifyDecision(
       store,
       id,

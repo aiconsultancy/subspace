@@ -2,6 +2,7 @@ import { type SqliteClient } from "@effect/sql-sqlite-bun/SqliteClient";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { Effect, Option } from "effect";
+import { type Member, memberKind } from "../../identity";
 import { inboxNotice } from "../../notification-types";
 import { type SqliteDatabase } from "../../db/sqlite";
 import {
@@ -180,6 +181,39 @@ function activityIssues(tx: SqliteIssueTransaction, organisationId: string, ids:
     .where(and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)));
 }
 
+type HintedIssue = Effect.Success<ReturnType<typeof activityIssues>>[number];
+
+const issueHint = (organisationId: string, issue: HintedIssue) => ({
+  organisationId,
+  projectId: issue.projectId,
+  projectKey: issue.projectKey,
+  issueId: issue.id,
+  identifier: issue.identifier,
+  parentIdentifier: issue.parentIdentifier,
+  version: issue.version,
+});
+
+/** As `hintIssuesPostgres`. */
+export const hintIssuesSqlite = (
+  tx: SqliteIssueTransaction,
+  publishAfterCommit: IssueActivityPublisher,
+  member: Member,
+  issueIds: readonly string[],
+) =>
+  Effect.gen(function* () {
+    if (!issueIds.length) return;
+    const organisationId = member.organisationId.toLowerCase();
+    for (const issue of yield* activityIssues(tx, organisationId, [...issueIds]))
+      yield* publishAfterCommit(
+        JSON.stringify({
+          ...issueHint(organisationId, issue),
+          action: eventAction("issue.changed"),
+          actorType: memberKind(member),
+          occurredAt: new Date().toISOString(),
+        }),
+      );
+  });
+
 function appendSqliteIssueActivities(
   client: SqliteClient,
   tx: SqliteTransaction,
@@ -249,13 +283,7 @@ function appendSqliteIssueActivities(
 
         yield* appendInbox(client, tx, activity, id, issue, actorName, publish);
         const change = {
-          organisationId,
-          projectId: issue.projectId,
-          projectKey: issue.projectKey,
-          issueId: issue.id,
-          identifier: issue.identifier,
-          parentIdentifier: issue.parentIdentifier,
-          version: issue.version,
+          ...issueHint(organisationId, issue),
           auditId: id,
           action: eventAction(activity.kind),
           actorType,

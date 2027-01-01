@@ -79,5 +79,7 @@ export type IssueCreateStore = ProjectReads & {
     kind: string,
     data: Record<string, unknown>,
   ) => Query<void>;
+  /** Tells whoever follows these issues to read them again, and records nothing. */
+  readonly hintIssues: (issueIds: readonly string[]) => Query<void>;
   readonly trackers: (actor: Member) => TrackerRefreshStore;
 };

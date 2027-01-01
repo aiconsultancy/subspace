@@ -58,5 +58,7 @@ export type MoveWriteStore = {
       readonly sourceProjectId: string;
     },
   ) => Query<void>;
+  /** Tells whoever follows these issues to read them again, and records nothing. */
+  readonly hintIssues: (issueIds: readonly string[]) => Query<void>;
   readonly setNextIssueNumber: (projectId: string, nextIssueNumber: number) => Query<void>;
 };

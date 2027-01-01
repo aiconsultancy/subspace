@@ -19,7 +19,7 @@ import {
   writeLabelsWith,
 } from "../issue-create/policy";
 import { replaceIssueRelationsWith } from "../issue-relation-writes/policy";
-import { datesForState, refreshTrackerStates } from "../tracker-refresh/policy";
+import { datesForState, refreshTrackerStates, untoldIssues } from "../tracker-refresh/policy";
 import type { IssueEditRow, IssueEditStore, TrackerMoveType } from "./contract";
 
 import { requireFleetOfferWith } from "./fleet-offers";
@@ -290,7 +290,7 @@ export function editIssueWith(
     }
     yield* store.media(issue.id, editable.description);
     const labels = yield* writeLabelsWith(store, issue.id, labelIds);
-    const relationActivity = relations
+    const related = relations
       ? yield* replaceIssueRelationsWith(
           store.relations,
           member,
@@ -299,7 +299,7 @@ export function editIssueWith(
           relations.remove,
           relations.duplicateOf,
         )
-      : {};
+      : undefined;
     const fields = Object.keys(payload).filter(
       (field) =>
         field !== "version" &&
@@ -320,7 +320,7 @@ export function editIssueWith(
         previousParentId: issue.parentId,
       }),
       ...(labels && { labelIds: labels }),
-      ...relationActivity,
+      ...related?.activity,
       ...(issue.assigneeId !== updated.assigneeId ? { previousAssigneeId: issue.assigneeId } : {}),
       mentionUserIds: yield* validatedMentionsWith(
         (ids) => store.mentionPeople(ids),
@@ -342,10 +342,12 @@ export function editIssueWith(
     );
     // Refresh the ancestors even on ordinary edits so older stale trackers can recover.
     // A non-tracker's own row cannot change during derivation and is already loaded.
-    yield* refreshTrackerStates(store.trackers(actor), [
+    const ancestry = yield* refreshTrackerStates(store.trackers(actor), [
       updated.type === "tracker" ? updated.id : updated.parentId,
       updated.parentId === issue.parentId ? null : issue.parentId,
     ]);
+    const parents = updated.parentId === issue.parentId ? [] : [issue.parentId, updated.parentId];
+    yield* store.hintIssues(untoldIssues(ancestry, [project.id], parents, related?.changed));
     if (
       (issue.type === "tracker" || updated.type === "tracker") &&
       (issue.title !== updated.title || issue.type !== updated.type)
