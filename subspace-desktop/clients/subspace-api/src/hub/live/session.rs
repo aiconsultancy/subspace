@@ -22,8 +22,8 @@ pub(in crate::hub) struct Hints {
     pub(in crate::hub) directory: u64,
 }
 
-/// What one stream leaves to the next: where it ended, and the reads that its
-/// last hints asked for.
+/// What one stream leaves to the next of the same account and access: where it
+/// ended, and the reads that its last hints asked for.
 pub(super) struct Session {
     pub(super) generation: ScopeGeneration,
     position: Position,
@@ -80,7 +80,7 @@ impl Session {
         let Some(shared) = weak.upgrade() else {
             return Ok(());
         };
-        let all = self.note_ready(&mut lock(&shared.state), projects, &stream);
+        let all = self.note_ready(&shared, projects, &stream);
         drop(shared);
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
@@ -107,17 +107,8 @@ impl Session {
                 self.apply(&shared);
                 continue;
             };
-            // Everything is read after the access changed, and the next stream
-            // goes on from there.
-            if !lock(&shared.state).current(self.generation) {
-                continue;
-            }
             match record {
-                Record::AccessChanged => {
-                    access_changed(&shared, self.generation);
-                    self.position.restart(stream);
-                    continue;
-                }
+                Record::AccessChanged => access_changed(&shared, self.generation),
                 Record::DirectoryChanged => directory_changed(weak, &shared, self.generation),
                 Record::Changed(event) => self.hint(&shared, &event),
                 Record::DecisionChanged(_) | Record::DocumentChanged(_)
@@ -136,10 +127,11 @@ impl Session {
     /// that what shows is as it was.
     fn note_ready(
         &mut self,
-        state: &mut crate::hub::State,
+        shared: &Shared,
         projects: &BTreeSet<String>,
         stream: &EventStream,
     ) -> bool {
+        let state = &mut *lock(&shared.state);
         #[cfg(test)]
         {
             state.live_reads.latest_ready += 1;
@@ -152,7 +144,7 @@ impl Session {
             return false;
         }
         if !self.position.open(projects, stream) && following::covers(state, projects) {
-            confirm(state, now);
+            confirm(shared, state, now);
             return false;
         }
         self.issue.note(state.issue_key(), now);
@@ -160,6 +152,10 @@ impl Session {
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
         count(state, self.follows);
+        // So are the initiatives and fleets, as a read of them may have failed.
+        if self.badges {
+            state.snapshot.hints.directory += 1;
+        }
         true
     }
 
@@ -210,11 +206,15 @@ impl Session {
     }
 }
 
-/// The API has said that the list and the open issue are as they were read.
-fn confirm(state: &mut crate::hub::State, now: Instant) {
+/// The API has said that the list and the open issue are as they were read. It
+/// says nothing of other projects, where the person may have issues too.
+fn confirm(shared: &Shared, state: &mut crate::hub::State, now: Instant) {
     state.snapshot.updated_at = state.snapshot.updated_at.map(|_| now);
     if let Some(issue) = &mut state.snapshot.issue {
         issue.confirmed_at = Some(now);
+    }
+    if state.snapshot.selected_project.is_some() {
+        super::enqueue(shared, state, crate::hub::worker::Task::MyCount);
     }
     state.changed();
 }

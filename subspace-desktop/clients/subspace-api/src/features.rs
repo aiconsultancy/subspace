@@ -3,7 +3,6 @@
 //! is asked for each time, with [`Client::me`].
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
 
 use ureq::http::StatusCode;
 
@@ -25,8 +24,6 @@ struct Held {
     names: Option<Vec<String>>,
     /// How many reads have failed for a reason that may pass.
     failures: u64,
-    #[cfg(test)]
-    later: std::time::Duration,
 }
 
 impl Held {
@@ -74,27 +71,17 @@ impl Features {
         }
     }
 
-    /// Notes a read that failed. What it was to bring may still show as it
-    /// was, so the next stream reads everything again.
+    /// Notes a read that failed, be it halfway through the answer. What it was
+    /// to bring may still show as it was, so the next stream reads everything.
     pub(crate) fn missed(&self, error: Error) {
-        if error.is_transient() || error == Error::SignInNeeded {
+        if error.is_transient() || matches!(error, Error::SignInNeeded | Error::InvalidResponse) {
             lock(&self.0).failures += 1;
         }
     }
 
-    /// The time, and how many reads have failed until now.
-    pub(crate) fn reads(&self) -> (SystemTime, u64) {
-        let held = lock(&self.0);
-        let now = SystemTime::now();
-        #[cfg(test)]
-        let now = now + held.later;
-        (now, held.failures)
-    }
-
-    /// Lets time pass for the streams of these clients.
-    #[cfg(test)]
-    pub(crate) fn wait(&self, time: std::time::Duration) {
-        lock(&self.0).later += time;
+    /// How many reads have failed until now.
+    pub(crate) fn failures(&self) -> u64 {
+        lock(&self.0).failures
     }
 
     /// Notes a stream that has opened and tells of changes until it is dropped.

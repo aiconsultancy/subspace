@@ -69,13 +69,13 @@ impl Client {
 
 fn channel_update(news: News) -> Option<ChannelUpdate> {
     match news {
-        News::Open { badges: true, .. } => Some(ChannelUpdate::Announcing),
+        News::Open { badges: true } => Some(ChannelUpdate::Announcing),
         News::Hint(Record::ChannelStatusChanged(hint)) => {
             Some(ChannelUpdate::Changed(hint.fleet_id))
         }
         News::Hint(Record::AccessChanged) => Some(ChannelUpdate::AccessChanged),
         News::Lost => Some(ChannelUpdate::Lost),
         News::Resumed => Some(ChannelUpdate::Resumed),
-        News::Open { badges: false, .. } | News::Hint(_) => None,
+        News::Open { badges: false } | News::Hint(_) => None,
     }
 }

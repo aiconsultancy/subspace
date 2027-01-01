@@ -48,15 +48,13 @@ async fn a_follower_that_goes_on_from_its_last_event_says_that_nothing_was_misse
     peer.at("a.2", changed);
     let aurora = Some(ChannelUpdate::Changed("aurora".into()));
     assert_eq!(next(&mut updates).await, aurora);
-    // The third one comes a quarter of an hour after the first.
-    let quarter = Duration::from_secs(900);
-    for (later, said) in [
-        (Duration::ZERO, ChannelUpdate::Resumed),
-        (quarter, ChannelUpdate::Announcing),
-    ] {
+    for said in [ChannelUpdate::Resumed, ChannelUpdate::Announcing] {
         peer.close();
         assert_eq!(next(&mut updates).await, Some(ChannelUpdate::Lost));
-        client.features.wait(later);
+        if said == ChannelUpdate::Announcing {
+            // A read of any part of the app, which brings no answer here.
+            assert!(client.me().is_err());
+        }
         peer = server.own_peer();
         assert_eq!(after(&peer), Some("a.2"));
         peer.ready_at("a.2", true);

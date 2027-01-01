@@ -170,6 +170,11 @@ impl Hub {
             && !reads.list.pending()
             && self.0.queue.idle()
     }
+    /// Reads the open issue no more on the clock while the stream is away.
+    #[cfg(test)]
+    pub(crate) fn stop_clock(&self) {
+        lock(&self.0.state).live_reads.clock_stopped = true;
+    }
     /// Whether no read is queued or out, so a test can wait for what a step
     /// set going to finish before it counts requests.
     #[cfg(test)]

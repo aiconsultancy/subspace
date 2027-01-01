@@ -122,7 +122,7 @@ fn a_live_change_shows_without_closing_what_is_written(cx: &mut TestAppContext) 
         service
             .record()
             .publish("While offline", "Missed a change", "Mira");
-        update(DocumentUpdate::Resumed, view);
+        update(DocumentUpdate::Opened, view);
         board.read_with(view, |board, _| {
             assert_eq!(
                 board.documents.open.active().unwrap().title(),

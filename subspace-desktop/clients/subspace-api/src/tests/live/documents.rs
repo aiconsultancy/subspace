@@ -62,6 +62,8 @@ async fn comments_and_revisions_invalidate_the_right_reads_on_both_services() {
         let mut peer = server.peer();
         assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB");
         peer.ready();
+        // It was first read before the stream opened, and may have changed since.
+        assert_eq!(next(&mut updates).await, DocumentUpdate::Opened);
         peer.changed("SUB-1", 2);
         for action in [
             "comment.created",
@@ -88,7 +90,7 @@ async fn comments_and_revisions_invalidate_the_right_reads_on_both_services() {
         assert_eq!(next(&mut updates).await, DocumentUpdate::AccessChanged);
         peer.close();
         server.peer().ready();
-        assert_eq!(next(&mut updates).await, DocumentUpdate::Resumed);
+        assert_eq!(next(&mut updates).await, DocumentUpdate::Opened);
     }
 }
 
@@ -102,6 +104,7 @@ async fn any_readable_project_opens_the_stream_for_document_changes() {
     let mut peer = server.peer();
     assert_eq!(peer.seen.path, "/api/v1/updates?project=OPS");
     peer.ready();
+    assert_eq!(next(&mut updates).await, DocumentUpdate::Opened);
     hint(&mut peer, "page.moved", None);
     let DocumentUpdate::Changed(event) = next(&mut updates).await else {
         panic!("expected a document invalidation");

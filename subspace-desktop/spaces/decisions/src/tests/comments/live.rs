@@ -100,7 +100,7 @@ fn hints_read_the_open_decision_or_its_comments_again(cx: &mut TestAppContext) {
         send(hint("d1", "decision.answerChanged")),
         (pages + 1, comments + 2)
     );
-    assert_eq!(send(DecisionUpdate::Resumed), (pages + 2, comments + 3));
+    assert_eq!(send(DecisionUpdate::Opened), (pages + 2, comments + 3));
     assert!(has(cx, "decisions-comment:c1"), "what shows stays");
     board.update(cx, |board, cx| board.forget_account(cx));
     cx.run_until_parked();

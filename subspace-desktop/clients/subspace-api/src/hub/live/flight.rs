@@ -70,6 +70,21 @@ pub(in crate::hub) struct LiveReads {
     pub latest_ready: u64,
     #[cfg(test)]
     pub caught_up_ready: u64,
+    /// Nothing is read on the clock, for a test that counts every request.
+    #[cfg(test)]
+    pub clock_stopped: bool,
+}
+
+impl LiveReads {
+    /// Whether a stream with this status tells of the open issue, so that no
+    /// clock need read it. The person's own, which follows no project, does not.
+    pub fn told(&self, live: crate::hub::LiveStatus) -> bool {
+        #[cfg(test)]
+        if self.clock_stopped {
+            return true;
+        }
+        self.follows && live == crate::hub::LiveStatus::Live
+    }
 }
 
 #[cfg(test)]

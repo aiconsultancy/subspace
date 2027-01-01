@@ -1,5 +1,6 @@
-//! A stream that is opened again goes on from the last event. Nothing is read
-//! then, and everything as before when the API cannot say what was missed.
+//! A stream that is opened again goes on from the last event. Nothing that it
+//! tells of is read then, and everything as before when something may have been
+//! missed.
 use super::{
     Client, Hub, ListQuery, LiveStatus, Peer, Server, client,
     refresh::Shown,
@@ -8,13 +9,7 @@ use super::{
 };
 use crate::tests::{common_path, page};
 use serde_json::{Value, json};
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU16, Ordering},
-    },
-    time::Duration,
-};
+use std::sync::{Arc, Mutex};
 
 const ME: &str = "/api/v1/me";
 const PROJECTS: &str = "/api/v1/projects";
@@ -22,18 +17,24 @@ const GROUPS: &str = "/api/v1/issues/groups";
 const ACCESS: &str = "event: accessChanged\ndata: null\n";
 const DIRECTORY: &str = "event: directoryChanged\ndata: null\n";
 const NOTIFICATIONS: &str = "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n";
-const QUARTER: Duration = Duration::from_secs(900);
 
-/// What the API says of the projects, and the status of the list.
+/// What the API says of the person and the projects, and of the list if that
+/// fails.
 struct Api {
     shown: Arc<Shown>,
+    me: Mutex<Value>,
     projects: Mutex<Vec<Value>>,
-    list: AtomicU16,
+    list: Mutex<Option<(u16, &'static str)>>,
 }
 
 fn project(key: &str, archived: bool) -> Value {
     json!({"id":key,"key":key,"name":key,"defaultStateId":"state-1",
         "archivedAt":archived.then_some("2026-11-18T12:00:00Z")})
+}
+
+fn person(id: &str, access: &str) -> Value {
+    json!({"userId":id,"kind":"human","displayName":"Ada Fixture",
+        "initiativeAccessMode":access,"accessStatus":"available"})
 }
 
 struct Fixture {
@@ -43,28 +44,38 @@ struct Fixture {
     hub: Hub,
 }
 
-/// How often the person, the projects and the list were read, and anything.
+/// How often the person, the projects and lists were read, and anything else.
 type Reads = [usize; 4];
 
+/// The person and the projects once, the list with its two counts, and the
+/// three requests of the open issue.
+const ALL: Reads = [1, 1, 3, 3];
+/// The count of the person's issues, which are in other projects too.
+const COUNT: Reads = [0, 0, 1, 0];
+const NOTHING: Reads = [0; 4];
+
+fn since(before: Reads, now: Reads) -> Reads {
+    std::array::from_fn(|part| now[part] - before[part])
+}
+
 impl Fixture {
-    /// A hub that shows an issue and its project's list, on a stream that is
-    /// ready at the position `a.1`.
-    fn live() -> (Self, Peer) {
+    /// A hub that shows an issue and its project's list to somebody with this
+    /// `access`, on a stream that is ready at the position `a.1`.
+    fn live(access: &str) -> (Self, Peer) {
         let api = Arc::new(Api {
             shown: Shown::new(),
+            me: Mutex::new(person("ada", access)),
             projects: Mutex::new(vec![project("SUB", false), project("OPS", false)]),
-            list: AtomicU16::new(200),
+            list: Mutex::new(None),
         });
         let serving = api.clone();
         let server = Server::new(move |seen| match route(&seen.path) {
-            ME => {
-                let me = json!({"userId": "ada", "kind": "human", "displayName": "Ada Fixture"});
-                (200, me.to_string())
-            }
+            ME => (200, serving.me.lock().unwrap().to_string()),
+            "/api/v1/me/initiatives" => (200, page(vec![], None)),
             PROJECTS => (200, page(serving.projects.lock().unwrap().clone(), None)),
-            GROUPS => match serving.list.load(Ordering::SeqCst) {
-                200 => serving.shown.answer(seen),
-                failed => (failed, "{}".into()),
+            GROUPS => match *serving.list.lock().unwrap() {
+                Some((status, body)) => (status, body.into()),
+                None => serving.shown.answer(seen),
             },
             path if path.contains("/workflow-states") => {
                 common_path("/api/v1/projects/SUB/workflow-states")
@@ -79,6 +90,7 @@ impl Fixture {
             client,
             hub,
         };
+        fixture.hub.stop_clock();
         let mut peer = fixture.server.peer();
         assert_eq!(after(&peer), None);
         fixture.ready(&mut peer, "a.1", false);
@@ -94,20 +106,27 @@ impl Fixture {
 
     fn reads(&self) -> Reads {
         let of = |path| self.server.count("GET", path);
-        [of(ME), of(PROJECTS), of(GROUPS), self.server.sent("GET")]
+        let parts = [of(ME), of(PROJECTS), of(GROUPS)];
+        let streams = of(super::UPDATES);
+        let rest = self.server.sent("GET") - streams - parts.iter().sum::<usize>();
+        [parts[0], parts[1], parts[2], rest]
     }
 
-    /// Ends the stream `peer` and opens the next one at `id`. Returns it, the
-    /// position that it was asked to go on from, and what was read for it.
-    /// The open issue is also read on the clock until the stream is ready.
-    fn renew(&self, peer: Peer, id: &str, resumed: bool) -> (Peer, String, [usize; 3]) {
-        peer.close();
-        let mut next = self.server.peer();
-        let after = after(&next).unwrap_or_default().to_owned();
+    /// The next stream ready at `id`, the position that it was asked to go on
+    /// from, and every read that was made for it.
+    fn next(&self, id: &str, resumed: bool) -> (Peer, Option<String>, Reads) {
+        let mut next = self.server.own_or_any_peer();
         let before = self.reads();
         self.ready(&mut next, id, resumed);
-        let now = self.reads();
-        (next, after, [0, 1, 2].map(|part| now[part] - before[part]))
+        let reads = since(before, self.reads());
+        let after = after(&next).map(str::to_owned);
+        (next, after, reads)
+    }
+
+    /// The same after the end of the stream `peer`.
+    fn renew(&self, peer: Peer, id: &str, resumed: bool) -> (Peer, Option<String>, Reads) {
+        peer.close();
+        self.next(id, resumed)
     }
 
     /// Waits until the hub has taken in everything that `peer` has sent.
@@ -117,27 +136,29 @@ impl Fixture {
         wait(&self.hub, |_| self.hub.inbox_hints() > heard);
         wait(&self.hub, |_| self.hub.idle());
     }
+
+    /// What the responder to other Spaces follows. They ask again, and Channels
+    /// for every fleet, when it moves.
+    fn told(&self) -> [u64; 3] {
+        let hub = &self.hub;
+        [
+            hub.reference_version(),
+            hub.hints(),
+            hub.directory_changes(),
+        ]
+    }
 }
 
-/// The person and the projects once, and the list with its two counts.
-const ALL: [usize; 3] = [1, 1, 3];
-const NOTHING: [usize; 3] = [0, 0, 0];
-
 #[test]
-fn a_renewal_that_resumes_reads_nothing_and_any_other_reads_everything() {
-    let (fixture, mut peer) = Fixture::live();
+fn a_renewal_that_resumes_reads_one_count_and_any_other_reads_everything() {
+    let (fixture, mut peer) = Fixture::live("organisation");
     // What the person may not see moves the position too.
     peer.at("a.2", "");
-    let hints = (fixture.hub.hints(), fixture.hub.inbox_hints());
+    let (told, inbox) = (fixture.told(), fixture.hub.inbox_hints());
     let read = fixture.hub.snapshot().updated_at();
     let (peer, after, reads) = fixture.renew(peer, "a.2", true);
-    assert_eq!((after.as_str(), reads), ("a.2", NOTHING));
-    // Once the stream is ready the clock reads nothing either.
-    wait(&fixture.hub, |_| fixture.hub.idle());
-    let quiet = fixture.reads();
-    std::thread::sleep(Duration::from_millis(700));
-    assert_eq!(fixture.reads(), quiet);
-    assert_eq!((fixture.hub.hints(), fixture.hub.inbox_hints()), hints);
+    assert_eq!((after.as_deref(), reads), (Some("a.2"), COUNT));
+    assert_eq!((fixture.told(), fixture.hub.inbox_hints()), (told, inbox));
     let snapshot = fixture.hub.snapshot();
     assert!(
         snapshot.updated_at() > read,
@@ -148,117 +169,123 @@ fn a_renewal_that_resumes_reads_nothing_and_any_other_reads_everything() {
 
     // Another process of the API, or one that has started again.
     let (_, after, reads) = fixture.renew(peer, "b.1", false);
-    assert_eq!((after.as_str(), reads), ("a.2", ALL));
-    assert_eq!(fixture.hub.hints(), hints.0 + 1);
-    fixture.hub.stop();
-}
-
-#[test]
-fn what_has_no_event_is_read_a_quarter_of_an_hour_after_the_last_full_read() {
-    let (fixture, peer) = Fixture::live();
-    fixture
-        .client
-        .features
-        .wait(QUARTER - Duration::from_secs(60));
-    let (peer, _, reads) = fixture.renew(peer, "a.1", true);
-    assert_eq!(reads, NOTHING);
-    fixture.client.features.wait(Duration::from_secs(60));
-    let (peer, _, reads) = fixture.renew(peer, "a.1", true);
-    assert_eq!(reads, ALL);
-    let (_, _, reads) = fixture.renew(peer, "a.1", true);
-    assert_eq!(reads, NOTHING);
+    assert_eq!((after.as_deref(), reads), (Some("a.2"), ALL));
+    assert_eq!(fixture.told(), [told[0], told[1] + 1, told[2] + 1]);
     fixture.hub.stop();
 }
 
 #[test]
 fn a_hint_that_came_just_before_the_end_is_read_on_the_next_stream() {
-    let (fixture, mut peer) = Fixture::live();
+    let (fixture, mut peer) = Fixture::live("organisation");
     let hint = payload("SUB-1", 2, "issue.changed");
     peer.at("a.2", &format!("event: issueChanged\ndata: {hint}\n"));
-    let (_, after, [me, projects, list]) = fixture.renew(peer, "a.2", true);
-    assert_eq!(after, "a.2", "it was taken in");
-    assert_eq!([me, projects, list], [0, 0, 3]);
+    let (_, after, reads) = fixture.renew(peer, "a.2", true);
+    assert_eq!(after.as_deref(), Some("a.2"), "it was taken in");
+    assert_eq!(reads, [0, 0, ALL[2] + COUNT[2], ALL[3]]);
     fixture.hub.stop();
 }
 
 #[test]
-fn a_read_that_failed_is_made_up_for_by_the_next_stream() {
-    let (fixture, mut peer) = Fixture::live();
-    fixture.api.list.store(503, Ordering::SeqCst);
-    let before = fixture.reads()[2];
-    let hint = payload("SUB-1", 2, "issue.changed");
-    peer.at("a.2", &format!("event: issueChanged\ndata: {hint}\n"));
-    wait(&fixture.hub, |_| fixture.reads()[2] > before);
-    wait(&fixture.hub, |_| fixture.hub.idle());
-    fixture.api.list.store(200, Ordering::SeqCst);
-    let (peer, _, reads) = fixture.renew(peer, "a.2", true);
-    assert_eq!(reads, ALL);
-    assert_eq!(fixture.renew(peer, "a.2", true).2, NOTHING);
-    fixture.hub.stop();
+fn a_read_that_failed_or_broke_off_is_made_up_for_by_the_next_stream() {
+    for failure in [(503, "{}"), (200, "{\"groupBy\":")] {
+        let (fixture, mut peer) = Fixture::live("organisation");
+        *fixture.api.list.lock().unwrap() = Some(failure);
+        let before = fixture.reads()[2];
+        let hint = payload("SUB-1", 2, "issue.changed");
+        peer.at("a.2", &format!("event: issueChanged\ndata: {hint}\n"));
+        wait(&fixture.hub, |_| fixture.reads()[2] > before);
+        wait(&fixture.hub, |_| fixture.hub.idle());
+        *fixture.api.list.lock().unwrap() = None;
+        let (peer, _, reads) = fixture.renew(peer, "a.2", true);
+        assert_eq!(reads, ALL, "{failure:?}");
+        assert_eq!(fixture.renew(peer, "a.2", true).2, COUNT);
+        fixture.hub.stop();
+    }
 }
 
 #[test]
-fn a_project_that_is_added_starts_from_before_it_was_read() {
-    let (fixture, mut peer) = Fixture::live();
+fn a_project_that_is_added_is_read_however_far_the_last_stream_was() {
+    let (fixture, mut peer) = Fixture::live("organisation");
     fixture.settle(&mut peer, "a.5");
-    let before = fixture.reads();
-    let query = ListQuery::default().project(Some("OPS"));
-    fixture.hub.activate(query).unwrap();
-    let mut both = fixture.server.peer();
+    let show = |project| {
+        let query = ListQuery::default().project(project);
+        fixture.hub.activate(query).unwrap();
+        wait(&fixture.hub, |now| !now.list_loading());
+        wait(&fixture.hub, |_| fixture.hub.idle());
+    };
+    show(None);
+    // The access that is known is compared all the same.
+    let (both, after, reads) = fixture.next("a.5", false);
     assert!(both.seen.path.contains("project=OPS&project=SUB"));
-    assert_eq!(after(&both), Some("a.1,a.5"));
-    fixture.ready(&mut both, "a.1", true);
-    let now = fixture.reads();
-    let read = [0, 1, 2].map(|part| now[part] - before[part]);
-    assert_eq!(read, [0, 0, 3], "the list that was chosen, once");
+    assert_eq!((after.as_deref(), reads), (Some(",a.5"), ALL));
+    let (both, after, reads) = fixture.renew(both, "a.6", true);
+    assert_eq!((after.as_deref(), reads), (Some("a.5"), NOTHING));
 
-    // The stream had only begun to send again what came after `a.1`.
-    let (peer, from, _) = fixture.renew(both, "a.5", true);
-    assert_eq!(from, "a.1");
-    // Fewer projects need no more than the last one.
-    fixture.hub.close_issue();
-    let mut one = fixture.server.peer();
-    assert!(!one.seen.path.contains("SUB"));
-    assert_eq!(after(&one), Some("a.5"));
-    drop(peer);
-    fixture.ready(&mut one, "a.5", true);
+    // Fewer projects need no more than the last one, which then says nothing
+    // of the others.
+    show(Some("SUB"));
+    let (one, after, reads) = fixture.next("a.6", true);
+    assert!(!one.seen.path.contains("OPS"));
+    assert_eq!((after.as_deref(), reads), (Some("a.6"), COUNT));
+    show(None);
+    let (_, after, _) = fixture.next("a.6", false);
+    assert_eq!(after.as_deref(), Some(",a.6"));
+    drop((both, one));
     fixture.hub.stop();
 }
 
 #[test]
-fn after_a_change_of_access_the_position_is_that_of_the_event() {
-    let (fixture, mut peer) = Fixture::live();
+fn after_a_change_of_access_or_account_the_stream_starts_afresh() {
+    let (fixture, mut peer) = Fixture::live("organisation");
     let before = fixture.reads();
     peer.at("a.2", ACCESS);
-    // This comes while everything is read again, and may be missed by that.
-    peer.at("a.3", NOTIFICATIONS);
-    let mut next = fixture.server.own_or_any_peer();
-    assert!(after(&next).unwrap().split(',').all(|id| id == "a.2"));
-    fixture.ready(&mut next, "a.2", true);
+    let mut peer = fixture.server.peer();
+    assert_eq!(after(&peer), None);
+    fixture.ready(&mut peer, "a.2", false);
     assert!(fixture.reads()[0] > before[0], "the change was read");
+
+    *fixture.api.me.lock().unwrap() = person("grace", "organisation");
+    fixture.hub.reload_projects().unwrap();
+    let next = fixture.server.peer();
+    assert_eq!(after(&next), None, "these events were another person's");
+    fixture.hub.stop();
+}
+
+#[test]
+fn access_that_was_taken_and_given_back_while_no_stream_was_open_is_read() {
+    let (fixture, peer) = Fixture::live("scoped");
+    let projects = std::mem::take(&mut *fixture.api.projects.lock().unwrap());
+    peer.close();
+    let waiting = fixture.server.peer();
+    fixture.hub.recheck_access_for_test();
+    wait(&fixture.hub, |now| {
+        now.projects().is_empty() && now.issue().is_some_and(|issue| issue.detail().is_some())
+    });
+    *fixture.api.projects.lock().unwrap() = projects;
+    // To the API, which sees the same access as at `a.1`, nothing happened.
+    let mut next = fixture.server.peer();
+    assert_eq!((after(&waiting), after(&next)), (Some("a.1"), None));
+    next.ready_at("a.1", false);
+    wait(&fixture.hub, |now| now.projects().len() == 2);
     fixture.hub.stop();
 }
 
 #[test]
 fn what_the_stream_does_not_cover_is_read_with_each_one() {
-    let (fixture, mut peer) = Fixture::live();
+    let (fixture, mut peer) = Fixture::live("organisation");
     *fixture.api.projects.lock().unwrap() = vec![project("SUB", true), project("OPS", false)];
     peer.at("a.2", DIRECTORY);
     // The open issue's project is archived, so that no stream can follow it.
-    let mut own = fixture.server.own_peer();
-    assert_eq!(after(&own), Some("a.2"));
-    fixture.ready(&mut own, "a.2", true);
-    own.close();
-    let mut next = fixture.server.own_peer();
-    let before = fixture.reads();
-    fixture.ready(&mut next, "a.2", true);
-    assert_eq!(fixture.reads()[0], before[0] + 1);
+    let (own, after, reads) = fixture.next("a.2", true);
+    assert!(!own.seen.path.contains("project="));
+    assert_eq!((after.as_deref(), reads), (Some("a.2"), ALL));
+    assert_eq!(fixture.renew(own, "a.2", true).2, ALL);
     fixture.hub.stop();
 }
 
 #[test]
 fn the_features_are_asked_for_again_only_after_a_gap() {
-    let (fixture, peer) = Fixture::live();
+    let (fixture, peer) = Fixture::live("organisation");
     let asks = || {
         let before = fixture.reads()[0];
         fixture.client.supports_document_comments().unwrap();
