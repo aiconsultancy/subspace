@@ -170,7 +170,7 @@ export function projectScopes(
  * out people whose only access is to a project, so it names the projects;
  * with organisation-wide access the API lists everyone whatever the
  * project, so it names none. Other projects are another list: until it
- * answers, the people of the last one stay, unless access changes.
+ * is read, the people of the last one stay, unless access changes.
  */
 function useProjectDirectory(
   projectKeys: readonly string[],
@@ -214,12 +214,10 @@ function useProjectDirectory(
     combine: (rest) => {
       const results = [...first, ...rest];
 
-      const waiting =
-        enabled &&
-        results.some(({ isPending, isFetched }) => isPending && !isFetched);
+      const unread = enabled && results.some(({ data }) => data === undefined);
 
       const people = new Map<string, UserChoice>(
-        waiting ? kept.map((person) => [person.id, person]) : [],
+        unread ? kept.map((person) => [person.id, person]) : [],
       );
 
       for (const person of results.flatMap(({ data }) => data?.items ?? []))
@@ -234,7 +232,7 @@ function useProjectDirectory(
 
       return {
         users: [...people.values()],
-        waiting,
+        unread,
         hasError: failed.length > 0,
         retrying: failed.some((result) => result.isFetching),
         retryFailed: () => {
@@ -246,7 +244,7 @@ function useProjectDirectory(
   });
 
   // An access change forgets the lists too, so people read before it do not return.
-  if (!directory.waiting && kept !== directory.users) setKept(directory.users);
+  if (!directory.unread && kept !== directory.users) setKept(directory.users);
 
   return directory;
 }

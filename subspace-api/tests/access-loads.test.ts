@@ -4,7 +4,7 @@ import { type Doc, documentsStack, type DocumentsStack, type Engine } from "./do
 import { testDatabase } from "./entra-stack";
 import { accessMode, initiativeGrants, projectGrants, statementTracer } from "./statement-tracer";
 
-type Issue = { id: string; identifier: string };
+type Issue = { id: string; identifier: string; parentId: string | null };
 type Me = { accessStatus: string; directory?: { items: { name: string }[] } };
 
 /** A read of the caller's initiatives alone, which scoped access already has in their grants. */
@@ -32,6 +32,7 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
     let work: { id: string; name: string };
     let tracker: Issue;
     let child: Issue;
+    let orphan: Issue;
     let page: Doc;
     let plan: { id: string; reference: string };
 
@@ -51,8 +52,15 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
       page = await api.create({ kind: "project", ...project }, "Page");
       const text = { type: "spec", title: "Plan", content: "Text." };
       plan = await api.post(`/issues/${child.id}/documents`, text, api.admin, 201);
-      for (const name of ["First", "Second"]) {
-        const definition = { version: 2, tab: "all", projectId: project.id };
+      // A project that the viewer cannot see, with the tracker of an issue that they can.
+      const hidden = await api.project("HID", null);
+      const secret = await issue("Secret", { projectId: hidden.id, type: "tracker" });
+      orphan = await issue("Orphan", { parentId: secret.id });
+      for (const [name, projectId] of [
+        ["First", project.id],
+        ["Second", undefined],
+      ] as const) {
+        const definition = { version: 2, tab: "all", projectId };
         await api.post(
           "/issue-views",
           { name, visibility: "personal", definition },
@@ -93,6 +101,15 @@ for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
         `/issues?parentFor=${child.identifier}`,
       );
       expect(identifiers(parents)).toContain(tracker.identifier);
+    });
+
+    test("an issue's row without the parent that the reader cannot see", async () => {
+      type Groups = { groups: { items: Issue[] }[] };
+      const parent = (rows: Issue[]) => rows.find(({ id }) => id === orphan.id)?.parentId;
+      const list = await loadsAccessOnce<{ items: Issue[] }>("/issues");
+      const { groups } = await loadsAccessOnce<Groups>("/issues/groups?project=NAV&groupBy=state");
+      const grouped = groups.flatMap(({ items }) => items);
+      expect([parent(list.items), parent(grouped)]).toEqual([null, null]);
     });
 
     test("saved views, whatever their number", async () => {

@@ -104,6 +104,17 @@ describe("the people of the chosen projects", () => {
     expect(result.current.length).toBeLessThan(before.length);
   });
 
+  it("stay when the list of other projects fails", async () => {
+    const { result, choose, settled } = await showPeople(["PLAT", "MOB"]);
+    const before = result.current;
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+    choose(["LEG"]);
+    await settled();
+
+    expect(before.length).toBeGreaterThan(1);
+    expect(result.current).toStrictEqual(before);
+  });
+
   it("go at once when access changes", async () => {
     const { services, result, choose } = await showPeople(["PLAT", "MOB"]);
     expect(result.current).not.toStrictEqual([]);
