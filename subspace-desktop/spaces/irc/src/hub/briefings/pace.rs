@@ -26,8 +26,9 @@ pub(super) struct Pace {
     /// Whether the stream announces changes at the moment. An older API's
     /// never does.
     announcing: bool,
-    /// The fleets that it announces to this person.
-    pub(super) operated: BTreeSet<String>,
+    /// The fleets that it announces to this person, which can be none, once
+    /// that is known.
+    pub(super) operated: Option<BTreeSet<String>>,
     /// When it stopped announcing each of them. It opens again within seconds,
     /// so their clock starts here and not at their last read, which may be
     /// long ago.
@@ -127,7 +128,7 @@ impl Feed {
                 self.pace.announcing = true;
                 self.pace.lost.clear();
                 // A read of them that failed is tried again.
-                return self.pace.operated.is_empty();
+                return self.pace.operated.is_none();
             }
         }
         false
@@ -169,7 +170,10 @@ impl Feed {
     /// Whether the API would have said so, had `fleet` changed since its read.
     pub(super) fn announced(&self, fleet: &str) -> bool {
         let pace = &self.pace;
-        pace.announcing && pace.operated.contains(fleet) && !self.failed_reads.contains(fleet)
+        let operated = pace.operated.as_ref();
+        pace.announcing
+            && operated.is_some_and(|fleets| fleets.contains(fleet))
+            && !self.failed_reads.contains(fleet)
     }
 
     /// The fleets to read now.

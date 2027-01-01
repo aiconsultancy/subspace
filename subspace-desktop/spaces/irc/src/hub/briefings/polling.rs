@@ -91,7 +91,7 @@ pub(super) fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &C
     let read = cx.background_spawn(async move { client.announced_fleets() });
     hub.briefings.pace.roles = Some(cx.spawn(async move |this, cx| {
         // Without an answer every fleet stays on the clock.
-        let operated = read.await.unwrap_or_default();
+        let operated = read.await.ok();
         _ = this.update(cx, |hub, _| hub.briefings.pace.operated = operated);
     }));
 }

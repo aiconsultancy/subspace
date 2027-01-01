@@ -118,7 +118,7 @@ impl Session {
     fn hear(&mut self, update: ChannelUpdate) {
         if self.feed.hear(update, self.now) {
             let operated = self.operated.iter().map(|fleet| fleet.to_string());
-            self.feed.pace.operated = operated.collect();
+            self.feed.pace.operated = Some(operated.collect());
         }
     }
 
@@ -241,6 +241,8 @@ fn a_fleet_the_reader_only_observes_stays_on_the_clock() {
     session.hear(ChannelUpdate::Announcing);
     assert_eq!(session.run(1), FLEETS);
     assert_eq!(session.run(15), FLEETS);
+    let asks = session.feed.hear(ChannelUpdate::Resumed, session.now);
+    assert!(!asks, "that they operate none is known");
     // The reader's part in a fleet changes with their access.
     session.operated = &["borealis"];
     session.hear(ChannelUpdate::AccessChanged);
@@ -254,7 +256,7 @@ fn a_fleet_the_reader_only_observes_stays_on_the_clock() {
     assert!(session.run(9).is_empty());
     assert_eq!(session.run(1), ["borealis"]);
     // Nobody knew which they were, so the next stream asks.
-    session.feed.pace.operated.clear();
+    session.feed.pace.operated = None;
     session.operated = &FLEETS;
     session.hear(ChannelUpdate::Resumed);
     assert!(session.run(60).is_empty());

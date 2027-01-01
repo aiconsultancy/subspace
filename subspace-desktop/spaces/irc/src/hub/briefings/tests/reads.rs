@@ -22,7 +22,7 @@ fn announced_statuses_are_read_by_age_only_while_channels_shows(cx: &mut TestApp
         hub.briefings
             .apply([("aurora".into(), Ok(vec![fixture(None)]))].into());
         hub.briefings.hear(ChannelUpdate::Announcing, now);
-        hub.briefings.pace.operated = fleets.clone().into();
+        hub.briefings.pace.operated = Some(fleets.clone().into());
         hub.briefings.pace.begin(&fleets);
         assert!(hub.briefings.due(soon).is_empty());
         assert_eq!(hub.briefings.due(later), fleets);
@@ -121,7 +121,7 @@ fn a_sign_in_that_ended_hides_every_fleet_and_no_access_to_one_hides_that_one() 
     let mut feed = Feed::default();
     feed.rebind(Some(three_fleets()));
     feed.hear(ChannelUpdate::Announcing, Instant::now());
-    feed.pace.operated = fleets.iter().cloned().collect();
+    feed.pace.operated = Some(fleets.iter().cloned().collect());
     let read = |feed: &mut Feed, refusal: Option<Error>| {
         let reads = fleets.iter().map(|fleet| match refusal {
             Some(error) if fleet == "borealis" => (fleet.clone(), Err(error)),
@@ -232,7 +232,7 @@ fn a_stream_that_resumes_reads_only_the_fleet_whose_stopped_officer_announced_no
             stopped.freshness = "unverified".into();
             let stopped = ("borealis".into(), Ok(vec![stopped]));
             hub.briefings.apply([stopped].into());
-            hub.briefings.pace.operated = ["aurora", "borealis"].map(String::from).into();
+            hub.briefings.pace.operated = Some(["aurora", "borealis"].map(String::from).into());
             for update in [ChannelUpdate::Lost, ChannelUpdate::Resumed] {
                 hear(hub, &client, update, cx);
             }
@@ -244,5 +244,36 @@ fn a_stream_that_resumes_reads_only_the_fleet_whose_stopped_officer_announced_no
         let asked = mock.requests();
         let counts = asked.iter().filter(|request| request.path == COUNTS);
         assert_eq!(counts.count(), 1, "one call for all fleets");
+    }
+}
+
+#[gpui_kit::test]
+fn whoever_only_observes_is_asked_about_once_and_again_only_after_a_failure(
+    cx: &mut TestAppContext,
+) {
+    use crate::hub::briefings::polling::hear;
+    use subspace_api_client::channel_status::ChannelUpdate;
+
+    const FLEETS: &str = "/api/v1/me/fleets";
+    let (_board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
+    for (status, asked) in [(200, 1), (503, 2)] {
+        let (mock, client) = two_fleets(move |path| match path {
+            FLEETS => (
+                status,
+                r#"{"items":[{"id":"aurora","role":"observer"}]}"#.into(),
+            ),
+            _ => (200, r#"{"items":[]}"#.into()),
+        });
+        for update in [
+            ChannelUpdate::Announcing,
+            ChannelUpdate::Lost,
+            ChannelUpdate::Resumed,
+        ] {
+            hub.update(cx, |hub, cx| hear(hub, &client, update, cx));
+            cx.run_until_parked();
+        }
+        let requests = mock.requests();
+        let roles = requests.iter().filter(|request| request.path == FLEETS);
+        assert_eq!(roles.count(), asked, "{status}");
     }
 }
