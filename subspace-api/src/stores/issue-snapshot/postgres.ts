@@ -42,6 +42,28 @@ import { snapshotQueries, trackerProgressClassifications } from "./query";
 type PgDatabase = (typeof Database)["Service"];
 type ReadableProjects = ReturnType<typeof readableProjectIds>;
 
+const tables = {
+  issues,
+  issueLabels,
+  labels,
+  comments,
+  todos,
+  issueActivity,
+  issueRelations,
+  states,
+  pullRequestLinks,
+  pullRequests,
+  projectRepositories,
+};
+
+/** Binds the issues as arrays, as a cycle can hold more of them than one statement has parameters. */
+export const snapshotCountsPostgres = (
+  organisationId: string,
+  ids: readonly string[],
+  parents: readonly string[],
+  visible: ReadableProjects | undefined,
+) => snapshotQueries(tables, organisationId).counts(postgresIdArray, ids, parents, visible);
+
 function readPostgresIssueFacts(
   db: PgDatabase,
   member: Member,
@@ -53,25 +75,10 @@ function readPostgresIssueFacts(
   return Effect.gen(function* () {
     if (!ids.length) return emptySnapshotFacts;
     const organisationId = member.organisationId;
-    const facts = snapshotQueries(
-      {
-        issues,
-        issueLabels,
-        labels,
-        comments,
-        todos,
-        issueActivity,
-        issueRelations,
-        states,
-        pullRequestLinks,
-        pullRequests,
-        projectRepositories,
-      },
-      organisationId,
-    );
+    const facts = snapshotQueries(tables, organisationId);
     const parents = snapshotParentIds(rows);
     const { rows: counts } = yield* db.execute<SnapshotCount>(
-      facts.counts(postgresIdArray, ids, parents, visible),
+      snapshotCountsPostgres(organisationId, ids, parents, visible),
     );
     const labelRows = yield* db
       .select({ issueId: issueLabels.issueId, label: labels })

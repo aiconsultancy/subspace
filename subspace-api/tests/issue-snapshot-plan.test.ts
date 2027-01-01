@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
-import { postgresIdArray, sqliteReferenceIds } from "../src/db/reference-ids";
+import { sqliteReferenceIds } from "../src/db/reference-ids";
 import { openSqlite } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
-import * as postgres from "../src/schema";
+import { snapshotCountsPostgres } from "../src/stores/issue-snapshot/postgres";
 import { snapshotQueries } from "../src/stores/issue-snapshot/query";
 import { headRowsQuery } from "../src/stores/issue-snapshot/sqlite";
 import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
@@ -62,8 +62,6 @@ test("SQLite finds the blockers and the parents of a page by their IDs", () =>
 
 test("PostgreSQL binds the issues of a page as arrays, as a cycle can hold any number", () => {
   const bound = (ids: string[]) =>
-    new PgDialect().sqlToQuery(
-      snapshotQueries(postgres, ORG).counts(postgresIdArray, ids, [], undefined),
-    ).params.length;
+    new PgDialect().sqlToQuery(snapshotCountsPostgres(ORG, ids, [], undefined)).params.length;
   expect(bound([ISSUE_A, ISSUE_B])).toBe(bound([ISSUE_A]));
 });

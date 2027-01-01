@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { Tracer } from "effect";
+import { Option, Tracer } from "effect";
 import {
   documentsStack,
   type Caller,
@@ -27,6 +27,11 @@ const shown = ({ id, mentions, media }: Comment) => ({
 });
 type Page<T> = { items: T[]; nextCursor: string | null };
 type Shown = ReturnType<typeof shown>;
+
+/** Whether a span belongs to an HTTP request, and not to a job that runs in the background. */
+const ofRequest = (span: Tracer.AnySpan): boolean =>
+  span._tag === "Span" &&
+  (span.kind === "server" || (Option.isSome(span.parent) && ofRequest(span.parent.value)));
 
 const uuid = (value: number) => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
 /** Enough people for twelve comments to name more than 500, each of them 50 of its own. */
@@ -140,7 +145,7 @@ for (const engine of ["sqlite", "postgres"] as const) {
     async function read<T>(path: string, by: Caller) {
       const spans: Tracer.Span[] = (traced = []);
       const body = await stack.call<T>(200, path, by).finally(() => (traced = null));
-      const statements = spans.flatMap((span) => {
+      const statements = spans.filter(ofRequest).flatMap((span) => {
         const text = span.attributes.get("db.query.text");
         return typeof text === "string" ? [text] : [];
       });
