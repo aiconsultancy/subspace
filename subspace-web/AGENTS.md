@@ -161,9 +161,9 @@ mise run e2e        # when routes, the shell or the theme change
   ends with `services.sessionResets`. Access resets run on every access change
   and whenever a session ends (sign-out, expiry, a refused paired key) or
   a different account signs in. An access change also forgets the kinds of
-  record listed in `app/access-reads.ts`. Other queries are read again with
-  the old answer on screen until then, so add each new kind of record there.
-  The end of a session clears the whole query cache.
+  record listed in `app/access-reads.ts`. A new query that no reset clears is
+  only read again, with the old answer on screen until then, so add each new
+  kind of record there. The end of a session clears the whole query cache.
 - **Tokens.** Get a bearer token from `services.auth.getAccessToken()` for
   each request, through the API client or the live stream; never cache or
   reuse one. A paired browser's token is valid for one request. Tokens and
