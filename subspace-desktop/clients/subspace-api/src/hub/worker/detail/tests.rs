@@ -1,6 +1,10 @@
 mod relations;
 
-use super::{children, loaded, recheck::recheck, relations};
+use super::{
+    children, loaded,
+    recheck::{Held, recheck, take_recheck},
+    relations,
+};
 use crate::{
     IssueQuery, PageRequest,
     hub::{
@@ -154,19 +158,46 @@ fn shown(hub: &Hub) -> Shown {
 }
 
 fn reread(hub: &Hub) {
-    let job = Job::new(&lock(&hub.0.state), Task::Recheck("SUB-1".into()));
+    reread_as(Task::Recheck, hub);
+}
+
+fn reread_as(task: fn(String) -> Task, hub: &Hub) {
+    let job = Job::new(&lock(&hub.0.state), task("SUB-1".into()));
     recheck(&hub.0, &job, "SUB-1");
 }
 
 #[test]
+fn a_detail_read_owes_no_other_when_the_person_paged_on_meanwhile() {
+    let served = Served::new();
+    let (_mock, hub) = opened(&served);
+    let tasks: [(fn(String) -> Task, bool); 2] =
+        [(Task::RecheckDetail, false), (Task::Recheck, true)];
+    for (task, owed) in tasks {
+        let mut state = lock(&hub.0.state);
+        let job = Job::new(&state, task("SUB-1".into()));
+        let read = serde_json::from_value(served.detail()).unwrap();
+        let before = ("SUB-1", Held::default());
+        take_recheck(&hub.0, &job, &mut state, before, read);
+        assert_eq!(state.live_reads.issue.pending(), owed);
+    }
+    hub.stop();
+}
+
+#[test]
 fn a_tail_child_edited_or_removed_below_an_unchanged_head_is_read_again() {
+    for task in [Task::Recheck, Task::RecheckDetail] {
+        tail_is_read_again(task);
+    }
+}
+
+fn tail_is_read_again(task: fn(String) -> Task) {
     let served = Served::new();
     let (_mock, hub) = opened(&served);
     // Both held cursors are used up: nothing else would read the tail.
     let (_, _, cursor, _, relation_cursor) = shown(&hub);
     assert_eq!((cursor, relation_cursor), (None, None));
     served.moved.store(true, Ordering::SeqCst);
-    reread(&hub);
+    reread_as(task, &hub);
     let (ids, titles, cursor, relations, relation_cursor) = shown(&hub);
     assert_eq!(ids, ["11", "12", "3"], "child 4 removed");
     assert_eq!(titles[2], "Edited elsewhere");

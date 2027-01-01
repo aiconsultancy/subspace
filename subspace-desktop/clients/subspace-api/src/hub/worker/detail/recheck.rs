@@ -20,6 +20,7 @@ use std::time::Instant;
 /// Collaboration writes keep the version, so an equal version is still
 /// taken; only a reply older than what is held is dropped.
 /// [`Task::RecheckDetail`] reads the detail and its pages, and nothing after.
+/// It leaves `updated_at`, at which others read what belongs to the issue.
 pub(in crate::hub::worker) fn recheck(shared: &Shared, job: &Job, identifier: &str) {
     let held = Held::of(&lock(&shared.state));
     let sent = Instant::now();
@@ -154,7 +155,7 @@ fn fill_page<T>(
     fill(&mut page.items, &mut page.next_cursor, extent, next, same)
 }
 
-fn take_recheck(
+pub(super) fn take_recheck(
     shared: &Shared,
     job: &Job,
     state: &mut State,
@@ -162,13 +163,16 @@ fn take_recheck(
     mut detail: crate::model::IssueDetail,
 ) {
     let (identifier, held) = read;
+    let whole = matches!(job.task, Task::Recheck(_));
     if !job.current(state) {
         return;
     }
     if Held::of(state) != held {
         // Paged further while this read was out: read again rather than
         // install a shorter page over rows the person asked for.
-        state.live_reads.issue.owe();
+        if whole {
+            state.live_reads.issue.owe();
+        }
         return;
     }
     let Some(issue) = state
@@ -196,11 +200,14 @@ fn take_recheck(
     let needs_relations = crate::hub::issue::retain_legacy_relations(shared, issue, &mut detail);
     issue.detail = Some(detail);
     super::replaced_pages(issue);
-    issue.updated_at = Some(Instant::now());
+    issue.confirmed_at = Some(Instant::now());
+    if whole {
+        issue.updated_at = issue.confirmed_at;
+    }
     if needs_relations {
         crate::hub::issue::queue_first_relations(shared, state);
     }
-    if matches!(job.task, Task::Recheck(_)) {
+    if whole {
         super::queue_rest(shared, state, identifier);
     }
     state.changed();

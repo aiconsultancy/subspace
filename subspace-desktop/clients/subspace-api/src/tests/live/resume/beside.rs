@@ -1,6 +1,6 @@
 //! What the open issue shows of others: no hint tells of a relation that was
 //! added from the other side, nor of a project that is not followed.
-use super::{ALL, Fixture, LiveStatus, RESUMED, payload, since, wait};
+use super::{ALL, Fixture, LiveStatus, NOTIFICATIONS, RESUMED, payload, since, wait};
 use crate::tests::live::{UPDATES, gate::Gate};
 
 impl Fixture {
@@ -24,11 +24,16 @@ impl Fixture {
 fn a_relation_from_the_other_side_is_there_with_the_next_stream() {
     let (fixture, peer) = Fixture::live("organisation");
     let (told, inbox) = (fixture.told(), fixture.hub.inbox_hints());
-    let read = || fixture.hub.snapshot().issue().unwrap().updated_at();
-    let before = read();
+    let times = || {
+        let snapshot = fixture.hub.snapshot();
+        let issue = snapshot.issue().unwrap();
+        (issue.updated_at(), issue.current_at())
+    };
+    let before = times();
     fixture.block();
     let (peer, _, reads) = fixture.renew(peer, "a.1", true);
-    assert!(fixture.blocked() && read() > before);
+    assert!(fixture.blocked() && times().1 > before.1);
+    assert_eq!(times().0, before.0, "what belongs to it is not read again");
     assert_eq!(reads, RESUMED);
     assert_eq!((fixture.told(), fixture.hub.inbox_hints()), (told, inbox));
 
@@ -57,6 +62,28 @@ fn a_hint_while_the_detail_is_read_has_the_whole_issue_read_after_it() {
     wait(&fixture.hub, |now| now.live() == LiveStatus::Live);
     wait(&fixture.hub, |_| fixture.hub.caught_up_after_ready());
     assert_eq!(since(before, fixture.reads())[3], RESUMED[3] + ALL[3]);
+    fixture.hub.stop();
+}
+
+#[test]
+fn a_stream_that_opens_while_the_issue_is_read_asks_for_nothing_more() {
+    let (fixture, peer) = Fixture::live("organisation");
+    let (gate, hold) = Gate::new();
+    *fixture.api.hold.lock().unwrap() = Some(("/issues/SUB-1", hold));
+    let before = fixture.reads();
+    peer.close();
+    let mut next = fixture.server.peer();
+    next.ready_at("a.1", true);
+    gate.holds(1);
+    next.close();
+    let mut last = fixture.server.peer();
+    let heard = fixture.hub.inbox_hints();
+    last.ready_at("a.1", true);
+    last.at("a.2", NOTIFICATIONS);
+    wait(&fixture.hub, |_| fixture.hub.inbox_hints() > heard);
+    drop(gate);
+    wait(&fixture.hub, |_| fixture.hub.caught_up_after_ready());
+    assert_eq!(since(before, fixture.reads())[3], RESUMED[3]);
     fixture.hub.stop();
 }
 

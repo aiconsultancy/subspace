@@ -202,18 +202,17 @@ fn base_summary(snapshot: &IrcSnapshot, card: &ReferenceCard) -> IssueSummary {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::Sender;
-
     use gpui_kit::{AppContext as _, Context, Entity, TestAppContext, VisualTestContext};
-    use subspace_api_client::{Client, ListQuery, hub::Hub, initiatives::Catalog};
+    use subspace_api_client::{hub::Hub, initiatives::Catalog};
     use subspace_framework::contracts::issues::{Changed, ResolutionState};
     use subspace_framework::dashboard::{
         Dashboard as _,
         contracts::{self, BoardContracts, Declaration},
     };
 
-    use crate::tests::offline::{
-        Offline, board_with_hub, offline, offline_with_headers, settle_board, wait_for,
+    use crate::tests::{
+        offline::{Offline, board_with_hub, offline, settle_board, wait_for},
+        renewal::{QUIET, streaming},
     };
 
     fn listed<'a>(
@@ -245,28 +244,6 @@ mod tests {
         hub.stop();
     }
 
-    /// A hub that shows a list. Each of its streams ends at once, and the next
-    /// one waits for what the test sends.
-    fn streaming() -> (Sender<&'static str>, Offline, Hub) {
-        let (streams, next) = std::sync::mpsc::channel();
-        let next = std::sync::Mutex::new(next);
-        let fixture = offline_with_headers(move |request| {
-            let path = request.path.strip_prefix("/api/v1/updates?")?;
-            if !path.starts_with("project=") {
-                return Some((404, Vec::new(), "{}".into()));
-            }
-            let stream: &str = next.lock().unwrap().recv().unwrap_or_default();
-            let headers = vec![("content-type".into(), "text/event-stream".into())];
-            Some((200, headers, stream.into()))
-        });
-        let client = Client::loopback(&format!("{}/api", fixture.mock.base_url()), None).unwrap();
-        let hub = Hub::from_client(client, "Subspace API");
-        let list = ListQuery::default().project(Some("SUB"));
-        hub.activate(list).unwrap();
-        wait_for(|| hub.snapshot().list().is_some());
-        (streams, fixture, hub)
-    }
-
     #[gpui_kit::test]
     fn other_spaces_hear_of_a_hint_and_not_of_a_stream_that_goes_on(cx: &mut TestAppContext) {
         const LISTENER: BoardContracts =
@@ -276,12 +253,7 @@ mod tests {
             "event: issueChanged\ndata: {\"projectKey\":\"SUB\",\"issueId\":\"1\",",
             "\"identifier\":\"SUB-1\",\"version\":2}\nid: a.2\n\n",
         );
-        // The Inbox alone hears of a notification.
-        const QUIET: &str = concat!(
-            "event: ready\ndata: {\"badges\":true,\"resumed\":true}\nid: a.2\n\n",
-            "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\nid: a.3\n\n",
-        );
-        let (streams, _fixture, hub) = streaming();
+        let (streams, _fixture, hub) = streaming(|_| None);
         let (responder, heard) = cx.update(|cx| {
             let boards = [
                 (crate::ID, crate::Issues::contracts()),

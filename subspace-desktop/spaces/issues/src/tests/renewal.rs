@@ -1,0 +1,114 @@
+//! The Space while the hub's stream is opened again and nothing was missed.
+
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{RecvTimeoutError, Sender, channel},
+};
+use std::time::Duration;
+
+use gpui_kit::TestAppContext;
+use serde_json::json;
+use subspace_api_client::{Client, ListQuery, hub::Hub};
+use subspace_framework::client_test_support::Request;
+use subspace_framework::dashboard::Dashboard as _;
+
+use super::offline::{Offline, offline_with_headers, settle_board, wait_for};
+use super::{click_id, has, render};
+
+/// How often a stream that waits looks whether another has opened.
+const TURN: Duration = Duration::from_millis(10);
+
+/// A stream that goes on from `a.2`. The Inbox alone hears of a notification.
+pub(crate) const QUIET: &str = concat!(
+    "event: ready\ndata: {\"badges\":true,\"resumed\":true}\nid: a.2\n\n",
+    "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\nid: a.3\n\n",
+);
+
+/// A hub that shows a list. Each of its streams ends at once, and the next
+/// one waits for what the test sends, unless yet another has taken its place.
+pub(crate) fn streaming(
+    custom: impl Fn(&Request) -> Option<(u16, String)> + Send + Sync + 'static,
+) -> (Sender<&'static str>, Offline, Hub) {
+    let (streams, next) = channel();
+    let (next, opened) = (Mutex::new(next), AtomicUsize::new(0));
+    let fixture = offline_with_headers(move |request| {
+        let Some(path) = request.path.strip_prefix("/api/v1/updates?") else {
+            return custom(request).map(|(status, body)| (status, Vec::new(), body));
+        };
+        if !path.starts_with("project=") {
+            return Some((404, Vec::new(), "{}".into()));
+        }
+        let this = opened.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut stream = Err(RecvTimeoutError::Timeout);
+        while stream == Err(RecvTimeoutError::Timeout) && this == opened.load(Ordering::SeqCst) {
+            stream = next.lock().unwrap().recv_timeout(TURN);
+        }
+        let stream: &str = stream.unwrap_or_default();
+        let headers = vec![("content-type".into(), "text/event-stream".into())];
+        Some((200, headers, stream.into()))
+    });
+    let client = Client::loopback(&format!("{}/api", fixture.mock.base_url()), None).unwrap();
+    let hub = Hub::from_client(client, "Subspace API");
+    let list = ListQuery::default().project(Some("SUB"));
+    hub.activate(list).unwrap();
+    wait_for(|| hub.snapshot().list().is_some());
+    (streams, fixture, hub)
+}
+
+#[gpui_kit::test]
+fn what_belongs_to_the_open_issue_stays_as_it_was_read(cx: &mut TestAppContext) {
+    let (streams, fixture, hub) = streaming(|request| {
+        let (path, query) = request.path.split_once('?').unwrap_or((&request.path, ""));
+        let document = |id: &str| json!({"id":id,"title":"Sample guide","revision":1});
+        let page = match path {
+            "/api/v1/issues/1/documents" if query.contains("cursor=second") => {
+                json!({"items":[document("document-2")],"nextCursor":null})
+            }
+            "/api/v1/issues/1/documents" => {
+                json!({"items":[document("document-1")],"nextCursor":"second"})
+            }
+            // A read that failed would have the stream read everything.
+            "/api/v1/notifications/unread-counts" => json!({"total":0,"groups":[]}),
+            _ => return None,
+        };
+        Some((200, page.to_string()))
+    });
+    let (board, cx) = super::mount(cx);
+    cx.executor().allow_parking();
+    let address = format!("{}/api", fixture.mock.base_url());
+    cx.update(|window, cx| {
+        crate::link::install(cx, hub.clone(), Some(address));
+        board.update(cx, |board, cx| {
+            board.set_project(crate::model::ProjectScope::Project("SUB".into()), cx);
+            board.activate(window, cx);
+            board.open_detail("SUB-1".into(), cx);
+        });
+    });
+    let read_at = |board: &crate::Issues| board.issue_view.snapshot.as_ref()?.updated_at();
+    settle_board(&board, cx, |board| {
+        read_at(board).is_some() && board.issue_view.documents.has_rows()
+    });
+    render(cx);
+    cx.update(|window, cx| click_id(window, "issue-documents-more", cx));
+    settle_board(&board, cx, |board| !board.issue_view.documents.has_more());
+    let asked = || {
+        let requests = fixture.mock.requests();
+        let of = |part: &str| requests.iter().filter(|it| it.path.contains(part)).count();
+        [of("/documents"), of("/evidence")]
+    };
+    let before = asked();
+    assert!(before.iter().all(|count| *count > 0), "{before:?}");
+
+    let current = |board: &crate::Issues| board.issue_view.snapshot.as_ref()?.current_at();
+    let shown = board.read_with(cx, |board, _| (read_at(board), current(board)));
+    streams.send(QUIET).unwrap();
+    settle_board(&board, cx, |board| current(board) > shown.1);
+    render(cx);
+    assert_eq!(board.read_with(cx, |board, _| read_at(board)), shown.0);
+    assert_eq!(asked(), before);
+    for id in ["issue-document:document-1", "issue-document:document-2"] {
+        assert!(has(cx, id), "{id}");
+    }
+    hub.stop();
+}

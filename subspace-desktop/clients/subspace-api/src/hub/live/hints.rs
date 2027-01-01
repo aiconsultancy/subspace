@@ -137,9 +137,13 @@ pub(in crate::hub) fn reread_issue(shared: &Shared, state: &mut State) {
 
 /// The same for its detail alone. Not every change in what it shows of other
 /// issues is told: a relation that was added from the other side is not, nor
-/// is a sub-issue in a project that the stream does not follow.
+/// is a sub-issue in a project that the stream does not follow. A read that is
+/// out will do, as the next stream asks again.
 pub(super) fn reread_detail(shared: &Shared, state: &mut State) {
-    reread(shared, state, Task::RecheckDetail);
+    let key = state.issue_key();
+    if !state.live_reads.issue.out(key, Instant::now()) {
+        reread(shared, state, Task::RecheckDetail);
+    }
 }
 
 fn reread(shared: &Shared, state: &mut State, task: fn(String) -> Task) {

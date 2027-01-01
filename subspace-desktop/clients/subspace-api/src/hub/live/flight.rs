@@ -18,12 +18,16 @@ pub(in crate::hub) struct Flight {
 }
 
 impl Flight {
+    /// Whether a read for `key` is out.
+    pub(in crate::hub) fn out(&self, key: ReadKey, now: Instant) -> bool {
+        self.busy.is_some_and(|(held, since)| {
+            held == key && now.saturating_duration_since(since) < STUCK
+        })
+    }
+
     /// True when a read may start now; otherwise one trailing read is owed.
     pub(in crate::hub) fn begin(&mut self, key: ReadKey, now: Instant) -> bool {
-        let busy = self.busy.is_some_and(|(held, since)| {
-            held == key && now.saturating_duration_since(since) < STUCK
-        });
-        if busy {
+        if self.out(key, now) {
             self.again = true;
             return false;
         }
