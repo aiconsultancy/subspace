@@ -359,7 +359,8 @@ of this holds. Otherwise everything is read, as with the first one.
 - It is for the same account and access (`ScopeGeneration`). Any other starts
   without an ID, also when access was taken and given back in between.
 - No read of the sign-in has failed since the last stream opened. An answer that
-  broke off has failed too.
+  broke off has failed too. The list of a project's evidence does not count, as
+  that view has a refresh of its own.
 - It is not the fifth in a row, which comes about every 15 minutes. Names, new
   people, a project's new lead and uploads send no event and are that old at
   most. So is the progress of a tracker in the list whose sub-issues are in
