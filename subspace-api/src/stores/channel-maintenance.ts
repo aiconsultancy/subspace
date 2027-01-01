@@ -99,6 +99,7 @@ type Pull = {
   verdict: string | null;
 };
 const isPull = (a: Ask) => a.kind === "merge" || a.kind === "review";
+
 const isClosed = (p: Pull, a: Ask) =>
   p.state !== "open" ||
   (a.kind === "review" &&
@@ -154,8 +155,17 @@ export function disposition(a: SavedAsk, pulls: readonly Pull[]) {
   return links.some((p) => isClosed(p, a)) ? "satisfied" : "open";
 }
 
+export function requestStatus(ask: SavedAsk, pulls: readonly Pull[] | undefined) {
+  return ask.issue && !pulls ? "unverified" : disposition(ask, pulls ?? []);
+}
+
+export const requestId = (shipId: string | null, id: string) =>
+  `request:${shipId ?? "starbase"}:${id}`;
+
 export type RequestLedger = {
   actions: SavedAsk[];
+  // Digest of what readers saw at the last check. A renewal announces a change.
+  seen?: string;
   cursor?: {
     request: string;
     receipt: {

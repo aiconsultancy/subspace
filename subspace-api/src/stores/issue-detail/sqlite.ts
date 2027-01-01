@@ -2,30 +2,32 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Effect } from "effect";
 import { type SqliteDatabase, sqliteReadSnapshot } from "../../db/sqlite";
 import {
+  cycles,
   issueAliases,
   issueRelations,
   issueSubscriptions,
   issues,
   projects,
+  states,
 } from "../../db/sqlite-schema";
 import type { RelationQuery } from "../../issue-contract";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../../initiative-policy";
 import { cursorAnchor } from "../../paging";
 import { problem } from "../../problems";
-import { readHumanApprovalStatusWith } from "../human-approvals/policy";
+import { isFrontendWork, readHumanApprovalStatusWith } from "../human-approvals/policy";
 import { humanApprovalReadsSqlite } from "../human-approvals/sqlite";
 import type { SqliteIssueTransaction } from "../issue-activity/sqlite";
 import { readableIssuesSqlite } from "../issue-list/references";
 import { issueCursorScope } from "../issue-page/cursor";
-import { issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
+import { issueJoinsSqlite, issuePageSqlite, joinedIssuesSqlite } from "../issue-page/sqlite";
 import { selectLinkedRelationsSqlite } from "../issue-relations/sqlite";
 import { relationFilters } from "../issue-relations/selection";
-import { duplicateTargetQuery } from "../issue-relations/query";
+import { duplicateTarget } from "../issue-relations/query";
 import { issueSnapshotSqlite } from "../issue-snapshot/sqlite";
 import { issueSummariesInOrder } from "../issue-summary/summary";
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
-import { issueLookup } from "../issue-lookup/query";
+import { issueByReference } from "../issue-lookup/query";
 import { todoDtosWith } from "../todos/policy";
 import { sqliteTodoReadStore } from "../todos/sqlite";
 import {
@@ -58,25 +60,39 @@ function loadDetail(
     const org = member.organisationId;
     const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
     const readable = visibleProjectFilter(policy, projects.id, projects.initiativeId);
-    const row = yield* issueLookup(
-      issues,
-      issueAliases,
-      (where) => joinedIssuesSqlite(tx, org).where(where),
-      (where) => tx.select({ id: issueAliases.issueId }).from(issueAliases).where(where),
-      org,
-      reference,
-      readable,
-    );
+    const joins = issueJoinsSqlite(org);
+    const [row] = yield* tx
+      .select({
+        issue: issues,
+        project: projects,
+        state: states,
+        cycle: cycles,
+        duplicateId: duplicateTarget({ issueRelations, issues }, org),
+        subscription: {
+          subscribed: issueSubscriptions.subscribed,
+          explicitChoice: issueSubscriptions.explicitChoice,
+        },
+      })
+      .from(issues)
+      .innerJoin(projects, joins.project)
+      .innerJoin(states, joins.state)
+      .leftJoin(cycles, joins.cycle)
+      .leftJoin(
+        issueSubscriptions,
+        and(
+          eq(issueSubscriptions.organisationId, org),
+          eq(issueSubscriptions.issueId, issues.id),
+          eq(issueSubscriptions.userId, member.id),
+        ),
+      )
+      .where(and(issueByReference({ issues, issueAliases }, org, reference), readable));
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     const issue = row.issue;
     const issueId = issue.id;
-    const [duplicateLink] = yield* tx.all<{ id: string }>(
-      duplicateTargetQuery({ issueRelations }, org, issueId),
-    );
     const relations = yield* relationPageSqlite(tx, member, policy, issue.id, {
       limit: issueDetailRelationsLimit,
     });
-    const linkedIds = [issue.parentId, duplicateLink?.id, ...relations.ids].filter(
+    const linkedIds = [issue.parentId, row.duplicateId, ...relations.ids].filter(
       (target): target is string => Boolean(target),
     );
     const linked = linkedIds.length
@@ -102,25 +118,11 @@ function loadDetail(
       policy,
     );
     const todos = sqliteTodoReadStore(tx);
-    const [subscription] = yield* tx
-      .select({
-        subscribed: issueSubscriptions.subscribed,
-        explicitChoice: issueSubscriptions.explicitChoice,
-      })
-      .from(issueSubscriptions)
-      .where(
-        and(
-          eq(issueSubscriptions.organisationId, org),
-          eq(issueSubscriptions.issueId, issueId),
-          eq(issueSubscriptions.userId, member.id),
-        ),
-      )
-      .limit(1);
-    const detail = issueDetailDto(row, { rows: linked, duplicateId: duplicateLink?.id }, children, {
+    const detail = issueDetailDto(row, { rows: linked, duplicateId: row.duplicateId }, children, {
       snapshot,
       todos: yield* todoDtosWith(todos, org, yield* todos.rows(org, issueId)),
       relations: relations.page(issueSummariesInOrder(relations.ids, relationRows, snapshot)),
-      subscription,
+      subscription: row.subscription,
     });
     return { detail, row };
   });
@@ -137,6 +139,7 @@ export function getIssueSqlite(db: SqliteDatabase, member: Member, reference: st
                 humanApprovalReadsSqlite(tx, member),
                 row.issue,
                 row.project,
+                isFrontendWork(detail.labels),
               )
             : undefined;
         return { ...detail, humanApproval: visibleApprovalStatus(approval) };

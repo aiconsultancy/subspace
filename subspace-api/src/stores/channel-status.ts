@@ -5,6 +5,8 @@ import {
   fits,
   prepare,
   disposition,
+  requestStatus,
+  requestId,
   savedRequests,
   storeRequests,
   type Bindings,
@@ -12,7 +14,12 @@ import {
   type Maintenance,
   type Publication,
 } from "./channel-maintenance";
-import { digest, channelStatusSources, type SourceTx } from "../channel-status-sources";
+import {
+  digest,
+  channelStatusSources,
+  requestOwner,
+  type SourceTx,
+} from "../channel-status-sources";
 import type { Cutoff, Observations } from "./briefing-cutoff";
 import { briefingExcerpt, orderShips, starbaseRollup, shipStamp } from "./starbase-rollup";
 import { onBackend } from "../db/selected";
@@ -253,9 +260,6 @@ function covers(facts: Facts, bindings?: Bindings | null) {
 function valid(row: Stored, facts: Facts) {
   return row.audienceVersion === facts.audienceVersion && covers(facts, meta(row));
 }
-const requestIssues = (ledgers: Iterable<RequestLedger>) => [
-  ...new Set(Array.from(ledgers).flatMap((r) => r.actions.flatMap((a) => a.issueId ?? []))),
-];
 function observed(facts: Facts) {
   return digest([facts.sourceVersion, facts.fingerprint]);
 }
@@ -327,8 +331,7 @@ function observationsAt(
   return prior;
 }
 
-// A scheduled check and its retry checks share a single observation per
-// ship. Compute the live view only when the officer needs a fresh write token.
+// A scheduled check and its retry checks share a single observation per ship.
 function snapshots(
   sources: Effect.Success<ReturnType<typeof channelStatusSources>>,
   ship: string | null,
@@ -348,12 +351,7 @@ function snapshots(
     checked.set(id, snapshot);
     return snapshot;
   };
-  const liveSnapshot = (heads: Map<string, Stored>, officers: ReturnType<typeof officerMap>) =>
-    withShips(
-      sources.forShip(ship, previousPublication),
-      aggregate(heads, officers, sources.forShip),
-    );
-  return { facts, atTick, liveSnapshot };
+  return { facts, atTick };
 }
 
 // Only a previously incomplete ship can replace its publication after the cut-off.
@@ -467,30 +465,50 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
     if (!assignments.length) return yield* missing();
     const officers = officerMap(assignments);
     const saved = yield* savedRequests(tx, org, fleet);
-    const source = yield* channelStatusSources(tx, member, fleet, requestIssues(saved.values()));
     const heads = yield* currentHeads(tx, org, fleet);
+    // Without a publication or an officer's write token there is no work
+    // summary for this channel. Requests still need their own live bindings.
+    const observedChannels = [...officers].flatMap(([ship, officer]) =>
+      heads.has(keyOf(ship)) ||
+      (officer === member.id && member.keyCredential?.scopes.includes("api"))
+        ? [ship]
+        : [],
+    );
+    const addressedAsks = Array.from(officers, ([shipId, officer]) => {
+      const ledger = saved.get(keyOf(shipId));
+      if (!ledger) return [];
+      const own = member.id === officer && member.keyCredential?.scopes.includes("api");
+      const origin = own
+        ? requestOwner(fleet, member.id, shipId === null ? "rearAdmiral" : "captain", shipId)
+        : undefined;
+      return ledger.actions
+        .filter((ask) =>
+          member.agentRank
+            ? origin !== undefined && ask.origin === origin
+            : ask.assigneeId === member.id,
+        )
+        .map((ask) => ({ ask, shipId }));
+    }).flat();
+    const source = yield* channelStatusSources(
+      tx,
+      member,
+      fleet,
+      addressedAsks.map(({ ask }) => ask),
+      observedChannels.includes(null)
+        ? undefined
+        : observedChannels.filter((ship): ship is string => ship !== null),
+    );
     const uncertain = new Set<string | null>();
 
-    const actions = Array.from(officers, ([shipId, officer]) => {
-      return (saved.get(keyOf(shipId))?.actions ?? []).flatMap((a) => {
-        const addressed = member.agentRank
-          ? member.id === officer &&
-            a.origin === source.requestOwner(member.id) &&
-            member.keyCredential?.scopes.includes("api")
-          : member.id === a.assigneeId;
-        if (!addressed) return [];
-        const status =
-          a.issue && !source.bindings.some((w) => w.id === a.issueId && w.reference === a.issue)
-            ? "unverified"
-            : disposition(a, source.linked);
+    const actions = addressedAsks
+      .flatMap(({ ask, shipId }) => {
+        const status = requestStatus(ask, source.requestPulls(ask));
         if (status === "unverified" || status === "uncertain") {
           uncertain.add(shipId);
           uncertain.add(null);
         }
-        return status === "open" || status === "uncertain" ? [{ ...a, shipId }] : [];
-      });
-    })
-      .flat()
+        return status === "open" || status === "uncertain" ? [{ ...ask, shipId }] : [];
+      })
       .map(
         ({
           id,
@@ -504,7 +522,7 @@ function snapshot(tx: SourceTx, member: Member, fleet: string, now: number) {
           createdAt,
           reviewerLogin,
         }) => ({
-          id: member.agentRank ? id : `request:${shipId ?? "starbase"}:${id}`,
+          id: member.agentRank ? id : requestId(shipId, id),
           shipId,
           kind,
           reference,
@@ -762,7 +780,8 @@ export function reconcile<E = never>(
       tx,
       member,
       fleet,
-      requestIssues(ledger ? [ledger] : []),
+      ledger?.actions,
+      ship === null ? undefined : [ship],
     );
     const due = refresh || oldDue === null || now >= oldDue;
     // A delayed tick cannot consume a ship publication after its cut-off.
@@ -780,7 +799,7 @@ export function reconcile<E = never>(
             ...(yield* sources.changesAfter(cutoff)),
             prior: observationsAt(heads, officers, sources.audienceVersion),
           };
-    const { facts, atTick, liveSnapshot } = snapshots(sources, ship, prior, boundary);
+    const { facts, atTick } = snapshots(sources, ship, prior, boundary);
     // A scheduled check needs both the boundary and live publications to
     // distinguish a missed renewal from a later, unrelated update.
     const liveHeads = cutoff === undefined ? heads : yield* currentHeads(tx, org, fleet);
@@ -879,6 +898,19 @@ export function reconcile<E = never>(
         dependencies: source.authoredDependencies(maintenance.issueReferences),
       };
     }
+    // Readers follow the live view, whatever a scheduled batch covers. Captains
+    // announce their own briefings, so this leaves the ships' revisions out.
+    const current = cutoff === undefined ? facts : sources.forShip(ship);
+    // The bindings predate this write, which has just checked what it adds.
+    const written = new Set(write?.actions?.map((a) => a.id.toLowerCase()));
+    const seen = digest([
+      observed(current),
+      actions.map((a) =>
+        written.has(a.id)
+          ? disposition(a, sources.linked)
+          : requestStatus(a, sources.requestPulls(a)),
+      ),
+    ]);
     if (privateWrite) {
       const receipt = {
         changed: false as const,
@@ -890,6 +922,7 @@ export function reconcile<E = never>(
       };
       yield* storeRequests(tx, org, fleet, ship, {
         actions,
+        seen,
         cursor: { request: next?.request ?? turnRequest, receipt },
       });
       yield* announce;
@@ -925,7 +958,9 @@ export function reconcile<E = never>(
     // Every write advancing the cursor must touch the same row. Otherwise
     // concurrent first renewals and private turns can both claim version 1
     // on separate PostgreSQL snapshots without triggering a retry.
-    if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions });
+    if (changed || write) yield* storeRequests(tx, org, fleet, ship, { actions, seen });
+    else if (ledger?.seen !== seen)
+      yield* storeRequests(tx, org, fleet, ship, { ...ledger, actions, seen });
     const writeRevision = previous + Number(changed || !!write);
     // A ship can stay offline across several intervals. Hold only the most
     // recent tick so the rest of the fleet still advances on schedule.
@@ -936,7 +971,10 @@ export function reconcile<E = never>(
     const nextDueAt = nextDue === null ? null : new Date(nextDue).toISOString();
     // A scheduled batch can cover an older cut-off than the work visible
     // to the next officer edit. Issue the same write tokens as a live GET.
-    const live = conditioned && cutoff !== undefined ? liveSnapshot(liveHeads, officers) : source;
+    const live =
+      conditioned && cutoff !== undefined
+        ? withShips(current, aggregate(liveHeads, officers, sources.forShip))
+        : source;
     const receipt = {
       changed,
       revision,
@@ -950,7 +988,7 @@ export function reconcile<E = never>(
         : {}),
     };
     if (next) {
-      next.observations = source.observations;
+      next.observations = source.observations();
       next.receipt = receipt;
       next.retry = retry;
       next.batch =
@@ -972,7 +1010,7 @@ export function reconcile<E = never>(
       const state: Maintenance = next ?? {
         retry,
         authored: !!preserve,
-        observations: source.observations,
+        observations: source.observations(),
         trackerReplacement: replace || metadata?.trackerReplacement || !!retain,
         request: "",
         issueReferences: preserve ? metadata.issueReferences : [],
@@ -999,13 +1037,27 @@ export function reconcile<E = never>(
     } else {
       const maintenance =
         next ??
-        (metadata && (metadata.pendingOutcome !== pendingOutcome || retry || metadata.retry)
+        (metadata &&
+        (metadata.pendingOutcome !== pendingOutcome ||
+          digest(metadata.retry ?? null) !== digest(retry ?? null))
           ? { ...metadata, pendingOutcome, retry }
           : null);
-      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue},write_revision=${next ? writeRevision : prior.writeRevision},
-        maintenance=${maintenance ? JSON.stringify(maintenance) : prior.maintenance}
+      // Officers renew every minute. Leave the long maintenance text out of a
+      // quiet renewal: PostgreSQL stores a copy of every value it is given.
+      yield* query(sql`update channel_statuses set checked_at=${now}, next_due_at=${nextDue}
+        ${next ? sql`, write_revision=${writeRevision}` : sql``}
+        ${maintenance ? sql`, maintenance=${JSON.stringify(maintenance)}` : sql``}
         where organisation_id=${org} and fleet_id=${fleet} and channel_key=${key}
         and revision=${revision} returning revision`);
+      // Nothing that readers see has changed. A late officer still announces,
+      // as readers may have seen the lease expire before this check commits.
+      if (
+        !maintenance &&
+        ledger?.seen === seen &&
+        nextDue === oldDue &&
+        now - Number(prior.checkedAt) < 2 * minute
+      )
+        return receipt;
     }
     yield* announce;
     return receipt;
