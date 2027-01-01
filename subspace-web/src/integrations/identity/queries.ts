@@ -1,4 +1,8 @@
-import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  focusManager,
+  queryOptions,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 
 import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
 import { useServices } from "@/app/services-context.ts";
@@ -29,7 +33,13 @@ export function identityQuery(api: ApiClient) {
           return;
 
         if (items) client.setQueryData(initiativeArchiveKey, items);
-        else void client.invalidateQueries({ queryKey: initiativeArchiveKey });
+        else
+          void client.invalidateQueries({
+            queryKey: initiativeArchiveKey,
+            // As `refreshReads` does, which has no room in the entry bundle:
+            // a hidden tab reads once it is seen.
+            refetchType: focusManager.isFocused() ? "active" : "none",
+          });
       });
     },
     staleTime: 60_000,

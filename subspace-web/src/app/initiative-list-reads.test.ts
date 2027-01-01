@@ -1,6 +1,6 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { identityQuery } from "@/integrations/identity/queries.ts";
 import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
@@ -8,6 +8,7 @@ import { initiativesQuery } from "@/integrations/initiatives/queries.ts";
 import { openSession } from "@/test/live-session.ts";
 import { countRequests } from "@/test/live-transport.ts";
 import { server } from "@/test/msw-server.ts";
+import { setTab } from "@/test/tab.ts";
 
 /** Shows the person and the list of every initiative, which `/me` brings unless `directory` is null. */
 async function showInitiatives(directory: { items: object[] } | null) {
@@ -37,6 +38,10 @@ async function showInitiatives(directory: { items: object[] } | null) {
 const events = ["reconnect", "directoryChanged"] as const;
 
 describe("the list of every initiative", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each(events)("comes with the person after %s", async (event) => {
     const items = [{ id: "one" }];
     const { queryClient, stream, ...asked } = await showInitiatives({ items });
@@ -63,6 +68,29 @@ describe("the list of every initiative", () => {
       expect([asked.people(), asked.lists()]).toStrictEqual([1, 1]);
     },
   );
+
+  it("is not read by a hidden tab until that is seen", async () => {
+    const { queryClient, stream, ...asked } = await showInitiatives(null);
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+
+    queryClient.mount();
+    onTestFinished(() => {
+      queryClient.unmount();
+    });
+    server.use(
+      http.get("*/api/v1/me", async () => {
+        await promise;
+      }),
+    );
+    stream.directoryChanged();
+    await vi.waitFor(() => expect(asked.people()).toBe(1));
+    setTab("hidden");
+    resolve(undefined);
+    await vi.waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(asked.lists()).toBe(0);
+    setTab("visible");
+    await vi.waitFor(() => expect(asked.lists()).toBe(1));
+  });
 
   it.each(events)(
     "is read again after %s when an older read of it is under way",
