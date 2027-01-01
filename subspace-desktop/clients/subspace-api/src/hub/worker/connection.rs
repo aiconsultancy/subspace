@@ -110,7 +110,7 @@ fn access_catalogue(client: &crate::Client, me: &Me) -> Result<AccessCatalogue, 
 }
 
 fn initiatives_for(client: &crate::Client, me: &Me) -> Result<BTreeSet<String>, Error> {
-    if me.scoped_access().is_none() {
+    if me.sees_every_project() {
         return Ok(BTreeSet::new());
     }
     let initiatives = client.member_initiatives()?;
@@ -129,11 +129,11 @@ fn projects_for(client: &crate::Client, me: &Me) -> Result<Vec<Project>, Error> 
 }
 
 pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
-    let recheck = {
-        let state = lock(&shared.state);
-        let me = state.snapshot.me.as_ref();
-        !state.project_refresh.of_directory() && me.is_some_and(Me::supports_access_recheck)
-    };
+    let recheck = lock(&shared.state)
+        .snapshot
+        .me
+        .as_ref()
+        .is_some_and(Me::supports_access_recheck);
     if recheck {
         recheck_access(shared, job, revision);
         return;
@@ -158,9 +158,8 @@ pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
         return;
     }
     match read {
-        Ok(fresh) => {
-            state.member_initiatives = fresh.initiatives;
-            state.install_projects(fresh.projects);
+        Ok(projects) => {
+            state.install_projects(projects);
             state.changed();
         }
         Err(Doubt::Unread) => state.project_refresh.failed(Instant::now()),
@@ -193,20 +192,21 @@ impl From<Error> for Doubt {
 
 /// Reads the access and compares each part as soon as it is there, so that a
 /// change does not wait for what comes after it. Whoever sees every project has
-/// the same access when there is another one.
-fn read_access(shared: &Shared) -> Result<AccessCatalogue, Doubt> {
+/// the same access when there is another one. Returns the projects as they are.
+fn read_access(shared: &Shared) -> Result<Vec<Project>, Doubt> {
     let profile = shared.client.me();
     unchanged(person_holds(&lock(&shared.state), &profile))?;
     let me = profile?;
-    let every = me.is_admin || me.scoped_access().is_none();
     let projects = projects_for(&shared.client, &me)?;
-    unchanged(every || same_project_access(&lock(&shared.state).snapshot.projects, &projects))?;
-    let initiatives = initiatives_for(&shared.client, &me)?;
-    unchanged(every || lock(&shared.state).member_initiatives == initiatives)?;
-    Ok(AccessCatalogue {
-        projects,
-        initiatives,
-    })
+    if !me.sees_every_project() {
+        unchanged(same_project_access(
+            &lock(&shared.state).snapshot.projects,
+            &projects,
+        ))?;
+        let initiatives = initiatives_for(&shared.client, &me)?;
+        unchanged(lock(&shared.state).member_initiatives == initiatives)?;
+    }
+    Ok(projects)
 }
 
 fn unchanged(same: bool) -> Result<(), Doubt> {

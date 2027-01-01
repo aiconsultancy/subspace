@@ -20,8 +20,6 @@ pub(super) enum Reason {
     Opened,
     /// The last read failed for a moment, with nothing known to have changed.
     Failed,
-    /// A project was added, moved or archived for somebody who sees them all.
-    Directory,
 }
 
 #[derive(Default)]
@@ -29,9 +27,8 @@ pub(in crate::hub) struct ProjectRefresh {
     revision: u64,
     pending: Option<Reason>,
     /// A stream opened while a read was out, which may have been answered
-    /// before the access last changed, or the projects did. One more read
-    /// follows it. That of the access finds other projects as well.
-    next: Option<Reason>,
+    /// before the access last changed. One more read follows it.
+    opened: bool,
     /// When a missing project was last looked for.
     last: Option<Instant>,
     /// When to read again after a read that failed for a moment. Whichever
@@ -44,9 +41,7 @@ pub(in crate::hub) struct ProjectRefresh {
 impl ProjectRefresh {
     fn begin(&mut self, now: Instant, reason: Reason) -> Option<u64> {
         if self.pending.is_some() {
-            if reason == Reason::Opened || reason == Reason::Directory && self.next.is_none() {
-                self.next = Some(reason);
-            }
+            self.opened |= reason == Reason::Opened;
             return None;
         }
         if reason == Reason::Missing
@@ -86,11 +81,6 @@ impl ProjectRefresh {
         self.retry.is_some_and(|at| now >= at)
     }
 
-    /// Whether only the list of projects is read, and not the access.
-    pub(in crate::hub) fn of_directory(&self) -> bool {
-        self.pending == Some(Reason::Directory)
-    }
-
     pub(in crate::hub) fn replaced(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -107,7 +97,7 @@ pub(super) fn request(
     let mut state = lock(&shared.state);
     if state.current(generation)
         && state.snapshot.me.as_ref().is_some_and(|me| match reason {
-            Reason::Missing | Reason::Directory => true,
+            Reason::Missing => true,
             Reason::Clock => {
                 state.snapshot.live != super::LiveStatus::Live && me.supports_access_recheck()
             }
@@ -122,18 +112,18 @@ fn enqueue(shared: &Shared, state: &mut crate::hub::State, reason: Reason) {
     if let Some(revision) = state.project_refresh.begin(Instant::now(), reason) {
         let task = match reason {
             Reason::Opened | Reason::Failed => Task::RecheckAccess(revision),
-            Reason::Missing | Reason::Clock | Reason::Directory => Task::RefreshProjects(revision),
+            Reason::Missing | Reason::Clock => Task::RefreshProjects(revision),
         };
         shared.enqueue(state, task, ReadPriority::LaterPage);
     }
 }
 
-/// After a read of the catalogue: the one that was asked for while it was out.
-/// An account that is gone has taken its request with it.
+/// After a read of the catalogue: reads the access for a stream that opened
+/// while it was out. An account that is gone has taken its request with it.
 pub(in crate::hub) fn read_ended(shared: &Shared) {
     let mut state = lock(&shared.state);
-    if let Some(reason) = state.project_refresh.next.take() {
-        enqueue(shared, &mut state, reason);
+    if std::mem::take(&mut state.project_refresh.opened) {
+        enqueue(shared, &mut state, Reason::Opened);
     }
 }
 
@@ -148,12 +138,9 @@ mod tests {
         let start = Instant::now();
         let revision = refresh.begin(start, Reason::Missing).unwrap();
         assert_eq!(refresh.begin(start + COOLDOWN, Reason::Clock), None);
-        assert!(refresh.next.is_none(), "the next look at the clock will do");
+        assert!(!refresh.opened, "the next look at the clock will do");
         assert_eq!(refresh.begin(start + COOLDOWN, Reason::Opened), None);
-        assert!(
-            refresh.next == Some(Reason::Opened),
-            "the read on its way may be too old"
-        );
+        assert!(refresh.opened, "the read on its way may be too old");
         refresh.replaced();
         let done = start + COOLDOWN;
         assert!(!refresh.finish(revision, done));

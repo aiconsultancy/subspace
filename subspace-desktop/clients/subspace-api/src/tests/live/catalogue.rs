@@ -111,7 +111,7 @@ fn a_changed_directory_reads_the_projects_and_keeps_what_the_person_is_writing()
     wait(&hub, |snapshot| snapshot.projects().len() == 2);
     wait(&hub, |_| hub.idle());
     let after = (server.count("GET", PROJECTS), server.sent("GET"));
-    assert_eq!(after, (before.0 + 1, before.1 + 1), "and nothing else");
+    assert_eq!(after, (before.0 + 1, before.1 + 2), "and who they are");
     assert!((hub.issue_write_scope().unwrap(), hub.scope_epoch()) == held);
     assert_eq!(hub.directory_changes(), 1);
     assert!(hub.reference_version() > told, "others know its key now");

@@ -49,6 +49,11 @@ const EVERYWHERE: Served = Served {
     mode: "organisation",
     ..LIMITED
 };
+/// Of an organisation with limited access.
+const ADMINISTRATOR: Served = Served {
+    admin: true,
+    ..LIMITED
+};
 /// No answer, and those of a service in trouble.
 const PASSING: [u16; 4] = [0, 429, 500, 503];
 const REFUSED: [u16; 2] = [401, 403];
@@ -116,11 +121,7 @@ fn revalidation_detects_demotion_and_revocation() {
 
 #[test]
 fn another_project_is_another_access_only_for_whoever_does_not_see_them_all() {
-    let administrator = Served {
-        admin: true,
-        ..LIMITED
-    };
-    for (first, same) in [(LIMITED, false), (EVERYWHERE, true), (administrator, true)] {
+    for (first, same) in [(LIMITED, false), (EVERYWHERE, true), (ADMINISTRATOR, true)] {
         let added = Served {
             added: true,
             ..first
@@ -132,7 +133,7 @@ fn another_project_is_another_access_only_for_whoever_does_not_see_them_all() {
 
 #[test]
 fn a_failure_that_passes_keeps_the_access_of_a_confirmed_person() {
-    for (first, parts) in [(LIMITED, 3), (EVERYWHERE, 2)] {
+    for (first, parts) in [(LIMITED, 3), (EVERYWHERE, 2), (ADMINISTRATOR, 2)] {
         let held = Held::new(first);
         assert_eq!(held.read(first), (Ok(()), parts));
         for projects in PASSING {
@@ -182,11 +183,7 @@ fn a_change_retires_the_access_before_anything_else_is_asked() {
         access: "waitingForInitiative",
         ..LIMITED
     };
-    let promoted = Served {
-        admin: true,
-        ..LIMITED
-    };
-    for now in [another, waiting, promoted, EVERYWHERE] {
+    for now in [another, waiting, ADMINISTRATOR, EVERYWHERE] {
         assert_eq!(held.read(now), (Err(Doubt::Changed), 1));
     }
     let demoted = Served {

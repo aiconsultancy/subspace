@@ -233,7 +233,7 @@ fn count(state: &mut crate::hub::State, followed: bool) {
 
 fn directory_changed(weak: &Weak<Shared>, shared: &Shared, generation: ScopeGeneration) {
     lock(&shared.state).snapshot.hints.directory += 1;
-    super::catalogue::request(weak, generation, super::catalogue::Reason::Directory);
+    super::catalogue::request(weak, generation, super::catalogue::Reason::Opened);
 }
 
 fn access_changed(shared: &Shared, generation: ScopeGeneration) {
