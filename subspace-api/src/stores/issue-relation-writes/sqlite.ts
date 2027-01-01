@@ -53,7 +53,9 @@ export function issueRelationWritesSqlite(
     deleteEdge: (edge) => tx.run(mutations.deleteEdge(edge)).pipe(Effect.asVoid),
     addEdge: (edge) => tx.run(mutations.addEdge(edge)).pipe(Effect.asVoid),
     deleteDuplicateEdges: (issueId) =>
-      tx.run(mutations.deleteDuplicateEdges(issueId)).pipe(Effect.asVoid),
+      tx
+        .all<{ targetId: string }>(mutations.deleteDuplicateEdges(issueId))
+        .pipe(Effect.map((rows) => rows.map(({ targetId }) => targetId))),
     addDuplicateEdge: (sourceId, targetId) =>
       tx.run(mutations.addDuplicateEdge(sourceId, targetId)).pipe(Effect.asVoid),
     setState: (issueId, stateId) =>

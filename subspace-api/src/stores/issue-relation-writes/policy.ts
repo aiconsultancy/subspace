@@ -83,7 +83,7 @@ function requireAcyclicDuplicate(
 /**
  * Replaces an issue's relations inside the caller's write transaction. `duplicateOf` is `undefined`
  * when the change leaves duplicates alone, `null` to remove the duplicate link, or a reference to
- * set it.
+ * set it. Returns what the issue's activity says of it, and the issues at the other ends.
  */
 export function replaceIssueRelationsWith(
   store: IssueRelationWriteStore,
@@ -97,18 +97,22 @@ export function replaceIssueRelationsWith(
     const removed = yield* writeEdges(store, member, issue, remove, false);
     const added = yield* writeEdges(store, member, issue, add, true);
     const linked = new Set(added);
+    let duplicated: readonly string[] = [];
     // Activity describes the targets named by this write, not the current relation graph.
-    const activity = () => ({
-      ...(linked.size && { relatedIssueIds: [...linked] }),
-      ...(removed.length && { removedIssueIds: [...new Set(removed)] }),
+    const result = () => ({
+      activity: {
+        ...(linked.size && { relatedIssueIds: [...linked] }),
+        ...(removed.length && { removedIssueIds: [...new Set(removed)] }),
+      },
+      otherIds: [...linked, ...removed, ...duplicated],
     });
-    if (duplicateOf === undefined) return activity();
-    yield* store.deleteDuplicateEdges(issue.id);
+    if (duplicateOf === undefined) return result();
+    duplicated = yield* store.deleteDuplicateEdges(issue.id);
     const { project } = yield* readProjectWith(store, member, issue.projectId);
     if (duplicateOf === null) {
       const state = yield* store.stateOf(project.id, issue.stateId);
       if (state?.type === "duplicate") yield* store.setState(issue.id, project.defaultStateId);
-      return activity();
+      return result();
     }
     const target = yield* requireIssue(store, duplicateOf);
     yield* readIssueProjectForWriteWith(store, member, target);
@@ -123,6 +127,6 @@ export function replaceIssueRelationsWith(
     yield* store.addDuplicateEdge(issue.id, target.id);
     yield* store.setState(issue.id, duplicateState.id);
     linked.add(target.id);
-    return activity();
+    return result();
   });
 }

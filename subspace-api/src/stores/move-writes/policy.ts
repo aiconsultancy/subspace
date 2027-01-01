@@ -4,7 +4,7 @@ import { problem } from "../../problems";
 import { requireMoveOwnershipWith } from "../fleet-ownership/policy";
 import { requireHumanApprovalsWith } from "../human-approvals/policy";
 import { type MoveItem, type MoveQuery, planMoveWith } from "../move-planning/policy";
-import { refreshTrackerStates } from "../tracker-refresh/policy";
+import { refreshTrackerStates, untoldIssues } from "../tracker-refresh/policy";
 import type { MoveChange, MoveWriteStore } from "./contract";
 
 export type MoveRequest = MoveQuery & { readonly token: string };
@@ -50,7 +50,11 @@ export function moveIssueWith(
       moved.push({ ...row, version: change.version });
     }
     yield* store.setNextIssueNumber(plan.destination.id, plan.firstNumber + plan.issues.length);
-    if (before.parentId) yield* refreshTrackerStates(store.trackers, [before.parentId]);
+    if (before.parentId) {
+      const ancestry = yield* refreshTrackerStates(store.trackers, [before.parentId]);
+      // Who reads the source project alone gets no event of an issue that left it.
+      yield* store.hintIssues(untoldIssues(ancestry, plan.destination.id, [before.parentId]));
+    }
     return { id: plan.issues[0]!.id, moved };
   });
 }

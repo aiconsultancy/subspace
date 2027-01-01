@@ -48,7 +48,8 @@ export type IssueRelationWriteStore = ProjectReads & {
   readonly deleteEdge: (edge: RelationEdge) => Query<void>;
   /** Leaves an edge that already exists in place. */
   readonly addEdge: (edge: RelationEdge) => Query<void>;
-  readonly deleteDuplicateEdges: (issueId: string) => Query<void>;
+  /** Returns the issues that it duplicated. */
+  readonly deleteDuplicateEdges: (issueId: string) => Query<readonly string[]>;
   readonly addDuplicateEdge: (sourceId: string, targetId: string) => Query<void>;
   readonly setState: (issueId: string, stateId: string) => Query<void>;
 };

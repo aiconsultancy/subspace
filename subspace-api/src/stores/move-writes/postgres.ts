@@ -10,7 +10,7 @@ import { supersedePendingApprovalsWith } from "../decision-writes/supersession";
 import { fleetOwnershipPostgres } from "../fleet-ownership/postgres";
 import { humanApprovalStorePostgres } from "../human-approvals/postgres";
 import { issueActivityInput } from "../issue-activity/activity";
-import { appendPostgresIssueActivity } from "../issue-activity/postgres";
+import { appendPostgresIssueActivity, hintIssuesPostgres } from "../issue-activity/postgres";
 import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { movePlanningPostgres } from "../move-planning/postgres";
 import { postgresTrackerRefreshStore } from "../tracker-refresh/postgres";
@@ -58,6 +58,7 @@ export function moveWritesPostgres(db: Db, member: Member): MoveWriteStore {
         db,
         issueActivityInput(member, issueId, "issue.moved", data),
       ).pipe(Effect.asVoid),
+    hintIssues: (issueIds) => hintIssuesPostgres(db, member, issueIds),
     setNextIssueNumber: (projectId, nextIssueNumber) =>
       db
         .update(projects)

@@ -15,16 +15,19 @@ export function datesForState(
   };
 }
 
+type Ancestor = { readonly issue: TrackerIssue; readonly depth: number; derived?: true };
+
 /**
  * Derives each ancestor tracker's state from its active children and records every change in the
  * caller's transaction. Normal issues and archived trackers are ascended through but not changed.
+ * Returns what it read, by issue ID, with a mark on each tracker that it changed.
  */
 export function refreshTrackerStates(
   store: TrackerRefreshStore,
   candidates: readonly (string | null)[],
 ) {
   return Effect.gen(function* () {
-    const ancestry = new Map<string, { issue: TrackerIssue; depth: number }>();
+    const ancestry = new Map<string, Ancestor>();
     for (const initial of candidates) {
       const path: TrackerIssue[] = [];
       let id = initial;
@@ -46,7 +49,8 @@ export function refreshTrackerStates(
       }
     }
     // Both branches must settle before their shared parent derives its state.
-    for (const { issue } of [...ancestry.values()].sort((a, b) => b.depth - a.depth)) {
+    for (const ancestor of [...ancestry.values()].sort((a, b) => b.depth - a.depth)) {
+      const { issue } = ancestor;
       if (issue.type !== "tracker" || issue.archivedAt) continue;
       const type = trackerState(yield* store.activeChildStates(issue.id));
       const state = yield* store.stateOfType(issue.projectId, type);
@@ -58,6 +62,26 @@ export function refreshTrackerStates(
         version: issue.version + 1,
       });
       yield* store.recordActivity(issue.id, "issue.state-derived", { stateId: state.id });
+      ancestor.derived = true;
     }
+    return ancestry;
   });
+}
+
+/**
+ * The other issues whose links a write changed and that nothing tells of it yet. A parent hears of a
+ * sub-issue by that one's own event if it is now in the parent's project, and a tracker whose state
+ * was derived again has an event of its own. One can be named twice: a hint goes to each once.
+ */
+export function untoldIssues(
+  ancestry: ReadonlyMap<string, Ancestor>,
+  projectId: string,
+  parentIds: readonly (string | null)[],
+  relatedIds: readonly string[] = [],
+) {
+  const parents = parentIds.flatMap((id) => {
+    const parent = id && ancestry.get(id);
+    return parent && parent.issue.projectId !== projectId ? [parent.issue.id] : [];
+  });
+  return [...relatedIds, ...parents].filter((id) => !ancestry.get(id)?.derived);
 }

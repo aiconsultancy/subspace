@@ -45,6 +45,7 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     mentionPeople,
     addWorker,
     recordActivity,
+    hintIssues,
     trackers,
     fleet,
   } = issueCreatePostgres(db, member);
@@ -63,6 +64,7 @@ export function issueEditsPostgres(db: Db, member: Member): IssueEditStore {
     mentionPeople,
     addWorker,
     recordActivity,
+    hintIssues,
     trackers,
     fleet,
     approvals: humanApprovalStorePostgres(db, member),
