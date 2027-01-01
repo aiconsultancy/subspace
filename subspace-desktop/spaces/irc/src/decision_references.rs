@@ -11,7 +11,7 @@ use gpui_kit::{
     TestSupportExt as _, WeakEntity, Window, div, rems,
 };
 use subspace_api_client::model::DecisionStatus;
-use subspace_api_client::reference_cards::DecisionCard;
+use subspace_api_client::reference_cards::{Answer, DecisionCard};
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::BufferKey;
 use subspace_framework::contracts::decisions::{self, OpenDecision};
@@ -31,8 +31,8 @@ pub(crate) use cache::want;
 /// One observation belongs to the account and origin that read it.
 struct Observation {
     client: Option<Client>,
-    /// Whether the account is a person, who can answer a question. None while
-    /// the API is not known to support decision references.
+    supported: bool,
+    /// None when the API could not tell.
     person: Option<bool>,
     checked: Instant,
 }
@@ -48,15 +48,15 @@ impl Support {
     pub(crate) fn client(&self) -> Option<&Client> {
         self.observed
             .as_ref()
-            .filter(|observed| observed.person.is_some())?
+            .filter(|observed| observed.supported)?
             .client
             .as_ref()
             .filter(|client| !client.account_changed())
     }
 
-    pub(crate) fn is_person(&self) -> bool {
-        let observed = self.observed.as_ref();
-        observed.is_some_and(|observed| observed.person == Some(true))
+    /// Whether the account is a person, as far as is known.
+    pub(crate) fn person(&self) -> Option<bool> {
+        self.observed.as_ref()?.person
     }
 
     pub(crate) fn probe(
@@ -81,12 +81,11 @@ impl Support {
             let client = connect().ok();
             let supported = client
                 .as_ref()
-                .filter(|client| client.supports_decision_identifiers() == Ok(true));
+                .is_some_and(|client| client.supports_decision_identifiers() == Ok(true));
             Observation {
-                person: supported
-                    .and_then(|client| client.me().ok())
-                    .map(|me| me.kind == "human"),
+                person: client.as_ref().filter(|_| supported).and_then(is_person),
                 client,
+                supported,
                 checked: Instant::now(),
             }
         });
@@ -108,9 +107,14 @@ impl Support {
                 .as_ref()
                 .is_some_and(Client::account_changed);
             !account_changed
-                && (observed.person.is_some() || observed.checked.elapsed() < CAPABILITY_RETRY)
+                && (observed.supported || observed.checked.elapsed() < CAPABILITY_RETRY)
         })
     }
+}
+
+/// Whether the account of `client` is a person, who can answer a question.
+pub(crate) fn is_person(client: &Client) -> Option<bool> {
+    client.me().ok().map(|me| me.kind == "human")
 }
 
 pub(crate) fn available(hub: &Hub, cx: &App) -> bool {
@@ -148,7 +152,7 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     let identifier = identifier.to_owned();
     if let Some(hub) = hub.upgrade() {
         hub.update(cx, |hub, cx| {
-            cache::read(hub, [identifier.clone()], cx);
+            cache::read(hub, identifier.clone(), cx);
         });
     }
     cx.new(|cx| Preview {
@@ -161,14 +165,18 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     .into()
 }
 
-fn read_preview(client: &Client, identifier: &str) -> Result<DecisionCard, Error> {
-    let item = client.decision(identifier)?.item;
-    Ok(DecisionCard {
-        identifier: item.identifier.unwrap_or_else(|| identifier.to_owned()),
-        title: item.title,
-        status: item.status,
-        version: item.version,
-    })
+/// What `identifiers` show, each from its decision.
+fn read_previews(client: &Client, identifiers: &[String]) -> Vec<Answer<DecisionCard>> {
+    let preview = |identifier: &String| {
+        let item = client.decision(identifier)?.item;
+        Ok(DecisionCard {
+            identifier: item.identifier.unwrap_or_else(|| identifier.clone()),
+            title: item.title,
+            status: item.status,
+            version: item.version,
+        })
+    };
+    identifiers.iter().map(|it| Some(preview(it))).collect()
 }
 
 impl Render for Preview {

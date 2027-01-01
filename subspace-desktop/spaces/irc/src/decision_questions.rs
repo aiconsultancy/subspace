@@ -12,6 +12,7 @@ use subspace_api_client::{Client, Error};
 use subspace_client_irc::{DECISION_QUESTION_TAG, Line, Target};
 
 use crate::conversation::{Conversation, ConversationEvent};
+use crate::decision_references::is_person;
 use crate::fleet::{Rank, Roster};
 use crate::markup::Ref;
 use crate::state::Entry;
@@ -88,7 +89,7 @@ pub(crate) fn follow(conversation: &mut Conversation, cx: &mut Context<Conversat
         conversation.decision_questions.0.clear();
         return;
     };
-    let account = (client, hub.decision_support.is_person());
+    let account = (client, hub.decision_support.person());
     let Some(buffer) = hub.state.buffer(&conversation.buffer) else {
         return;
     };
@@ -144,7 +145,8 @@ struct Question {
     open: OpenDecision,
     detail: Option<Box<DecisionDetail>>,
     selected: Option<String>,
-    may_answer: bool,
+    /// Whether a person is signed in, who can answer. None until the API tells.
+    person: Option<bool>,
     error: Option<&'static str>,
     /// Whether the decision is not this message's, or cannot be read.
     refused: bool,
@@ -158,7 +160,7 @@ struct Question {
 impl Question {
     fn new(
         source: Source,
-        (client, human): (Client, bool),
+        (client, person): (Client, Option<bool>),
         open: OpenDecision,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -168,7 +170,7 @@ impl Question {
             open,
             detail: None,
             selected: None,
-            may_answer: human,
+            person,
             error: None,
             refused: false,
             whole: None,
@@ -182,10 +184,16 @@ impl Question {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let (client, id) = (self.client.clone(), self.source.decision.clone());
-        let read = cx.background_spawn(async move { client.decision(&id) });
+        let person = self.person;
+        let read = cx.background_spawn(async move {
+            (person.or_else(|| is_person(&client)), client.decision(&id))
+        });
         self.reading = Some(cx.spawn(async move |this, cx| {
-            let detail = read.await;
-            _ = this.update(cx, |this, cx| this.land(detail, cx));
+            let (person, detail) = read.await;
+            _ = this.update(cx, |this, cx| {
+                this.person = person;
+                this.land(detail, cx);
+            });
         }));
     }
 
@@ -221,7 +229,7 @@ impl Question {
         let held = self
             .detail
             .as_ref()
-            .filter(|_| self.whole.is_some_and(|at| fresh(&at)));
+            .filter(|_| self.person.is_some() && self.whole.is_some_and(|at| fresh(&at)));
         let current = match card {
             Some(Ok(card)) => held.is_some_and(|held| {
                 card.version.is_some() && (held.version, held.status) == (card.version, card.status)
@@ -230,7 +238,8 @@ impl Question {
             Some(Err(error)) => !matches!(error, Error::NotFound | Error::Forbidden),
             None => false,
         };
-        if !current && self.reading.is_none() {
+        // The person may have answered while the card was on its way.
+        if !current && self.reading.is_none() && self.waits_for().is_some() {
             self.read(cx);
         }
     }
@@ -270,7 +279,7 @@ impl Question {
     }
 
     fn active(&self, detail: &DecisionDetail) -> bool {
-        self.may_answer
+        self.person == Some(true)
             && self.sending.is_none()
             && detail.status == DecisionStatus::Proposed
             && detail

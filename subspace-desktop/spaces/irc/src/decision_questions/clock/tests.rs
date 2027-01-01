@@ -281,6 +281,11 @@ fn an_answer_that_fails_offers_the_options_again_on_the_next_turn(cx: &mut TestA
         })
     };
     assert!(offers(cx));
+    // Nobody can answer while the API has not told who is signed in.
+    question.update(cx, |it, _| it.person = None);
+    assert!(!offers(cx));
+    assert_eq!(session.turns(1, cx), [1, 1]);
+    assert!(offers(cx));
     let decision = question.read_with(cx, |it, _| it.source.decision.clone());
     hold(&session, &format!("{decision}/status"), Err(503));
     question.update(cx, |it, cx| it.answer(1, DecisionReview::Reject, cx));
@@ -290,4 +295,19 @@ fn an_answer_that_fails_offers_the_options_again_on_the_next_turn(cx: &mut TestA
     assert_eq!(session.turns(1, cx), [1, 1 + 1]);
     assert!(offers(cx));
     assert_eq!(session.turns(2, cx), [2, 0]);
+}
+
+#[gpui_kit::test]
+fn a_card_from_before_an_answer_reads_nothing_after_it(cx: &mut TestAppContext) {
+    let (mut session, cx) = Session::open("referenceCards", true, cx);
+    let question = questions(&session, cx).remove(0);
+    let decision = question.read_with(cx, |it, _| it.source.decision.clone());
+    hold(&session, &format!("{decision}/status"), Ok(("accepted", 2)));
+    question.update(cx, |it, cx| it.answer(1, DecisionReview::Reject, cx));
+    assert_eq!(session.turns(0, cx), [0, 1], "the answer itself");
+    let card = json!({"identifier": decision, "title": "Ship it?", "status": "proposed",
+        "version": 1});
+    let card = serde_json::from_value(card).unwrap();
+    question.update(cx, |it, cx| it.check(Some(Ok(card)), cx));
+    assert_eq!(session.turns(0, cx), [0, 0]);
 }

@@ -80,8 +80,9 @@ fn a_legacy_api_leaves_the_reference_as_text(cx: &mut TestAppContext) {
 fn the_chip_previews_and_opens_the_decision_with_its_conversation_return_point(
     cx: &mut TestAppContext,
 ) {
+    // An API that cannot tell its features or the account for the moment.
     let mock = Mock::new(|request| match request.path.as_str() {
-        "/api/v1/me" => me(&[]),
+        "/api/v1/me" => (503, String::new()),
         path if path.ends_with(ID) => (200, detail()),
         _ => (200, json!({"items": [{"identifier": ID}]}).to_string()),
     });

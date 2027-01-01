@@ -97,14 +97,18 @@ impl Client {
     }
 
     /// What the server says of `references`, which is nothing when it has no
-    /// cards.
+    /// cards or cannot tell for the moment.
     fn resolve(&self, references: &[&str]) -> Result<Vec<Value>, Error> {
         #[derive(Deserialize)]
         struct Reply {
             items: Vec<Value>,
         }
-        let named = |features: Vec<String>| features.iter().any(|name| name == "referenceCards");
-        if self.backend != Backend::Subspace || !self.known_features().map(named)? {
+        let features = match self.known_features() {
+            Err(error @ (Error::SignInNeeded | Error::Forbidden)) => return Err(error),
+            features => features.unwrap_or_default(),
+        };
+        let cards = features.iter().any(|name| name == "referenceCards");
+        if self.backend != Backend::Subspace || !cards {
             return Ok(Vec::new());
         }
         let url = self.endpoint(&["resolve"], &[])?;

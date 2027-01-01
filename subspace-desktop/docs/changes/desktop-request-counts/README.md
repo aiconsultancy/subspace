@@ -119,9 +119,10 @@ from the document.
 `the_references_of_one_request_take_one_call` and
 `all_decisions_of_a_frame_take_one_call_and_hovering_none` count them.
 
-An API without `referenceCards` among its features is read as before. So is a
-reference that gets no card that the desktop can read, and every one when the
-call itself is not found, as from a server of an earlier build.
+An API without `referenceCards` among its features is read as before, and so is
+one that cannot tell its features for the moment. So is a reference that gets no
+card that the desktop can read, and every one when the call itself is not found,
+as from a server of an earlier build.
 
 ## Decision questions
 

@@ -189,6 +189,59 @@ fn a_reference_that_changes_during_its_read_is_read_once_more_and_no_oftener() {
 }
 
 #[test]
+fn a_slice_of_another_account_lands_nothing_and_the_next_one_does() {
+    let (gate, hold) = Gate::new();
+    let account = Arc::new(AtomicUsize::new(0));
+    let current = account.clone();
+    let mock = Mock::new(move |request| match request.path.as_str() {
+        "/api/v1/me" => {
+            let (status, me) = me();
+            let user = format!("\"user-{}\"", current.load(Ordering::SeqCst));
+            (status, me.replace("\"me\"", &user))
+        }
+        RESOLVE => {
+            let reader = current.load(Ordering::SeqCst);
+            if reader == 0 {
+                hold.pass();
+            }
+            cards(request, |key| {
+                let mut card = issue_card(key);
+                card["issue"]["title"] = format!("{key} for {reader}").into();
+                card
+            })
+        }
+        _ => common(request),
+    });
+    let hub = connected(&mock);
+    hub.resolve_references(&["SUB-1", "SUB-2"], crate::PROFILE_ID);
+    gate.holds(1);
+    let before = hub.snapshot().generation();
+    account.store(1, Ordering::SeqCst);
+    hub.reload_projects().unwrap();
+    wait(&hub, |snapshot| {
+        snapshot.generation() != before && snapshot.status() == &HubStatus::Ready
+    });
+    hub.resolve_references(&["SUB-2", "SUB-3"], crate::PROFILE_ID);
+    drop(gate);
+    wait(&hub, |_| hub.irc_snapshot().cards().len() == 2);
+    let snapshot = hub.irc_snapshot();
+    let held = snapshot.cards().iter().filter_map(|it| it.card());
+    let held: Vec<_> = held.map(|card| card.title().to_owned()).collect();
+    assert_eq!(held, ["SUB-2 for 1", "SUB-3 for 1"]);
+    assert_eq!(sent(&mock), [2, 0]);
+    hub.stop();
+}
+
+#[test]
+fn features_that_cannot_be_told_give_no_cards_and_a_refusal_is_one() {
+    for (status, refused) in [(503, false), (401, true), (403, true)] {
+        let mock = Mock::new(move |_| (status, String::new()));
+        let answer = client(&mock).issue_cards(&["SUB-1"]).remove(0);
+        assert_eq!(answer.is_some_and(|it| it.is_err()), refused, "{status}");
+    }
+}
+
+#[test]
 fn a_call_that_fails_keeps_the_cards_and_a_refused_one_drops_them() {
     let status = Arc::new(AtomicU16::new(200));
     let answer = status.clone();
