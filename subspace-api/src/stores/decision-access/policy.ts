@@ -122,19 +122,22 @@ export function currentApprovalDocument(
   projectId: string,
   approval: Target,
 ) {
-  return Effect.gen(function* () {
-    const document = yield* reads.currentDocument(projectId, approval);
-    if (!document)
-      return yield* Effect.fail(
-        problem(
-          409,
-          approval.field === "designApproval"
-            ? "Choose the current design revision on an active issue in this project."
-            : "Choose the current document revision on an active issue in this project.",
-        ),
-      );
-    return document;
-  });
+  return reads
+    .currentDocument(projectId, approval)
+    .pipe(
+      Effect.flatMap((current) =>
+        current
+          ? Effect.succeed(current)
+          : Effect.fail(
+              problem(
+                409,
+                approval.field === "designApproval"
+                  ? "Choose the current design revision on an active issue in this project."
+                  : "Choose the current document revision on an active issue in this project.",
+              ),
+            ),
+      ),
+    );
 }
 
 type ApprovalReply = { readonly approving: boolean; readonly ruleVersion?: string };
