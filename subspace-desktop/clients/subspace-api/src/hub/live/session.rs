@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Client,
     hub::{ScopeGeneration, Shared, lock},
-    live::{self, EventStream, IssueChanged, LiveError, Position, Record},
+    live::{self, DecisionChanged, EventStream, IssueChanged, LiveError, Position, Record},
 };
 use std::{collections::BTreeSet, sync::Weak, time::Instant};
 use tokio::time::{Interval, MissedTickBehavior, interval};
@@ -107,6 +107,9 @@ impl Session {
                 self.apply(&shared);
                 continue;
             };
+            if let Record::DecisionChanged(hint) = &record {
+                self.decision(&shared, hint);
+            }
             match record {
                 Record::AccessChanged => access_changed(&shared, self.generation),
                 Record::DirectoryChanged => directory_changed(weak, &shared, self.generation),
@@ -183,6 +186,13 @@ impl Session {
         }
         if list {
             self.list.note(state.list_key(), now);
+        }
+    }
+
+    fn decision(&self, shared: &Shared, hint: &DecisionChanged) {
+        let mut state = lock(&shared.state);
+        if state.current(self.generation) && !hint.touches_comments() {
+            crate::hub::decisions::changed(shared, &mut state, &hint.decision_id);
         }
     }
 

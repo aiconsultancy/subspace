@@ -1,7 +1,11 @@
 //! What the open issue shows of others: no hint tells of a relation that was
 //! added from the other side, nor of a project that is not followed.
 use super::{ALL, Fixture, LiveStatus, NOTIFICATIONS, RESUMED, payload, since, wait};
-use crate::tests::live::{UPDATES, gate::Gate};
+use crate::{
+    model::DecisionStatus,
+    tests::live::{UPDATES, gate::Gate},
+};
+use serde_json::json;
 
 impl Fixture {
     /// Has OPS-3 block the open issue.
@@ -84,6 +88,39 @@ fn a_stream_that_opens_while_the_issue_is_read_asks_for_nothing_more() {
     drop(gate);
     wait(&fixture.hub, |_| fixture.hub.caught_up_after_ready());
     assert_eq!(since(before, fixture.reads())[3], RESUMED[3]);
+    fixture.hub.stop();
+}
+
+#[test]
+fn a_decision_that_the_open_issue_lists_is_read_when_it_changes() {
+    let (fixture, mut peer) = Fixture::live("organisation");
+    let listed = crate::tests::decisions::row();
+    let id = listed["id"].as_str().unwrap().to_owned();
+    *fixture.api.decisions.lock().unwrap() = vec![listed];
+    fixture.hub.activate_decisions().unwrap();
+    let status = || {
+        let snapshot = fixture.hub.snapshot();
+        let decisions = snapshot.issue()?.decisions()?;
+        Some(decisions.items.first()?.status)
+    };
+    wait(&fixture.hub, |_| status() == Some(DecisionStatus::Accepted));
+    wait(&fixture.hub, |_| fixture.hub.idle());
+    fixture.api.decisions.lock().unwrap()[0]["status"] = "superseded".into();
+    let before = fixture.reads();
+    let mut changes = |position: &str, id: &str, action: &str| {
+        let hint = json!({"decisionId":id,"projectId":"SUB","identifier":"D-00001-SUB",
+            "action":action});
+        peer.at(position, &format!("event: decisionChanged\ndata: {hint}\n"));
+        fixture.settle(&mut peer, position);
+        since(before, fixture.reads())
+    };
+    assert_eq!(changes("a.2", &id, "comment.created"), [0; 4]);
+    assert_eq!(changes("a.3", "another", "decision.superseded"), [0; 4]);
+    let read = changes("a.4", &id, "decision.superseded");
+    assert_eq!(read, [0, 0, 0, 1], "its decisions and nothing else");
+    wait(&fixture.hub, |_| {
+        status() == Some(DecisionStatus::Superseded)
+    });
     fixture.hub.stop();
 }
 

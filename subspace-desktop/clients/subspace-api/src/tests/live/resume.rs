@@ -28,6 +28,7 @@ struct Api {
     shown: Arc<Shown>,
     me: Mutex<Value>,
     projects: Mutex<Vec<Value>>,
+    decisions: Mutex<Vec<Value>>,
     failing: Mutex<Option<(&'static str, u16, &'static str)>>,
     /// Keeps the next answer on its way to a request with this in it.
     hold: Mutex<Option<(&'static str, Hold)>>,
@@ -44,6 +45,7 @@ impl Api {
             ME => (200, self.me.lock().unwrap().to_string()),
             "/api/v1/me/initiatives" => (200, page(vec![], None)),
             PROJECTS => (200, page(self.projects.lock().unwrap().clone(), None)),
+            "/api/v1/decisions" => (200, page(self.decisions.lock().unwrap().clone(), None)),
             path if path.contains("/workflow-states") => {
                 common_path("/api/v1/projects/SUB/workflow-states")
             }
@@ -91,6 +93,7 @@ impl Fixture {
             shown: Shown::new(),
             me: Mutex::new(person("ada", access)),
             projects: Mutex::new(vec![project("SUB", false), project("OPS", false)]),
+            decisions: Mutex::default(),
             failing: Mutex::default(),
             hold: Mutex::default(),
         });
