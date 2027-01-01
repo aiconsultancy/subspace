@@ -321,14 +321,6 @@ function addProject(
   });
 }
 
-function removeProject(issue: ReturnType<typeof fixture>["issue"]) {
-  return Effect.gen(function* () {
-    yield* alter(sql`delete from issues where id=${issue.id} returning id`);
-    yield* alter(sql`delete from workflow_states where project_id=${issue.projectId} returning id`);
-    yield* alter(sql`delete from projects where id=${issue.projectId} returning id`);
-  });
-}
-
 function insertDecisions(rows: (typeof postgres.decisions.$inferInsert)[]) {
   return onBackend({
     postgres: (db) => db.insert(postgres.decisions).values(rows),
@@ -601,14 +593,6 @@ function verifyApprovalBatch(f: ReturnType<typeof fixture>) {
       remaining.map(({ id }) => id).sort(),
     );
     expect(badge.items).toEqual([{ fleetId: fleet, count: remaining.length }]);
-    yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
-    yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
-    yield* alter(sql`delete from project_document_types where id=${typeId} returning id`);
-    yield* alter(
-      sql`update projects set human_approval_approvers='{}' where id=${f.project.id} returning id`,
-    );
-    yield* Effect.forEach(extra, removeProject);
-    yield* alter(sql`delete from users where id=${reader.id} returning id`);
   });
 }
 
@@ -879,22 +863,6 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
       page: [decision.id, approvalId].sort(),
       badge: [{ fleetId: second, count: 2 }],
     });
-    yield* alter(sql`update organisations set initiative_access_mode='scoped'
-      where id=${org} returning id`);
-    yield* alter(sql`delete from project_decisions where assignee_id=${reader.id} returning id`);
-    yield* alter(sql`delete from project_documents where organisation_id=${org} returning id`);
-    yield* alter(sql`delete from channel_requests where organisation_id=${org} returning fleet_id`);
-    yield* alter(sql`delete from github_pull_requests where organisation_id=${org} returning id`);
-    yield* alter(
-      sql`delete from users where id in (${reader.id}, ${observer.id}, ${projectReader.id}) returning id`,
-    );
-    yield* removeProject(unplaced);
-    yield* removeProject(localIssue);
-    yield* removeProject(movedIssue);
-    yield* removeProject(hiddenIssue);
-    yield* alter(sql`delete from initiatives where id in (${moved}, ${hidden}) returning id`);
-    for (const id of fleets.slice(1))
-      yield* alter(sql`delete from fleets where id=${id} returning id`);
   });
 }
 
@@ -2047,8 +2015,6 @@ function verifyWorkScope(f: ReturnType<typeof fixture>, captain: Member, other: 
     expect(fence(yield* read())).toEqual(before);
     expect((yield* renew()).changed).toBe(false);
     expect(yield* observations()).toEqual(stored);
-    yield* alter(sql`delete from channel_statuses where ship_id=${shipId} returning revision`);
-    yield* alter(sql`delete from issues where id=${excluded.id} returning id`);
   });
 }
 
