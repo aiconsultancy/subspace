@@ -12,6 +12,7 @@ use std::{
 };
 
 const ME: &str = "/api/v1/me";
+const NOTIFICATIONS: &[u8] = b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n";
 const DOCUMENT: &str = "event: documentChanged\ndata: {\"documentId\":\"document\",\"action\":\"revision.created\"}\n\n";
 
 /// An API whose access can be asked for again, with `updates` as the status
@@ -35,16 +36,16 @@ fn before_issues_opens_access_is_read_when_it_changes_and_not_on_a_clock() {
     let hub = Hub::from_client(client(&server), "Subspace API");
     let mut peer = server.own_peer();
     peer.announcing();
-    wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
+    // The stream that opened has read the access again.
+    wait(&hub, |_| hub.caught_up_after_ready());
     let before = server.count("GET", ME);
     // The clock of the tests would ask five times in this time.
     std::thread::sleep(Duration::from_millis(1500));
-    let settled = server.count("GET", ME);
-    assert!(settled <= before + 1, "only what changed before the stream");
+    assert_eq!(server.count("GET", ME), before);
     assert_eq!(server.count("GET", UPDATES), 1);
 
     peer.chunk(b"event: accessChanged\ndata: null\n\n");
-    wait(&hub, |_| server.count("GET", ME) > settled);
+    wait(&hub, |_| server.count("GET", ME) > before);
     hub.stop();
 }
 
@@ -57,7 +58,7 @@ fn the_persons_own_stream_tells_the_inbox_alone() {
     peer.announcing();
     // A notification may have come while no stream was open.
     wait(&hub, |_| hub.inbox_hints() == before.0 + 1);
-    peer.chunk(b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n");
+    peer.chunk(NOTIFICATIONS);
     wait(&hub, |_| hub.inbox_hints() == before.0 + 2);
     // Every document that the person may read changes here. What brings a
     // notification says so itself.
@@ -145,7 +146,9 @@ fn a_stream_that_opens_during_a_read_of_the_access_has_it_read_once_more() {
     let mut second = server.own_peer();
     let opened = hub.inbox_hints();
     second.ready();
-    wait(&hub, |_| hub.inbox_hints() > opened);
+    // The stream asks for the access before it takes in what it is told next.
+    second.chunk(NOTIFICATIONS);
+    wait(&hub, |_| hub.inbox_hints() == opened + 2);
     assert_eq!(server.count("GET", ME), 2);
     drop(gate);
     wait(&hub, |_| server.count("GET", ME) == 3);
