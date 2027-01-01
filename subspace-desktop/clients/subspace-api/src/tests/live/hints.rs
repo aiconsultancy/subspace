@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::decisions::HINT;
 use super::refresh::{Shown, live};
+use super::wait;
 
 #[test]
 fn issue_and_decision_hints_move_the_count_that_notification_readers_follow() {
@@ -36,5 +37,17 @@ fn a_reconnected_stream_moves_the_count_once_it_is_ready() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(hub.hints(), before + 1);
+    hub.stop();
+}
+
+#[test]
+fn a_notification_moves_the_count_of_the_inbox_alone() {
+    let shown = Shown::new();
+    let (_server, hub, mut peer) = live(&shown);
+    assert!(peer.seen.path.contains("project=SUB&badges=true"));
+    let (followed, inbox) = (hub.hints(), hub.inbox_hints());
+    peer.chunk(b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n");
+    wait(&hub, |_| hub.inbox_hints() == inbox + 1);
+    assert_eq!(hub.hints(), followed);
     hub.stop();
 }

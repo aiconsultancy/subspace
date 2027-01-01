@@ -83,14 +83,17 @@ fn a_project_scope_change_keeps_the_open_issues_project_and_waits_for_ready() {
     let server = served();
     let hub = hub(&server);
     let mut first = server.peer();
-    assert_eq!(first.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(first.seen.path, "/api/v1/updates?project=SUB&badges=true");
     first.ready();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
 
     hub.activate(ListQuery::default().project(Some("OPS")))
         .unwrap();
     let mut next = server.peer();
-    assert_eq!(next.seen.path, "/api/v1/updates?project=OPS&project=SUB");
+    assert_eq!(
+        next.seen.path,
+        "/api/v1/updates?project=OPS&project=SUB&badges=true"
+    );
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Connecting);
     polled_while(&server, &hub);
     let details = server.count("GET", DETAIL);
@@ -111,11 +114,14 @@ fn an_empty_initiative_releases_the_list_scope_and_keeps_the_open_issue_live() {
     hub.activate(ListQuery::default().project(Some("OPS")))
         .unwrap();
     let scoped = server.peer();
-    assert_eq!(scoped.seen.path, "/api/v1/updates?project=OPS&project=SUB");
+    assert_eq!(
+        scoped.seen.path,
+        "/api/v1/updates?project=OPS&project=SUB&badges=true"
+    );
 
     hub.clear_project_scope();
     let next = server.peer();
-    assert_eq!(next.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(next.seen.path, "/api/v1/updates?project=SUB&badges=true");
     assert!(hub.snapshot().list().is_none());
     assert!(hub.snapshot().list_project().is_none());
     hub.stop();
@@ -138,7 +144,7 @@ fn a_verified_account_change_replaces_a_stream_with_the_same_project_scope() {
     });
     let hub = hub(&server);
     let mut first = server.peer();
-    assert_eq!(first.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(first.seen.path, "/api/v1/updates?project=SUB&badges=true");
     first.ready();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
 
@@ -272,7 +278,7 @@ fn archived_projects_stay_visible_without_blocking_active_project_streams() {
     let snapshot = wait(&hub, |snapshot| snapshot.list().is_some());
     assert_eq!(snapshot.list().unwrap().groups[0].items.len(), 2);
     let mut peer = server.peer();
-    assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB&badges=true");
     peer.ready();
     wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
     hub.stop();
@@ -295,7 +301,7 @@ fn all_projects_receives_the_first_matching_issue() {
     let initial = wait(&hub, |snapshot| snapshot.list().is_some());
     assert!(initial.list().unwrap().groups.is_empty());
     let mut peer = server.peer();
-    assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(peer.seen.path, "/api/v1/updates?project=SUB&badges=true");
     peer.ready();
     wait(&hub, |snapshot| {
         snapshot.live() == LiveStatus::Live && snapshot.list_id() != initial.list_id()

@@ -194,26 +194,24 @@ async fn chunk(response: &mut Response) -> Result<Option<hyper::body::Bytes>, Li
     }
 }
 
-/// Opens the stream of `projects`. Without any, it is the person's own
-/// stream: their access, and the badge counts an API that has them announces.
+/// Opens the stream of `projects`. Without any it is the person's own stream,
+/// of their access. With `badges` an API that has them also tells of the
+/// person's notifications and channel statuses.
 pub(crate) async fn connect(
     http: &Http,
     client: &Client,
     projects: &BTreeSet<String>,
+    badges: bool,
 ) -> Result<EventStream, LiveError> {
-    if (projects.is_empty() && client.backend == crate::Backend::Nett)
-        || projects.len() > MAX_PROJECTS
-    {
+    let own = projects.is_empty();
+    if (own && client.backend == crate::Backend::Nett) || projects.len() > MAX_PROJECTS {
         return Err(LiveError::Refused);
     }
-    let query: Vec<_> = if projects.is_empty() {
-        vec![("badges".to_owned(), "true".to_owned())]
-    } else {
-        projects
-            .iter()
-            .map(|key| ("project".to_owned(), key.clone()))
-            .collect()
-    };
+    let projects = projects
+        .iter()
+        .map(|key| ("project".to_owned(), key.clone()));
+    let badges = badges.then(|| ("badges".to_owned(), "true".to_owned()));
+    let query: Vec<_> = projects.chain(badges).collect();
     let url =
         transport::endpoint(&client.base, &["updates"], &query).map_err(|_| LiveError::Refused)?;
     pacing::wait_async(&url).await;
@@ -246,7 +244,7 @@ pub(crate) async fn connect(
     }
     client.features.heed(response.status());
     let nett = client.backend == crate::Backend::Nett;
-    answer::check(&response, projects.is_empty(), nett)?;
+    answer::check(&response, own, nett)?;
     Ok(EventStream {
         features: client.features.clone(),
         watch: None,

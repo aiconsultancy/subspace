@@ -51,7 +51,10 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
                 .is_some_and(|issue| issue.detail().is_some())
     });
     let mut first = server.peer();
-    assert_eq!(first.seen.path, "/api/v1/updates?project=OLD&project=SUB");
+    assert_eq!(
+        first.seen.path,
+        "/api/v1/updates?project=OLD&project=SUB&badges=true"
+    );
     super::ready_and_caught_up(&hub, &mut first);
     let live = hub.snapshot();
     assert_ne!(live.list_id(), initial.list_id(), "read again when ready");
@@ -61,7 +64,10 @@ fn an_sse_404_refreshes_an_archived_project_and_recovers_the_remaining_stream() 
     archived.store(true, Ordering::SeqCst);
     first.close();
     let mut corrected = server.peer();
-    assert_eq!(corrected.seen.path, "/api/v1/updates?project=SUB");
+    assert_eq!(
+        corrected.seen.path,
+        "/api/v1/updates?project=SUB&badges=true"
+    );
     let refreshed = hub.snapshot();
     let projects = refreshed.projects();
     assert_eq!(

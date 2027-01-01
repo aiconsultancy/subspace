@@ -1,10 +1,9 @@
 //! The Inbox: the signed-in person's notifications, a view in Issues beside
 //! the issue lists. It reads them from the API a page at a time, with the
-//! unread counts for its badge and filters. The API tells of a notification
-//! only while Issues follows no project, so the Inbox reads again when the
-//! Space activates, on Refresh, after its own writes, when the update stream
-//! hints at a change or comes back, and every few minutes on its own while
-//! automatic refresh is on.
+//! unread counts for its badge and filters. It reads again when the Space
+//! activates, on Refresh, after its own writes, when the update stream tells of
+//! a notification, hints at a change or comes back, and every few minutes on
+//! its own while automatic refresh is on.
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;

@@ -116,7 +116,8 @@ impl<T> Follower<'_, T> {
         resumed: bool,
         ready_at: &mut Option<Instant>,
     ) -> Result<Infallible, LiveError> {
-        let mut stream = connect(self.http, self.client, self.projects).await?;
+        let own = self.projects.is_empty();
+        let mut stream = connect(self.http, self.client, self.projects, own).await?;
         let badges = stream.ready().await?;
         *ready_at = Some(Instant::now());
         self.forward(News::Open { resumed, badges })?;

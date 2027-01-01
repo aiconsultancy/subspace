@@ -155,14 +155,13 @@ rows, the inspector and the context menu. See the
   update stream moves it whenever it ends, reads the rows again in place.
   Every record may have changed while the stream was down and is due again:
   it is read when it is shown, as above.
-- **Following changes.** The API tells of a notification only on the
-  person's own stream, which is followed while Issues follows no project.
+- **Following changes.** The API tells of a notification on the hub's stream,
+  whatever projects it follows.
   The counts, and the listed rows while the Inbox shows, are read again when
   the Space activates, on Refresh, after the Inbox's own writes, when the
-  Issues update stream for the same account reports any issue or decision
-  change or becomes ready after a reconnect (`Hub::inbox_hints`), and every three
-  minutes, since the stream follows only the Issues project scope while
-  the Inbox covers every project. The three-minute read runs only while
+  Issues update stream for the same account reports a notification or any issue
+  or decision change, or becomes ready after a reconnect (`Hub::inbox_hints`),
+  and every three minutes, for an API that does not tell of notifications. The three-minute read runs only while
   `refresh::enabled` holds (Settings › General › Load and refresh Spaces
   automatically). A read again covers every listed row,
   through the service's cursors past its 200-row pages, keeps the
@@ -335,8 +334,8 @@ organisation ID.
 ## Live updates
 
 The Issues client opens one authenticated HTTP event stream at
-`GET {api}/v1/updates?project=SUB` once it reads `/me` and has a project to
-follow. Each connection uses the native account's current Subspace API token.
+`GET {api}/v1/updates?project=SUB&badges=true` once it reads `/me` and has a
+project to follow. Each connection uses the native account's current Subspace API token.
 It subscribes to the selected project or the projects shown in the
 All projects list, and includes the open issue's project. On a scope change
 it cancels the old stream and opens a new one for the settled scope. The

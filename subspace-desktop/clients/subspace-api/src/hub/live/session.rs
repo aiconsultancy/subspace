@@ -66,7 +66,8 @@ impl Session {
         projects: &BTreeSet<String>,
     ) -> Result<(), LiveError> {
         self.follows = !projects.is_empty();
-        let mut stream = live::connect(http, client, projects).await?;
+        let badges = client.service() == crate::Backend::Subspace;
+        let mut stream = live::connect(http, client, projects, badges).await?;
         self.badges = stream.ready().await?;
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
@@ -94,10 +95,12 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) if !self.badges => {
-                    self.count_hint(&shared)
+                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_))
+                    if self.follows || !self.badges =>
+                {
+                    self.count_hint(&shared, self.follows);
                 }
-                Some(Record::NotificationsChanged) => self.count_hint(&shared),
+                Some(Record::NotificationsChanged) => self.count_hint(&shared, false),
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
@@ -118,25 +121,15 @@ impl Session {
         self.list.note(state.list_key(), now);
         // Changes made while the stream was away arrive as no hint, so a
         // reader of the hints, such as the notification inbox, reads again.
-        self.count(state);
-    }
-
-    /// One more hint in this scope. What the person's own stream tells can
-    /// change their notifications, but no record that others follow here.
-    fn count(&self, state: &mut crate::hub::State) {
-        let hints = &mut state.snapshot.hints;
-        hints.all = hints.all.wrapping_add(1);
-        if self.follows {
-            hints.followed = hints.followed.wrapping_add(1);
-        }
+        count(state, self.follows);
     }
 
     /// Notifications changed, or a decision or a document did, which can bring
     /// some: readers of the counts read again.
-    fn count_hint(&self, shared: &Shared) {
+    fn count_hint(&self, shared: &Shared, followed: bool) {
         let mut state = lock(&shared.state);
         if state.current(self.generation) {
-            self.count(&mut state);
+            count(&mut state, followed);
         }
     }
 
@@ -145,7 +138,7 @@ impl Session {
         if !state.current(self.generation) {
             return;
         }
-        self.count(&mut state);
+        count(&mut state, self.follows);
         let (issue, list) = hints::affects(&state, event);
         let now = Instant::now();
         if issue {
@@ -175,6 +168,16 @@ impl Session {
         {
             state.live_reads.caught_up_ready = ready;
         }
+    }
+}
+
+/// One more hint in this scope. A change of the person's notifications is no
+/// change of a record that others `followed` here.
+fn count(state: &mut crate::hub::State, followed: bool) {
+    let hints = &mut state.snapshot.hints;
+    hints.all = hints.all.wrapping_add(1);
+    if followed {
+        hints.followed = hints.followed.wrapping_add(1);
     }
 }
 
