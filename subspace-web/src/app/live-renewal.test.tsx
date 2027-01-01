@@ -48,6 +48,10 @@ async function openLive(
   await waitFor(() => expect(live.connections()).toBe(1));
   whenOpen?.();
 
+  // The menu loads its parts on their own, and each part its reads.
+  await screen.findByRole("link", { name: /^Channels\s*\d/u });
+  await screen.findByRole("link", { name: /^Admin/u });
+
   /** Every read has ended, and every project that the page shows is watched. */
   const settled = async () => {
     await waitFor(() => {
