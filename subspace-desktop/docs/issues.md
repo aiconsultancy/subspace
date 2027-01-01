@@ -345,8 +345,8 @@ then read again, unless the stream resumes.
 **Resuming.** The API ends a stream after three minutes, so a new one is
 routine. Each event has an ID. The next stream sends the last one in
 `Last-Event-ID`, and when `ready` says `"resumed":true` the API sends what was
-missed. The client then reads nothing that the stream tells of: no issue, list,
-access, features, Inbox or fleet status. That counts as current from then on.
+missed. The client then reads nothing that the stream tells of: no list, access,
+features, Inbox or fleet status. The list counts as current from then on.
 `Position` (`live/position.rs`) holds the ID for the hub and for the streams of
 Channels, Decisions and Documents. A stream goes on without reading only if all
 of this holds. Otherwise everything is read, as with the first one.
@@ -363,8 +363,10 @@ of this holds. Otherwise everything is read, as with the first one.
 - It is not the fifth in a row, which comes about every 15 minutes. Names, new
   people, a project's new lead and uploads send no event and are that old at
   most. So is the progress of a tracker in the list whose sub-issues are in
-  another project. Workflow choices that were loaded stay as they are until the
-  app connects anew or the project's default is not among them.
+  another project and, for a person with limited access, the initiative of a
+  project that moved to another where they may do the same. Workflow choices that
+  were loaded stay as they are until the app connects anew or the project's
+  default is not among them.
 - It follows the projects of the open issue and of every row, and for the All
   projects list every project. It cannot follow an archived one, or more than 64.
 
@@ -372,9 +374,10 @@ Three things are read with each stream, as it does not tell of them:
 
 - The number of the person's open issues, which are in any project, while the
   stream follows one.
-- The open issue, when it shows a sub-issue, a relation or its parent from a
-  project that the stream does not follow. A change there shows within three
-  minutes, and only the read says when the issue was current.
+- The detail of the open issue, with its sub-issues and relations as far as they
+  were paged in (`Task::RecheckDetail`). Nothing tells of a relation that was
+  added from the other side, or of a sub-issue, relation or parent in a project
+  that the stream does not follow. A change there shows within three minutes.
 - How many requests wait in each fleet, for Channels, as an officer that has
   stopped announces none.
 
