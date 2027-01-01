@@ -133,16 +133,16 @@ export function seedPostgres(db: (typeof Database)["Service"]) {
   );
 }
 
-export function seedSqlitePlanIssues(db: SqliteDatabase, parentId: string | null = null) {
+export function seedSqlitePlanIssues(db: SqliteDatabase) {
   return db.$client.unsafe(
     `with recursive numbers(n) as (select 1000 union all select n + 1 from numbers where n < 2999)
      insert into issues (
        id, organisation_id, project_id, state_id, created_by_id, number, identifier,
-       title, title_key, summary, summary_key, parent_id
+       title, title_key, summary, summary_key
      )
      select printf('00000000-0000-4000-8000-%012x', n), ?, ?, ?, ?, n, 'SRC-' || n,
-       'Issue', 'issue', 'Fixture.', 'fixture.', ?
+       'Issue', 'issue', 'Fixture.', 'fixture.'
      from numbers`,
-    [ids.org, ids.src, ids.srcBacklog, ids.member, parentId],
+    [ids.org, ids.src, ids.srcBacklog, ids.member],
   );
 }

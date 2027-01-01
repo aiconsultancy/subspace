@@ -7,7 +7,7 @@ import { lookupIssuePostgres } from "../issue-lookup/postgres";
 import { lookupProjectPostgres } from "../project-lookup/postgres";
 import { postgresScopes } from "../workflow/scopes";
 import { maximumMoveIssues, type MovePlanReads, type MoveProjectRow } from "./contract";
-import { issueColumns, issueRow, subtreeIds } from "./issue-row";
+import { issueColumns, issueRow } from "./issue-row";
 
 const projectRow = (row: typeof projects.$inferSelect): MoveProjectRow => ({
   id: row.id,
@@ -43,14 +43,23 @@ export function movePlanningPostgres(db: EffectPgDatabase): MovePlanReads {
       ),
     subtree: (organisationId, rootId, lock) =>
       Effect.gen(function* () {
-        // A single parent's children can already exceed the move limit; read them in index order.
-        const children = sql`cross join lateral (
-          select id from issues
-          where organisation_id = ${organisationId} and parent_id = subtree.id
-          order by sub_issue_rank, id
-          limit ${maximumMoveIssues + 1}
-        ) child`;
-        const ids = subtreeIds(organisationId, rootId, children);
+        // Follow parent links across projects and through archived issues so the planner can
+        // validate the whole move. UNION also terminates if old data has a cycle. A single
+        // parent's children can already exceed the move limit; read them in index order.
+        const ids = sql`(
+          with recursive subtree(id) as (
+            select id from issues where organisation_id = ${organisationId} and id = ${rootId}
+            union
+            select child.id from subtree
+            cross join lateral (
+              select id from issues
+              where organisation_id = ${organisationId} and parent_id = subtree.id
+              order by sub_issue_rank, id
+              limit ${maximumMoveIssues + 1}
+            ) child
+          )
+          select id from subtree limit ${maximumMoveIssues + 1}
+        )`;
         const query = db
           .select(issueColumns(issues))
           .from(issues)

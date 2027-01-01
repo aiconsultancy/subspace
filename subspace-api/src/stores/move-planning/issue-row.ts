@@ -1,5 +1,4 @@
-import { sql, type SQL } from "drizzle-orm";
-import { maximumMoveIssues, type MoveIssueRow } from "./contract";
+import type { MoveIssueRow } from "./contract";
 
 type IssueRecord = Omit<MoveIssueRow, "archived"> & { readonly archivedAt: Date | null };
 
@@ -36,15 +35,3 @@ export const issueRow = (row: IssueRecord): MoveIssueRow => ({
   readyForAgents: row.readyForAgents,
   archived: row.archivedAt !== null,
 });
-
-// Follow parent links across projects and through archived issues so the planner can validate
-// the whole move. UNION also terminates if old data has a cycle.
-export const subtreeIds = (organisationId: string, rootId: string, joinChildren: SQL) => sql`(
-  with recursive subtree(id) as (
-    select id from issues where organisation_id = ${organisationId} and id = ${rootId}
-    union
-    select child.id from subtree
-    ${joinChildren}
-  )
-  select id from subtree limit ${maximumMoveIssues + 1}
-)`;

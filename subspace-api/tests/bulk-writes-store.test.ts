@@ -104,6 +104,7 @@ function checkWriteStatements(
     expect(duplicate.result).toMatchObject({ status: 400, detail: "Choose each issue once." });
     expect(duplicate.queries.filter((sql) => /^(update|insert|delete)\b/i.test(sql))).toEqual([]);
     expect(published).toHaveLength(beforeEnrolment);
+    const enrolledFrom = new Date();
     const enrolled = yield* run(
       addCycleIssues(member, cycle.id, [
         "old-2",
@@ -139,7 +140,7 @@ function checkWriteStatements(
     expect(count(added.queries, /^insert into "issue_activity"/i)).toBe(1);
     expect(reordered.result.items.map(({ text }) => text)).toEqual(["Four", "Three", "Two", "One"]);
     expect(count(reordered.queries, /update "issue_todos"/i)).toBe(2);
-    return { enrolledIds, cycleEvents };
+    return { enrolledIds, enrolledFrom, cycleEvents };
   });
 }
 
@@ -178,6 +179,12 @@ const scopedCycleFixture = [
   sql`insert into issue_identifier_aliases (organisation_id, identifier, issue_id)
       values (${ids.org}, ${hiddenAlias}, ${ids.blocker})`,
 ];
+
+/** A missing or older time would count the issues as planned from the start of the cycle. */
+function checkJoinedNow(enrolled: readonly { cycleJoinedAt: Date | null }[], from: Date) {
+  expect(enrolled).toHaveLength(72);
+  expect(enrolled.filter(({ cycleJoinedAt: at }) => at === null || at < from)).toEqual([]);
+}
 
 function checkCycleActivity(
   enrolledIds: string[],
@@ -396,11 +403,15 @@ test("SQLite batches issue writes and preserves timeline and audit order", () =>
       );
       const member: Member = { ...row!, source: "rest" };
       const selected = { backend: "sqlite", ...activity } as const;
-      const { enrolledIds, cycleEvents } = yield* checkWriteStatements(
+      const { enrolledIds, enrolledFrom, cycleEvents } = yield* checkWriteStatements(
         member,
         selected,
         statements,
         published,
+      );
+      checkJoinedNow(
+        yield* db.select().from(sqlite.issues).where(eq(sqlite.issues.cycleId, cycle.id)),
+        enrolledFrom,
       );
       const activityRows = yield* db
         .select()
@@ -494,7 +505,15 @@ test.skipIf(!testDatabase)(
             .where(eq(postgres.users.id, ids.member));
           const member: Member = { ...row!, source: "rest" };
           const selected = { backend: "postgres", db } as const;
-          const { enrolledIds } = yield* checkWriteStatements(member, selected, statements);
+          const { enrolledIds, enrolledFrom } = yield* checkWriteStatements(
+            member,
+            selected,
+            statements,
+          );
+          checkJoinedNow(
+            yield* db.select().from(postgres.issues).where(eq(postgres.issues.cycleId, cycle.id)),
+            enrolledFrom,
+          );
           const activities = yield* db
             .select()
             .from(postgres.issueActivity)
