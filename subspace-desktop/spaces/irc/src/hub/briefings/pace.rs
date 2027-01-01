@@ -41,6 +41,8 @@ pub(super) struct Pace {
     pub(super) stream: Option<Task<()>>,
     /// The read of the operated fleets.
     pub(super) roles: Option<Task<()>>,
+    /// The read of how many requests wait.
+    pub(super) counts: Option<Task<()>>,
 }
 
 /// How long a read at `now` holds without a word from the API: until the
@@ -129,6 +131,19 @@ impl Feed {
             }
         }
         false
+    }
+
+    /// Reads a fleet again that shows another number of requests than `counts`.
+    pub(super) fn compare(&mut self, counts: &BTreeMap<String, usize>) {
+        let shown = self.actions();
+        let shown = |fleet: &str| shown.iter().filter(|(id, _)| *id == fleet).count();
+        let differ = counts
+            .iter()
+            .filter(|(fleet, count)| shown(fleet) != **count);
+        let differ: Vec<_> = differ.map(|(fleet, _)| fleet.clone()).collect();
+        for fleet in differ {
+            self.fleet_changed(fleet);
+        }
     }
 
     fn fleet_changed(&mut self, fleet: String) {

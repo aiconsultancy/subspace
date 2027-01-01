@@ -25,6 +25,7 @@ not, or refuses a stream without a project, and keeps the 15 second clock.
 | Status reads | 120 | 6 |
 | Streams opened | 0 | 4 |
 | Fleet roles read | 0 | 1 |
+| Calls that count the requests | 0 | 3 |
 
 The API ends a stream within three minutes. All fleets are read when the next
 one opens only if something may have been missed
@@ -37,8 +38,10 @@ An officer renews its status about once a minute and the API announces a
 renewal only when a reader would see a difference. A request that comes from
 the tracker rather than from the officer, such as a decision assigned to the
 reader, is announced with that renewal. It can take a minute instead of 15
-seconds unless Issues follows its project, and up to 18 minutes, until the next
-full read, if the officer has stopped and Channels is out of sight.
+seconds unless Issues follows its project, and up to three minutes, when the
+next stream opens, if the officer has stopped. A stream that resumes has the
+requests of all fleets counted in one call (`GET /api/v1/me/channel-request-counts`),
+and only a fleet that shows another number is read.
 
 ## Access before Issues opens
 
@@ -77,10 +80,10 @@ one missed anything. The rules are in [Live updates](../../issues.md#live-update
 | An idle hour | 152 | 24 |
 | A project that is added, with its list | 11 | 3 |
 
-| Status and role reads of three fleets, out of sight | Before | After |
+| Reads of three fleets, out of sight: statuses + roles + counts | Before | After |
 |---|---:|---:|
-| Ten idle minutes | 15 + 4 | 6 + 1 |
-| An idle hour | 63 + 20 | 15 + 4 |
+| Ten idle minutes | 15 + 4 + 0 | 6 + 1 + 3 |
+| An idle hour | 63 + 20 + 0 | 15 + 4 + 16 |
 
 An hour has 19 renewals. Every fifth comes 15 minutes after the last full read
 and reads everything (`an_hour_of_streams_reads_everything_three_times_more`).

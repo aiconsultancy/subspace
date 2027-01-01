@@ -83,7 +83,10 @@ While it runs with verified fleet memberships, Channels follows
 `GET /api/v1/updates?badges=true` and reads
 `GET /api/v1/fleets/{id}/channel-statuses` for a fleet when the API announces
 that its statuses changed. It reads every fleet when that stream opens and
-changes may have been missed or the last such read is 15 minutes old, when
+changes may have been missed or the last such read is 15 minutes old, and
+otherwise only those whose number of requests differs from
+`GET /api/v1/me/channel-request-counts`, as an officer that has stopped
+announces none. It also reads every fleet when
 access changes, when a person opens or returns to Channels or opens Status, and
 on live issue and decision hints in the subscribed projects and local pull
 request changes. Bursts within one second share a read. A reply that was asked

@@ -1,7 +1,7 @@
 //! What the API announces of the channel statuses a person can see, so a
 //! Space reads a fleet's when they change and not on a clock.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -51,6 +51,19 @@ impl Client {
         let fleets: Page<Role> = self.get(&["me", "fleets"], &[])?;
         let operated = fleets.items.into_iter().filter(|it| it.role != "observer");
         Ok(operated.map(|fleet| fleet.id).collect())
+    }
+
+    /// How many requests wait for the person in each fleet that they operate.
+    pub fn channel_request_counts(&self) -> Result<BTreeMap<String, usize>, Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Waiting {
+            fleet_id: String,
+            count: usize,
+        }
+        let fleets: Page<Waiting> = self.get(&["me", "channel-request-counts"], &[])?;
+        let counts = fleets.items.into_iter().map(|it| (it.fleet_id, it.count));
+        Ok(counts.collect())
     }
 }
 

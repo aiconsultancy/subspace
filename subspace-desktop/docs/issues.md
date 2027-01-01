@@ -346,7 +346,7 @@ then read again, unless the stream resumes.
 routine. Each event has an ID. The next stream sends the last one in
 `Last-Event-ID`, and when `ready` says `"resumed":true` the API sends what was
 missed and the client reads nothing: no issue, list, access, features, Inbox or
-fleet status. What shows counts as current from then on. `Position`
+fleet status. Channels alone has the waiting requests counted, in one call. What shows counts as current from then on. `Position`
 (`live/position.rs`) holds the ID for the hub and for the streams of Channels,
 Decisions and Documents.
 
@@ -356,7 +356,8 @@ Decisions and Documents.
   missed (another process, a restart, too many events, an older API), after a
   read that failed, and when the last full read is 15 minutes old by the
   computer's clock, sleep included. Names, workflow states, new people and
-  uploads send no event, so they are 15 to 18 minutes old at most.
+  uploads send no event, so they are 15 to 18 minutes old at most. A request
+  for the person is not among them, whether its officer has stopped or not.
 - The same goes for each stream that does not cover all that shows: with 64
   projects, or an open issue or rows of an archived project.
 - The IDs start again with `accessChanged`, after which everything is read.
