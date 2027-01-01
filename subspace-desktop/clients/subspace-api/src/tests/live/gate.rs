@@ -12,11 +12,11 @@ struct Door {
 
 /// What a reply goes through. Only [`Gate`] opens it.
 #[derive(Clone, Default)]
-pub(super) struct Hold(Arc<(Mutex<Door>, Condvar)>);
+pub(in crate::tests) struct Hold(Arc<(Mutex<Door>, Condvar)>);
 
 impl Hold {
     /// Says that a reply is on its way and waits for the gate to open.
-    pub(super) fn pass(&self) {
+    pub(in crate::tests) fn pass(&self) {
         let (door, moved) = &*self.0;
         let mut door = door.lock().unwrap_or_else(PoisonError::into_inner);
         door.arrived += 1;
@@ -26,16 +26,16 @@ impl Hold {
 }
 
 /// Opens when it is dropped, so a test that fails leaves no reply waiting.
-pub(super) struct Gate(Hold);
+pub(in crate::tests) struct Gate(Hold);
 
 impl Gate {
-    pub(super) fn new() -> (Self, Hold) {
+    pub(in crate::tests) fn new() -> (Self, Hold) {
         let hold = Hold::default();
         (Self(hold.clone()), hold)
     }
 
     /// Waits until `wanted` replies are on their way.
-    pub(super) fn holds(&self, wanted: usize) {
+    pub(in crate::tests) fn holds(&self, wanted: usize) {
         let (door, moved) = &*self.0.0;
         let door = door.lock().unwrap_or_else(PoisonError::into_inner);
         let limit = Duration::from_secs(15);

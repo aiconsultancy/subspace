@@ -9,7 +9,7 @@ type Schemas = components["schemas"];
 export type ReferenceCard = Schemas["ReferenceCards"]["items"][number];
 
 /** What a tile reads of an issue: its card, or as much of `GET /issues/{reference}`. */
-export type IssueCard = Schemas["IssueCard"];
+export type IssueCard = Omit<Schemas["IssueCard"], "lastActivity">;
 
 /** What a tile reads of a decision: its card, or as much of `GET /decisions/{id}`. */
 export type DecisionCard = Omit<Schemas["DecisionCard"], "designApproval">;

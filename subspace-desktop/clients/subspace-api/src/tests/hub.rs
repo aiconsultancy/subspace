@@ -199,10 +199,10 @@ fn reference_resolution_deduplicates_and_uses_the_builtin_profile() {
     let mock = Mock::new(common);
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
-    hub.resolve_reference("SUB-1", "other-profile");
+    hub.resolve_references(&["SUB-1"], "other-profile");
     assert!(hub.irc_snapshot().cards().is_empty());
-    hub.resolve_reference("SUB-1", crate::PROFILE_ID);
-    hub.resolve_reference("SUB-1", crate::PROFILE_ID);
+    hub.resolve_references(&["SUB-1"], crate::PROFILE_ID);
+    hub.resolve_references(&["SUB-1"], crate::PROFILE_ID);
     wait(&hub, |_| !hub.irc_snapshot().cards().is_empty());
     let irc = hub.irc_snapshot();
     assert_eq!(irc.cards()[0].card().unwrap().title(), "A fixture issue");
@@ -224,10 +224,10 @@ fn missing_references_are_neutral_but_transport_errors_are_retryable() {
     let mock = Mock::new(common);
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
-    hub.resolve_reference("SUB-404", crate::PROFILE_ID);
+    hub.resolve_references(&["SUB-404"], crate::PROFILE_ID);
     wait(&hub, |_| !hub.irc_snapshot().cards().is_empty());
     assert!(hub.irc_snapshot().cards()[0].card().is_none());
-    hub.resolve_reference("SUB-404", crate::PROFILE_ID);
+    hub.resolve_references(&["SUB-404"], crate::PROFILE_ID);
     assert_eq!(
         mock.requests()
             .iter()
@@ -249,7 +249,7 @@ fn list_network_failure_keeps_independent_reference_cards_available() {
     });
     let hub = Hub::from_client(client(&mock), crate::PROFILE_NAME);
     wait(&hub, |snapshot| snapshot.status() == &HubStatus::Ready);
-    hub.resolve_reference("SUB-1", crate::PROFILE_ID);
+    hub.resolve_references(&["SUB-1"], crate::PROFILE_ID);
     wait(&hub, |_| !hub.irc_snapshot().cards().is_empty());
     hub.activate(ListQuery::default()).unwrap();
     wait(&hub, |snapshot| {

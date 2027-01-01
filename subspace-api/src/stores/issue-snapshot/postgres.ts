@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getColumns, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresIdArray } from "../../db/reference-ids";
@@ -45,7 +45,6 @@ const tables = {
   labels,
   comments,
   todos,
-  issueActivity,
   issueRelations,
   states,
   pullRequestLinks,
@@ -60,6 +59,51 @@ export const snapshotCountsPostgres = (
   parents: readonly string[],
   visible: ReadableProjects | undefined,
 ) => snapshotQueries(tables, organisationId).counts(postgresIdArray, ids, parents, visible);
+
+/**
+ * The newest activity of each issue, by creation time and then ID. The import of a comment is not
+ * one. Each issue takes one step from the end of its own entries in the index; to compare all
+ * entries of a busy issue takes far longer. Its `data` is not scoped to the reader yet.
+ */
+export function readPostgresHeads(db: PgDatabase, organisationId: string, ids: readonly string[]) {
+  const head = db
+    .select()
+    .from(issueActivity)
+    .where(
+      and(
+        eq(issueActivity.organisationId, issues.organisationId),
+        eq(issueActivity.issueId, issues.id),
+        sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
+      ),
+    )
+    .orderBy(desc(issueActivity.createdAt), desc(issueActivity.id))
+    .limit(1)
+    .as("head");
+  return db
+    .select(getColumns(head))
+    .from(issues)
+    .crossJoinLateral(head)
+    .where(and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)));
+}
+
+export function readPostgresPulls(
+  db: PgDatabase,
+  organisationId: string,
+  ids: readonly string[],
+  scoped: boolean,
+) {
+  const { pulls } = snapshotQueries(tables, organisationId);
+  return db
+    .select({
+      issueId: pullRequestLinks.issueId,
+      kind: pullRequestLinks.kind,
+      state: pullRequests.state,
+      seen: pullRequests.lastObservedAt,
+    })
+    .from(pullRequestLinks)
+    .innerJoin(pullRequests, pulls.join)
+    .where(pulls.filter(ids, scoped));
+}
 
 function readPostgresIssueFacts(
   db: PgDatabase,
@@ -95,16 +139,7 @@ function readPostgresIssueFacts(
         .orderBy(asc(labels.name), asc(labels.id));
       labelRows.push(...savedLabels.map((label) => ({ issueId: detail.issue.id, label })));
     }
-    const heads = yield* db
-      .selectDistinctOn([issueActivity.issueId])
-      .from(issueActivity)
-      .where(
-        and(
-          facts.headFilter(ids),
-          sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
-        ),
-      )
-      .orderBy(asc(issueActivity.issueId), desc(issueActivity.createdAt), desc(issueActivity.id));
+    const heads = yield* readPostgresHeads(db, organisationId, ids);
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferences(
       db,
@@ -112,16 +147,7 @@ function readPostgresIssueFacts(
       policy,
       heads.map(({ data, issueId }) => ({ data, projectId: projectByIssue.get(issueId) ?? null })),
     );
-    const linkedPulls = yield* db
-      .select({
-        issueId: pullRequestLinks.issueId,
-        kind: pullRequestLinks.kind,
-        state: pullRequests.state,
-        seen: pullRequests.lastObservedAt,
-      })
-      .from(pullRequestLinks)
-      .innerJoin(pullRequests, facts.pulls.join)
-      .where(facts.pulls.filter(ids, policy !== null));
+    const linkedPulls = yield* readPostgresPulls(db, organisationId, ids, policy !== null);
     return {
       workers: yield* db
         .select()

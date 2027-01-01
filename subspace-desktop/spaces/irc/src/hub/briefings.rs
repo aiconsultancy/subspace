@@ -246,6 +246,21 @@ impl Feed {
         news
     }
 
+    /// The refusal holds for every fleet, whichever was asked about. Each is
+    /// tried again on the clock. Returns whether there is anything new to show.
+    fn sign_in_ended(&mut self, now: Instant) -> bool {
+        self.reconnected.clear();
+        let mut news = !self.items.is_empty();
+        self.items.clear();
+        self.confirmed.clear();
+        self.enabled.clear();
+        for fleet in self.scope.iter().flat_map(|scope| &scope.fleets) {
+            news |= self.checked.insert(fleet.clone(), now).is_none();
+            news |= self.failed_reads.insert(fleet.clone());
+        }
+        news
+    }
+
     fn land(&mut self, fleet: String, answer: Answer) -> bool {
         let mut list = match answer.read {
             Ok(list) => list,

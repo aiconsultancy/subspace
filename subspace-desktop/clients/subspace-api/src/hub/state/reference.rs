@@ -1,4 +1,5 @@
-use crate::model::{IssueDetail, LastActivity, Person, Progress, PullRequestSummary, StateSummary};
+use crate::model::{IssueDetail, LastActivity, Person, PullRequestSummary, StateSummary};
+use crate::reference_cards::{CardProgress, IssueCard};
 
 /// Minimal in-memory tooltip data. Deliberately has no Debug or Serialize.
 #[derive(Clone, PartialEq, Eq)]
@@ -31,11 +32,42 @@ impl ReferenceCard {
                 priority: fields.priority,
                 owner: fields.owner,
                 assignee: fields.assignee,
-                progress: fields.progress,
+                progress: fields.progress.map(|progress| CardProgress {
+                    done: progress.done,
+                    total: progress.total,
+                }),
                 pull_requests: fields.pull_request_summary,
                 due_date: fields.due_date,
                 latest_activity: fields.last_activity,
                 ready_for_agents: fields.ready_for_agents,
+            },
+        }
+    }
+    pub(in crate::hub) fn from_card(card: IssueCard) -> Self {
+        Self {
+            identifier: card.identifier,
+            title: card.title,
+            summary: card.summary,
+            kind: card.kind,
+            state: StateSummary {
+                id: String::new(),
+                name: card.state.name,
+                kind: card.state.kind,
+            },
+            archived: card.archived_at.is_some(),
+            assignee: card
+                .assignee
+                .as_ref()
+                .map(|person| person.display_name.clone()),
+            facts: ReferenceFacts {
+                priority: card.priority,
+                owner: card.owner,
+                assignee: card.assignee,
+                progress: card.progress,
+                pull_requests: card.pull_request_summary,
+                due_date: card.due_date,
+                latest_activity: card.last_activity,
+                ready_for_agents: Some(card.ready_for_agents),
             },
         }
     }
@@ -146,7 +178,7 @@ pub struct ReferenceFacts {
     pub priority: i32,
     pub owner: Option<Person>,
     pub assignee: Option<Person>,
-    pub progress: Option<Progress>,
+    pub progress: Option<CardProgress>,
     pub pull_requests: Option<PullRequestSummary>,
     pub due_date: Option<String>,
     pub latest_activity: Option<LastActivity>,

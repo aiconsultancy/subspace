@@ -6,7 +6,7 @@ use subspace_framework::client_test_support::{Mock, Request};
 use subspace_framework::search::{Policy, Query, Ranking, Service};
 
 use crate::native::test_lease;
-use crate::tests::{common, decisions, detail, page, row};
+use crate::tests::{common, decisions, detail, page, reference_cards, row};
 use crate::{Client, DecisionQuery, IssueQuery, NativeLease, PageRequest};
 
 use super::{Cache, Source, current_scope, project_access_changed};
@@ -66,6 +66,8 @@ fn fixture(
 fn reply(request: &Request) -> (u16, String) {
     let path = request.path.split('?').next().unwrap();
     match path {
+        "/api/v1/me" => reference_cards::me(),
+        "/api/v1/resolve" => reference_cards::cards(request, |_| reference_cards::missing()),
         "/api/v1/issues" if request.path.contains("q=oversized") => {
             (200, page(vec![row("9")], None))
         }
@@ -206,7 +208,7 @@ fn api_results_feed_global_search_and_details_restore_with_account_and_policy_fe
 
     assert_indexed(&service, id);
     assert_oversized_text_is_retained(&client, &service);
-
+    assert_gone_issue_leaves_the_search(&client, &service);
     let retained = client.cached_issue("SUB-7").unwrap();
     assert_eq!(
         retained.current().unwrap().description.as_deref(),
@@ -270,4 +272,9 @@ fn assert_oversized_text_is_retained(client: &Client, service: &Service) {
         hits(service, "retained long note")[0].document.navigation,
         "SUB-9"
     );
+}
+
+fn assert_gone_issue_leaves_the_search(client: &Client, service: &Service) {
+    client.issue_cards(&["SUB-9"]);
+    assert!(hits(service, "retained long note").is_empty());
 }

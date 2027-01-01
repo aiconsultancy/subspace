@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 import { pullRequestFields } from "./github";
-import type { Member } from "./identity";
+import { AgentRank, type Member } from "./identity";
+import { Version } from "./initiative-contract";
 import { chatUploadCard, chatUploadId } from "./media";
 import { ChatUpload } from "./media-contract";
 import { parsePullRequestReference } from "./project-repositories";
@@ -9,7 +10,7 @@ import { decisionStatuses, reviewKinds } from "./schema";
 import { decisionIdentifierPattern } from "./stores/decision-reads/contract";
 import { PullReview } from "./stores/pull-reviews";
 import { DesignTarget, readReferenceCards } from "./stores/reference-cards/read";
-import { DateOnly, isUuid, NullableString, Timestamp } from "./validation";
+import { DateOnly, isUuid, NullableString, Priority, Timestamp, Uuid } from "./validation";
 
 export const ResolveInput = Schema.Struct({
   references: Schema.Array(Schema.String.check(Schema.isMaxLength(160))).check(
@@ -17,6 +18,16 @@ export const ResolveInput = Schema.Struct({
     Schema.isMaxLength(50),
   ),
 });
+
+const CardMember = Schema.NullOr(
+  Schema.Struct({
+    userId: Uuid,
+    displayName: Schema.String,
+    isFormerMember: Schema.Boolean,
+    kind: Schema.Literals(["human", "agent"]),
+    agent: Schema.NullOr(Schema.Struct({ rank: AgentRank })),
+  }).annotate({ identifier: "ReferenceCardMember" }),
+);
 
 const CardPerson = Schema.NullOr(
   Schema.Struct({
@@ -37,14 +48,40 @@ const IssueCard = Schema.Struct({
   lastActivityAt: Timestamp,
   parent: Schema.NullOr(Schema.Struct({ identifier: Schema.String, title: Schema.String })),
   progress: Schema.NullOr(Schema.Struct({ total: Schema.Int, done: Schema.Int })),
-  assignee: CardPerson,
-  owner: CardPerson,
+  assignee: CardMember,
+  owner: CardMember,
+  priority: Priority,
+  dueDate: Schema.NullOr(DateOnly),
+  readyForAgents: Schema.Boolean,
+  /** Without `checksState`, which is always null. */
+  pullRequestSummary: Schema.NullOr(
+    Schema.Struct({
+      total: Schema.Int,
+      open: Schema.Int,
+      closed: Schema.Int,
+      merged: Schema.Int,
+      closingPending: Schema.Int,
+      lastObservedAt: Timestamp,
+    }),
+  ),
+  lastActivity: Schema.NullOr(
+    Schema.Struct({
+      kind: Schema.String,
+      occurredAt: Timestamp,
+      actor: Schema.Struct({
+        type: Schema.Literals(["human", "agent", "integration"]),
+        person: CardMember,
+        label: NullableString,
+      }),
+    }),
+  ),
 }).annotate({ identifier: "IssueCard" });
 
 const DecisionCard = Schema.Struct({
   identifier: Schema.String,
   title: Schema.String,
   status: Schema.Literals(decisionStatuses),
+  version: Version,
   decidedOn: DateOnly,
   madeBy: CardPerson,
   madeByAgentName: NullableString,

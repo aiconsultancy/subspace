@@ -29,6 +29,8 @@ type Content =
 
 type Person = Schemas["ReferenceCardPerson"] | null;
 
+type Member = Schemas["ReferenceCardMember"] | null;
+
 /** An identifier, or an ID: those of the fixtures are shorter than a UUID. */
 const decisionKey = /^D-\d{5,10}-[A-Z][A-Z0-9]{1,9}$|^[\dA-F]{8}-[\dA-F-]+$/iu;
 
@@ -45,6 +47,19 @@ function person(from: Person | undefined): Person {
   return from ? { displayName: from.displayName, kind: from.kind } : null;
 }
 
+function member(from: Schemas["Person"] | null): Member {
+  if (!from) return null;
+  const { userId, displayName, isFormerMember, kind, agent } = from;
+
+  return {
+    userId,
+    displayName,
+    isFormerMember,
+    kind,
+    agent: agent && { rank: agent.rank },
+  };
+}
+
 function issueCard(reference: string): Schemas["IssueCard"] | null {
   const issue = findIssue(reference);
 
@@ -54,7 +69,14 @@ function issueCard(reference: string): Schemas["IssueCard"] | null {
   const { identifier, type, title, summary, archivedAt, lastActivityAt } =
     detail;
 
-  const { state, parent, progress } = detail;
+  const { state, parent, progress, lastActivity } = detail;
+
+  const {
+    priority,
+    dueDate,
+    readyForAgents,
+    pullRequestSummary: pulls,
+  } = detail;
 
   return {
     identifier,
@@ -66,8 +88,28 @@ function issueCard(reference: string): Schemas["IssueCard"] | null {
     state: { type: state.type, name: state.name },
     parent: parent && { identifier: parent.identifier, title: parent.title },
     progress: progress && { total: progress.total, done: progress.done },
-    assignee: person(detail.assignee),
-    owner: person(detail.owner),
+    assignee: member(detail.assignee),
+    owner: member(detail.owner),
+    priority,
+    dueDate,
+    readyForAgents,
+    pullRequestSummary: pulls && {
+      total: pulls.total,
+      open: pulls.open,
+      closed: pulls.closed,
+      merged: pulls.merged,
+      closingPending: pulls.closingPending,
+      lastObservedAt: pulls.lastObservedAt,
+    },
+    lastActivity: lastActivity && {
+      kind: lastActivity.kind,
+      occurredAt: lastActivity.occurredAt,
+      actor: {
+        type: lastActivity.actor.type,
+        person: member(lastActivity.actor.person),
+        label: lastActivity.actor.label,
+      },
+    },
   };
 }
 
@@ -75,13 +117,17 @@ function decisionCard(reference: string): Schemas["DecisionCard"] | null {
   const record = findReadable(reference);
 
   if (!record) return null;
-  const { identifier, title, status, decidedOn, ...detail } = toDetail(record);
+
+  const { identifier, title, status, version, decidedOn, ...detail } =
+    toDetail(record);
+
   const target = detail.choices?.designApproval;
 
   return {
     identifier,
     title,
     status,
+    version,
     decidedOn,
     madeBy: person(detail.madeBy),
     madeByAgentName: detail.madeByAgentName ?? null,

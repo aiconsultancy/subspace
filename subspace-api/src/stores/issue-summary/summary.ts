@@ -2,7 +2,7 @@ import { memberKind, type Member } from "../../identity";
 import { person } from "../../projects";
 import type { cycles, issues, states } from "../../schema";
 import { dateTime, dateTimeOrNull } from "../../validation";
-import type { IssueSnapshot, SnapshotActivity } from "../issue-snapshot/contract";
+import type { IssueSnapshot, SnapshotActivity, SnapshotPull } from "../issue-snapshot/contract";
 
 type State = Pick<typeof states.$inferSelect, "id" | "name" | "type">;
 export type SummaryRow = {
@@ -20,6 +20,18 @@ export const activityDto = (event: SnapshotActivity, actor: Member | null | unde
     ? { type: memberKind(actor), userId: actor.id, person: person(actor)!, label: null }
     : { type: "integration" as const, userId: null, person: null, label: "GitHub" },
   data: event.data,
+});
+
+/** What the pull requests linked to an issue come to. */
+export const pullRequestSummary = (pulls: readonly SnapshotPull[]) => ({
+  total: pulls.length,
+  open: pulls.filter(({ state }) => state === "open").length,
+  closed: pulls.filter(({ state }) => state === "closed").length,
+  merged: pulls.filter(({ state }) => state === "merged").length,
+  closingPending: pulls.filter(({ state, kind }) => state === "open" && kind === "closes").length,
+  lastObservedAt: dateTime(
+    new Date(pulls.reduce((latest, { seen }) => Math.max(latest, seen.valueOf()), 0)),
+  ),
 });
 
 function stateSummary(row: State) {
@@ -78,20 +90,7 @@ export function issueDto(row: SummaryRow, snapshot: IssueSnapshot) {
     ),
     cycle: row.cycle,
     cycleId: issue.cycleId,
-    pullRequestSummary: pulls
-      ? {
-          total: pulls.length,
-          open: pulls.filter(({ state }) => state === "open").length,
-          closed: pulls.filter(({ state }) => state === "closed").length,
-          merged: pulls.filter(({ state }) => state === "merged").length,
-          closingPending: pulls.filter(({ state, kind }) => state === "open" && kind === "closes")
-            .length,
-          checksState: null,
-          lastObservedAt: dateTime(
-            new Date(pulls.reduce((latest, { seen }) => Math.max(latest, seen.valueOf()), 0)),
-          ),
-        }
-      : null,
+    pullRequestSummary: pulls ? { ...pullRequestSummary(pulls), checksState: null } : null,
   };
 }
 

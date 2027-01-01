@@ -6,11 +6,12 @@ use std::time::{Duration, Instant};
 use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::{
-    AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
+    AnyView, App, AppContext as _, AsyncApp, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TestSupportExt as _, WeakEntity, Window, div, rems,
 };
 use subspace_api_client::model::DecisionStatus;
+use subspace_api_client::reference_cards::{Answer, DecisionCard};
 use subspace_api_client::{Client, Error};
 use subspace_client_irc::BufferKey;
 use subspace_framework::contracts::decisions::{self, OpenDecision};
@@ -22,6 +23,7 @@ use subspace_framework::lucide::{IconName, SvgIcon};
 use crate::{ID, Irc, back, hub::Hub};
 
 const CAPABILITY_RETRY: Duration = Duration::from_secs(60);
+const PERSON_RETRY: Duration = Duration::from_secs(20);
 const CARD_WIDTH_REM: f32 = 320. / subspace_framework::dashboard::density::REFERENCE_REM;
 
 mod cache;
@@ -31,6 +33,8 @@ pub(crate) use cache::want;
 struct Observation {
     client: Option<Client>,
     supported: bool,
+    /// Whether the account is known to be a person, who can answer a question.
+    person: bool,
     checked: Instant,
 }
 
@@ -51,6 +55,11 @@ impl Support {
             .filter(|client| !client.account_changed())
     }
 
+    pub(crate) fn is_person(&self) -> bool {
+        let observed = self.observed.as_ref();
+        observed.is_some_and(|observed| observed.person)
+    }
+
     pub(crate) fn probe(
         &mut self,
         connect: impl FnOnce() -> Result<Client, Error> + Send + 'static,
@@ -63,6 +72,7 @@ impl Support {
             .is_some_and(Client::account_changed)
         {
             self.observed = None;
+            self.read = None;
             self.cards = cache::Cards::default();
             cx.notify();
         }
@@ -77,15 +87,28 @@ impl Support {
             Observation {
                 client,
                 supported,
+                person: false,
                 checked: Instant::now(),
             }
         });
         self.read = Some(cx.spawn(async move |hub, cx| {
             let observed = read.await;
+            let client = observed.client.clone().filter(|_| observed.supported);
             _ = hub.update(cx, |hub, cx| {
-                hub.decision_support.read = None;
                 hub.decision_support.observed = Some(observed);
                 hub.decision_support.cards = cache::Cards::default();
+                cx.notify();
+            });
+            // The links do not wait for this, which can take long.
+            let person = match client {
+                Some(client) => is_person(client, cx).await,
+                None => false,
+            };
+            _ = hub.update(cx, |hub, cx| {
+                hub.decision_support.read = None;
+                if let Some(observed) = &mut hub.decision_support.observed {
+                    observed.person = person;
+                }
                 cx.notify();
             });
         }));
@@ -101,6 +124,18 @@ impl Support {
                 && (observed.supported || observed.checked.elapsed() < CAPABILITY_RETRY)
         })
     }
+}
+
+/// Whether the account of `client` is a person. Asks until the API tells.
+async fn is_person(client: Client, cx: &mut AsyncApp) -> bool {
+    while !client.account_changed() {
+        let reader = client.clone();
+        if let Ok(me) = cx.background_spawn(async move { reader.me() }).await {
+            return me.kind == "human";
+        }
+        cx.background_executor().timer(PERSON_RETRY).await;
+    }
+    false
 }
 
 pub(crate) fn available(hub: &Hub, cx: &App) -> bool {
@@ -128,12 +163,6 @@ pub(crate) fn open(
     }
 }
 
-struct Loaded {
-    identifier: String,
-    title: String,
-    status: DecisionStatus,
-}
-
 struct Preview {
     identifier: String,
     hub: WeakEntity<Hub>,
@@ -144,7 +173,7 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     let identifier = identifier.to_owned();
     if let Some(hub) = hub.upgrade() {
         hub.update(cx, |hub, cx| {
-            cache::read(hub, std::iter::once(identifier.clone()), 1, cx);
+            cache::read(hub, identifier.clone(), cx);
         });
     }
     cx.new(|cx| Preview {
@@ -157,16 +186,18 @@ pub(crate) fn tooltip(identifier: &str, hub: WeakEntity<Hub>, cx: &mut App) -> A
     .into()
 }
 
-fn read_preview(client: &Client, identifier: &str) -> Result<Loaded, Error> {
-    let detail = client.decision(identifier)?;
-    Ok(Loaded {
-        identifier: detail
-            .item
-            .identifier
-            .unwrap_or_else(|| identifier.to_owned()),
-        title: detail.item.title,
-        status: detail.item.status,
-    })
+/// What `identifiers` show, each from its decision.
+fn read_previews(client: &Client, identifiers: &[String]) -> Vec<Answer<DecisionCard>> {
+    let preview = |identifier: &String| {
+        let item = client.decision(identifier)?.item;
+        Ok(DecisionCard {
+            identifier: item.identifier.unwrap_or_else(|| identifier.clone()),
+            title: item.title,
+            status: item.status,
+            version: item.version,
+        })
+    };
+    identifiers.iter().map(|it| Some(preview(it))).collect()
 }
 
 impl Render for Preview {
@@ -197,7 +228,7 @@ impl Render for Preview {
     }
 }
 
-fn card(detail: &Loaded, tokens: &Tokens, cx: &App) -> gpui_kit::Div {
+fn card(detail: &DecisionCard, tokens: &Tokens, cx: &App) -> gpui_kit::Div {
     let (label, icon, tone) = status(detail.status);
     let identifier = detail.identifier.clone();
     v_flex()

@@ -16,10 +16,11 @@ export type IssueCardRow = {
   readonly lastActivityAt: number | string;
   readonly parentIdentifier: string | null;
   readonly parentTitle: string | null;
-  readonly assigneeName: string | null;
-  readonly assigneeRank: string | null;
-  readonly ownerName: string | null;
-  readonly ownerRank: string | null;
+  readonly assigneeId: string | null;
+  readonly ownerId: string | null;
+  readonly priority: number;
+  readonly dueDate: string | null;
+  readonly readyForAgents: boolean | number;
 };
 
 export type DecisionCardRow = {
@@ -27,6 +28,7 @@ export type DecisionCardRow = {
   readonly identifier: string;
   readonly title: string;
   readonly status: (typeof postgres.decisions.$inferSelect)["status"];
+  readonly version: number;
   readonly decidedOn: string;
   readonly madeByAgentName: string | null;
   readonly makerName: string | null;
@@ -104,24 +106,21 @@ export function referenceCardQueries(
         ${milliseconds(sql`issue.archived_at`)} as "archivedAt",
         ${milliseconds(sql`issue.last_activity_at`)} as "lastActivityAt",
         parent.identifier as "parentIdentifier", parent.title as "parentTitle",
-        assignee.display_name as "assigneeName", assignee.agent_rank as "assigneeRank",
-        owner.display_name as "ownerName", owner.agent_rank as "ownerRank"
+        issue.assignee_id as "assigneeId", issue.owner_id as "ownerId",
+        issue.priority as priority, cast(issue.due_date as text) as "dueDate",
+        issue.ready_for_agents as "readyForAgents"
       from ${issues} as issue
       join ${states} as state on state.organisation_id = issue.organisation_id
         and state.project_id = issue.project_id and state.id = issue.state_id
       left join ${issues} as parent on parent.organisation_id = issue.organisation_id
         and parent.id = issue.parent_id ${visible(sql`parent.project_id`)}
-      left join ${users} as assignee on assignee.organisation_id = issue.organisation_id
-        and assignee.id = issue.assignee_id
-      left join ${users} as owner on owner.organisation_id = issue.organisation_id
-        and owner.id = issue.owner_id
       where issue.organisation_id = ${organisationId}
         and ${named(sql`issue.id`, ids, sql`issue.identifier`, identifiers)}
         ${visible(sql`issue.project_id`)}
     `,
     decisions: (ids: readonly string[], identifiers: readonly string[]) => sql`
       select decision.id as id, decision.identifier as identifier, decision.title as title,
-        decision.status as status, cast(decision.decided_on as text) as "decidedOn",
+        decision.status as status, decision.version as version, cast(decision.decided_on as text) as "decidedOn",
         decision.made_by_agent_name as "madeByAgentName",
         maker.display_name as "makerName", maker.agent_rank as "makerRank",
         decision.choices ->> 'designApproval' as "designApproval"
