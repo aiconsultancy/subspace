@@ -611,11 +611,19 @@ describe("the SQLite move write", () => {
     try {
       const token = await preview(b, ids.root, toDst);
       await b.write(ids.root, { ...toDst, token });
-      const pairs = b.events
-        .map((payload) => JSON.parse(payload) as { projectKey: string; identifier: string })
-        .map(({ projectKey, identifier }) => `${projectKey} ${identifier}`)
+      const sent = b.events
+        .map((payload) => JSON.parse(payload) as Record<string, string | null>)
+        .map(
+          ({ projectKey, identifier, parentIdentifier }) =>
+            `${projectKey} ${identifier} under ${parentIdentifier}`,
+        )
         .sort();
-      expect(pairs).toEqual(["DST DST-5", "DST DST-6", "SRC DST-5", "SRC DST-6"]);
+      expect(sent).toEqual([
+        "DST DST-5 under null",
+        "DST DST-6 under DST-5",
+        "SRC DST-5 under null",
+        "SRC DST-6 under DST-5",
+      ]);
     } finally {
       await b.close();
     }
