@@ -7,6 +7,14 @@ use subspace_api_client::{Client, Error};
 use subspace_framework::dashboard::notifications::{self, Notice};
 
 pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
+    poll(hub, Client::new, cx);
+}
+
+pub(super) fn poll(
+    hub: &mut Hub,
+    connect: impl FnOnce() -> Result<Client, Error> + Send + 'static,
+    cx: &mut Context<Hub>,
+) {
     if hub.briefings.expire(Instant::now()) {
         cx.notify();
     }
@@ -28,7 +36,7 @@ pub(crate) fn tick(hub: &mut Hub, cx: &mut Context<Hub>) {
     }
     feed.pace.begin(&fleets);
     feed.fetch = Some(cx.spawn(async move |this, cx| {
-        let client = cx.background_spawn(async { Client::new().ok() }).await;
+        let client = cx.background_spawn(async move { connect().ok() }).await;
         let reads = match client {
             Some(client) => read_fleets(&this, &client, (&scope, &fleets), cx).await,
             None => None,
@@ -86,7 +94,7 @@ fn hear(hub: &mut Hub, client: &Client, update: ChannelUpdate, cx: &Context<Hub>
 }
 
 /// None when the sign-in has ended, and then also for the fleets already read.
-pub(super) async fn read_fleets(
+async fn read_fleets(
     this: &WeakEntity<Hub>,
     client: &Client,
     (scope, fleets): (&Scope, &[String]),

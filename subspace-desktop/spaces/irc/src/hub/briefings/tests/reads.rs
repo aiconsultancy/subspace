@@ -147,30 +147,43 @@ fn a_sign_in_that_ended_hides_every_fleet_and_no_access_to_one_hides_that_one() 
 }
 
 #[gpui_kit::test]
-fn a_refused_sign_in_ends_the_round_and_a_refused_fleet_does_not(cx: &mut TestAppContext) {
-    use crate::hub::briefings::polling::read_fleets;
+fn a_refused_sign_in_clears_the_screen_and_a_refused_fleet_leaves_the_other(
+    cx: &mut TestAppContext,
+) {
+    use crate::hub::briefings::polling::poll;
     use subspace_framework::client_test_support::Mock;
 
     let (_board, hub, cx) = crate::tests::initiatives::fleet::ship(cx);
-    for (status, asked, ended) in [(401, 2, true), (404, 3, false)] {
-        let mock = Mock::new(move |request| match request.path.contains("borealis") {
-            true => (status, String::new()),
-            false => (200, r#"{"items":[]}"#.into()),
+    for (status, shown) in [(404, 1), (401, 0)] {
+        let mock = Mock::new(move |request| match request.path.as_str() {
+            "/api/v1/me/initiatives" => (
+                200,
+                r#"{"items":[{"id":"initiative-aurora","name":"Fallow Reach","channels":"",
+                    "effectiveFleetIds":["aurora","borealis"]}]}"#
+                    .into(),
+            ),
+            "/api/v1/fleets/aurora" => (200, r#"{"id":"aurora","name":"Aurora"}"#.into()),
+            "/api/v1/fleets/borealis" => (200, r#"{"id":"borealis","name":"Borealis"}"#.into()),
+            path if path.contains("borealis") => (status, String::new()),
+            _ => (503, String::new()),
         });
         let client =
-            subspace_api_client::Client::loopback(&format!("{}/api", mock.base_url()), None);
-        let (client, hub) = (client.unwrap(), hub.downgrade());
-        let (sender, answer) = std::sync::mpsc::channel();
-        cx.update(|_, cx| {
-            cx.spawn(async move |cx| {
-                let scope = three_fleets();
-                let reads = read_fleets(&hub, &client, (&scope, &scope.fleets), cx).await;
-                sender.send(reads.map(|reads| reads.len())).unwrap();
-            })
-            .detach();
+            subspace_api_client::Client::loopback(&format!("{}/api", mock.base_url()), None)
+                .unwrap();
+        hub.update(cx, |hub, cx| {
+            let initiatives = client.member_initiatives();
+            hub.initiatives.catalog.clone().update(cx, |catalog, cx| {
+                catalog.set_memberships_for_test(Some("fixture-user".into()), initiatives, cx)
+            });
+            hub.briefings.rebind(Scope::read(hub, cx));
+            let read = |fleet: &str| (fleet.to_owned(), Ok(vec![fixture(None)]));
+            hub.briefings.apply(["aurora", "borealis"].map(read).into());
+            hub.briefings.checked.clear();
+            poll(hub, || Ok(client), cx);
+            assert!(hub.briefings.fetch.is_some());
         });
         cx.run_until_parked();
-        assert_eq!(answer.try_recv().unwrap(), (!ended).then_some(3));
-        assert_eq!(mock.requests().len(), asked, "after {status}");
+        let items = hub.read_with(cx, |hub, _| hub.briefings.items.len());
+        assert_eq!(items, shown, "after {status}");
     }
 }
