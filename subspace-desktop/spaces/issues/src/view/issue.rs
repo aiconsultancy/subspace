@@ -224,7 +224,7 @@ fn content(
 ) -> Div {
     v_flex()
         .when_some(
-            open.current_at()
+            open.updated_at()
                 .filter(|_| *open.status() == IssueStatus::Error(ReadError::Network)),
             |body, read_at| {
                 let age = subspace_issues_core::listing::updated(read_at, Instant::now());

@@ -49,6 +49,8 @@ pub(super) enum Task {
     Refresh(String),
     /// A live hint: the open issue again, keeping what is shown.
     Recheck(String),
+    /// A stream that goes on: the detail of the open issue alone.
+    RecheckDetail(String),
     /// A live hint: the list's first pages again, keeping paged rows.
     ListHead(ListQuery),
     /// The references that one request asked for.
@@ -133,7 +135,8 @@ impl Job {
             | Task::Todos(_)
             | Task::Timeline(_)
             | Task::Refresh(_)
-            | Task::Recheck(_) => state.issue_current(self.generation, self.issue_revision),
+            | Task::Recheck(_)
+            | Task::RecheckDetail(_) => state.issue_current(self.generation, self.issue_revision),
             _ => true,
         }
     }
@@ -283,7 +286,9 @@ fn dispatch(shared: &Shared, job: Job) {
         Task::Decisions(request) => super::decisions::load(shared, &job, request),
         Task::Decision(request) => super::decision::load(shared, &job, request),
         Task::Refresh(identifier) => timeline::refresh(shared, &job, identifier),
-        Task::Recheck(identifier) => detail::recheck(shared, &job, identifier),
+        Task::Recheck(identifier) | Task::RecheckDetail(identifier) => {
+            detail::recheck(shared, &job, identifier)
+        }
         Task::ListHead(query) => list::head(shared, &job, query),
         Task::Discussion(key) => super::comments::check(shared, &job, key),
         Task::Todos(identifier) => super::todos::load(shared, &job, identifier),

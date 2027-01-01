@@ -100,17 +100,6 @@ fn beside(detail: &IssueDetail) -> impl Iterator<Item = (&str, &str)> {
         .chain(parent.map(|parent| (parent.id.as_str(), parent.identifier.as_str())))
 }
 
-/// Whether the open issue shows one beside it that the stream of `projects`
-/// tells nothing of, as it is in another project.
-pub(super) fn beside_others(state: &State, projects: &BTreeSet<String>) -> bool {
-    let issue = state.snapshot.issue.iter();
-    let mut beside = issue.flat_map(|issue| &issue.detail).flat_map(beside);
-    beside.any(|(_, identifier)| {
-        let key = identifier.rsplit_once('-').map(|(key, _)| key);
-        key.is_none_or(|key| !projects.contains(key))
-    })
-}
-
 fn list(state: &State, event: &IssueChanged) -> bool {
     if state.query.is_none() {
         return false;
@@ -143,6 +132,17 @@ pub(super) fn update_issue(shared: &Shared, state: &mut State) {
 /// Reads the open issue again when it is loaded, keeping what is shown.
 /// While a read is out, one trailing read is owed instead.
 pub(in crate::hub) fn reread_issue(shared: &Shared, state: &mut State) {
+    reread(shared, state, Task::Recheck);
+}
+
+/// The same for its detail alone. Not every change in what it shows of other
+/// issues is told: a relation that was added from the other side is not, nor
+/// is a sub-issue in a project that the stream does not follow.
+pub(super) fn reread_detail(shared: &Shared, state: &mut State) {
+    reread(shared, state, Task::RecheckDetail);
+}
+
+fn reread(shared: &Shared, state: &mut State, task: fn(String) -> Task) {
     let identifier = state
         .snapshot
         .issue
@@ -155,7 +155,7 @@ pub(in crate::hub) fn reread_issue(shared: &Shared, state: &mut State) {
     if let Some(identifier) = identifier
         && state.live_reads.issue.begin(key, Instant::now())
     {
-        enqueue(shared, state, Task::Recheck(identifier));
+        enqueue(shared, state, task(identifier));
     }
 }
 
@@ -179,7 +179,7 @@ pub(in crate::hub) fn reread_list(shared: &Shared, state: &mut State) {
 
 #[cfg(test)]
 mod tests {
-    use super::{beside_others, open_issue, wanted};
+    use super::{open_issue, wanted};
     use crate::hub::{IssueSnapshot, IssueStatus, State};
     use serde_json::json;
     use std::collections::BTreeSet;
@@ -235,25 +235,6 @@ mod tests {
         assert!(touches("3", "NAV-3", None), "what blocks it");
         assert!(touches("4", "OPS-4", None), "its parent");
         assert!(!touches("9", "OPS-9", Some("OPS-5")));
-    }
-
-    #[test]
-    fn the_issues_beside_the_open_one_are_told_of_only_if_their_projects_are_followed() {
-        let mut state = among_others();
-        let others = |state: &State, keys: &[&str]| {
-            beside_others(state, &keys.iter().map(|key| (*key).to_owned()).collect())
-        };
-        assert!(!others(&state, &["NAV", "OPS", "SUB", "WEB"]));
-        for some in [["NAV", "OPS"], ["NAV", "WEB"], ["OPS", "WEB"]] {
-            assert!(others(&state, &some), "{some:?}");
-        }
-        assert_eq!(wanted(&state), BTreeSet::from(["SUB".to_owned()]));
-        let issue = state.snapshot.issue.as_mut().unwrap();
-        let parent = issue.detail.as_mut().unwrap().parent.as_mut().unwrap();
-        parent.identifier = "unnumbered".into();
-        assert!(others(&state, &["NAV", "OPS", "SUB", "WEB"]));
-        state.snapshot.issue = None;
-        assert!(!others(&state, &[]));
     }
 }
 

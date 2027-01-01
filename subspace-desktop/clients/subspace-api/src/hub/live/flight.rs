@@ -75,6 +75,9 @@ pub(in crate::hub) struct LiveReads {
     /// Nothing is read on the clock, for a test that counts every request.
     #[cfg(test)]
     pub clock_stopped: bool,
+    /// What hints asked for waits, for a test that ends the stream before.
+    #[cfg(test)]
+    pub hints_held: bool,
 }
 
 impl LiveReads {

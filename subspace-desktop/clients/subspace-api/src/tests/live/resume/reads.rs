@@ -8,7 +8,7 @@ fn an_older_count_of_the_persons_issues_never_replaces_a_newer_one() {
     let (fixture, peer) = Fixture::live("organisation");
     let mine = |count| fixture.api.shown.mine.store(count, Ordering::SeqCst);
     let (gate, hold) = Gate::new();
-    *fixture.api.hold.lock().unwrap() = Some(hold);
+    *fixture.api.hold.lock().unwrap() = Some(("assignee=me", hold));
     mine(1);
     peer.close();
     let mut next = fixture.server.peer();
@@ -27,7 +27,7 @@ fn an_older_count_of_the_persons_issues_never_replaces_a_newer_one() {
 #[test]
 fn a_directory_that_could_not_be_read_is_there_after_the_next_stream() {
     let (fixture, mut peer) = Fixture::live("organisation");
-    let (before, told) = (fixture.reads(), fixture.told());
+    let told = fixture.told();
     fixture
         .api
         .projects
@@ -36,7 +36,7 @@ fn a_directory_that_could_not_be_read_is_there_after_the_next_stream() {
         .push(project("NEW", false));
     *fixture.api.failing.lock().unwrap() = Some((PROJECTS, 503, "{}"));
     peer.at("a.2", DIRECTORY);
-    wait(&fixture.hub, |_| fixture.reads()[1] > before[1]);
+    wait(&fixture.hub, |_| fixture.hub.owes_access());
     peer.close();
     let mut next = fixture.server.peer();
     assert_eq!(after(&next), Some("a.2"));

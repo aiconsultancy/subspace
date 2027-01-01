@@ -1,9 +1,9 @@
 //! A live hint's re-read of the open issue.
-use super::{Job, Shared, lock, milestone, relation_pages::fill_relation_page};
+use super::{Job, Shared, lock, relation_pages::fill_relation_page};
 use crate::{
     IssueQuery, PageRequest,
     hub::{
-        IssueStatus, ReadPriority, State,
+        IssueStatus, State,
         worker::{
             Task,
             pages::{Extent, fill},
@@ -19,6 +19,7 @@ use std::time::Instant;
 /// lists are read again after, and nothing shown is cleared on failure.
 /// Collaboration writes keep the version, so an equal version is still
 /// taken; only a reply older than what is held is dropped.
+/// [`Task::RecheckDetail`] reads the detail and its pages, and nothing after.
 pub(in crate::hub::worker) fn recheck(shared: &Shared, job: &Job, identifier: &str) {
     let held = Held::of(&lock(&shared.state));
     let sent = Instant::now();
@@ -199,23 +200,8 @@ fn take_recheck(
     if needs_relations {
         crate::hub::issue::queue_first_relations(shared, state);
     }
-    milestone::queue(shared, state);
-    crate::hub::todos::queue(shared, state);
-    state.refresh_media(identifier);
-    crate::hub::decisions::refresh(shared, state);
-    for task in [
-        Task::Refresh(identifier.into()),
-        // Links and unlinks keep the issue's version: read the head again.
-        Task::PullRequests(
-            identifier.into(),
-            PageRequest {
-                limit: crate::hub::pull_requests::PAGE_SIZE,
-                cursor: None,
-            },
-            0,
-        ),
-    ] {
-        shared.enqueue(state, task, ReadPriority::Visible);
+    if matches!(job.task, Task::Recheck(_)) {
+        super::queue_rest(shared, state, identifier);
     }
     state.changed();
 }
