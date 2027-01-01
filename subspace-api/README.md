@@ -4465,7 +4465,9 @@ input in order, including duplicates.
 - A `decision` card answers an identifier such as `D-00042-PLAT`, or a UUID. It
   has the identifier, title, status, version, date and maker, and the design
   revision that the decision approves when the caller can read that document. A
-  client that holds the decision reads it again only when the version differs.
+  client that holds the decision reads it again when the version differs, and
+  from time to time as well: who may see it and the records that it links to can
+  change without a new version.
 - A `document` card answers a reference such as `PLAT-DOC-4`. It has the
   reference, title, type and latest revision number.
 - These three cards are `available` when the record's own endpoint would answer
