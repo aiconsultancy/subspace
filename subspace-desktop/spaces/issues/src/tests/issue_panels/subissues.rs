@@ -115,7 +115,7 @@ fn refresh_checks_projected_children_without_paging(cx: &mut TestAppContext) {
         }
         Some((200, child.to_string()))
     });
-    let (board, cx) = renewal::opened(&fixture, &hub, cx);
+    let (board, cx) = renewal::opened(&streams, &fixture, &hub, cx);
     settle_board(&board, cx, super::settled);
     renewal::renew(&streams, &board, cx);
     assert!(children_read(&fixture).is_empty(), "nothing was made here");

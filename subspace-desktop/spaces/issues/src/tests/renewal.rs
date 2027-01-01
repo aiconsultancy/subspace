@@ -3,7 +3,7 @@
 use std::sync::{
     Mutex,
     atomic::{AtomicUsize, Ordering},
-    mpsc::{RecvTimeoutError, Sender, channel},
+    mpsc::{Receiver, RecvTimeoutError, Sender, channel},
 };
 use std::time::{Duration, Instant};
 
@@ -20,19 +20,42 @@ use crate::Issues;
 /// How often a stream that waits looks whether another has opened.
 const TURN: Duration = Duration::from_millis(10);
 
-/// A stream that goes on from `a.2`. The Inbox alone hears of a notification.
-pub(crate) const QUIET: &str = concat!(
-    "event: ready\ndata: {\"badges\":true,\"resumed\":true}\nid: a.2\n\n",
-    "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\nid: a.3\n\n",
-);
+/// The Inbox alone hears of a notification.
+pub(crate) const QUIET: &str = "event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n";
+
+/// No event for this reader, which the API tells it as a position alone.
+const NOTHING: &str = "";
+
+/// Streams of one event each. The positions go up, and only a reader that is
+/// at the last one goes on from there, as with the API.
+struct Streams {
+    events: Receiver<&'static str>,
+    last: usize,
+}
+
+impl Streams {
+    fn open(&mut self, request: &Request, event: &str) -> String {
+        let mut headers = request.headers.iter();
+        let after = headers.find(|(name, _)| name == "last-event-id");
+        let resumed = after.is_some_and(|(_, at)| *at == format!("a.{}", self.last));
+        let ready = self.last + 1;
+        self.last = ready + 1;
+        format!(
+            "event: ready\ndata: {{\"badges\":true,\"resumed\":{resumed}}}\nid: a.{ready}\n\n\
+             {event}id: a.{}\n\n",
+            self.last
+        )
+    }
+}
 
 /// A hub that shows a list. Each of its streams ends at once, and the next
-/// one waits for what the test sends, unless yet another has taken its place.
+/// one waits for the event that the test sends, unless yet another has taken
+/// its place.
 pub(crate) fn streaming(
     custom: impl Fn(&Request) -> Option<(u16, String)> + Send + Sync + 'static,
 ) -> (Sender<&'static str>, Offline, Hub) {
-    let (streams, next) = channel();
-    let (next, opened) = (Mutex::new(next), AtomicUsize::new(0));
+    let (sender, events) = channel();
+    let (streams, opened) = (Mutex::new(Streams { events, last: 0 }), AtomicUsize::new(0));
     let fixture = offline_with_headers(move |request| {
         if request.path == "/api/v1/notifications/unread-counts" {
             // A read that failed would have the stream read everything.
@@ -46,28 +69,34 @@ pub(crate) fn streaming(
             return Some((404, Vec::new(), "{}".into()));
         }
         let this = opened.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut stream = Err(RecvTimeoutError::Timeout);
-        while stream == Err(RecvTimeoutError::Timeout) && this == opened.load(Ordering::SeqCst) {
-            stream = next.lock().unwrap().recv_timeout(TURN);
+        let mut event = Err(RecvTimeoutError::Timeout);
+        while event == Err(RecvTimeoutError::Timeout) && this == opened.load(Ordering::SeqCst) {
+            event = streams.lock().unwrap().events.recv_timeout(TURN);
         }
-        let stream: &str = stream.unwrap_or_default();
+        let stream = event.map(|event| streams.lock().unwrap().open(request, event));
         let headers = vec![("content-type".into(), "text/event-stream".into())];
-        Some((200, headers, stream.into()))
+        Some((200, headers, stream.unwrap_or_default()))
     });
     let client = Client::loopback(&format!("{}/api", fixture.mock.base_url()), None).unwrap();
     let hub = Hub::from_client(client, "Subspace API");
     let list = ListQuery::default().project(Some("SUB"));
     hub.activate(list).unwrap();
     wait_for(|| hub.snapshot().list().is_some());
-    (streams, fixture, hub)
+    (sender, fixture, hub)
 }
 
-/// The board on `hub`, with SUB-1 open.
+/// The board on `hub`, with SUB-1 open. The first stream goes on from nowhere
+/// and asks for what shows to be read again, but ends before that. So the issue
+/// is opened after it, and what was read of it is newer than the position.
 pub(crate) fn opened<'a>(
+    streams: &Sender<&'static str>,
     fixture: &Offline,
     hub: &Hub,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Issues>, &'a mut VisualTestContext) {
+    let heard = hub.inbox_hints();
+    streams.send(NOTHING).unwrap();
+    wait_for(|| hub.inbox_hints() > heard);
     let (board, cx) = super::mount(cx);
     cx.executor().allow_parking();
     let address = format!("{}/api", fixture.mock.base_url());
@@ -118,7 +147,7 @@ fn what_belongs_to_the_open_issue_stays_as_it_was_read(cx: &mut TestAppContext) 
         };
         Some((200, page.to_string()))
     });
-    let (board, cx) = opened(&fixture, &hub, cx);
+    let (board, cx) = opened(&streams, &fixture, &hub, cx);
     settle_board(&board, cx, |board| board.issue_view.documents.has_rows());
     render(cx);
     cx.update(|window, cx| click_id(window, "issue-documents-more", cx));

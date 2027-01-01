@@ -249,9 +249,8 @@ mod tests {
         const LISTENER: BoardContracts =
             BoardContracts::new(&[Declaration::subscribes::<Changed>()]);
         const HINT: &str = concat!(
-            "event: ready\ndata: {\"badges\":true,\"resumed\":false}\nid: a.1\n\n",
             "event: issueChanged\ndata: {\"projectKey\":\"SUB\",\"issueId\":\"1\",",
-            "\"identifier\":\"SUB-1\",\"version\":2}\nid: a.2\n\n",
+            "\"identifier\":\"SUB-1\",\"version\":2}\n",
         );
         let (streams, _fixture, hub) = streaming(|_| None);
         let (responder, heard) = cx.update(|cx| {

@@ -12,7 +12,7 @@ fn shown(state: &State) -> BTreeSet<String> {
         .as_ref()
         .and_then(|issue| issue.detail.as_ref())
         .map(|detail| detail.fields.project_key.clone());
-    let listed: BTreeSet<String> = match &state.snapshot.selected_project {
+    let mut projects: BTreeSet<String> = match &state.snapshot.selected_project {
         Some(project) => BTreeSet::from([project.clone()]),
         None => state
             .snapshot
@@ -23,7 +23,8 @@ fn shown(state: &State) -> BTreeSet<String> {
             .map(|row| row.fields.project_key.clone())
             .collect(),
     };
-    listed.into_iter().chain(open).collect()
+    projects.extend(open);
+    projects
 }
 
 /// Whether the stream of `projects` tells of everything that shows. It tells
