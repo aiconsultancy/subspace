@@ -28,6 +28,7 @@ import {
   fitBriefing,
   freshness,
   purgeChannelHistory,
+  reconcile,
 } from "../src/stores/channel-status";
 import { sqliteIssueActivity } from "../src/stores/issue-activity/sqlite";
 import { isolatedDatabase, testDatabase } from "./entra-stack";
@@ -222,6 +223,13 @@ function alter<Row extends Record<string, unknown> = Record<string, unknown>>(st
     sqlite: ({ db }) => sqliteRows(db)<Row>(statement),
   });
 }
+const moveIssue = (id: string, stateId: string, updatedAt: Date) =>
+  onBackend({
+    postgres: (db) =>
+      db.update(postgres.issues).set({ stateId, updatedAt }).where(eq(postgres.issues.id, id)),
+    sqlite: ({ db }) =>
+      db.update(sqlite.issues).set({ stateId, updatedAt }).where(eq(sqlite.issues.id, id)),
+  });
 function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Member) {
   return Effect.gen(function* () {
     const fleet = f.fleet.id;
@@ -251,13 +259,6 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       identifier: "LIB-1",
       assigneeId: null,
     };
-    const change = (id: string, stateId: string, updatedAt: Date) =>
-      onBackend({
-        postgres: (db) =>
-          db.update(postgres.issues).set({ stateId, updatedAt }).where(eq(postgres.issues.id, id)),
-        sqlite: ({ db }) =>
-          db.update(sqlite.issues).set({ stateId, updatedAt }).where(eq(sqlite.issues.id, id)),
-      });
     try {
       yield* onBackend({
         postgres: (db) => db.insert(postgres.projects).values(project),
@@ -285,7 +286,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       // The unassigned prerequisite belongs to a different shared project.
       // Its late completion must not release WEB-1 at the earlier boundary.
       setSystemTime(tick + minute);
-      yield* change(prerequisite.id, done.id, new Date());
+      yield* moveIssue(prerequisite.id, done.id, new Date());
       const malformed = {
         organisationId: owner.organisationId,
         issueId: prerequisite.id,
@@ -309,7 +310,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       // A late issue change stays out of the scheduled summary but is
       // eligible for the admiral's immediate refresh.
       setSystemTime(Date.parse(next.nextDueAt!) + minute);
-      yield* change(f.issue.id, f.completed, new Date());
+      yield* moveIssue(f.issue.id, f.completed, new Date());
       expect((yield* check()).changed).toBe(false);
       expect((yield* read()).current?.phase).toBe("started");
       expect((yield* check(true)).changed).toBe(true);
@@ -325,7 +326,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       yield* alter(sql`update channel_statuses set maintenance=${JSON.stringify(legacy)}
         where channel_key='starbase' returning revision`);
       setSystemTime(tick + 721 * minute);
-      yield* change(f.issue.id, f.issue.stateId, new Date());
+      yield* moveIssue(f.issue.id, f.issue.stateId, new Date());
       const unknown = yield* check();
       expect((yield* read()).current?.phase).toBe("unavailable");
       setSystemTime(Date.parse(unknown.nextDueAt!));
@@ -334,12 +335,12 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
 
       // Moving the prerequisite project outside the shared audience retires
       // the old blocker observation even if the target is edited late.
-      yield* change(prerequisite.id, started.id, new Date());
+      yield* moveIssue(prerequisite.id, started.id, new Date());
       const blocked = yield* check(true);
       expect((yield* read()).current?.phase).toBe("blocked");
       setSystemTime(Date.parse(blocked.nextDueAt!) + minute);
       yield* alter(sql`update projects set initiative_id=null where id=${project.id} returning id`);
-      yield* change(f.issue.id, f.issue.stateId, new Date());
+      yield* moveIssue(f.issue.id, f.issue.stateId, new Date());
       yield* check();
       expect((yield* read()).current?.phase).toBe("unavailable");
       yield* check(true);
@@ -347,7 +348,7 @@ function verifyCutoff(f: ReturnType<typeof fixture>, owner: Member, admiral: Mem
       yield* verifyPersonalVisibility(f, officer, project.id, prerequisite.id);
     } finally {
       setSystemTime();
-      yield* change(f.issue.id, f.issue.stateId, new Date());
+      yield* moveIssue(f.issue.id, f.issue.stateId, new Date());
       yield* alter(sql`delete from issues where id=${prerequisite.id} returning id`);
       yield* alter(sql`delete from workflow_states where project_id=${project.id} returning id`);
       yield* alter(sql`delete from projects where id=${project.id} returning id`);
@@ -1515,6 +1516,259 @@ function verifyCondensed(
   });
 }
 
+// Every officer renews once a minute, so a quiet renewal must neither wake
+// readers nor write its stored texts again.
+function verifyQuietRenewal(
+  owner: Member,
+  admiral: Member,
+  captain: Member,
+  f: ReturnType<typeof fixture>,
+) {
+  return Effect.gen(function* () {
+    const org = owner.organisationId;
+    const fleet = admiral.agentFleetId!;
+    let notices = 0;
+    const announce = Effect.sync(() => notices++);
+    const renew = (officer: Member) => {
+      const input = officer.agentRank === "captain" ? {} : { intervalMinutes: 240 };
+      return onBackend({
+        postgres: (db) =>
+          db.transaction((tx) =>
+            reconcile({ backend: "postgres", db: tx }, signed(officer), fleet, input, announce),
+          ),
+        sqlite: ({ db }) =>
+          db.transaction((tx) =>
+            reconcile({ backend: "sqlite", db: tx }, signed(officer), fleet, input, announce),
+          ),
+      });
+    };
+    // Renews once for the change under test, then again when nothing has happened since.
+    const expectAnnouncedOnce = (officer: Member) =>
+      Effect.gen(function* () {
+        const before = notices;
+        yield* renew(officer);
+        expect(notices).toBe(before + 1);
+        yield* forbidWrites;
+        expect((yield* renew(officer)).changed).toBe(false);
+        expect(notices).toBe(before + 1);
+        yield* allowWrites;
+      });
+
+    const started = Date.now();
+    const reviewed = "d".repeat(40);
+    const push = (sha: string, minutes: number) =>
+      recordPullRequestEvent(
+        {
+          repository: { full_name: "example/app" },
+          pull_request: Option.getOrThrow(
+            decodePull({
+              number: 78,
+              title: "WEB-1 review",
+              body: null,
+              user: null,
+              head: { ref: "task", sha },
+              base: { ref: "main" },
+              state: "open",
+              draft: false,
+              updated_at: new Date(started + minutes * minute).toISOString(),
+              merged_at: null,
+              closed_at: null,
+            }),
+          ),
+        },
+        org,
+      );
+    const review = (state: string, submitted: number) =>
+      recordReview(org, "example/app", 78, {
+        id: submitted,
+        commit_id: reviewed,
+        state,
+        user: { login: "reviewer" },
+        submitted_at: { epochMilliseconds: submitted },
+      });
+    const request = {
+      id: crypto.randomUUID(),
+      assigneeId: owner.id,
+      kind: "review" as const,
+      reference: "example/app#78",
+      title: "Review the change",
+      reviewerLogin: "reviewer",
+    };
+    const publish = (changes: Partial<Publication>) =>
+      Effect.gen(function* () {
+        const shipId = captain.agentShipId!;
+        const view = yield* channelStatus(signed(captain), fleet, { shipId });
+        yield* reconcileChannelStatus(signed(captain), fleet, {
+          briefing: {
+            ...fence(view),
+            headline: "Working on the release.",
+            body: "",
+            nextStep: "Check the build.",
+            confirmed: true,
+            issueReferences: ["WEB-1"],
+            ...changes,
+          },
+        });
+      });
+    try {
+      setSystemTime(started);
+      yield* push(reviewed, 0);
+      yield* publish({});
+      for (const officer of [captain, admiral]) yield* renew(officer);
+
+      notices = 0;
+      yield* guardWrites;
+      yield* forbidWrites;
+      setSystemTime(started + minute);
+      for (const officer of [captain, admiral]) expect((yield* renew(officer)).changed).toBe(false);
+      expect(notices).toBe(0);
+      const { items } = yield* channelStatuses(owner, fleet);
+      expect(items.map((item) => Date.parse(item.checkedAt!))).toEqual([
+        started + minute,
+        started + minute,
+      ]);
+
+      // A captain's own write has already told readers what the next renewals find.
+      yield* allowWrites;
+      const requestOnly = { headline: "", nextStep: "", confirmed: false };
+      const question = {
+        id: crypto.randomUUID(),
+        assigneeId: owner.id,
+        kind: "question" as const,
+        reference: "WEB-1",
+        title: "Which date?",
+      };
+      for (const write of [
+        { ...requestOnly, actions: [question] },
+        { ...requestOnly, actions: [request] },
+        { headline: "Checking the release." },
+      ]) {
+        yield* publish(write);
+        yield* forbidWrites;
+        for (const officer of [captain, admiral]) yield* renew(officer);
+        yield* allowWrites;
+      }
+      expect(notices).toBe(0);
+
+      // News that arrives during a turn leaves the captain's place in it.
+      yield* publish({ ...requestOnly, actions: [{ ...question, title: "Which week?" }] });
+      const place = channelStatus(signed(captain), fleet, { shipId: captain.agentShipId! }).pipe(
+        Effect.map((view) => view.baseRevision),
+      );
+      const before = yield* place;
+      yield* alter(sql`update issues set version=version+1 where id=${f.issue.id} returning id`);
+      yield* expectAnnouncedOnce(captain);
+      expect(yield* place).toBe(before);
+
+      // Readers may have seen a late officer's lease expire.
+      setSystemTime(started + 5 * minute);
+      for (const officer of [captain, admiral]) yield* expectAnnouncedOnce(officer);
+
+      // A passed deadline moves even when there is no news.
+      yield* alter(sql`update channel_statuses set next_due_at=${started}
+        where channel_key='starbase' returning revision`);
+      yield* expectAnnouncedOnce(admiral);
+
+      // The next summary leaves out later news, which readers already have.
+      yield* alter(sql`update channel_statuses set next_due_at=${Date.now() - minute}
+        where channel_key='starbase' returning revision`);
+      yield* publish({ headline: "Testing the release." });
+      yield* moveIssue(f.issue.id, f.completed, new Date());
+      yield* expectAnnouncedOnce(admiral);
+      yield* moveIssue(f.issue.id, f.issue.stateId, new Date(started));
+
+      // A ship that misses the deadline keeps the fleet's next summary waiting.
+      yield* alter(sql`update channel_statuses set checked_at=${started}
+        where channel_key<>'starbase' returning revision`);
+      yield* alter(sql`update channel_statuses set next_due_at=${Date.now()}
+        where channel_key='starbase' returning revision`);
+      yield* expectAnnouncedOnce(admiral);
+      const held = yield* alter<{ maintenance: string }>(
+        sql`select maintenance from channel_statuses where channel_key='starbase' order by revision desc`,
+      );
+      expect(JSON.parse(held[0]!.maintenance).retry.ships).toEqual([captain.agentShipId]);
+
+      // These change what readers see and have no live event of their own.
+      yield* renew(captain);
+      for (const change of [review("approved", Date.now()), review("dismissed", Date.now() + 1)]) {
+        yield* change;
+        yield* expectAnnouncedOnce(captain);
+      }
+
+      // A saved request outlives the captain's hold on its issue.
+      yield* alter(sql`update issues set assignee_id=null where id=${f.issue.id} returning id`);
+      for (let settled = 0; settled < 3; settled++) yield* renew(captain);
+      for (const change of [
+        review("approved", Date.now() + 2),
+        push("e".repeat(40), 1),
+        alter(sql`insert into github_poll_failures (organisation_id, repository, failure)
+          values (${org}, 'example/app', 'unavailable') returning repository`),
+        alter(sql`delete from github_poll_failures returning repository`),
+        alter(sql`update issue_pull_request_links set active=false returning issue_id`),
+        alter(sql`update issues set archived_at=created_at where id=${f.issue.id} returning id`),
+      ]) {
+        yield* change;
+        yield* expectAnnouncedOnce(captain);
+      }
+    } finally {
+      setSystemTime();
+      yield* releaseWrites;
+      yield* alter(sql`update issues set assignee_id=${captain.id}, archived_at=null
+        where id=${f.issue.id} returning id`);
+      yield* alter(sql`delete from channel_requests returning channel_key`);
+      yield* alter(sql`delete from github_pull_reviews where number=78 returning number`);
+      yield* alter(sql`delete from github_pull_requests where number=78 returning number`);
+    }
+  });
+}
+
+// While the guard holds a row, both long texts refuse a write.
+const guardWrites = onBackend({
+  postgres: (db) =>
+    Effect.forEach(
+      [
+        sql`create table quiet_guard (id integer)`,
+        sql`create function refuse_write() returns trigger language plpgsql as $$ begin
+          if exists (select 1 from quiet_guard) then raise exception 'unchanged text written'; end if;
+          return new; end $$`,
+        sql`create trigger quiet_status before update of maintenance on channel_statuses
+          for each row execute function refuse_write()`,
+        sql`create trigger quiet_ledger before insert on channel_requests
+          for each row execute function refuse_write()`,
+      ],
+      (statement) => db.execute(statement),
+    ),
+  sqlite: ({ db }) =>
+    Effect.forEach(
+      [
+        sql`create table quiet_guard (id integer)`,
+        sql`create trigger quiet_status before update of maintenance on channel_statuses
+          begin select raise(abort, 'unchanged text written') from quiet_guard; end`,
+        sql`create trigger quiet_ledger before insert on channel_requests
+          begin select raise(abort, 'unchanged text written') from quiet_guard; end`,
+      ],
+      (statement) => db.run(statement),
+    ),
+});
+const releaseWrites = onBackend({
+  postgres: (db) =>
+    Effect.andThen(
+      db.execute(sql`drop function if exists refuse_write cascade`),
+      db.execute(sql`drop table if exists quiet_guard`),
+    ),
+  sqlite: ({ db }) =>
+    Effect.forEach(
+      [
+        sql`drop trigger if exists quiet_status`,
+        sql`drop trigger if exists quiet_ledger`,
+        sql`drop table if exists quiet_guard`,
+      ],
+      (statement) => db.run(statement),
+    ),
+});
+const forbidWrites = alter(sql`insert into quiet_guard values (1) returning id`);
+const allowWrites = alter(sql`delete from quiet_guard returning id`);
+
 function verifyIdleShip(
   owner: Member,
   admiral: Member,
@@ -1801,6 +2055,13 @@ test("SQLite scopes officers and reconciles each channel independently", async (
         }),
       );
       yield* verifyOfficer(owner!, ra!, captain!, f).pipe(
+        Effect.provideService(SelectedDatabase, {
+          backend: "sqlite",
+          ...sqliteIssueActivity(db, () => Effect.void),
+        }),
+      );
+      yield* db.delete(sqlite.channelStatuses);
+      yield* verifyQuietRenewal(owner!, ra!, captain!, f).pipe(
         Effect.provideService(SelectedDatabase, {
           backend: "sqlite",
           ...sqliteIssueActivity(db, () => Effect.void),
@@ -2150,6 +2411,8 @@ describe.skipIf(!testDatabase)("PostgreSQL channel statuses", () => {
           yield* verifyCutoff(f, owner!, ra!);
           yield* verifyConcurrentRenewal(database.client, captain!);
           yield* verifyOfficer(owner!, ra!, captain!, f);
+          yield* db.delete(postgres.channelStatuses);
+          yield* verifyQuietRenewal(owner!, ra!, captain!, f);
           yield* db.delete(postgres.channelStatuses);
           yield* verifyPullBindings(owner!, ra!, captain!);
           yield* db.delete(postgres.channelStatuses);

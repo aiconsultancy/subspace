@@ -1477,9 +1477,10 @@ npm registry.
 
 - Every API path wins: `/api/*`, `/health`, `/mcp` and `/openapi.json` keep
   the API's answers, including its 404s.
-- A file in the directory is served as it is. Any other GET or HEAD path is an
-  app route and receives `index.html`, except under `/assets/`, where a
-  missing file is a plain 404.
+- A file in the directory is served from there. HTML, CSS, JavaScript, SVG,
+  WebAssembly and JSON replies of 1 KB or more are sent with gzip when the
+  client accepts it. Any other GET or HEAD path is an app route and receives
+  `index.html`, except under `/assets/`, where a missing file is a plain 404.
 - Files under `/assets/` are content-hashed and cached for a year
   (`public, max-age=31536000, immutable`). `index.html` and the unhashed
   public files, such as `favicon.svg`, are sent with `Cache-Control: no-cache`
@@ -3415,6 +3416,9 @@ alike, and so does every retry: a token is accepted once.
   sends `notificationsChanged` with the signed-in member's unread total and
   groups, and `channelStatusChanged` with one operated fleet's `fleetId` and
   request `count`. Refresh an open list or that fleet's status on the event.
+  A renewal that changes nothing sends no event. Read the status again when an
+  officer's `checkedAt` is three minutes old, and at least every two minutes in
+  case an event is lost.
   Keep normal refresh intervals if the server does not advertise support.
   IRC messages still travel over the fleet's WebSocket.
 - **401 or 403.** 401 means the token proves nothing: missing, malformed, badly

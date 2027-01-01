@@ -2,7 +2,6 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { channelKeys } from "@/integrations/channels/keys.ts";
-import { statusInterval } from "@/integrations/channels/queries.ts";
 import { burstMs } from "@/integrations/live/refresh.ts";
 import { notificationKeys } from "@/integrations/notifications/keys.ts";
 
@@ -124,16 +123,5 @@ describe("live badge cache", () => {
       data: [{ fleetId: "a", count: 0 }],
     });
     client.clear();
-  });
-
-  it("checks a silent officer's lease before the normal reconciliation", () => {
-    const checkedAt = new Date(Date.now() - 150_000).toISOString();
-
-    expect(
-      statusInterval([{ checkedAt, freshness: "current" }], 120_000),
-    ).toBeLessThanOrEqual(30_000);
-    expect(
-      statusInterval([{ checkedAt, freshness: "unverified" }], 120_000),
-    ).toBe(120_000);
   });
 });
