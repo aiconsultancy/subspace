@@ -153,7 +153,7 @@ fn a_failure_that_passes_keeps_the_access_of_a_confirmed_person() {
 
 #[test]
 fn a_refusal_retires_the_access() {
-    for first in [LIMITED, EVERYWHERE] {
+    for first in [LIMITED, EVERYWHERE, ADMINISTRATOR] {
         let held = Held::new(first);
         for status in REFUSED {
             for now in [
@@ -196,7 +196,11 @@ fn a_change_retires_the_access_before_anything_else_is_asked() {
 
 #[test]
 fn limited_access_is_not_kept_without_word_of_the_person() {
-    for (first, doubt) in [(LIMITED, Doubt::Changed), (EVERYWHERE, Doubt::Unread)] {
+    for (first, doubt) in [
+        (LIMITED, Doubt::Changed),
+        (EVERYWHERE, Doubt::Unread),
+        (ADMINISTRATOR, Doubt::Unread),
+    ] {
         let held = Held::new(first);
         for me in PASSING {
             assert_eq!(held.read(Served { me, ..first }).0.as_ref(), Err(&doubt));

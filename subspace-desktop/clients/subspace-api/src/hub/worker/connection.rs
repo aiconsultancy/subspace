@@ -221,7 +221,7 @@ fn person_holds(state: &super::State, profile: &Result<Me, Error>) -> bool {
             old.user_id == me.user_id && old.is_admin == me.is_admin && scope == me.scoped_access()
         }),
         // Limited access is not kept without the server's word for it.
-        Err(_) => scope.is_none(),
+        Err(_) => held.is_some_and(Me::sees_every_project),
     }
 }
 
