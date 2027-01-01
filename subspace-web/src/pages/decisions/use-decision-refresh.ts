@@ -11,7 +11,7 @@ import {
   useOnDecisionComment,
 } from "@/integrations/live/hooks.ts";
 
-import { refreshReads } from "@/integrations/live/refresh.ts";
+import { readLatest, refreshReads } from "@/integrations/live/refresh.ts";
 import { designIssueId } from "./lifecycle.ts";
 
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
@@ -30,18 +30,13 @@ export function useDecisionRefresh(
   const { api, queryClient } = useServices();
   const projectKey = decision?.projectKey;
 
-  const refreshHistory = async (id: string | undefined) => {
-    if (id !== undefined)
-      await queryClient.invalidateQueries({
-        queryKey: decisionKeys.revisions(id),
-      });
+  const refreshDecision = () => {
+    refreshReads(queryClient, { queryKey: decisionKeys.detail(reference) });
   };
 
   const refreshComments = () => {
     if (decision)
-      void queryClient.invalidateQueries({
-        queryKey: decisionCommentKey(decision.id),
-      });
+      refreshReads(queryClient, { queryKey: decisionCommentKey(decision.id) });
   };
 
   const isOther = (id: string | null) =>
@@ -55,9 +50,7 @@ export function useDecisionRefresh(
     if (isOther(id)) return;
 
     refreshComments();
-    void queryClient.invalidateQueries({
-      queryKey: decisionKeys.detail(reference),
-    });
+    refreshDecision();
   });
 
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
@@ -76,10 +69,12 @@ export function useDecisionRefresh(
 
     if (linked !== true) return;
 
-    void queryClient.invalidateQueries({
-      queryKey: decisionKeys.detail(reference),
-    });
-    void refreshHistory(decision?.id);
+    refreshDecision();
+
+    if (decision)
+      refreshReads(queryClient, {
+        queryKey: decisionKeys.revisions(decision.id),
+      });
   });
 
   useOnAccessChange(() => {
@@ -91,12 +86,14 @@ export function useDecisionRefresh(
     /** Reads the decision again, keeping it on screen; the latest, or null if gone. */
     reread: async () => {
       try {
-        const latest = await queryClient.query({
+        const latest = await readLatest(queryClient, {
           ...decisionQuery(api, reference),
           staleTime: 0,
         });
 
-        await refreshHistory(latest.id);
+        await queryClient.invalidateQueries({
+          queryKey: decisionKeys.revisions(latest.id),
+        });
 
         return latest;
       } catch {

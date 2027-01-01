@@ -1,3 +1,4 @@
+import { readLatest } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
 import { useEditIssue } from "@/integrations/issues/mutations.ts";
@@ -68,7 +69,7 @@ export function EditIssueDrawer({
         onOpenChange(false);
       }}
       onReload={async () =>
-        queryClient.query({ ...issueQuery(api, key), staleTime: 0 })
+        readLatest(queryClient, { ...issueQuery(api, key), staleTime: 0 })
       }
     />
   );

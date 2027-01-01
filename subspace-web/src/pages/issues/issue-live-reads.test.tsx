@@ -31,14 +31,14 @@ async function openIssue(key = "PLAT-31") {
 }
 
 /** Holds the next read of the issue, which has `old`, until it is released. Later ones have the new issue. */
-function holdIssue(old: IssueDetail) {
+function holdIssue(old: IssueDetail, reference = "PLAT-31") {
   const started = Promise.withResolvers<undefined>();
   const answer = Promise.withResolvers<undefined>();
   let current = old;
   let first = true;
 
   server.use(
-    http.get("*/api/v1/issues/PLAT-31", async () => {
+    http.get(`*/api/v1/issues/${reference}`, async () => {
       if (!first) return HttpResponse.json(current);
 
       first = false;
@@ -209,28 +209,36 @@ describe("what an open issue reads again", () => {
     expect(read()).toBe(2);
   });
 
-  it("shows a change that came during the first read of the issue", async () => {
-    const { body } = await call<IssueDetail>("/issues/PLAT-31");
-    const held = holdIssue(body);
-    const read = countRequests(server.events, issuePath);
-    const { live, services } = await renderLive("/issues/PLAT-31");
+  it.each([
+    { address: "key", reference: "PLAT-31" },
+    { address: "ID", reference: "ABCDEF00-0000-4000-8000-000000000031" },
+  ])(
+    "shows a change that came during the first read of the issue by its $address",
+    async ({ reference }) => {
+      const { body: issue } = await call<IssueDetail>("/issues/PLAT-31");
+      // The ID has letters, and the address has them in capitals.
+      const body = { ...issue, id: "abcdef00-0000-4000-8000-000000000031" };
+      const held = holdIssue(body, reference);
+      const read = countRequests(server.events, `/api/v1/issues/${reference}`);
+      const { live, services } = await renderLive(`/issues/${reference}`);
 
-    // Another part of the app, such as a tile, follows the project.
-    const leave = services.live.watch(["PLAT"]);
+      // Another part of the app, such as a tile, follows the project.
+      const leave = services.live.watch(["PLAT"]);
 
-    await held.started;
-    await waitFor(() => {
-      expect(live.watched()).toContain("PLAT");
-    });
-    act(() => {
-      live.change("PLAT", issueId, "PLAT-31");
-    });
-    held.release({ ...body, title: "The newest title" });
+      await held.started;
+      await waitFor(() => {
+        expect(live.watched()).toContain("PLAT");
+      });
+      act(() => {
+        live.change("PLAT", body.id, "PLAT-31");
+      });
+      held.release({ ...body, title: "The newest title" });
 
-    await expect(
-      screen.findByRole("heading", { name: "The newest title" }),
-    ).resolves.toBeVisible();
-    expect(read()).toBeGreaterThan(1);
-    leave();
-  });
+      await expect(
+        screen.findByRole("heading", { name: "The newest title" }),
+      ).resolves.toBeVisible();
+      expect(read()).toBeGreaterThan(1);
+      leave();
+    },
+  );
 });

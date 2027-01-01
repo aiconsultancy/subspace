@@ -1,4 +1,10 @@
-import type { Query, QueryClient, QueryFilters } from "@tanstack/react-query";
+import type {
+  Query,
+  QueryClient,
+  QueryExecuteOptions,
+  QueryFilters,
+  QueryKey,
+} from "@tanstack/react-query";
 
 /** The least time between two refreshes of one query. */
 export const burstMs = 1000;
@@ -13,6 +19,9 @@ type Refreshes = Map<Query, Refresh>;
 
 /** The queries of each client that wait for a refresh, or had one less than `burstMs` ago. */
 const byClient = new WeakMap<QueryClient, Refreshes>();
+
+/** Reads that were under way when an event came: what they answer can predate it. */
+const overtaken = new WeakSet<Promise<unknown>>();
 
 async function refreshNext(
   refreshes: Refreshes,
@@ -62,6 +71,9 @@ export function refreshReads(client: QueryClient, filters: QueryFilters) {
 
   for (const query of client.getQueryCache().findAll(filters)) {
     query.invalidate();
+
+    if (query.promise) overtaken.add(query.promise);
+
     const waiting = refreshes.get(query);
 
     if (waiting) {
@@ -73,6 +85,51 @@ export function refreshReads(client: QueryClient, filters: QueryFilters) {
       void refreshNext(refreshes, query, refresh);
     }
   }
+}
+
+/**
+ * Reads for somebody who keeps the answer, such as a form. A read that an
+ * event overtakes goes on for the page that shows it, but is not the answer
+ * here: that comes from the one after it.
+ */
+export async function readLatest<Data, Key extends QueryKey>(
+  client: QueryClient,
+  options: QueryExecuteOptions<Data, Error, Data, Data, Key>,
+): Promise<Data> {
+  const { queryKey } = options;
+  const answer = client.query(options);
+  const read = client.getQueryCache().find({ queryKey, exact: true })?.promise;
+
+  await Promise.allSettled([answer]);
+
+  return read && overtaken.has(read)
+    ? readLatest(client, { ...options, staleTime: 0 })
+    : answer;
+}
+
+interface Versioned {
+  readonly version: number;
+}
+
+/**
+ * Shows a saved record, unless a newer version was read meanwhile. A read that
+ * is under way may have the record from before the save: it is dropped, and the
+ * record is read again, for what somebody else changed since.
+ */
+export function showSaved(
+  client: QueryClient,
+  queryKey: QueryKey,
+  saved: Versioned,
+) {
+  const filters = { queryKey, exact: true };
+  const reading = client.isFetching(filters) > 0;
+
+  void client.cancelQueries(filters);
+  client.setQueryData<Versioned>(queryKey, (current) =>
+    current && current.version > saved.version ? current : saved,
+  );
+
+  if (reading) refreshReads(client, filters);
 }
 
 /** Forgets the refreshes that wait, when what they would read is forgotten too. */

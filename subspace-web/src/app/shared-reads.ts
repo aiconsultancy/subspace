@@ -9,6 +9,12 @@ import type { Query, QueryClient } from "@tanstack/react-query";
 import type { LiveEvent } from "@/lib/live/live-updates.ts";
 import type { Services } from "./services.ts";
 
+const isDetail = ({ queryKey }: Query) =>
+  queryKey.length === issueKeys.details.length + 1 &&
+  queryKey[1] === issueKeys.details[1];
+
+const inCapitals = (name: unknown) => String(name).toUpperCase();
+
 /**
  * Refreshes what every page shares: the tiles, the issue details, and the
  * decision lists and counts. Other issue reads are only marked stale
@@ -19,15 +25,25 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
   const change = event.type === "issueChanged" ? event.change : null;
 
   if (change || missed) {
+    // An address can have the issue's ID in capitals.
+    const names = change && [
+      inCapitals(change.identifier),
+      inCapitals(change.issueId),
+    ];
+
     refreshReads(client, {
       queryKey: issueKeys.details,
-      predicate: ({ queryKey }: Query) =>
-        queryKey.length === issueKeys.details.length + 1 &&
-        (change === null ||
-          queryKey.at(-1) === change.identifier ||
-          queryKey.at(-1) === change.issueId),
+      predicate: (query) =>
+        isDetail(query) &&
+        (names === null || names.includes(inCapitals(query.queryKey.at(-1)))),
     });
-    refreshReads(client, { queryKey: issueKeys.all, type: "inactive" });
+    // Whoever waits for another issue, such as a form, gets it without a second read.
+    refreshReads(client, {
+      queryKey: issueKeys.all,
+      type: "inactive",
+      predicate: (query) =>
+        !isDetail(query) || query.state.fetchStatus === "idle",
+    });
     refreshReads(client, {
       queryKey: change ? refKeys.ref("issue", change.identifier) : refKeys.all,
     });

@@ -1,7 +1,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { burstMs, dropRefreshes, refreshReads } from "./refresh.ts";
+import { burstMs, dropRefreshes, readLatest, refreshReads } from "./refresh.ts";
 
 const queryKey = ["issues", "PLAT-1"];
 
@@ -133,6 +133,19 @@ describe("refreshReads", () => {
 
     expect(read.reads()).toBe(2);
     expect(read.state()?.data).toBe("change 5");
+  });
+
+  it("gives who keeps an answer the one from after the change, also of a read on screen", async () => {
+    const read = openRead("cached");
+
+    read.change("change 1");
+    await wait(0);
+    const kept = readLatest(read.client, { queryKey, staleTime: 0 });
+
+    read.change("change 2");
+    await read.answer();
+    await read.answer();
+    await expect(kept).resolves.toBe("change 2");
   });
 
   it("marks what nothing shows stale, also when an older read ends later", async () => {

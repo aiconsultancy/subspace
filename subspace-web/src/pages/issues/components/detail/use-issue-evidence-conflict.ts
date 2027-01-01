@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { readLatest } from "@/integrations/live/refresh.ts";
 import { useServices } from "@/app/services-context.ts";
 import { issueEvidenceQuery } from "@/integrations/issues/evidence-cache.ts";
 
@@ -28,7 +29,7 @@ export function useIssueEvidenceConflict(
     let latest: IssueEvidence | undefined;
 
     try {
-      const { items } = await queryClient.query({
+      const { items } = await readLatest(queryClient, {
         ...issueEvidenceQuery(services, key),
         staleTime: 0,
       });
