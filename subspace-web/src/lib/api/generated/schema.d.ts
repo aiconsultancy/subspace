@@ -5602,7 +5602,80 @@ export interface components {
                 /** @enum {string} */
                 status: "available" | "missing";
                 pullRequest: components["schemas"]["PullRequestCard"] | null;
+            } | {
+                reference: string;
+                /** @enum {string} */
+                kind: "issue";
+                /** @enum {string} */
+                status: "available" | "missing";
+                issue: components["schemas"]["IssueCard"] | null;
+            } | {
+                reference: string;
+                /** @enum {string} */
+                kind: "decision";
+                /** @enum {string} */
+                status: "available" | "missing";
+                decision: components["schemas"]["DecisionCard"] | null;
+            } | {
+                reference: string;
+                /** @enum {string} */
+                kind: "document";
+                /** @enum {string} */
+                status: "available" | "missing";
+                document: components["schemas"]["DocumentCard"] | null;
             })[];
+        };
+        DocumentCard: {
+            reference: string;
+            title: string;
+            /** @enum {string} */
+            type: "spec" | "requirements" | "design" | "general";
+            revision: number;
+        };
+        DecisionCard: {
+            identifier: string;
+            title: string;
+            /** @enum {string} */
+            status: "proposed" | "accepted" | "rejected" | "superseded" | "withdrawn";
+            decidedOn: string;
+            madeBy: components["schemas"]["ReferenceCardPerson"] | null;
+            madeByAgentName: string | null;
+            designApproval: {
+                /** Format: uuid */
+                issueId: string;
+                /** Format: uuid */
+                documentId: string;
+                documentRevision: number;
+            } | null;
+        };
+        ReferenceCardPerson: {
+            displayName: string;
+            /** @enum {string} */
+            kind: "human" | "agent";
+        };
+        IssueCard: {
+            identifier: string;
+            /** @enum {string} */
+            type: "issue" | "tracker";
+            title: string;
+            summary: string | null;
+            state: {
+                /** @enum {string} */
+                type: "triage" | "backlog" | "unstarted" | "started" | "completed" | "canceled" | "duplicate";
+                name: string;
+            };
+            archivedAt: string | null;
+            lastActivityAt: string;
+            parent: {
+                identifier: string;
+                title: string;
+            } | null;
+            progress: {
+                total: number;
+                done: number;
+            } | null;
+            assignee: components["schemas"]["ReferenceCardPerson"] | null;
+            owner: components["schemas"]["ReferenceCardPerson"] | null;
         };
         PullRequestCard: {
             repository: string;

@@ -1,29 +1,23 @@
 /** Types for resolving keys to tiles, picked from the generated API schema. */
-import type { components, operations } from "@/lib/api/generated/schema.d.ts";
+import type { components } from "@/lib/api/generated/schema.d.ts";
 import type { StateType } from "@/lib/format/statuses.ts";
 import type { RefKind } from "@/lib/refs/ref-pattern.ts";
 
-/** What a tile reads of `GET /api/v1/issues/{reference}`. */
-export type IssueDetail = Pick<
-  operations["issues.issue"]["responses"][200]["content"]["application/json"],
-  | "archivedAt"
-  | "assignee"
-  | "identifier"
-  | "lastActivityAt"
-  | "owner"
-  | "parent"
-  | "progress"
-  | "state"
-  | "summary"
-  | "title"
-  | "type"
->;
+type Schemas = components["schemas"];
 
-/** `GET /api/v1/decisions/{id}`. */
-export type DecisionDetail =
-  operations["decisions.decision"]["responses"][200]["content"]["application/json"];
+/** One card of `POST /api/v1/resolve`. */
+export type ReferenceCard = Schemas["ReferenceCards"]["items"][number];
 
-export type PullRequestCard = components["schemas"]["PullRequestCard"];
+/** What a tile reads of an issue: its card, or as much of `GET /issues/{reference}`. */
+export type IssueCard = Schemas["IssueCard"];
+
+/** What a tile reads of a decision: its card, or as much of `GET /decisions/{id}`. */
+export type DecisionCard = Omit<Schemas["DecisionCard"], "designApproval">;
+
+/** What a tile reads of a document: its card, or as much of `GET /documents/{reference}`. */
+export type DocumentCard = Schemas["DocumentCard"];
+
+export type PullRequestCard = Schemas["PullRequestCard"];
 
 /** Someone named on a card. */
 export interface RefPerson {

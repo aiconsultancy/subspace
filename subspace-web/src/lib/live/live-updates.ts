@@ -68,7 +68,11 @@ export type LiveEvent =
       readonly data: unknown;
     }
   | { readonly type: "issueChanged"; readonly change: IssueChange }
-  | { readonly type: "decisionChanged"; readonly decisionId: string | null }
+  | {
+      readonly type: "decisionChanged";
+      readonly decisionId: string | null;
+      readonly identifier: string | null;
+    }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
   /** A comment on a project or initiative document, or without its ID a new revision of one. */
   | {
@@ -472,10 +476,11 @@ export class LiveUpdates {
       }
 
       case "decisionChanged": {
-        const id = parseChange(event.data)?.["decisionId"];
+        const { decisionId, identifier } = parseChange(event.data) ?? {};
         this.#emit({
           type: "decisionChanged",
-          decisionId: typeof id === "string" ? id : null,
+          decisionId: typeof decisionId === "string" ? decisionId : null,
+          identifier: typeof identifier === "string" ? identifier : null,
         });
 
         break;

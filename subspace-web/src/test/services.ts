@@ -112,8 +112,10 @@ export async function signInAs(
  * Services of an administrator who is signed in and known, as they are when
  * the shell shows a page: for a test of a part of one.
  */
-export async function createPageServices() {
-  const services = createTestServices();
+export async function createPageServices(
+  options?: Parameters<typeof createTestServices>[0],
+) {
+  const services = createTestServices(options);
 
   await signInAs(services);
   await services.queryClient.query(identityQuery(services.api));

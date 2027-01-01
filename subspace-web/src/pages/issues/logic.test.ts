@@ -4,12 +4,7 @@ import { workflows } from "@/mocks/fixtures/issues.ts";
 import { detailOf } from "@/mocks/handlers/issues-shapes.ts";
 import { issueByKey } from "@/mocks/handlers/issues-store.ts";
 
-import {
-  describeActivity,
-  describeEntry,
-  joinClauses,
-  loggedDecisionIds,
-} from "./activity.ts";
+import { describeActivity, describeEntry, joinClauses } from "./activity.ts";
 import { assigneeChoices, ownerChoices, parentChoices } from "./choices.ts";
 import { changeFor, editableFields } from "./properties.ts";
 import {
@@ -219,17 +214,30 @@ describe("activity lines", () => {
     ).toBe("moved this to Done and changed the priority");
   });
 
-  it("names a logged decision by its key when known", () => {
-    const entry = { kind: "decision.logged", data: { decisionId: "d1" } };
+  it.each([
+    { kind: "decision.logged", action: "logged" },
+    { kind: "decision.status-changed", action: "changed the status of" },
+    { kind: "decision.updated", action: "updated" },
+  ])(
+    "gives a $kind line its decision, and general words until that has a name",
+    ({ kind, action }) => {
+      const entries = [
+        {
+          id: "1",
+          kind,
+          occurredAt: "2026-12-01",
+          displayAt: "",
+          data: { decisionId: "d1" },
+          actor: { type: "integration", person: null, userId: null, label: "" },
+          comment: null,
+        },
+      ] as unknown as ActivityEntry[];
 
-    expect(describeEntry(entry, context)).toBe("logged a decision");
-    expect(
-      describeEntry(entry, {
-        ...context,
-        decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
-      }),
-    ).toBe("logged D-00042-PLAT");
-  });
+      expect(describeActivity(entries, context)).toMatchObject([
+        { text: `${action} a decision`, decision: { id: "d1", action } },
+      ]);
+    },
+  );
 
   it("says what happened to a document, by the API's document kinds", () => {
     const line = (kind: string) =>
@@ -248,31 +256,6 @@ describe("activity lines", () => {
     expect(describeEntry({ kind: "document.created", data: {} }, context)).toBe(
       "added a document",
     );
-  });
-
-  it("names a linked decision whose status or text changed", () => {
-    const keys = {
-      ...context,
-      decisionKeys: new Map([["d1", "D-00042-PLAT"]]),
-    };
-
-    const status = {
-      kind: "decision.status-changed",
-      data: { decisionId: "d1" },
-    };
-
-    const updated = { kind: "decision.updated", data: { decisionId: "d1" } };
-
-    expect(describeEntry(status, keys)).toBe(
-      "changed the status of D-00042-PLAT",
-    );
-    expect(describeEntry(status, context)).toBe(
-      "changed the status of a decision",
-    );
-    expect(describeEntry(updated, keys)).toBe("updated D-00042-PLAT");
-    expect(
-      loggedDecisionIds([status, updated] as unknown as ActivityEntry[]),
-    ).toStrictEqual(["d1"]);
   });
 
   it("words an unknown kind without its dots", () => {

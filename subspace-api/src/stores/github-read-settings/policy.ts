@@ -8,6 +8,7 @@ import { projectDto } from "../../projects";
 import { dateTime, dateTimeOrNull } from "../../validation";
 import {
   type InitiativeCaller,
+  type InitiativePolicy,
   requireProjectContributor,
   visibleProject,
   waitingForInitiative,
@@ -264,18 +265,15 @@ function prDto(row: PullRequestRow, link: PullRequestLinkRow) {
 }
 
 export function resolvePullRequestsWith(
-  store: GithubReadStore,
-  member: InitiativeCaller,
+  reads: Pick<GithubReadReads, "pullsByReference">,
+  organisationId: string,
+  policy: InitiativePolicy | null,
   references: readonly PullRequestReference[],
 ) {
   const valid = references.filter(({ number }) => number <= 2_147_483_647);
   if (!valid.length) return Effect.succeed([]);
-  return store.reads((reads) =>
-    Effect.gen(function* () {
-      const policy = yield* reads.scope(member);
-      const rows = yield* reads.pullsByReference(member.organisationId, policy, valid);
-      return rows.map(({ pr, review }) => ({ ...pullDetails(pr), review }));
-    }),
+  return Effect.map(reads.pullsByReference(organisationId, policy, valid), (rows) =>
+    rows.map(({ pr, review }) => ({ ...pullDetails(pr), review })),
   );
 }
 

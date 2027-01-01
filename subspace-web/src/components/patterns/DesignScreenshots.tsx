@@ -54,17 +54,15 @@ function useDesignChoices(issueId: string) {
 }
 
 function usePendingApprovals(issueId: string, enabled: boolean) {
-  const proposals = useDesignProposals(issueId, enabled);
+  const { data, isError } = useDesignProposals(issueId, enabled);
 
-  const proposalData =
-    enabled && !isApiError(proposals.error, "issueNotFound")
-      ? unlessGone(proposals.data, proposals.error)
-      : undefined;
+  if (!enabled) return { approvals: undefined, incomplete: false };
 
+  // A check that fails, even with a refusal, says nothing about one proposal, so
+  // the last good warnings stay. An access reset is what forgets them.
   return {
-    approvals: proposalData?.approvals,
-    incomplete:
-      enabled && (proposals.isError || proposalData?.incomplete === true),
+    approvals: data?.approvals,
+    incomplete: isError || data?.incomplete === true,
   };
 }
 

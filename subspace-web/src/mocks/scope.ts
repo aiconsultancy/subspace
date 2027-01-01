@@ -54,6 +54,7 @@ export const features = [
   "documentReviews",
   "documentTemplates",
   "documentFavourites",
+  "referenceCards",
 ];
 
 /** True when the persona is not an admin and has no initiative or project access. */
