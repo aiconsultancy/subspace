@@ -1,9 +1,10 @@
 //! The Inbox: the signed-in person's notifications, a view in Issues beside
 //! the issue lists. It reads them from the API a page at a time, with the
-//! unread counts for its badge and filters. The API has no live notification
-//! event, so the Inbox reads again when the Space activates, on Refresh,
-//! after its own writes, when the update stream hints at a change or comes
-//! back, and every few minutes on its own while automatic refresh is on.
+//! unread counts for its badge and filters. The API tells of a notification
+//! only while Issues follows no project, so the Inbox reads again when the
+//! Space activates, on Refresh, after its own writes, when the update stream
+//! hints at a change or comes back, and every few minutes on its own while
+//! automatic refresh is on.
 //! Notifications are not indexed for search or kept in the search cache.
 
 mod choose;
@@ -132,6 +133,17 @@ impl Inbox {
 
     pub(crate) fn notification(&self, id: &str) -> Option<&Notification> {
         self.rows.get(id)
+    }
+
+    /// The identifier of the issue `id`, from its record or a listed row.
+    pub(crate) fn issue_reference(&self, id: &str) -> Option<&str> {
+        let target = Target::Issue(id.to_owned());
+        let about = |row: &&Notification| Target::of(row).as_ref() == Some(&target);
+        let listed = || self.rows.items().iter().find(about);
+        let record = self.records.get(&target).and_then(Record::identifier);
+        record
+            .or_else(|| listed().map(|row| self.records.reference(row)))
+            .filter(|identifier| !identifier.is_empty())
     }
 
     /// Senders of listed rows that no read of who sends notifications has

@@ -47,7 +47,7 @@ fn follow_button(issues: &Issues, issue: &str, cx: &mut Context<Issues>) -> Opti
     Some(
         action_button("issues-inbox-follow", Intent::Neutral, Some(icon), label)
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.set_inbox_following(issue.clone(), follow, cx);
+                this.set_inbox_following(issue.clone(), Some(follow), cx);
             }))
             .into_any_element(),
     )

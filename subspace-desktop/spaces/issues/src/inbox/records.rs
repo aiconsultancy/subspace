@@ -99,12 +99,16 @@ impl Records {
         self.get(&Target::of(notification)?)
     }
 
-    /// The identifier a row shows for `notification`: the one it came with,
-    /// or from an older API its record's, empty until read.
+    /// The identifier a row shows for `notification`: its record's, or the
+    /// one it came with until the record is read and while it is due again.
+    /// From an older API it is empty until then.
     pub(crate) fn reference<'a>(&'a self, notification: &'a Notification) -> &'a str {
-        let read = || self.of(notification).and_then(Record::identifier);
         let sent = notification.record_identifier.as_ref();
-        sent.map_or_else(read, Option::as_deref).unwrap_or_default()
+        let sent = sent.and_then(Option::as_deref);
+        let read = self.of(notification).and_then(Record::identifier);
+        let due = Target::of(notification).is_some_and(|target| self.stale.contains(&target));
+        let identifier = if due { sent.or(read) } else { read.or(sent) };
+        identifier.unwrap_or_default()
     }
 
     /// Every record read so far may have changed, as after a gap in the

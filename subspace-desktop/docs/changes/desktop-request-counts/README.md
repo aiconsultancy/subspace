@@ -92,7 +92,8 @@ notification. The rest of the record fills the inspector and the row menu's
 Follow or Unfollow. It is now read for the focused row and its neighbours, so
 that `j` and `k` find it there, and for another row when the pointer reaches
 it. An older API does not send identifiers, and there every record is still
-read.
+read. A menu that opens before the record is there offers **Follow or unfollow**,
+which reads it first.
 
 | Opening the Inbox, 25 rows about different issues | Before | After |
 |---|---:|---:|

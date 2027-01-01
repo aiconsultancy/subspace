@@ -188,12 +188,13 @@ impl Issues {
         self.read_inbox_counts(cx);
     }
 
-    /// Follows the issue, or stops following it. Mentions and assignments
-    /// reach the person either way, so stopping says so and offers Undo.
+    /// Follows the issue, or stops following it: whichever it is not by now,
+    /// if `follow` does not say. Mentions and assignments reach the person
+    /// either way, so stopping says so and offers Undo.
     pub(crate) fn set_inbox_following(
         &mut self,
         issue_id: String,
-        follow: bool,
+        follow: Option<bool>,
         cx: &mut Context<Self>,
     ) {
         let Some(hub) = self.inbox.hub() else { return };
@@ -201,7 +202,16 @@ impl Issues {
             let reference = issue_id.clone();
             let written = cx
                 .background_spawn(async move {
-                    hub.call(|client| client.set_issue_subscription(&reference, follow))
+                    hub.call(|client| {
+                        let follow = match follow {
+                            Some(follow) => follow,
+                            None => !client
+                                .issue(&reference)?
+                                .subscription
+                                .is_some_and(|now| now.subscribed),
+                        };
+                        client.set_issue_subscription(&reference, follow)
+                    })
                 })
                 .await;
             _ = this.update(cx, |this, cx| this.following_set(&issue_id, written, cx));
@@ -226,22 +236,11 @@ impl Issues {
         self.inbox
             .records
             .set_following(issue_id, change.subscription);
-        let reference = self.inbox_issue_reference(issue_id);
+        let reference = self.inbox.issue_reference(issue_id).unwrap_or(issue_id);
         cx.emit(DashboardEvent::Toast(following_toast(
-            issue_id, &reference, follows, cx,
+            issue_id, reference, follows, cx,
         )));
         cx.notify();
-    }
-
-    /// The issue's identifier, once its record is read, else its id.
-    fn inbox_issue_reference(&self, issue_id: &str) -> String {
-        let target = super::Target::Issue(issue_id.to_owned());
-        self.inbox
-            .records
-            .get(&target)
-            .and_then(super::Record::identifier)
-            .unwrap_or(issue_id)
-            .to_owned()
     }
 }
 
@@ -256,7 +255,9 @@ fn following_toast(issue_id: &str, reference: &str, follows: bool, cx: &Context<
     ))
     .action("Undo", move |_, cx| {
         let issue_id = issue_id.clone();
-        _ = weak.update(cx, |this, cx| this.set_inbox_following(issue_id, true, cx));
+        _ = weak.update(cx, |this, cx| {
+            this.set_inbox_following(issue_id, Some(true), cx)
+        });
     })
 }
 
