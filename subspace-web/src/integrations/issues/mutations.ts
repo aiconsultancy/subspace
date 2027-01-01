@@ -35,7 +35,11 @@ import {
   removeCachedEvidenceEntry,
 } from "./evidence-cache.ts";
 import { issueKeys, issueOrderReads } from "./keys.ts";
-import { refreshAfterIssueWrite, refreshIssueLists } from "./post-write.ts";
+import {
+  cacheSaved,
+  refreshAfterIssueWrite,
+  refreshIssueLists,
+} from "./post-write.ts";
 import { useSessionMutation } from "./session-mutation.ts";
 import { issueUploadsFor } from "./uploads.ts";
 
@@ -167,11 +171,7 @@ export function useEditIssue(key: string, pageKey = key) {
     mutationFn: async (body: EditIssueBody) => editIssue(api, key, body),
     onSuccess: async (issue: IssueDetail) => {
       for (const reference of new Set([key, pageKey]))
-        queryClient.setQueryData<IssueDetail>(
-          issueKeys.detail(reference),
-          (current) =>
-            current && current.version > issue.version ? current : issue,
-        );
+        cacheSaved(queryClient, reference, issue);
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.activity(issue.id),
@@ -191,7 +191,7 @@ export function useArchiveIssue(key: string) {
   return useSessionMutation(sessionResets, {
     mutationFn: async (version: number) => archiveIssue(api, key, version),
     onSuccess: async (issue) => {
-      queryClient.setQueryData(issueKeys.detail(key), issue);
+      cacheSaved(queryClient, key, issue);
       await refreshAfterIssueWrite(queryClient, [issue.projectKey]);
     },
   });
@@ -207,7 +207,7 @@ export function useMoveIssueToProject(
     mutationFn: async (body: MoveIssueBody) =>
       moveIssueToProject(api, source.identifier, body),
     onSuccess: async ({ issue }) => {
-      queryClient.setQueryData(issueKeys.detail(issue.identifier), issue);
+      cacheSaved(queryClient, issue.identifier, issue);
       await Promise.all([
         queryClient.invalidateQueries({
           queryKey: issueKeys.detail(source.identifier),
