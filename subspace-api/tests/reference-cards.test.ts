@@ -271,20 +271,61 @@ for (const engine of ["sqlite", "postgres"] as const) {
     test.skipIf(engine === "sqlite")("resolve an issue that moves while it is read", async () => {
       const { id, identifier } = await createIssue(nav, "Moves meanwhile");
       const spans: Tracer.Span[] = (traced = []);
-      // The reader looks up the aliases, and then waits here for the issues.
-      await stack.run("begin; lock table issues in access exclusive mode");
-      const cards = resolve([identifier]).finally(() => (traced = null));
       const waits = () =>
         spans.some(({ attributes }) =>
           String(attributes.get("db.query.text")).includes('from "issues" as issue'),
         );
-      while (!waits()) await Bun.sleep(5);
-      await stack.run(`update issues set identifier = 'NAV-9000' where id = '${id}';
-        insert into issue_identifier_aliases (organisation_id, identifier, issue_id)
-          values ('${stack.organisationId}', '${identifier}', '${id}');
-        commit`);
-      expect(await cards).toMatchObject([{ reference: identifier, issue: { identifier } }]);
+      let ended = false;
+      try {
+        // The reader looks up the aliases, and then waits here for the issues.
+        await stack.run("begin; lock table issues in access exclusive mode");
+        const cards = resolve([identifier]).finally(() => (ended = true));
+        cards.catch(() => {});
+        for (const limit = Date.now() + 10_000; !waits(); await Bun.sleep(5))
+          if (ended || Date.now() > limit)
+            throw new Error("The reader did not wait for the issues");
+        await stack.run(`update issues set identifier = 'NAV-9000' where id = '${id}';
+          insert into issue_identifier_aliases (organisation_id, identifier, issue_id)
+            values ('${stack.organisationId}', '${identifier}', '${id}');
+          commit`);
+        expect(await cards).toMatchObject([{ reference: identifier, issue: { identifier } }]);
+      } finally {
+        traced = null;
+        // Without the commit, this gives the lock back to the other tests.
+        await stack.run("rollback");
+      }
       expect(await resolve([identifier])).toMatchObject([{ issue: { identifier: "NAV-9000" } }]);
+    });
+
+    test("show an administrator nothing of another organisation", async () => {
+      const issue = await createIssue(nav, "Theirs");
+      const moved = await createIssue(hidden, "Theirs, moved");
+      await move(moved.identifier, nav);
+      const design = await createDocument(issue.identifier, "Their design");
+      const decision = await propose(nav, "Theirs");
+      const references = [
+        issue.identifier,
+        moved.identifier,
+        design.reference,
+        decision.identifier,
+        decision.id,
+        await upload(null),
+        await pullRequest(issue.id, "theirs"),
+      ];
+      const statuses = async () => (await resolve(references)).map(({ status }) => status);
+      expect(await statuses()).toEqual(references.map(() => "available"));
+      const rename = (change: string, which: string) =>
+        stack.run(`update organisations set external_id = ${change}
+          where id ${which} '${stack.organisationId}'`);
+      // The next sign-in makes the tenant a new organisation, which the same person administers.
+      await rename("external_id || '-first'", "=");
+      try {
+        expect(await stack.call(200, "/me")).toMatchObject({ isAdmin: true });
+        expect(await statuses()).toEqual(references.map(() => "missing"));
+      } finally {
+        await rename("external_id || '-second'", "<>");
+        await rename("replace(external_id, '-first', '')", "=");
+      }
     });
 
     test("apply the chat upload rule to every upload in a batch", async () => {
