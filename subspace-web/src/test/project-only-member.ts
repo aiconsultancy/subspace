@@ -14,7 +14,8 @@ export function directoryOfProjectOnlyMember() {
     http.get("*/api/v1/users", ({ request }) => {
       const query = new URL(request.url).searchParams;
 
-      if (query.has("project") || query.has("view")) return;
+      if (["project", "projectKeys", "view"].some((name) => query.has(name)))
+        return;
 
       return HttpResponse.json({ items: [], nextCursor: null });
     }),

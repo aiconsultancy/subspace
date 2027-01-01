@@ -73,7 +73,7 @@ export function ircQueries<S extends Schema>(schema: S) {
     accountJoin: eq(organisations.id, users.organisationId),
     account: (userId: string) => eq(users.id, userId),
     scopeFields: { scopes: column(credentials, "scopes") },
-    activeScopes: (organisationId: string, userId: string, credentialId: string) =>
+    activeCredential: (organisationId: string, userId: string, credentialId: string) =>
       and(
         eq(credentials.organisationId, organisationId),
         eq(credentials.userId, userId),

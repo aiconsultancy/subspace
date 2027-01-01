@@ -10,9 +10,12 @@ import { HttpResponse, http } from "msw";
 import { axe } from "jest-axe";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 
-import { failNext } from "@/mocks/state.ts";
+import { failNext, setPersona } from "@/mocks/state.ts";
+import { call } from "@/test/mock-requests.ts";
 import { server } from "@/test/msw-server.ts";
 import { renderApp } from "@/test/render.tsx";
+
+import type { Me } from "@/integrations/identity/types.ts";
 
 async function rows() {
   const list = await screen.findByRole("list", { name: "Decisions" });
@@ -396,12 +399,116 @@ describe("the decisions log", () => {
   });
 });
 
+/**
+ * A list of several projects that always has another page and names one
+ * person. Returns the projects whose own list is read.
+ */
+function cutOffJointList() {
+  const own: string[] = [];
+  const person = { id: "joint", displayName: "Joint List", kind: "human" };
+
+  server.use(
+    http.get("*/api/v1/users", ({ request }) => {
+      const project = new URL(request.url).searchParams.get("project");
+
+      if (project === null)
+        return HttpResponse.json({ items: [person], nextCursor: "more" });
+
+      own.push(project);
+
+      return;
+    }),
+  );
+
+  return own;
+}
+
+type RenderedApp = Pick<Awaited<ReturnType<typeof renderApp>>, "services">;
+
+async function everythingRead({ services }: RenderedApp) {
+  await waitFor(() => {
+    expect(services.queryClient.isFetching()).toBe(0);
+  });
+}
+
+/** How many observers each people list in use has. */
+function peopleObservers({ services }: RenderedApp) {
+  return services.queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["people"], type: "active" })
+    .map((query) => query.getObserversCount());
+}
+
 describe("assignee filter", () => {
-  it("keeps names from other projects and retries just the failed directory", async () => {
+  it("asks once for the people of every project", async () => {
+    const reads: string[][] = [];
+
+    server.use(
+      http.get("*/api/v1/users", ({ request }) => {
+        reads.push(new URL(request.url).searchParams.getAll("projectKeys"));
+      }),
+    );
+    const app = await renderApp("/decisions", { persona: "contributor" });
+    await screen.findByRole("option", { name: "Rui Barros" });
+
+    await everythingRead(app);
+    expect(peopleObservers(app)).toStrictEqual([1]);
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
+  });
+
+  it("adds each project's own list where the page cap cuts off the joint one", async () => {
+    const reads = cutOffJointList();
+
+    const app = await renderApp("/decisions", { persona: "contributor" });
+    await screen.findByRole("option", { name: "Rui Barros" });
+
+    await everythingRead(app);
+    // Each list is watched once: the joint one, then one for each project.
+    expect(peopleObservers(app)).toStrictEqual(
+      ["joint", ...reads].map(() => 1),
+    );
+    expect(screen.getByRole("option", { name: "Joint List" })).toBeVisible();
+    expect(reads).toStrictEqual(expect.arrayContaining(["MOB", "PLAT"]));
+    expect(new Set(reads).size).toBe(reads.length);
+  });
+
+  it("retries just the project's own list that failed after the joint one", async () => {
+    const user = userEvent.setup();
+    const reads = cutOffJointList();
+
+    failNext({ status: 422, path: "/api/v1/users", method: "GET" });
+    const app = await renderApp("/decisions", { persona: "contributor" });
+
+    const retry = await screen.findByRole("button", {
+      name: "Retry assignees",
+    });
+
+    await everythingRead(app);
+    const count = reads.length;
+
+    await user.click(retry);
+    await waitFor(() => {
+      expect(retry).not.toBeInTheDocument();
+    });
+    expect(reads).toHaveLength(count + 1);
+    expect(reads.at(-1)).toBe(reads[0]);
+  });
+
+  it("asks an older API project by project and retries just the failed directory", async () => {
     const user = userEvent.setup();
     const reads: (string | null)[] = [];
 
+    setPersona("contributor");
+    const { body: me } = await call<Me>("/me");
+
     server.use(
+      http.get("*/api/v1/me", () =>
+        HttpResponse.json({
+          ...me,
+          features: me.features.filter((name) => name !== "peopleByProjects"),
+        }),
+      ),
       http.get("*/api/v1/users", ({ request }) => {
         reads.push(new URL(request.url).searchParams.get("project"));
       }),
@@ -463,6 +570,42 @@ describe("assignee filter", () => {
     await user.keyboard("{Enter}");
     await screen.findByRole("option", { name: "Rui Barros" });
     expect(screen.getByRole("combobox", { name: "Assignee" })).toHaveFocus();
+  });
+
+  it("names the chosen assignee while the list of another project loads", async () => {
+    const user = userEvent.setup();
+
+    const app = await renderApp(
+      "/decisions?assigneeId=00000000-0000-4000-8000-000000000002",
+      { persona: "contributor" },
+    );
+
+    await screen.findByRole("option", { name: "Rui Barros" });
+    const assignee = screen.getByRole("combobox", { name: "Assignee" });
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const asked = vi.fn<(project: string | null) => void>();
+
+    onTestFinished(() => {
+      resolve();
+    });
+    server.use(
+      http.get("*/api/v1/users", async ({ request }) => {
+        asked(new URL(request.url).searchParams.get("project"));
+        await promise;
+      }),
+    );
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: "Project" }),
+      "PLAT",
+    );
+    await waitFor(() => {
+      expect(asked).toHaveBeenCalledWith("PLAT");
+    });
+    expect(assignee).toHaveDisplayValue("Rui Barros");
+
+    resolve();
+    await everythingRead(app);
+    expect(assignee).toHaveDisplayValue("Rui Barros");
   });
 
   it("retains the selected assignee and results until a failed lookup recovers", async () => {
@@ -571,7 +714,7 @@ describe("assignee filter", () => {
     expect(
       screen.getByRole("combobox", { name: "Assignee" }),
     ).toHaveDisplayValue("Rui Barros");
-    expect(screen.queryByRole("option", { name: "Tom Okafor" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Mei Lin" })).toBeNull();
     await expect(
       screen.findByRole("button", { name: "All 1" }),
     ).resolves.toBeVisible();

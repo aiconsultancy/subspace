@@ -63,7 +63,8 @@ import { documentWritesSqlite } from "./stores/issue-document-writes/sqlite";
 import {
   documentRevisionsWith,
   documentRevisionWith,
-  documentWith,
+  findDocument,
+  foundDocumentDetail,
   isCoreDocumentWith,
 } from "./stores/documents/documents";
 import { archiveDocumentWith, saveDocumentWith } from "./stores/documents/edits";
@@ -136,12 +137,21 @@ export function withDocumentReads<A, E, R>(
 ) {
   return onBackend({
     postgres: (db) =>
-      db.transaction((tx) => use(documentReadStorePostgres(tx, member)), {
-        isolationLevel: "repeatable read",
-        accessMode: "read only",
-      }),
+      db.transaction(
+        (tx) =>
+          Effect.flatMap(postgresInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            use(documentReadStorePostgres(tx, member, policy)),
+          ),
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      ),
     sqlite: ({ db }) =>
-      sqliteReadSnapshot(db.transaction((tx) => use(documentReadStoreSqlite(tx, member)))),
+      sqliteReadSnapshot(
+        db.transaction((tx) =>
+          Effect.flatMap(sqliteInitiativeAuthorisation(tx).scoped(member), (policy) =>
+            use(documentReadStoreSqlite(tx, member, policy)),
+          ),
+        ),
+      ),
   });
 }
 
@@ -188,7 +198,7 @@ function withApprovalReads<A, E, R>(
           Effect.gen(function* () {
             const policy = yield* postgresInitiativeAuthorisation(tx).scoped(member);
             return yield* use(
-              documentReadStorePostgres(tx, member),
+              documentReadStorePostgres(tx, member, policy),
               approvalEvidenceReads(
                 (statement) => tx.execute(statement, "objects"),
                 member.organisationId,
@@ -207,7 +217,7 @@ function withApprovalReads<A, E, R>(
           Effect.gen(function* () {
             const policy = yield* sqliteInitiativeAuthorisation(tx).scoped(member);
             return yield* use(
-              documentReadStoreSqlite(tx, member),
+              documentReadStoreSqlite(tx, member, policy),
               approvalEvidenceReads(
                 (statement) => tx.all(statement),
                 member.organisationId,
@@ -285,9 +295,16 @@ function eitherDocument<A, E, R, B, E2, R2>(
 const wrongKind = (detail = "The request contains invalid fields.") =>
   Effect.fail(problem(400, detail));
 
+/** Looks for a core document first, then an issue document, in one snapshot. */
 export const readAnyDocument = (member: Member, reference: string) =>
-  eitherDocument(member, reference, Effect.map(readDocument(member, reference), docDto), (store) =>
-    documentWith(store, member, reference),
+  withStore((store) =>
+    store.reads(member, (reads) =>
+      Effect.gen(function* () {
+        const core = yield* findDocument(reads, reference);
+        if (core) return yield* foundDocumentDetail(reads, core);
+        return docDto(yield* requireDocument({ document: reads.issueDocument }, reference));
+      }),
+    ),
   );
 
 export const saveAnyDocument = (

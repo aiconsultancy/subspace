@@ -570,7 +570,9 @@ async function checkDeviceToken(
                   Effect.flatMap((rows) =>
                     rows.length > 0
                       ? Effect.succeed(rows)
-                      : store.findRevokedCredentials(fingerprint),
+                      : Effect.map(store.findRevokedCredentials(fingerprint), (revoked) =>
+                          revoked.map((row) => ({ ...row, stampDue: true })),
+                        ),
                   ),
                 ),
           }

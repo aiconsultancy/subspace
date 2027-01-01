@@ -163,6 +163,8 @@ export type ProjectDocumentReads = StoredDocumentReads & {
   /** The project the reference names, when the caller can see it. */
   readonly project: (reference: string) => Query<ProjectLookup>;
   readonly issue: (reference: string) => Query<{ issue: ScopedIssue; project: ProjectRow }>;
+  /** An issue document that the caller can read, which has no place in a tree. */
+  readonly issueDocument: DocumentReadStore["document"];
   readonly requireProjectWrite: (project: ProjectRow) => Query<Member>;
   readonly requireInitiativeWrite: (id: string) => Query<Member>;
   readonly documents: (
@@ -238,8 +240,6 @@ export type ProjectDocumentEdits = ProjectDocumentReads &
   ReviewEdits &
   DocumentStorage &
   DocumentDiscussionWrites & {
-    /** An issue document that the caller can read, which has no place in a tree. */
-    readonly issueDocument: DocumentReadStore["document"];
     readonly allocateRank: (
       home: DocumentHome,
       parentId: string | null,

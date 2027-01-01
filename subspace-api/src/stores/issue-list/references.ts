@@ -4,12 +4,8 @@ import type { SqliteDatabase } from "../../db/sqlite";
 import { issues } from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import {
-  readableProjectIdsSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
+import { lookupReadableIssueSqlite, readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import { problem } from "../../problems";
-import { lookupIssueSqlite } from "../issue-lookup/sqlite";
 
 type Reader = Pick<SqliteDatabase, "select">;
 
@@ -22,22 +18,26 @@ export function readableIssuesSqlite(
 }
 
 /** An issue the caller can read, so an issue in a project outside their scope is not found. */
-export function readIssueSqlite(db: Reader, member: Member, reference: string) {
+export function readIssueSqlite(
+  db: Reader,
+  member: Member,
+  policy: InitiativePolicy | null,
+  reference: string,
+) {
   return Effect.gen(function* () {
-    const policy = yield* sqliteInitiativeAuthorisation(db).scoped(member);
-    const row = yield* lookupIssueSqlite(
-      db,
-      member.organisationId,
-      reference,
-      readableIssuesSqlite(member, policy),
-    );
+    const row = yield* lookupReadableIssueSqlite(db, member, policy, reference);
     if (!row) return yield* Effect.fail(problem(404, "Issue not found."));
     return row;
   });
 }
 
-export function resolveParentSqlite(db: Reader, member: Member, parent?: string) {
+export function resolveParentSqlite(
+  db: Reader,
+  member: Member,
+  policy: InitiativePolicy | null,
+  parent?: string,
+) {
   return parent && parent !== "none"
-    ? Effect.map(readIssueSqlite(db, member, parent), (row) => row.id)
+    ? Effect.map(readIssueSqlite(db, member, policy, parent), (row) => row.id)
     : Effect.succeed(parent);
 }

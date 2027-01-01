@@ -141,11 +141,21 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
       multipleFleets: true,
       accounts: ["ada", "rear-admiral"],
     });
-    expect(yield* decide({ certfp: agentFp.toUpperCase() })).toEqual({
-      ok: true,
-      accountName: "agent",
-      userId: data.agentId,
-    });
+    const stamped: string[] = [];
+    const watched = {
+      ...store,
+      touch: (id: string) => {
+        stamped.push(id);
+        return store.touch(id);
+      },
+    };
+    // A key used this minute is not stamped again.
+    for (const certfp of [agentFp.toUpperCase(), agentFp])
+      expect(yield* decide({ certfp }, watched)).toEqual({
+        ok: true,
+        accountName: "agent",
+        userId: data.agentId,
+      });
     expect(yield* writes.lastUsed(data.agentKey)).toBeInstanceOf(Date);
     expect(yield* decide({ certfp: apiOnlyFp })).toMatchObject({ ok: false, reason: "scope" });
     expect(yield* decide({ certfp: humanFp })).toMatchObject({ ok: false, reason: "not an agent" });
@@ -162,12 +172,14 @@ function verify(store: IrcSignInStore, data: ReturnType<typeof fixture>, writes:
       reason: "unknown certificate",
     });
 
-    expect(yield* decide({ accountName: "ADA@EXAMPLE.COM", passphrase })).toEqual({
-      ok: true,
-      accountName: "ada",
-      userId: data.human,
-    });
+    for (const accountName of ["ADA@EXAMPLE.COM", "ada"])
+      expect(yield* decide({ accountName, passphrase }, watched)).toEqual({
+        ok: true,
+        accountName: "ada",
+        userId: data.human,
+      });
     expect(yield* writes.lastUsed(data.device)).toBeInstanceOf(Date);
+    expect(stamped).toEqual([data.agentKey, data.device]);
     yield* writes.revoke(data.device);
     expect(yield* decide({ accountName: "ada", passphrase })).toMatchObject({
       ok: false,

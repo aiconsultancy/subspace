@@ -54,6 +54,7 @@ export const features = [
   "documentReviews",
   "documentTemplates",
   "documentFavourites",
+  "peopleByProjects",
   "referenceCards",
 ];
 

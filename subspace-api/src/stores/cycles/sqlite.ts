@@ -1,10 +1,10 @@
 import { asc, inArray } from "drizzle-orm";
 import { Effect } from "effect";
-import { sqliteReadSnapshot, type SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { readProjectForWriteSqlite, readProjectSqlite } from "../../projects";
 import { recordAuditSqlite } from "../audit/sqlite";
+import type { InitiativePolicy } from "../initiative-access/policy";
 import { readableIssueIdsSqlite, sqliteInitiativeAuthorisation } from "../initiative-access/sqlite";
 import {
   type SqliteIssueTransaction,
@@ -14,25 +14,27 @@ import {
 import { issueRowsByIdSqlite } from "../issue-summary/sqlite";
 import { decodeSqliteProject } from "../project-lookup/sqlite";
 import type { CycleReads, CycleStore } from "./contract";
-import {
-  addCycleIssuesWith,
-  cycleDetailWith,
-  type CycleListQuery,
-  type CycleSettingsChange,
-  listCycleResultsWith,
-  listCycleTrackersWith,
-  reconcileCyclesWith,
-} from "./policy";
+import { addCycleIssuesWith, type CycleSettingsChange, reconcileCyclesWith } from "./policy";
 import { lookupIssuesSqlite } from "../issue-lookup/sqlite";
 import { cycleQueries } from "./query";
 
-/** The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a snapshot. */
-export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): CycleReads {
+/**
+ * The SQLite cycle reads for one member, on the caller's transaction so one call's reads share a
+ * snapshot. A supplied policy must belong to a fixed read snapshot; omit it for writes.
+ */
+export function cycleReadsSqlite(
+  tx: SqliteIssueTransaction,
+  member: Member,
+  snapshotPolicy?: InitiativePolicy | null,
+): CycleReads {
   const org = member.organisationId;
   const query = cycleQueries(sqlite, org);
-  const scoped = () => sqliteInitiativeAuthorisation(tx).scoped(member);
+  const scoped = () =>
+    snapshotPolicy === undefined
+      ? sqliteInitiativeAuthorisation(tx).scoped(member)
+      : Effect.succeed(snapshotPolicy);
   return {
-    project: (reference) => readProjectSqlite(tx, member, reference),
+    project: (reference) => readProjectSqlite(tx, member, reference, snapshotPolicy),
     requireProjectWrite: (reference) => readProjectForWriteSqlite(tx, member, reference),
     cycle: (id) =>
       tx
@@ -97,7 +99,7 @@ export function cycleReadsSqlite(tx: SqliteIssueTransaction, member: Member): Cy
     issueSummaries: (ids) =>
       Effect.gen(function* () {
         if (!ids.length) yield* scoped();
-        return yield* issueRowsByIdSqlite(tx, member, ids);
+        return yield* issueRowsByIdSqlite(tx, member, ids, snapshotPolicy);
       }),
   };
 }
@@ -193,33 +195,5 @@ export function addCycleIssuesSqlite(
 ) {
   return activity.withIssueActivity((tx, append) =>
     addCycleIssuesWith(cyclesSqlite(tx, member, append), id, references),
-  );
-}
-
-export function cycleDetailSqlite(db: SqliteDatabase, member: Member, id: string) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) => cycleDetailWith(cycleReadsSqlite(tx, member), id)),
-  );
-}
-
-export function listCycleResultsSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  id: string,
-  query: CycleListQuery,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) => listCycleResultsWith(cycleReadsSqlite(tx, member), member, id, query)),
-  );
-}
-
-export function listCycleTrackersSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  id: string,
-  query: CycleListQuery,
-) {
-  return sqliteReadSnapshot(
-    db.transaction((tx) => listCycleTrackersWith(cycleReadsSqlite(tx, member), member, id, query)),
   );
 }

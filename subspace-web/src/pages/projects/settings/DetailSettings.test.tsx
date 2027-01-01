@@ -25,10 +25,10 @@ describe("project lead selection", () => {
     await user.selectOptions(select, next);
     expect(screen.getByRole("button", { name: "Save details" })).toBeEnabled();
 
-    services.queryClient.setQueryData(
-      peopleKeys.users({ project: "PLAT" }),
-      [],
-    );
+    services.queryClient.setQueryData(peopleKeys.users({ project: "PLAT" }), {
+      items: [],
+      nextCursor: null,
+    });
 
     const unavailable = await options.findByRole("option", {
       name: /Unavailable lead/,

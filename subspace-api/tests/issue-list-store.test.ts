@@ -1165,7 +1165,10 @@ const cycleFilters = [
 function scanCycles(db: SqliteDatabase, member: Member) {
   return Effect.forEach(cycleFilters, ([cycle, project]) =>
     Effect.gen(function* () {
-      const { where } = yield* issueConditionsSqlite(db, member, { cycle: [cycle], project });
+      const { where } = yield* issueConditionsSqlite(db, member, null, {
+        cycle: [cycle],
+        project,
+      });
       const plan = yield* db.all<{ detail: string }>(
         sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
       );
@@ -1243,7 +1246,7 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
               'FILL-' || n, 100000 + n, title, summary
             from issues, generate_series(1, 3000) as n where cycle_id = ${ids.cycles.c5}`);
           yield* db.execute(sql`analyze issues`);
-          const { where } = yield* issueConditions(db, owner, {
+          const { where } = yield* issueConditions(db, owner, null, {
             cycle: ["current", ids.cycles.c1],
           });
           const plan = JSON.stringify(

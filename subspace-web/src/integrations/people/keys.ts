@@ -5,5 +5,6 @@ export const peopleKeys = {
   all: ["people"] as const,
   access: ["people", "access"] as const,
   pendingAccess: ["people", "pendingAccess"] as const,
-  users: (query: UserQuery) => ["people", "users", query] as const,
+  lists: ["people", "users"] as const,
+  users: (query: UserQuery) => [...peopleKeys.lists, query] as const,
 };

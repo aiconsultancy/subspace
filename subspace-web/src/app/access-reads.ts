@@ -11,11 +11,10 @@ import { documentReads } from "@/integrations/documents/read-keys.ts";
 import { crewReads } from "@/integrations/fleets/read-keys.ts";
 import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
 import { issueReads } from "@/integrations/issues/read-keys.ts";
+import { peopleKeys } from "@/integrations/people/keys.ts";
 import { projectReads } from "@/integrations/projects/read-keys.ts";
 import { refKeys } from "@/integrations/refs/keys.ts";
 import { clearMermaidCache } from "@/lib/markdown/mermaid-reset.ts";
-
-import type { QueryClient } from "@tanstack/react-query";
 
 const recordReads = [
   initiativeKeys.all,
@@ -26,13 +25,22 @@ const recordReads = [
   crewReads,
   decisionReads,
   documentReads,
+  // Who reaches a project or an initiative.
+  peopleKeys.lists,
   // A project's own reads, its documents among them.
   projectReads.perProject,
   projectReads.documentTypes,
 ] as const;
 
+/** The part of the query client that forgets reads. */
+interface ReadCache {
+  readonly resetQueries: (filters: {
+    readonly queryKey: readonly unknown[];
+  }) => Promise<void>;
+}
+
 /** Forgets every record read under the access that just changed. */
-export function forgetRecordReads(queryClient: QueryClient) {
+export function forgetRecordReads(queryClient: ReadCache) {
   for (const queryKey of recordReads)
     void queryClient.resetQueries({ queryKey });
 

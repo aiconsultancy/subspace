@@ -14,6 +14,7 @@ import {
 } from "../../schema";
 import { loadFleetReads, postgresRows } from "../fleet-reads/queries";
 import { fleetReadDtos } from "../fleet-reads/reads";
+import { postgresInitiativeAuthorisation } from "../initiative-access/postgres";
 import { listProjectRowsPostgres } from "../project-operations/postgres";
 import { type FleetLink, fleetLinks, withFleetLinks } from "../initiative-fleets";
 import { initiativeReadQueries } from "./query";
@@ -25,6 +26,7 @@ import {
   listInitiativesWith,
   memberInitiativesWith,
   readInitiativeWith,
+  shellProfileWith,
 } from "./reads";
 
 type PgReader = Pick<EffectPgDatabase, "select" | "execute">;
@@ -88,10 +90,17 @@ export function listInitiativesPostgres(
   db: EffectPgDatabase,
   member: Member,
   query: typeof InitiativeQuery.Type,
-  includeMembership = false,
 ) {
   return db.transaction(
-    (tx) => listInitiativesWith(initiativeReadsPostgres(tx), member, query, includeMembership),
+    (tx) => listInitiativesWith(initiativeReadsPostgres(tx), member, query),
+    repeatableRead,
+  );
+}
+
+export function shellProfilePostgres(db: EffectPgDatabase, member: Member) {
+  return db.transaction(
+    (tx) =>
+      shellProfileWith(initiativeReadsPostgres(tx), postgresInitiativeAuthorisation(tx), member),
     repeatableRead,
   );
 }

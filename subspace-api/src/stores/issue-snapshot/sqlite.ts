@@ -7,10 +7,7 @@ import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
 import { mentionPeopleSqlite } from "../mention-people/sqlite";
 import type { InitiativePolicy } from "../initiative-access/policy";
-import {
-  readableProjectIdsSqlite,
-  sqliteInitiativeAuthorisation,
-} from "../initiative-access/sqlite";
+import { readableProjectIdsSqlite } from "../initiative-access/sqlite";
 import {
   assembleIssueSnapshot,
   countedFacts,
@@ -246,21 +243,17 @@ export function readSqliteIssueProgress(
   return forBatches(ids, (batch) => progressBatch(db, organisationId, batch, visible));
 }
 
-/** The caller owns the transaction, so every read sees one snapshot. */
+/** The caller owns the transaction, so every read, `policy` included, sees one snapshot. */
 export function issueSnapshotSqlite(
   db: SqliteReader,
   member: Member,
   rows: readonly SnapshotRow[],
-  detail?: SnapshotDetail,
-  snapshotPolicy?: InitiativePolicy | null,
+  detail: SnapshotDetail | undefined,
+  policy: InitiativePolicy | null,
 ) {
   return Effect.gen(function* () {
     const organisationId = member.organisationId;
     const ids = snapshotIssueIds(rows);
-    const policy =
-      snapshotPolicy === undefined
-        ? yield* sqliteInitiativeAuthorisation(db).scoped(member)
-        : snapshotPolicy;
     const facts = yield* readSqliteIssueFacts(db, member, policy, rows, ids, detail);
     const members = yield* mentionPeopleSqlite(
       db,

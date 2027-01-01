@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import type { SqliteDatabase } from "../../db/sqlite";
 import * as schema from "../../db/sqlite-schema";
-import { keyTokenStoreSqlite } from "../key-token/sqlite";
+import { keyTokenStoreSqlite, stampDue } from "../key-token/sqlite";
 import type { IrcSignInStore } from "./contract";
 import { type HqRow, hqRoster, hqRosterReply } from "./hq";
 import { ircQueries } from "../sign-in-queries";
@@ -12,7 +12,7 @@ export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
   return {
     certificates: (org, fingerprint) =>
       db
-        .select(query.certificateFields)
+        .select({ ...query.certificateFields, stampDue })
         .from(agentCredentials)
         .innerJoin(users, query.memberJoin)
         .innerJoin(organisations, query.organisationJoin)
@@ -32,12 +32,12 @@ export function ircSignInStoreSqlite(db: SqliteDatabase): IrcSignInStore {
         .innerJoin(organisations, query.accountJoin)
         .where(query.administrators(org.provider, org.externalOrganisation)),
     headquarters: (org) => db.all<HqRow>(hqRoster(schema, org)).pipe(Effect.map(hqRosterReply)),
-    activeScopes: (organisationId, userId, credentialId) =>
+    activeCredential: (organisationId, userId, credentialId) =>
       db
-        .select(query.scopeFields)
+        .select({ ...query.scopeFields, stampDue })
         .from(agentCredentials)
-        .where(query.activeScopes(organisationId, userId, credentialId))
-        .pipe(Effect.map(([row]) => row?.scopes)),
+        .where(query.activeCredential(organisationId, userId, credentialId))
+        .pipe(Effect.map(([row]) => row)),
     touch: keyTokenStoreSqlite(db).touch,
   };
 }
