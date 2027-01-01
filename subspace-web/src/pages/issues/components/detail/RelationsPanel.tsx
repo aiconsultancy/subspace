@@ -2,6 +2,7 @@ import { Panel } from "@/components/patterns/Panel.tsx";
 import { RefreshNotice } from "@/components/patterns/RefreshNotice.tsx";
 import { Button } from "@/components/ui/button.tsx";
 import { useRelations } from "@/integrations/issues/queries.ts";
+import { useWatchOthers } from "@/integrations/live/activity.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 import { mergeRelationPages } from "@/pages/issues/relations.ts";
 import { flatRow } from "@/pages/issues/tree.ts";
@@ -24,6 +25,9 @@ const kinds: readonly {
 export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
   const first = issue.relations;
   const rest = useRelations(issue.identifier, first.nextCursor);
+  const items = mergeRelationPages(first, rest.data?.pages);
+
+  useWatchOthers(items.map(({ projectKey }) => projectKey));
 
   if (
     isApiError(rest.error, "forbidden") ||
@@ -38,8 +42,6 @@ export function RelationsPanel({ issue }: { readonly issue: IssueDetail }) {
         </p>
       </Panel>
     );
-
-  const items = mergeRelationPages(first, rest.data?.pages);
 
   if (items.length === 0 && first.nextCursor === null) return null;
 

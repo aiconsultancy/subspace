@@ -18,12 +18,12 @@ describe("Design screenshots on a live issue", () => {
       const { live, services } = await renderLive("/issues/PLAT-12");
       const other = documentKeys.revisions("MOB-DOC-1");
 
-      services.queryClient.setQueryData(other, []);
       await screen.findByRole("option", { name: "Revision 4" });
       await screen.findByRole("button", { name: /^sessions\.png,/u });
       await waitFor(() => {
         expect(live.watched()).toContain("PLAT");
       });
+      services.queryClient.setQueryData(other, []);
 
       // Two revisions arrived while the gallery was open. Only a fresh
       // history can add the intermediate revision to the picker.

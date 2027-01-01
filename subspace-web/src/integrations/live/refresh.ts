@@ -1,4 +1,4 @@
-import { CancelledError } from "@tanstack/react-query";
+import { CancelledError, focusManager } from "@tanstack/react-query";
 
 import type {
   Query,
@@ -38,6 +38,12 @@ function refreshesOf(client: QueryClient) {
 /** Reads that were under way when an event came: what they answer can predate it. */
 const overtaken = new WeakSet<Promise<unknown>>();
 
+/**
+ * Whether a refresh reads the query now. A hidden tab reads nothing: when it is
+ * seen again, the query client reads all that is stale.
+ */
+const reads = (query: Query) => query.isActive() && focusManager.isFocused();
+
 async function refreshNext(
   refreshes: Refreshes,
   query: Query,
@@ -58,7 +64,7 @@ async function refreshNext(
   // The read that finished has cleared the mark.
   if (refresh.again) query.invalidate();
 
-  if (!refresh.again || !query.isActive()) {
+  if (!refresh.again || !reads(query)) {
     refreshes.delete(query);
 
     return;
@@ -76,8 +82,8 @@ async function refreshNext(
 /**
  * Reads the matching queries again after a live event: at once, or when the
  * read that is under way has finished. All events within `burstMs` share one
- * more read, whoever asks for it. A query that nothing shows is only marked
- * stale, for its next visit.
+ * more read, whoever asks for it. A query that nothing shows, or that is in a
+ * hidden tab, is only marked stale, for its next visit.
  */
 export function refreshReads(client: QueryClient, filters: QueryFilters) {
   const refreshes = refreshesOf(client);
@@ -91,7 +97,7 @@ export function refreshReads(client: QueryClient, filters: QueryFilters) {
 
     if (waiting) {
       waiting.again = true;
-    } else if (query.isActive() || query.promise) {
+    } else if (reads(query) || query.promise) {
       const refresh = { again: true };
 
       refreshes.set(query, refresh);

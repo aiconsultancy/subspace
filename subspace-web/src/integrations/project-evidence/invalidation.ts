@@ -1,3 +1,5 @@
+import { refreshReads } from "@/integrations/live/refresh.ts";
+
 import { projectEvidenceKeys } from "./keys.ts";
 import { retireEvidenceCursor } from "./results.ts";
 
@@ -15,7 +17,7 @@ export function restartProjectEvidence(
   client.setQueriesData<ProjectEvidenceSnapshot>(filters, (snapshot) =>
     snapshot === undefined ? undefined : retireEvidenceCursor(snapshot),
   );
-  void client.invalidateQueries(filters);
+  refreshReads(client, filters);
 }
 
 /** Start the project's next evidence read at page one across all filters. */

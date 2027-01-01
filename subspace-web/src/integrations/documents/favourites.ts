@@ -2,7 +2,10 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { useOnDocumentChange } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentChange,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 import { usePendingWrites } from "@/lib/hooks/use-pending-writes.ts";
@@ -86,9 +89,11 @@ function useItems(refetchInterval: number | false = false) {
 export function useFavourites() {
   const { query, items = [] } = useItems(favouritesRefreshMs);
 
+  const refreshReads = useRefreshReads();
+
   useOnDocumentChange((id) => {
-    if (id === null || query.data?.some((item) => item.id === id))
-      void query.refetch();
+    if (query.data?.some((item) => item.id === id))
+      refreshReads({ queryKey: documentKeys.favourites });
   });
 
   return { items, isLoading: query.isLoading };

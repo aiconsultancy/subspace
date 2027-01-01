@@ -84,7 +84,8 @@ const checkAdmission = Effect.gen(function* () {
     tokenGrant: null,
     tokenExpiresAt: Math.floor(Date.now() / 1000) + 60,
   };
-  let admission: ReturnType<(typeof UpdateHub)["Service"]["subscribe"]> = "accepted";
+  const accepted = { run: "", seq: 0, resumed: false };
+  let admission: ReturnType<(typeof UpdateHub)["Service"]["subscribe"]> = accepted;
   let statements = 0;
   let lookup: ReturnType<Statement.Statement<unknown>["compile"]> | undefined;
   let admitted: Parameters<(typeof UpdateHub)["Service"]["subscribe"]>[0];
@@ -97,6 +98,7 @@ const checkAdmission = Effect.gen(function* () {
           admitted = subscriber;
           return admission;
         },
+        position: () => null,
         remove: () => {},
         readEvent: (_event, _authority, read) => read,
       }),
@@ -134,7 +136,7 @@ const checkAdmission = Effect.gen(function* () {
         role,
         ...oneProject[selected.backend][mode][role],
       ]);
-      admission = "accepted";
+      admission = accepted;
     }
     const first = projects[0]!;
     const second = projects[1]!;
@@ -181,7 +183,7 @@ const checkAdmission = Effect.gen(function* () {
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
     admission = "full";
     expect(yield* rejects(["MISSING"])).toMatchObject({ status: 404 });
-    admission = "accepted";
+    admission = accepted;
   }
 });
 

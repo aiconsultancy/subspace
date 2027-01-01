@@ -13,8 +13,14 @@ export type BadgeUpdate =
   | { event: "notificationsChanged"; inboxUserId: string; data: null }
   | { event: "channelStatusChanged"; fleetId: string; data: null };
 
-export const BadgeReady = Schema.Struct({ badges: Schema.Literal(true) });
-export const BadgeData = Schema.Union([BadgeReady, UnreadCounts, FleetCount]);
+/** `resumed`: the client has lost no event since the position that it sent. Any object fits this. */
+export const Ready = Schema.Struct({
+  badges: Schema.optionalKey(Schema.Literal(true)),
+  resumed: Schema.optionalKey(Schema.Literal(true)),
+});
+export const BadgeData = Schema.Union([UnreadCounts, FleetCount, Ready]);
+
+export type LiveMessage = { readonly event: string; readonly data: unknown };
 
 /** Read server-side, never forward a database notification as the badge value. */
 export function badgeEvent(member: Member, store: NotificationReads, update: BadgeUpdate) {
@@ -23,6 +29,6 @@ export function badgeEvent(member: Member, store: NotificationReads, update: Bad
       update.event === "notificationsChanged"
         ? yield* unreadCountsWith(store, member, {})
         : (yield* channelRequestCounts(member, update.fleetId)).items[0];
-    return data ? `event: ${update.event}\ndata: ${JSON.stringify(data)}\n\n` : null;
+    return data ? { event: update.event, data } : null;
   });
 }

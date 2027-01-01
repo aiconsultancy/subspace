@@ -3,7 +3,10 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
 import { useWatchAllProjects } from "@/integrations/live/activity.ts";
-import { useOnDocumentComment } from "@/integrations/live/hooks.ts";
+import {
+  useOnDocumentComment,
+  useRefreshReads,
+} from "@/integrations/live/hooks.ts";
 import { collectPages } from "@/lib/api/pages.ts";
 import {
   MAX_THREAD_REPLY_CONCURRENCY,
@@ -134,10 +137,11 @@ async function fetchThreads(
 
 /** Every thread on a document, oldest first, and whether the cap left any out. */
 export function useDocumentThreads(documentId: string) {
-  const { api } = useServices();
+  const { api, queryClient } = useServices();
+  const queryKey = documentKeys.comments(documentId);
 
   const query = useQuery({
-    queryKey: documentKeys.comments(documentId),
+    queryKey,
     queryFn: async ({ signal }) => fetchThreads(api, documentId, signal),
     // A link can name a comment that was written while the page was closed,
     // and nothing tells of it while there is no live connection.
@@ -146,8 +150,14 @@ export function useDocumentThreads(documentId: string) {
 
   // An update stream tells of every document, but is open only for projects.
   useWatchAllProjects();
+  const refreshReads = useRefreshReads();
+
   useOnDocumentComment((id) => {
-    if (id === null || id === documentId) void query.refetch();
+    if (id !== documentId) return;
+
+    // A read under way can have many replies to go. It stops.
+    void queryClient.cancelQueries({ queryKey });
+    refreshReads({ queryKey });
   });
 
   return query;

@@ -1,4 +1,8 @@
-import { queryOptions, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  focusManager,
+  queryOptions,
+  useSuspenseQuery,
+} from "@tanstack/react-query";
 
 import { initiativeArchiveKey } from "@/integrations/initiatives/page-keys.ts";
 import { useServices } from "@/app/services-context.ts";
@@ -11,25 +15,31 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { ApiClient } from "@/lib/api/client.ts";
 import type { Identity } from "./identity.ts";
 
-type DirectoryWrite = (state: ReturnType<QueryClient["getQueryState"]>) => void;
-
 /** The identity query. The shell's guard loads it before any page shows. */
-export function identityQuery(api: ApiClient, onDirectory?: DirectoryWrite) {
+export function identityQuery(api: ApiClient) {
   return queryOptions({
     queryKey: identityKeys.all,
     queryFn: async ({ client, signal }) => {
       const previous = client.getQueryState(initiativeArchiveKey);
 
-      return fetchIdentity(api, (items) => {
+      // The signal also ends it with the session, whose position in the stream it brings.
+      return fetchIdentity(api, signal, (items) => {
         // Leave an independent refresh or a later access reset in control.
         if (
-          !signal.aborted &&
-          previous?.fetchStatus !== "fetching" &&
-          client.getQueryState(initiativeArchiveKey) === previous
-        ) {
-          client.setQueryData(initiativeArchiveKey, items);
-          onDirectory?.(client.getQueryState(initiativeArchiveKey));
-        }
+          signal.aborted ||
+          previous?.fetchStatus === "fetching" ||
+          client.getQueryState(initiativeArchiveKey) !== previous
+        )
+          return;
+
+        if (items) client.setQueryData(initiativeArchiveKey, items);
+        else
+          void client.invalidateQueries({
+            queryKey: initiativeArchiveKey,
+            // As `refreshReads` does, which has no room in the entry bundle:
+            // a hidden tab reads once it is seen.
+            refetchType: focusManager.isFocused() ? "active" : "none",
+          });
       });
     },
     staleTime: 60_000,
@@ -42,13 +52,9 @@ export function cachedIdentity(queryClient: QueryClient) {
 }
 
 /** Loads the identity afresh; the previous one stays until it arrives. */
-export async function reloadIdentity(
-  queryClient: QueryClient,
-  api: ApiClient,
-  onDirectory?: DirectoryWrite,
-) {
+export async function reloadIdentity(queryClient: QueryClient, api: ApiClient) {
   return queryClient.query({
-    ...identityQuery(api, onDirectory),
+    ...identityQuery(api),
     staleTime: 0,
   });
 }

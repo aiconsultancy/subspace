@@ -19385,7 +19385,9 @@ export interface operations {
                 badges?: "true";
                 project?: string[];
             };
-            header?: never;
+            header?: {
+                "last-event-id"?: string;
+            };
             path?: never;
             cookie?: never;
         };

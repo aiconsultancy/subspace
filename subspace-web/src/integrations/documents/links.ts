@@ -10,6 +10,7 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnDocumentChange,
+  useRefreshReads,
 } from "@/integrations/live/hooks.ts";
 import { useSessionMutation } from "@/integrations/issues/session-mutation.ts";
 import { collectPages } from "@/lib/api/pages.ts";
@@ -33,8 +34,10 @@ import type { IssueChangeAction } from "@/lib/live/live-updates.ts";
 export function useLinkedDocuments(issueId: string) {
   const { api } = useServices();
 
+  const queryKey = issueKeys.documents(issueId);
+
   const query = useQuery({
-    queryKey: issueKeys.documents(issueId),
+    queryKey,
     queryFn: async () => {
       const { items, last } = await collectPages(async (page) =>
         fetchLinkedDocumentPage(
@@ -52,9 +55,11 @@ export function useLinkedDocuments(issueId: string) {
     },
   });
 
+  const refreshReads = useRefreshReads();
+
   useOnDocumentChange((id) => {
-    if (id === null || query.data?.items.some((item) => item.id === id))
-      void query.refetch();
+    if (query.data?.items.some((item) => item.id === id))
+      refreshReads({ queryKey });
   });
 
   return query;
@@ -113,8 +118,10 @@ export function useDocumentUses(
 ) {
   const { api } = useServices();
 
+  const queryKey = documentKeys.uses(documentId);
+
   const query = useQuery({
-    queryKey: documentKeys.uses(documentId),
+    queryKey,
     queryFn: async () => {
       const { items, last } = await collectPages(async (page) =>
         fetchDocumentUsePage(api, documentId, page),
@@ -124,8 +131,10 @@ export function useDocumentUses(
     },
   });
 
+  const refreshReads = useRefreshReads();
+
   useLiveRefresh(watched, (change) => {
-    if (change === null || linkActions.has(change.action)) void query.refetch();
+    if (linkActions.has(change.action)) refreshReads({ queryKey });
   });
 
   return query;

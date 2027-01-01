@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { apiErrorFor } from "@/lib/api/errors.ts";
-import { LiveUpdates, stallTimeoutMs } from "./live-updates.ts";
+import { LiveUpdates, readAheadMs, stallTimeoutMs } from "./live-updates.ts";
 
 import type {
   LiveEvent,
@@ -14,7 +14,7 @@ interface OpenStream {
   readonly request: UpdateRequest;
   readonly end: () => void;
   readonly fail: (error: unknown) => void;
-  readonly send: (event: string, data?: string) => void;
+  readonly send: (event: string, data?: string, id?: string) => void;
 }
 
 function fakeTransport() {
@@ -33,9 +33,9 @@ function fakeTransport() {
           resolve(undefined);
         },
         fail: reject,
-        send: (event, data = "null") => {
+        send: (event, data = "null", id: string | null = null) => {
           request.onActivity();
-          request.onEvent({ event, data, id: null });
+          request.onEvent({ event, data, id });
         },
       });
 
@@ -71,8 +71,40 @@ function setup(overrides: Partial<LiveUpdatesOptions> = {}) {
   return { live, streams, events, options };
 }
 
+const resumed = JSON.stringify({ resumed: true });
+
 async function settle(ms = 0) {
   await vi.advanceTimersByTimeAsync(ms);
+}
+
+/** An open stream, which goes on from its last event each time that `renew` ends it. */
+async function openResumed(
+  overrides: Partial<LiveUpdatesOptions> = {},
+  projects = 1,
+  first = resumed,
+) {
+  const session = setup({ startPosition: () => "start", ...overrides });
+  const newest = () => session.streams.at(-1);
+
+  session.live.start();
+  session.live.watch(
+    Array.from({ length: projects }, (_, index) => `P${String(index)}`),
+  );
+  await settle(250);
+  newest()?.send("ready", first, "1");
+
+  return {
+    ...session,
+    newest,
+    sent: () => newest()?.request.after,
+    renew: async (...events: (readonly [event: string, id: string])[]) => {
+      for (const [event, id] of events) newest()?.send(event, "{}", id);
+
+      newest()?.end();
+      await settle();
+      newest()?.send("ready", resumed);
+    },
+  };
 }
 
 describe("LiveUpdates", () => {
@@ -176,7 +208,7 @@ describe("LiveUpdates", () => {
   });
 
   it("reconnects at once when the server ends the stream", async () => {
-    const { live, streams, events, options } = setup();
+    const { live, streams, events } = setup();
 
     live.start();
     live.watch(["PLAT"]);
@@ -189,10 +221,89 @@ describe("LiveUpdates", () => {
     expect(streams).toHaveLength(2);
 
     streams[1]?.send("ready");
-    await settle();
 
-    expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
     expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: true });
+  });
+
+  it("goes on from its last event", async () => {
+    const { renew, sent, events } = await openResumed();
+
+    await renew(["decisionChanged", "2"], ["message", "3"]);
+    expect(sent()).toBe("3");
+    expect(events.at(-1)).toStrictEqual({ type: "ready", reconnected: false });
+  });
+
+  it("sends an event from before a page began to read for a project that is new to the stream", async () => {
+    const { live, newest, renew, sent } = await openResumed();
+
+    await renew(["decisionChanged", "2"]);
+    // The start of the session is before all that its first page read.
+    live.watch(["MOB"]);
+    await settle(251);
+    expect(sent()).toBe("start,2");
+    newest()?.send("ready", resumed, "3");
+
+    await settle(readAheadMs / 3);
+    newest()?.send("decisionChanged", "{}", "4");
+    // Somebody sets the clock. No time has passed.
+    vi.setSystemTime(Date.now() + readAheadMs * 9);
+    await settle(readAheadMs / 3);
+    newest()?.send("decisionChanged", "{}", "5");
+    await settle(readAheadMs / 3);
+    live.watch(["WEB"]);
+    await settle(251);
+    expect(sent()).toBe("3,5");
+
+    // After a change of access everything is read again.
+    newest()?.send("accessChanged", "null", "6");
+    live.watch(["NEW"]);
+    await settle(251);
+    expect(sent()).toBe("6");
+  });
+
+  it("names only the access it knows when no event is old enough", async () => {
+    const { live, renew, sent } = await openResumed({
+      startPosition: () => null,
+    });
+
+    await renew(["decisionChanged", "2"]);
+    live.watch(["MOB"]);
+    await settle(251);
+    expect(sent()).toBe(",2");
+  });
+
+  it.each([
+    { what: "every 15 minutes", projects: 1, first: resumed, reads: [5, 10] },
+    {
+      what: "each time while it leaves projects out",
+      projects: 65,
+      first: resumed,
+      reads: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    },
+    {
+      what: "once after a first stream that may have missed something",
+      projects: 1,
+      first: "null",
+      reads: [1, 6],
+    },
+  ])("reads everything again $what", async ({ projects, first, reads }) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { events, newest, renew } = await openResumed({}, projects, first);
+
+    for (let renewal = 1; renewal <= 10; renewal += 1) {
+      for (let waited = 0; waited < 180_000; waited += 30_000) {
+        newest()?.request.onActivity();
+        await settle(30_000);
+      }
+
+      await renew();
+    }
+
+    const readies = events.filter((event) => event.type === "ready");
+
+    expect(readies.map(({ reconnected }) => reconnected)).toStrictEqual(
+      Array.from({ length: 11 }, (_, index) => reads.includes(index)),
+    );
   });
 
   it("passes issue changes on and reloads identity for access changes", async () => {
@@ -211,10 +322,12 @@ describe("LiveUpdates", () => {
       }),
     );
     streams[0]?.send("accessChanged");
+    streams[0]?.send("directoryChanged");
     await settle();
 
     expect(events.map((event) => event.type)).toStrictEqual([
       "issueChanged",
+      "directoryChanged",
       "accessChanged",
     ]);
     expect(options.reloadIdentity).toHaveBeenCalledTimes(1);
@@ -234,12 +347,9 @@ describe("LiveUpdates", () => {
         JSON.stringify({ documentId, commentId }),
       );
 
-    streams[0]?.send("documentChanged", "{}");
-
     expect(events).toStrictEqual([
       { type: "documentChanged", documentId, commentId: "comment-1" },
       { type: "documentChanged", documentId, commentId: null },
-      { type: "documentChanged", documentId: null, commentId: null },
     ]);
   });
 
@@ -282,6 +392,26 @@ describe("LiveUpdates", () => {
     await settle(1000);
 
     expect(streams).toHaveLength(2);
+  });
+
+  it("keeps the pushed counts through a routine reconnection, and not after a failure", async () => {
+    const { live, streams } = setup();
+    const badges = JSON.stringify({ badges: true });
+    const changes: boolean[] = [];
+
+    live.start();
+    live.watch(["PLAT"]);
+    await settle(250);
+    streams[0]?.send("ready", badges);
+    live.subscribeStatus(() => changes.push(live.hasBadges()));
+    streams[0]?.end();
+    await settle();
+    streams[1]?.send("ready", badges);
+    expect(changes).toStrictEqual([true, true]);
+
+    streams[1]?.fail(apiErrorFor(503, null));
+    await settle();
+    expect(live.hasBadges()).toBe(false);
   });
 
   it("does not report a routine reconnection as a failure", async () => {
@@ -407,24 +537,42 @@ describe("LiveUpdates", () => {
     expect(events).toStrictEqual([]);
   });
 
-  it("announces an unexpected 404 once and drops what is gone", async () => {
-    const { live, streams, events, options } = setup({
-      readableKeys: () => new Set(["PLAT", "MOB"]),
-      reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
-        async () => new Set(["PLAT"]),
-      ),
-    });
+  it.each([
+    { position: "fresh", after: "fresh" },
+    { position: null, after: undefined },
+  ])(
+    "announces an unexpected 404 once, drops what is gone and goes on from where the identity was read: $position",
+    async ({ position, after }) => {
+      const startPosition = vi
+        .fn<() => string | null>()
+        .mockReturnValueOnce("start")
+        .mockReturnValue(position);
 
-    live.start();
-    live.watch(["PLAT", "MOB"]);
-    await settle(250);
-    streams[0]?.fail(apiErrorFor(404, null));
-    await settle(250);
+      const { newest, sent, renew, events, options } = await openResumed(
+        {
+          startPosition,
+          readableKeys: () => new Set(["P0", "P1"]),
+          reloadReadableKeys: vi.fn<LiveUpdatesOptions["reloadReadableKeys"]>(
+            async () => new Set(["P0"]),
+          ),
+        },
+        2,
+      );
 
-    expect(events).toStrictEqual([{ type: "accessChanged" }]);
-    expect(options.reloadReadableKeys).toHaveBeenCalledTimes(1);
-    expect(streams.at(-1)?.request.projectKeys).toStrictEqual(["PLAT"]);
-  });
+      await renew(["decisionChanged", "2"]);
+      events.length = 0;
+      newest()?.end();
+      await settle();
+      newest()?.fail(apiErrorFor(404, null));
+      await settle(250);
+
+      expect(events).toStrictEqual([{ type: "accessChanged" }]);
+      expect(options.reloadReadableKeys).toHaveBeenCalledTimes(1);
+      expect(newest()?.request.projectKeys).toStrictEqual(["P0"]);
+      // The last event names the old access: from there the API tells of the change again.
+      expect(sent()).toBe(after);
+    },
+  );
 
   it("reconnects after a 404 when the directory cannot be reloaded", async () => {
     const reloadReadableKeys = vi

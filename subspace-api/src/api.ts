@@ -215,6 +215,7 @@ import { viewGroup, viewHandlers } from "./views";
 import { workflowGroup, workflowHandlers } from "./workflow";
 import {
   IssueChangeSource,
+  replyWithPosition,
   updateHubLayer,
   UpdateHub,
   updatesGroup,
@@ -628,9 +629,11 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
   handlers
     .handle("me", ({ query }) =>
       handleDb(
-        Effect.flatMap(CurrentMember, (member) =>
-          query.includeDirectory ? shellProfile(member) : initiativeProfile(member),
-        ),
+        Effect.gen(function* () {
+          const member = yield* CurrentMember;
+          yield* replyWithPosition;
+          return yield* query.includeDirectory ? shellProfile(member) : initiativeProfile(member);
+        }),
       ),
     )
     .handle("myInitiatives", () => handleDb(Effect.flatMap(CurrentMember, memberInitiatives))),

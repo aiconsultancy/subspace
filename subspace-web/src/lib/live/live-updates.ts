@@ -61,7 +61,10 @@ export interface IssueChange {
 }
 
 export type LiveEvent =
-  /** Connected. After a reconnection events may have been missed: refetch. */
+  /**
+   * Connected. `reconnected`: refetch, as events may be lost or the regular
+   * read of everything is due (`fullReadMs`).
+   */
   | { readonly type: "ready"; readonly reconnected: boolean }
   | {
       readonly type: "notificationsChanged" | "channelStatusChanged";
@@ -76,14 +79,16 @@ export type LiveEvent =
       readonly action: string | null;
     }
   | { readonly type: "projectEvidenceChanged"; readonly projectKey: string }
-  /** A comment on a project or initiative document, or without its ID a new revision of one. */
+  /** A comment on a project or initiative document, or without a comment's ID a new revision of one. */
   | {
       readonly type: "documentChanged";
-      readonly documentId: string | null;
+      readonly documentId: string;
       readonly commentId: string | null;
     }
   /** Access changed; identity is already reloaded. Refetch everything. */
-  | { readonly type: "accessChanged" };
+  | { readonly type: "accessChanged" }
+  /** The lists of projects, initiatives, fleets or people changed for somebody who sees them all. */
+  | { readonly type: "directoryChanged" };
 
 /** The API accepts at most this many projects per stream. */
 export const maxWatchedProjects = 64;
@@ -92,12 +97,28 @@ const keyChangeDebounceMs = 250;
 const backoffMaxMs = 30_000;
 const unauthorisedLimit = 3;
 
+/**
+ * How long before the stream first covers a project a page can have read it:
+ * cached data shows for up to a minute without another read, and the page
+ * learns its projects from a read of its own.
+ */
+export const readAheadMs = 120_000;
+
+/**
+ * How long the stream resumes before its next renewal, up to three minutes
+ * later, reads everything again: the safety net for what has no event, such
+ * as names, workflow states, uploads and new people.
+ */
+export const fullReadMs = 900_000;
+
 /** The server sends a keepalive every 15 s; three missed means the stream is dead. */
 export const stallTimeoutMs = 45_000;
 
 export interface LiveUpdatesOptions {
   readonly transport: UpdateTransport;
-  /** Reloads identity quietly (after `accessChanged` and reconnections). */
+  /** The position that the last reply with the identity gave, if it did: pages read after it. */
+  readonly startPosition?: () => string | null;
+  /** Reloads identity quietly (after `accessChanged`). */
   readonly reloadIdentity: () => Promise<void>;
   /** Scoped sessions need their access watch immediately. Other sessions can wait for page watchers. */
   readonly waitForProjects?: () => boolean;
@@ -153,6 +174,10 @@ interface Connection {
  * watch until the next reconnect. With no keys a signed-in client still receives
  * badge events and access changes.
  *
+ * Each event has an ID, and a new connection sends one, so that the server can
+ * send what was missed. Then a renewal, or a change of projects, is no reason
+ * to read anything again, until the regular read of everything is due.
+ *
  * A 404 means a watched project is archived or unreadable. Keys the loaded
  * directory already leaves out are dropped quietly. Otherwise the first 404
  * for a key set reloads identity and raises `accessChanged`, then the
@@ -175,6 +200,13 @@ export class LiveUpdates {
   #controller: AbortController | null = null;
   #scopeTimer: ReturnType<typeof setTimeout> | null = null;
   #connectedKeys: readonly string[] = [];
+  /**
+   * The IDs received, with the time by a clock that nobody sets: those of the
+   * last `readAheadMs` and one before. The last covers the connected keys.
+   */
+  #positions: { readonly id: string; readonly at: number }[] = [];
+  /** From when a `ready` reads everything again, also when it resumed. */
+  #fullReadAt = 0;
   #timer: ReturnType<typeof setTimeout> | null = null;
   #stallTimer: ReturnType<typeof setTimeout> | null = null;
   #attempt = 0;
@@ -197,8 +229,13 @@ export class LiveUpdates {
 
   public readonly getStatus = () => this.#status;
 
-  /** Older servers do not advertise direct count events. */
-  public readonly hasBadges = () => this.#status === "live" && this.#badges;
+  /**
+   * Older servers do not advertise direct count events. A renewal changes
+   * nothing here, or the checks that wait for two minutes would start again.
+   */
+  public readonly hasBadges = () =>
+    this.#badges &&
+    (this.#status === "live" || this.#status === "reconnecting");
 
   /** The project keys the stream covers now. */
   public get projectKeys() {
@@ -292,6 +329,9 @@ export class LiveUpdates {
     this.#running = true;
     this.#connectedBefore = false;
     this.#notFoundAnnounced = null;
+    this.#connectedKeys = [];
+
+    this.#startAt(this.#options.startPosition?.());
 
     this.#failures = 0;
     this.#unauthorised = 0;
@@ -395,6 +435,7 @@ export class LiveUpdates {
     try {
       await this.#options.transport.open({
         projectKeys: keys,
+        after: this.#positionFor(keys),
         signal: controller.signal,
         onEvent: (event) => {
           this.#handle(event, controller, connection);
@@ -419,6 +460,33 @@ export class LiveUpdates {
     }
   }
 
+  /** Everything that a page shows is read after this event. */
+  #startAt(id: string | null | undefined) {
+    this.#positions = id ? [{ id, at: -Infinity }] : [];
+  }
+
+  /** Finds the newest event from before a page can have read what it shows. */
+  #aheadOfReads() {
+    const before = performance.now() - readAheadMs;
+
+    return this.#positions.findLastIndex(({ at }) => at <= before);
+  }
+
+  /**
+   * The event to go on from: the last one. For a project that is new to the
+   * stream an earlier one comes first, and the last then only says which
+   * access the client knows.
+   */
+  #positionFor(keys: readonly string[]) {
+    const last = this.#positions.at(-1)?.id;
+
+    if (keys.every((key) => this.#connectedKeys.includes(key))) return last;
+
+    const earlier = this.#positions[this.#aheadOfReads()]?.id ?? "";
+
+    return last === undefined || last === earlier ? last : `${earlier},${last}`;
+  }
+
   /** Aborts a connection that has been silent for too long; it then reconnects. */
   #watchStall(controller: AbortController) {
     if (this.#stallTimer !== null) clearTimeout(this.#stallTimer);
@@ -437,9 +505,17 @@ export class LiveUpdates {
   ) {
     if (controller.signal.aborted) return;
 
+    const data = parseChange(event.data);
+
+    if (event.event === "accessChanged") this.#startAt(event.id);
+    else if (event.id) {
+      this.#positions.splice(0, this.#aheadOfReads());
+      this.#positions.push({ id: event.id, at: performance.now() });
+    }
+
     switch (event.event) {
       case "ready": {
-        this.#badges = parseChange(event.data)?.["badges"] === true;
+        this.#badges = data?.["badges"] === true;
         this.#connectedKeys = connection.keys;
         connection.sawReady = true;
         this.#failures = 0;
@@ -450,36 +526,45 @@ export class LiveUpdates {
 
         this.#setStatus("live");
 
-        const reconnected = this.#connectedBefore;
+        const resumed = data?.["resumed"] === true;
+        const now = performance.now();
+
+        const reconnected =
+          this.#connectedBefore && (!resumed || now >= this.#fullReadAt);
+
+        // A full stream can leave projects out. A first one that did not
+        // resume reads nothing, as the page has just done so: the next reads.
+        if (
+          connection.keys.length === maxWatchedProjects ||
+          (!resumed && !reconnected)
+        )
+          this.#fullReadAt = 0;
+        else if (reconnected || !this.#connectedBefore)
+          this.#fullReadAt = now + fullReadMs;
 
         this.#connectedBefore = true;
 
-        if (reconnected)
-          void this.#afterIdentity({ type: "ready", reconnected: true });
-        else this.#emit({ type: "ready", reconnected: false });
+        this.#emit({ type: "ready", reconnected });
 
         break;
       }
 
       case "notificationsChanged":
       case "channelStatusChanged": {
-        if (this.hasBadges())
-          this.#emit({ type: event.event, data: parseChange(event.data) });
+        if (this.hasBadges()) this.#emit({ type: event.event, data });
 
         break;
       }
 
       case "issueChanged": {
-        const change = parseChange(event.data);
-
-        if (isIssueChange(change)) this.#emit({ type: "issueChanged", change });
+        if (isIssueChange(data))
+          this.#emit({ type: "issueChanged", change: data });
 
         break;
       }
 
       case "decisionChanged": {
-        const { decisionId, identifier, action } =
-          parseChange(event.data) ?? {};
+        const { decisionId, identifier, action } = data ?? {};
 
         this.#emit({
           type: "decisionChanged",
@@ -492,7 +577,7 @@ export class LiveUpdates {
       }
 
       case "projectEvidenceChanged": {
-        const key = parseChange(event.data)?.["projectKey"];
+        const key = data?.["projectKey"];
 
         if (typeof key === "string")
           this.#emit({ type: "projectEvidenceChanged", projectKey: key });
@@ -501,18 +586,26 @@ export class LiveUpdates {
       }
 
       case "documentChanged": {
-        const { documentId, commentId } = parseChange(event.data) ?? {};
-        this.#emit({
-          type: "documentChanged",
-          documentId: typeof documentId === "string" ? documentId : null,
-          commentId: typeof commentId === "string" ? commentId : null,
-        });
+        const { documentId, commentId } = data ?? {};
+
+        if (typeof documentId === "string")
+          this.#emit({
+            type: "documentChanged",
+            documentId,
+            commentId: typeof commentId === "string" ? commentId : null,
+          });
 
         break;
       }
 
       case "accessChanged": {
         void this.#afterIdentity({ type: "accessChanged" });
+
+        break;
+      }
+
+      case "directoryChanged": {
+        this.#emit({ type: event.event });
 
         break;
       }
@@ -621,6 +714,8 @@ export class LiveUpdates {
     if (this.#notFoundAnnounced !== keys.join(",")) {
       this.#notFoundAnnounced = keys.join(",");
       await this.#options.reloadIdentity();
+      // Everything is read after this. From the last event the API would say it again.
+      this.#startAt(this.#options.startPosition?.());
       this.#emit({ type: "accessChanged" });
     }
 

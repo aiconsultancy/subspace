@@ -30,13 +30,12 @@ export function useDecisionRefresh(
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
     const issueId = decision && designIssueId(decision);
 
-    if (issueId && (change === null || change.issueId === issueId)) {
+    if (issueId && change.issueId === issueId) {
       refreshDesignHistory(queryClient, issueId);
       refreshReads(queryClient, { queryKey: issueKeys.detail(issueId) });
     }
 
-    if (!decision?.issues.items.some(({ id }) => id === change?.issueId))
-      return;
+    if (!decision?.issues.items.some(({ id }) => id === change.issueId)) return;
 
     for (const queryKey of [
       decisionKeys.detail(reference),

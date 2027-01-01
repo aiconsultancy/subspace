@@ -21,6 +21,7 @@ export function stubResources(db: (typeof Database)["Service"]): Resources {
     ),
     Layer.succeed(UpdateHub, {
       subscribe: () => "offline",
+      position: () => null,
       remove: () => {},
       readEvent: (_event, _authority, read) => read,
     }),

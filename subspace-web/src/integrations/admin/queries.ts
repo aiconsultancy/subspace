@@ -1,9 +1,6 @@
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 
 import { useServices } from "@/app/services-context.ts";
-import { initiativeKeys } from "@/integrations/initiatives/keys.ts";
-import { useLiveRefresh } from "@/integrations/live/hooks.ts";
-import { peopleKeys } from "@/integrations/people/keys.ts";
 
 import { fetchProjectRoster, fetchRoster } from "./api.ts";
 import { adminKeys } from "./keys.ts";
@@ -31,25 +28,6 @@ export function useRosters(initiativeIds: readonly string[]) {
 
   return useQueries({
     queries: initiativeIds.map((id) => rosterQuery(api, id)),
-  });
-}
-
-/**
- * Reads every administration list again after the live stream reconnects,
- * when changes may have been missed. Access changes are handled by the
- * shell, which reloads every query.
- */
-export function useAdminLiveRefresh() {
-  const { queryClient } = useServices();
-
-  useLiveRefresh([], (change) => {
-    if (change === null)
-      for (const queryKey of [
-        adminKeys.all,
-        initiativeKeys.all,
-        peopleKeys.all,
-      ])
-        void queryClient.invalidateQueries({ queryKey });
   });
 }
 

@@ -1,10 +1,12 @@
 import { useServices } from "@/app/services-context.ts";
 import { refreshDesignHistory } from "@/integrations/issues/design-cache.ts";
 import { issueKeys } from "@/integrations/issues/keys.ts";
+import { useWatchOthers } from "@/integrations/live/activity.ts";
 import {
-  useLiveRefresh,
   useOnAccessChange,
   useOnDecisionChange,
+  useOnIssueChange,
+  useWatchProjects,
 } from "@/integrations/live/hooks.ts";
 import { refreshReads } from "@/integrations/live/refresh.ts";
 
@@ -32,10 +34,16 @@ export function useIssueLive(
       });
   });
 
-  useLiveRefresh(issue ? [issue.projectKey] : [], (change) => {
+  useWatchProjects(issue ? [issue.projectKey] : []);
+  // The panels do the same for their rows.
+  useWatchOthers(
+    issue?.parent ? [issue.parent.identifier.replace(/-\d+$/u, "")] : [],
+  );
+
+  useOnIssueChange((change) => {
     if (!issue) return;
 
-    const reads = change ? changedReads(queryClient, change, issue) : "all";
+    const reads = changedReads(queryClient, change, issue);
 
     if (reads === null) return;
 

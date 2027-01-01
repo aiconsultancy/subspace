@@ -751,7 +751,7 @@ describe.skipIf(!origin || !agentOrigin || !agentOrganisation)(
       );
       try {
         for (const stream of [mainEvents, agentEvents]) {
-          expect(await stream.next()).toBe("event: ready\ndata: null");
+          expect(await stream.next()).toStartWith("event: ready\ndata: null\n");
         }
         const first = await main<{ id: string }>(201, "/issues", "POST", {
           projectId,

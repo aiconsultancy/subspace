@@ -22,6 +22,7 @@ export function setTab(state: DocumentVisibilityState) {
   }
 
   act(() => {
-    document.dispatchEvent(new Event("visibilitychange"));
+    // The query client listens on the window.
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
 }

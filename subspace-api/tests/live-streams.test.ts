@@ -9,6 +9,7 @@ import * as sqlite from "../src/db/sqlite-schema";
 import { openSqlite, type SqliteDatabase } from "../src/db/sqlite";
 import { CurrentMember, signedInAs } from "../src/identity";
 import { createDecision } from "../src/decisions";
+import { problem } from "../src/problems";
 import { createComment } from "../src/issues";
 import * as postgres from "../src/schema";
 import { postgresRows, sqliteRows } from "../src/stores/fleet-reads/queries";
@@ -19,7 +20,7 @@ import {
   IssueChangeSource,
   subscribe,
   type Subscriber,
-  type Update,
+  type Notice,
   UpdateHub,
   updateHubLayer,
 } from "../src/updates";
@@ -43,19 +44,24 @@ setDefaultTimeout(30_000);
 
 const liveReady = 'event: ready\ndata: {"badges":true}\n\n';
 
-/** A stream's events, without the comment that keeps a quiet one open. */
-function liveFrames(member: (typeof CurrentMember)["Service"], project: Project) {
+function openStream(member: (typeof CurrentMember)["Service"], project: Project) {
   return subscribe([project.key], true).pipe(
     Effect.provideService(CurrentMember, member),
     Effect.map(({ body }) => {
       if (body._tag !== "Stream") throw new Error("Expected an event stream.");
-      return body.stream.pipe(
-        Stream.decodeText,
-        Stream.filter((frame) => !frame.startsWith(":")),
-      );
+      return body.stream.pipe(Stream.decodeText);
     }),
   );
 }
+
+/** A stream's events, without their positions and the comment that keeps a quiet one open. */
+const liveFrames = (...args: Parameters<typeof openStream>) =>
+  Effect.map(openStream(...args), (stream) =>
+    stream.pipe(
+      Stream.filter((frame) => frame.startsWith("event:")),
+      Stream.map((frame) => frame.replace(/^id: .*\n/mu, "")),
+    ),
+  );
 
 function liveMembers(fixture: Fixture) {
   return onBackend({
@@ -149,6 +155,48 @@ function expectComment(frame: string, notice: string) {
   expect(frame).toContain(`"auditId":"${auditId}"`);
 }
 
+/** Hears of the home project, so that a test can wait until the hub has handled a notice. */
+const observeHome = (fixture: Fixture) =>
+  Effect.gen(function* () {
+    const hub = yield* UpdateHub;
+    const queue = yield* Queue.dropping<Notice, Done>(8);
+    const observer: Subscriber = {
+      organisationId: fixture.org,
+      memberId: "observer",
+      projects: new Set([fixture.home.id]),
+      accessRevision: 0,
+      queue,
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => expect(hub.subscribe(observer)).toMatchObject({ resumed: false })),
+      () => Effect.sync(() => hub.remove(observer)),
+    );
+    return queue;
+  });
+
+/** Opens a stream of the home project and holds it in its opening snapshot. Returns what lets it go on to two events. */
+const holdAdmission = (member: LiveMember, fixture: Fixture) =>
+  Effect.gen(function* () {
+    const opening = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const admission = yield* liveFrames(member, fixture.home).pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        // The stream has joined the hub and its opening snapshot has begun when its fleets are read.
+        statement.compile()[0].includes("all_members_observer")
+          ? Deferred.succeed(opening, void 0).pipe(
+              Effect.andThen(Deferred.await(resume)),
+              Effect.as(statement),
+            )
+          : Effect.succeed(statement),
+      ),
+      Effect.flatMap((frames) => frames.pipe(Stream.take(2), Stream.runCollect)),
+      Effect.scoped,
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(opening);
+    return Deferred.succeed(resume, void 0).pipe(Effect.andThen(Fiber.join(admission)));
+  });
+
 const checkLiveAdmission = (
   fixture: Fixture,
   notices: Queue.Queue<string>,
@@ -157,37 +205,8 @@ const checkLiveAdmission = (
   withLiveHub((deliver) =>
     Effect.gen(function* () {
       const { author } = yield* liveMembers(fixture);
-      const hub = yield* UpdateHub;
-      const observerQueue = yield* Queue.dropping<Update, Done>(8);
-      const observer: Subscriber = {
-        organisationId: fixture.org,
-        memberId: "observer",
-        projects: new Set([fixture.home.id]),
-        accessRevision: 0,
-        queue: observerQueue,
-      };
-      yield* Effect.acquireRelease(
-        Effect.sync(() => expect(hub.subscribe(observer)).toBe("accepted")),
-        () => Effect.sync(() => hub.remove(observer)),
-      );
-
-      const opening = yield* Deferred.make<void>();
-      const resume = yield* Deferred.make<void>();
-      const admission = yield* liveFrames(author, fixture.home).pipe(
-        Effect.provideService(Statement.CurrentTransformer, (statement) =>
-          // The stream has joined the hub and its opening snapshot has begun when fleets are read.
-          statement.compile()[0].includes("fleets")
-            ? Deferred.succeed(opening, void 0).pipe(
-                Effect.andThen(Deferred.await(resume)),
-                Effect.as(statement),
-              )
-            : Effect.succeed(statement),
-        ),
-        Effect.flatMap((frames) => frames.pipe(Stream.take(2), Stream.runCollect)),
-        Effect.scoped,
-        Effect.forkScoped,
-      );
-      yield* Deferred.await(opening);
+      const observed = yield* observeHome(fixture);
+      const admit = yield* holdAdmission(author, fixture);
       yield* createComment(author, fixture.issue, { body: "A comment during admission" }).pipe(
         Effect.provideService(SelectedDatabase, writer),
       );
@@ -199,11 +218,37 @@ const checkLiveAdmission = (
         );
       yield* deliver(notice);
       // The hub handled every notice while the opening snapshot was paused.
-      expect(yield* Queue.take(observerQueue)).toMatchObject({ projectId: fixture.home.id });
-      yield* Deferred.succeed(resume, void 0);
-      const [ready, frame] = yield* Fiber.join(admission);
+      expect(yield* Queue.take(observed)).toMatchObject({
+        update: { projectId: fixture.home.id },
+      });
+      const [ready, frame] = yield* admit;
       expect(ready).toBe(liveReady);
       expectComment(frame!, notice);
+    }).pipe(Effect.scoped),
+  );
+
+const checkRevokedAdmission = (
+  fixture: Fixture,
+  notices: Queue.Queue<string>,
+  writer: SelectedDatabaseValue,
+) =>
+  withLiveHub((deliver) =>
+    Effect.gen(function* () {
+      const { author, viewer } = yield* liveMembers(fixture);
+      yield* seedFleetRequest(fixture, author, viewer);
+      const observed = yield* observeHome(fixture);
+      const admit = yield* holdAdmission(viewer, fixture);
+      yield* createComment(author, fixture.issue, { body: "A comment during admission" }).pipe(
+        Effect.provideService(SelectedDatabase, writer),
+      );
+      yield* deliver(yield* nextComment(notices, fixture));
+      const write = writer.backend === "postgres" ? postgresRows(writer.db) : sqliteRows(writer.db);
+      yield* write(sql`delete from initiative_memberships where user_id = ${viewer.id}`);
+      yield* deliver(JSON.stringify({ organisationId: fixture.org, accessChanged: true }));
+      // The hub handled both notices while the opening snapshot still had the old access.
+      yield* Queue.take(observed);
+      expect(yield* Queue.take(observed)).toMatchObject({ update: "accessChanged" });
+      expect(yield* Effect.flip(admit)).toMatchObject({ status: 404 });
     }).pipe(Effect.scoped),
   );
 
@@ -219,6 +264,18 @@ test("a stream opening in a busy SQLite organisation keeps its own project's eve
     }),
   ));
 
+test("a stream whose member loses access on SQLite while it opens sends nothing", () =>
+  withSqlite((db, path) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      const writer = sqliteLiveDatabase(yield* openSqlite(path), notices);
+      yield* checkRevokedAdmission(fixture, notices, writer).pipe(
+        Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)),
+      );
+    }),
+  ));
+
 test("a client that reads slowly still gets every change of a burst", () =>
   withSqlite((db) =>
     Effect.gen(function* () {
@@ -229,7 +286,7 @@ test("a client that reads slowly still gets every change of a burst", () =>
           const { author } = yield* liveMembers(fixture);
           const stream = yield* liveFrames(author, fixture.home);
           const hub = yield* UpdateHub;
-          const last = yield* Queue.unbounded<Update, Done>();
+          const last = yield* Queue.unbounded<Notice, Done>();
           hub.subscribe({
             organisationId: fixture.org,
             memberId: "observer",
@@ -252,6 +309,31 @@ test("a client that reads slowly still gets every change of a burst", () =>
           expect(ready).toBe(liveReady);
           expect(frames).toHaveLength(burst.length);
           frames.forEach((frame, index) => expectComment(frame, burst[index]!));
+        }).pipe(Effect.scoped),
+      ).pipe(Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)));
+    }),
+  ));
+
+test("a stream that fails on an event ends with a position that resumes nowhere and keeps the access", () =>
+  withSqlite((db) =>
+    Effect.gen(function* () {
+      const fixture = yield* seedSqlite(db);
+      const notices = yield* Queue.unbounded<string>();
+      yield* withLiveHub((deliver) =>
+        Effect.gen(function* () {
+          const { viewer } = yield* liveMembers(fixture);
+          const notifications = yield* Notifications;
+          const stream = yield* openStream(viewer, fixture.home).pipe(
+            Effect.provideService(Notifications, {
+              ...notifications,
+              scope: () => Effect.fail(problem(503, "An example failure.")),
+            }),
+          );
+          yield* deliver(JSON.stringify({ organisationId: fixture.org, inboxUserId: viewer.id }));
+          const [ready, last, ...more] = yield* Stream.runCollect(stream);
+          const access = /^id: [0-9a-f]{12}\.0\.(\w+)$/mu.exec(ready!)![1];
+          expect(last).toBe(`id: 000000000000.0.${access}\n\n`);
+          expect(more).toEqual([]);
         }).pipe(Effect.scoped),
       ).pipe(Effect.provideService(SelectedDatabase, sqliteLiveDatabase(db, notices)));
     }),
@@ -430,6 +512,11 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
       Effect.flatMap(SelectedDatabase, (writer) => checkLiveAdmission(fixture, notices, writer)),
     ));
 
+  test("a stream whose member loses access on PostgreSQL while it opens sends nothing", () =>
+    withPostgresLive((fixture, notices) =>
+      Effect.flatMap(SelectedDatabase, (writer) => checkRevokedAdmission(fixture, notices, writer)),
+    ));
+
   test("streams of one member signed in with different grants do not share an event", () =>
     withPostgresLive((fixture, notices) =>
       withLiveHub((deliver) =>
@@ -443,7 +530,7 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
             .where(eq(postgres.users.id, fixture.assignee));
           const { author, viewer } = yield* liveMembers(fixture);
           const open = (grant: "admin" | "member") =>
-            liveFrames({ ...viewer, ...signedInAs(viewer, "token", grant) }, fixture.home);
+            openStream({ ...viewer, ...signedInAs(viewer, "token", grant) }, fixture.home);
           const [limited, administrator] = yield* Effect.all([open("member"), open("admin")]);
           yield* createComment(author, fixture.issue, { body: "An example comment" });
           const comment = yield* nextComment(notices, fixture);
@@ -458,12 +545,14 @@ describe.skipIf(!testDatabase)("live streams on PostgreSQL", () => {
           yield* deliver(comment);
           const [limitedFrames, administratorFrames] = yield* Effect.all(
             [
-              limited.pipe(Stream.take(2), Stream.runCollect),
+              limited.pipe(Stream.take(3), Stream.runCollect),
               administrator.pipe(Stream.take(3), Stream.runCollect),
             ],
             { concurrency: "unbounded" },
           );
-          expectComment(limitedFrames[1]!, comment);
+          // What the limited stream may not see only moves its position.
+          expect(limitedFrames[1]).toMatch(/^id: [0-9a-f]+\.1\.\w+\n\n$/u);
+          expectComment(limitedFrames[2]!, comment);
           expect(administratorFrames[1]).toStartWith("event: projectEvidenceChanged\n");
           expectComment(administratorFrames[2]!, comment);
         }).pipe(Effect.scoped),

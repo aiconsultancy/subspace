@@ -1,15 +1,16 @@
-import { http } from "msw";
+import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   identityQuery,
   reloadIdentity,
 } from "@/integrations/identity/queries.ts";
-import { setApiMode, setPersona } from "@/mocks/state.ts";
+import { livePosition, setApiMode, setPersona } from "@/mocks/state.ts";
 import { server } from "@/test/msw-server.ts";
 import { revokeSigner } from "@/test/pairing.ts";
 import { createTestServices, pairAs, signInAs } from "@/test/services.ts";
 
+import type { Services } from "@/app/services.ts";
 import type { UpdateRequest, UpdateTransport } from "@/lib/live/transport.ts";
 
 /**
@@ -76,18 +77,80 @@ describe("services", () => {
     expect(streams).toHaveLength(1);
     expect(services.live.getStatus()).toBe("live");
 
-    // The server ends it; the next one's `ready` reloads identity.
     streams[0]?.end();
     await vi.advanceTimersByTimeAsync(0);
-    await vi.waitFor(() => {
-      expect(loads).toHaveBeenCalledTimes(1);
-    });
+    await reloadIdentity(services.queryClient, services.api);
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(streams).toHaveLength(2);
     expect(streams[1]?.request.signal.aborted).toBe(false);
     expect(loads).toHaveBeenCalledTimes(1);
   });
+
+  it.each<[string, (services: Services) => Promise<unknown>]>([
+    [
+      "after the session ended",
+      async (services) => {
+        await services.auth.signOut();
+        await signInAs(services);
+      },
+    ],
+    [
+      "after the session ended, though its reply comes later",
+      async (services) => {
+        const asked = Promise.withResolvers<undefined>();
+        const answer = Promise.withResolvers<undefined>();
+
+        server.use(
+          http.get("*/api/v1/me", async () => {
+            asked.resolve(undefined);
+            await answer.promise;
+          }),
+        );
+
+        const late = services.queryClient.query(identityQuery(services.api));
+
+        await asked.promise;
+        await services.auth.signOut();
+        await signInAs(services);
+        answer.resolve(undefined);
+        await Promise.allSettled([late]);
+        // By the end of a whole request the first has its reply too.
+        await services.api.client.GET("/api/v1/projects");
+      },
+    ],
+    [
+      "once a reply of `/me` has none",
+      async ({ api }) => {
+        server.use(http.get("*/api/v1/me", () => HttpResponse.json({})));
+        await api.client.GET("/api/v1/me");
+      },
+    ],
+  ])(
+    "starts the stream where `/me` said, and at no position %s",
+    async (_case, forget) => {
+      const { transport, streams } = readyTransport();
+      const services = createTestServices({ transport });
+
+      const start = async () => {
+        const release = services.live.start();
+
+        await vi.waitFor(() => {
+          expect(services.live.getStatus()).toBe("live");
+        });
+        release();
+
+        return streams.at(-1)?.request.after;
+      };
+
+      await signInAs(services);
+      services.live.watch(["PLAT"]);
+      await services.api.client.GET("/api/v1/me");
+      await expect(start()).resolves.toBe(livePosition());
+      await forget(services);
+      await expect(start()).resolves.toBeUndefined();
+    },
+  );
 
   it("keeps the badge stream when the access mode becomes scoped", async () => {
     const { transport, streams } = readyTransport();
