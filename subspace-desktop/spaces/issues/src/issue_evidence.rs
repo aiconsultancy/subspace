@@ -304,7 +304,10 @@ impl Issues {
         if let Some(issue) = snapshot.issue().filter(|_| shown)
             && *issue.status() == IssueStatus::Unavailable
         {
-            self.remove_issue_evidence(issue.identifier(), cx);
+            // What was read is held under its ID, whatever it was opened by.
+            let read = self.issue_view.issue_evidence.key.as_ref();
+            let held = read.map_or(issue.identifier(), |key| &key.issue).to_owned();
+            self.remove_issue_evidence(&held, cx);
         }
         let key = read_key(snapshot).filter(|_| shown);
         let read = &self.issue_view.issue_evidence;

@@ -199,6 +199,7 @@ pub(super) fn take_recheck(
     }
     let needs_relations = crate::hub::issue::retain_legacy_relations(shared, issue, &mut detail);
     issue.detail = Some(detail);
+    let key = issue.key().to_owned();
     super::replaced_pages(issue);
     issue.confirmed_at = Some(Instant::now());
     if whole {
@@ -208,7 +209,7 @@ pub(super) fn take_recheck(
         crate::hub::issue::queue_first_relations(shared, state);
     }
     if whole {
-        super::queue_rest(shared, state, identifier);
+        super::queue_rest(shared, state, &key);
     }
     state.changed();
 }

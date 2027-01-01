@@ -169,7 +169,8 @@ fn dispatch_pending(shared: &Shared, state: &mut State) {
         .issue
         .as_ref()
         .filter(|issue| issue.status == IssueStatus::Loaded)
-        .and_then(|issue| issue.decisions.request(&issue.identifier))
+        // The API lists none for a key that the issue had before it moved.
+        .and_then(|issue| issue.decisions.request(issue.key()))
     {
         shared.enqueue(state, Task::Decisions(request), ReadPriority::Visible);
     }

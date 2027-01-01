@@ -1,6 +1,6 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicU16, Ordering},
+    atomic::{AtomicBool, AtomicU16, Ordering},
 };
 
 use gpui_kit::{Task, TestAppContext};
@@ -15,7 +15,9 @@ use crate::{
     issue_evidence::{EvidenceRequest, PendingRead},
     tests::{
         has,
-        offline::{offline_with_headers, settle_board, wait_for},
+        offline::{
+            board_with_hub, detail, offline_with, offline_with_headers, settle_board, wait_for,
+        },
     },
 };
 
@@ -68,6 +70,35 @@ fn an_issue_404_leaves_the_supported_endpoint_and_other_rows_available(cx: &mut 
     wait_for_evidence(&board, cx);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Read again"));
     assert_eq!(reads.load(Ordering::Relaxed), 2);
+}
+
+#[gpui_kit::test]
+fn an_unavailable_issue_that_was_opened_by_its_old_key_evicts_its_evidence(
+    cx: &mut TestAppContext,
+) {
+    let gone = Arc::new(AtomicBool::new(false));
+    let missing = gone.clone();
+    let fixture = offline_with(move |request| match request.path.split('?').next()? {
+        "/api/v1/issues/OLD-7" if missing.load(Ordering::Relaxed) => Some((404, "{}".into())),
+        "/api/v1/issues/OLD-7" => Some((200, detail("1").to_string())),
+        PATH => Some((
+            200,
+            page(vec![entry("entry-a", "Replay", &[], 0)]).to_string(),
+        )),
+        _ => None,
+    });
+    let (board, cx) = board_with_hub(&fixture, cx);
+    board.update(cx, |board, cx| board.open_detail("OLD-7".into(), cx));
+    settle_board(&board, cx, |board| {
+        board.issue_evidence.cache.rows("1").is_some()
+    });
+    gone.store(true, Ordering::Relaxed);
+    board.update(cx, |board, cx| board.reload_detail(cx));
+    settle_board(&board, cx, |board| {
+        let issue = board.issue_view.snapshot.as_ref().unwrap();
+        *issue.status() == IssueStatus::Unavailable
+    });
+    cx.update(|_, cx| assert!(board.read(cx).issue_evidence.cache.rows("1").is_none()));
 }
 
 #[gpui_kit::test]
