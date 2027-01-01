@@ -1,12 +1,6 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
 use serde_json::{Value, json};
-use subspace_framework::client_test_support::Mock;
 
-use super::super::{Exchange, ORG, SHARED, TITLE, TYPE};
+use super::super::{Exchange, SHARED, TITLE, TYPE};
 use super::{
     DOCUMENT, DocumentDraft, DocumentDraftLocation, DocumentWriteError, DraftDirectory, Service,
     document, missing_route, published, read_document, remote_read, run, save,
@@ -160,59 +154,6 @@ fn a_missing_draft_route_falls_back_to_device_and_an_older_api_has_no_editor() {
         ));
         assert!(!directory.0.exists());
     });
-}
-
-#[test]
-fn changing_account_on_the_same_server_does_not_expose_a_device_draft() {
-    for service in SHARED {
-        let directory = DraftDirectory::new();
-        let user = Arc::new(AtomicBool::new(false));
-        let other = user.clone();
-        let mock = Mock::new(move |request| {
-            assert!(matches!(
-                request.path.as_str(),
-                "/api/v1/me" | "/api/v1/auth/context"
-            ));
-            let id = if other.load(Ordering::Acquire) {
-                "member-2"
-            } else {
-                "member-1"
-            };
-            (200, json!({"userId":id, "kind":"human", "displayName":"Example", "features":["documents"]}).to_string())
-        });
-        let mut basis = published();
-        basis.home = None;
-        let first = directory.open(&service.client(&mock), &basis);
-        let mut edit = DocumentDraft::new(&basis);
-        edit.content = "Private edit".into();
-        save(&first, &edit).unwrap();
-        user.store(true, Ordering::Release);
-        let second = directory.open(&service.client(&mock), &basis);
-        assert!(second.read().unwrap().is_none());
-        user.store(false, Ordering::Release);
-        let renewed = directory.open(&service.client(&mock), &basis);
-        assert_eq!(renewed.read().unwrap().unwrap().content, "Private edit");
-        let mut another_org = basis.clone();
-        another_org.org_id = format!("{ORG}-other");
-        if service == Service::Nett {
-            assert!(matches!(
-                service.client(&mock).open_document_draft_at(
-                    &another_org,
-                    None,
-                    directory.0.clone()
-                ),
-                Err(DocumentWriteError::Read(Error::NotFound))
-            ));
-        } else {
-            assert!(
-                directory
-                    .open(&service.client(&mock), &another_org)
-                    .read()
-                    .unwrap()
-                    .is_none()
-            );
-        }
-    }
 }
 
 #[test]

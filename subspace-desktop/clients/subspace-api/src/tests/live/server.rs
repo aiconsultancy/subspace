@@ -65,12 +65,35 @@ impl Server {
             .count()
     }
 
+    /// How many requests came with `method`, whatever they asked for.
+    pub(crate) fn sent(&self, method: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        seen.iter().filter(|seen| seen.method == method).count()
+    }
+
+    /// The next stream that follows projects. The hub may have opened the
+    /// person's own first, if the test chose a project only after a while.
     pub(crate) fn peer(&self) -> Peer {
-        self.peers
-            // A reconnection can wait out the hub's backoff, several
-            // seconds, before a busy machine adds its own delay.
-            .recv_timeout(Duration::from_secs(15))
-            .expect("no SSE stream connected")
+        self.next_peer(|path| path.contains("project="))
+    }
+
+    /// The next stream that follows no project.
+    pub(crate) fn own_peer(&self) -> Peer {
+        self.next_peer(|path| !path.contains("project="))
+    }
+
+    fn next_peer(&self, wanted: impl Fn(&str) -> bool) -> Peer {
+        loop {
+            let peer = self
+                .peers
+                // A reconnection can wait out the hub's backoff, several
+                // seconds, before a busy machine adds its own delay.
+                .recv_timeout(Duration::from_secs(15))
+                .expect("no SSE stream connected");
+            if wanted(&peer.seen.path) {
+                return peer;
+            }
+        }
     }
 }
 
@@ -190,6 +213,11 @@ impl Peer {
 
     pub(crate) fn ready(&mut self) {
         self.chunk(b"event: ready\ndata: null\n\n");
+    }
+
+    /// Ready on the person's own stream, of an API that announces badges.
+    pub(crate) fn announcing(&mut self) {
+        self.chunk(b"event: ready\ndata: {\"badges\":true}\n\n");
     }
 
     pub(crate) fn close(mut self) {

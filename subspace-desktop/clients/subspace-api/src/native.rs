@@ -10,7 +10,7 @@ use ureq::middleware::MiddlewareNext;
 use ureq::{Body, SendBody};
 use url::Url;
 
-use crate::Error;
+use crate::{Error, features::Features};
 
 #[cfg(feature = "gpui")]
 mod readiness;
@@ -298,13 +298,18 @@ fn agent_with(lease: Option<u64>, nett: bool, route: &Route) -> Result<ureq::Age
     if let Route::Socks5 { proxy, .. } = route {
         builder = crate::route::gated(builder, proxy);
     }
-    let builder = builder
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
-            authenticate(request, next, lease, nett)
-        });
-    routed(builder, route, nett)
+    let features = Features::of_lease(lease);
+    routed(
+        builder
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .middleware(move |request: Request<SendBody>, next: MiddlewareNext| {
+                authenticate(request, next, lease, nett)
+                    .inspect(|reply| features.heed(reply.status()))
+            }),
+        route,
+        nett,
+    )
 }
 
 /// Build the agent on its route. SOCKS uses its gate; verified direct uses

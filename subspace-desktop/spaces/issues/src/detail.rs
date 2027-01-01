@@ -68,7 +68,7 @@ pub(crate) struct StateChange {
 impl Issues {
     pub(crate) fn copy_issue_identifier(&self, cx: &mut Context<Self>) {
         if let Some(issue) = &self.issue_view.snapshot {
-            subspace_framework::dashboard::links::copy(issue.identifier().to_owned(), cx);
+            subspace_framework::dashboard::links::copy(issue.key().to_owned(), cx);
         }
     }
     /// Moves keyboard focus back to the list, such as from the search field.
@@ -288,7 +288,7 @@ fn adjacent<'a>(
 /// The open issue's status bar line after `context`, the connection.
 pub(crate) fn status_line(issue: &IssueSnapshot, context: &str, now: Instant) -> String {
     match issue.status() {
-        IssueStatus::Loading => format!("{context} · Loading {}", issue.identifier()),
+        IssueStatus::Loading => format!("{context} · Loading {}", issue.key()),
         IssueStatus::Loaded => issue.updated_at().map_or_else(
             || context.to_owned(),
             |at| format!("{context} · {}", updated(at, now)),

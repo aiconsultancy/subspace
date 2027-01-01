@@ -7,9 +7,11 @@ mod nett_stream;
 mod pace;
 mod session;
 
-pub(super) use catalogue::ProjectRefresh;
+use catalogue::Reason;
+pub(super) use catalogue::{ProjectRefresh, read_ended};
 pub(super) use flight::{LiveReads, ReadKey};
 pub(super) use hints::{reread_issue, reread_list};
+pub(super) use session::Hints;
 
 use super::{ReadPriority, Shared, lock, worker::Task};
 use crate::live::{self, LiveError};
@@ -91,6 +93,7 @@ async fn run(weak: &Weak<Shared>, client: &crate::Client) {
 async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate::live::Http) {
     let mut backoff = Backoff::default();
     while let Some(scope) = settled_scope(weak).await {
+        let own = scope.projects.is_empty();
         let mut session = Session::new(scope.generation);
         let result = tokio::select! {
             biased;
@@ -114,10 +117,15 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
         {
             return;
         }
-        if error == LiveError::Unavailable {
-            catalogue::request(weak, scope.generation, false);
+        let missing = error == LiveError::Unavailable;
+        if missing && !own {
+            catalogue::request(weak, scope.generation, Reason::Missing);
         }
-        let delay = backoff.next(rand::random_range(0.0..=1.0));
+        let delay = if own && missing {
+            live::ASK_AGAIN
+        } else {
+            backoff.next(rand::random_range(0.0..=1.0))
+        };
         tokio::select! {
             () = wait_for_scope_change(weak, &scope) => {
                 backoff.reset();
@@ -144,7 +152,8 @@ fn retry_status(error: LiveError) -> LiveStatus {
 struct StreamScope {
     generation: super::ScopeGeneration,
     projects: BTreeSet<String>,
-    access_only: bool,
+    /// Whether the person's own stream can tell of access changes meanwhile.
+    own: bool,
 }
 
 /// An empty project set means the current account has no view to follow.
@@ -162,12 +171,7 @@ fn scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     Some(StreamScope {
         generation: state.snapshot.generation,
         projects: hints::bounded(projects, &state),
-        access_only: shared.client.service() == crate::Backend::Subspace
-            && state
-                .snapshot
-                .me
-                .as_ref()
-                .is_some_and(|me| me.scoped_access().is_some()),
+        own: shared.client.service() == crate::Backend::Subspace && state.snapshot.me.is_some(),
     })
 }
 
@@ -175,7 +179,7 @@ async fn settled_scope(weak: &Weak<Shared>) -> Option<StreamScope> {
     loop {
         let before = scope(weak)?;
         tokio::time::sleep(SCOPE_SETTLE).await;
-        if (before.access_only || !before.projects.is_empty()) && scope(weak)? == before {
+        if (before.own || !before.projects.is_empty()) && scope(weak)? == before {
             return Some(before);
         }
     }
@@ -210,8 +214,9 @@ fn set_status(
     true
 }
 
-/// Reads the open issue every `POLL` until the stream is live, independent
-/// of connection setup, readiness and backoff.
+/// Reads the open issue every `POLL` until a stream tells of it, independent
+/// of connection setup, readiness and backoff. Whether it is or not, reads the
+/// access again once it could not be read.
 fn poll(weak: &Weak<Shared>) {
     let mut polled = Instant::now();
     loop {
@@ -222,23 +227,34 @@ fn poll(weak: &Weak<Shared>) {
         if !state.is_running() {
             return;
         }
-        let mut recheck = None;
-        if state.snapshot.live == LiveStatus::Live {
+        let generation = state.snapshot.generation;
+        let retry = state.project_refresh.retry_due(Instant::now());
+        let mut reread = retry.then_some(Reason::Failed);
+        // The person's own stream, which follows none, tells of no issue.
+        if state.snapshot.live == LiveStatus::Live && state.live_reads.follows {
             polled = Instant::now();
         } else if polled.elapsed() >= POLL {
             polled = Instant::now();
             if !shared.retry_catalogue(&mut state) {
                 hints::reread_issue(&shared, &mut state);
-                recheck = Some(state.snapshot.generation);
+                reread = Some(Reason::Clock);
             }
         }
         drop(state);
         drop(shared);
-        if let Some(generation) = recheck {
-            catalogue::request(weak, generation, true);
+        if let Some(reason) = reread {
+            catalogue::request(weak, generation, reason);
         }
         std::thread::sleep(SLICE);
     }
+}
+
+/// Reads the access as when a stream opens.
+#[cfg(any(test, feature = "test-support"))]
+// qual:test_helper
+pub(super) fn recheck_access(shared: &Arc<Shared>) {
+    let generation = lock(&shared.state).snapshot.generation;
+    catalogue::request(&Arc::downgrade(shared), generation, Reason::Opened);
 }
 
 /// Re-reads are queued as visible reads; they share the reader pacing.

@@ -106,6 +106,22 @@ pub struct Notification {
     /// `human` or `agent`, or none for a change no one made.
     #[serde(default)]
     pub actor_kind: Option<String>,
+    /// The key of the record it is about, such as `SUB-12`. The outer `None`
+    /// is an older API's, which does not say; the inner one a record's
+    /// without a key, such as a document.
+    #[serde(
+        default,
+        deserialize_with = "sent",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub record_identifier: Option<Option<String>>,
+}
+
+/// Keeps a null that was sent apart from a field that was not.
+fn sent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 impl std::fmt::Debug for Notification {

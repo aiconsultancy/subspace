@@ -2,15 +2,15 @@
 //! records they are about and who sent them. Each runs off the UI thread
 //! with the hub's account, and an older reply gives way to a newer read.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::time::Instant;
 
 use gpui_kit::{AppContext as _, Context};
 use subspace_api_client::model::{Actor, Notification, NotificationFilter, Page, UnreadCounts};
 use subspace_api_client::{Error, PageRequest};
-use subspace_issues_core::inbox::{Counts, Rows};
+use subspace_issues_core::inbox::Counts;
 
-use super::{PAGE, Record, Target};
+use super::{PAGE, Record, Target, now};
 use crate::Issues;
 
 /// When to read who sends notifications.
@@ -22,6 +22,9 @@ pub(crate) enum ActorsRead {
     /// On Reload.
     Always,
 }
+
+/// The focused row and the ones that `j` and `k` lead to.
+const NEAR: usize = 3;
 
 /// The most notifications the service lists in one page.
 const MAX_PAGE: u32 = 200;
@@ -185,7 +188,18 @@ impl Issues {
 
     fn adopt_page(&mut self, read: PageRead, page: Page<Notification>, cx: &mut Context<Self>) {
         let inbox = &mut self.inbox;
-        let stale = read.stale(&inbox.rows, &page.items);
+        let listed = inbox.rows.items().iter().map(|row| (&row.id, row));
+        let listed: HashMap<_, _> = listed.collect();
+        let mut stale = Vec::new();
+        for item in &page.items {
+            let before = listed.get(&item.id).copied();
+            if before.is_none_or(|row| row.record_identifier != item.record_identifier) {
+                inbox.records.compare(item);
+            }
+            if read.may_change(before, item) {
+                stale.extend(Target::of(item));
+            }
+        }
         match read {
             PageRead::Start | PageRead::Refresh => inbox.rows.start(page.items),
             PageRead::Follow => inbox.rows.refresh(page.items),
@@ -195,20 +209,55 @@ impl Issues {
         inbox.failure = None;
         inbox.refreshed = Some(Instant::now());
         inbox.selection.retain(&inbox.rows.ids());
-        self.read_inbox_records(&stale, cx);
-        self.preview_selection(read == PageRead::Refresh || !stale.is_empty(), cx);
+        let changed = read == PageRead::Refresh || !stale.is_empty();
+        inbox.records.expire(stale);
+        self.preview_selection(changed, cx);
         self.read_inbox_actors(ActorsRead::Unknown, cx);
     }
 
-    /// Reads the records of listed rows that are not read, failed last time
-    /// or `stale`. The focused row's record comes first, on its own.
-    pub(super) fn read_inbox_records(&mut self, stale: &HashSet<Target>, cx: &mut Context<Self>) {
+    /// Reads the records that the inspector shows now or after the next
+    /// `j` or `k`, and those of rows whose identifier is missing or disputed,
+    /// where they are not read, failed last time or are due again. So is the
+    /// one of the row under the pointer, whose menu says whether the person
+    /// follows the issue. The one that the inspector shows comes first, on its
+    /// own.
+    pub(super) fn read_inbox_records(&mut self, cx: &mut Context<Self>) {
+        let order = self.inbox.order(&now());
+        let chosen = self.chosen_inbox_ids();
         let inbox = &mut self.inbox;
-        let focus = inbox.selection.focus().and_then(|id| inbox.rows.get(id));
-        let first = inbox.records.take_wanted(focus, stale);
-        let rest = inbox.records.take_wanted(inbox.rows.items(), stale);
+        // While rows are checked the focus may be away from the only one.
+        let shown = match chosen.as_slice() {
+            [id] => inbox.rows.get(id),
+            _ => None,
+        };
+        let focus = inbox.selection.focus();
+        let at = order.iter().position(|id| focus == Some(id)).unwrap_or(0);
+        let near = order.iter().skip(at.saturating_sub(1)).take(NEAR);
+        let near = near.filter_map(|id| inbox.rows.get(id));
+        let records = &inbox.records;
+        let unsure =
+            |item: &&Notification| item.record_identifier.is_none() || records.disputed(item);
+        let unsure: Vec<_> = inbox.rows.items().iter().filter(unsure).collect();
+        let hovered = inbox.hovered.as_ref().and_then(|id| inbox.rows.get(id));
+        let first = inbox.records.take_wanted(shown);
+        let rest = inbox
+            .records
+            .take_wanted(hovered.into_iter().chain(near).chain(unsure));
         for wanted in [first, rest] {
             self.spawn_record_reads(wanted, cx);
+        }
+    }
+
+    /// The pointer reached a row, whose record alone is read if it is due, or
+    /// left it.
+    pub(crate) fn hover_inbox_row(&mut self, id: &str, reached: bool, cx: &mut Context<Self>) {
+        let hovered = &mut self.inbox.hovered;
+        if reached {
+            *hovered = Some(id.to_owned());
+            let wanted = self.inbox.records.take_wanted(self.inbox.rows.get(id));
+            self.spawn_record_reads(wanted, cx);
+        } else if hovered.as_deref() == Some(id) {
+            *hovered = None;
         }
     }
 
@@ -226,12 +275,22 @@ impl Issues {
                 if let Ok(reads) = reads
                     && this.inbox.current(era)
                 {
-                    this.inbox.records.finish(reads);
-                    cx.notify();
+                    this.records_read(reads, cx);
                 }
             });
         })
         .detach();
+    }
+
+    pub(crate) fn records_read(
+        &mut self,
+        reads: Vec<(Target, Result<Record, Error>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.inbox.records.finish(reads) {
+            self.read_inbox_records(cx);
+        }
+        cx.notify();
     }
 
     /// Reads who sends notifications, one read at a time: at most once for
@@ -270,19 +329,14 @@ impl Issues {
 }
 
 impl PageRead {
-    /// The records a read says may have changed: every listed one on
-    /// Refresh, and on a hint those of rows that are new or changed.
-    fn stale(self, before: &Rows, fresh: &[Notification]) -> HashSet<Target> {
-        let changed = |item: &&Notification| match self {
+    /// Whether the record of `item`, which was listed as `before`, may have
+    /// changed: on Refresh, and on a hint if the row is new or changed.
+    fn may_change(self, before: Option<&Notification>, item: &Notification) -> bool {
+        match self {
             Self::Refresh => true,
-            Self::Follow => before.get(&item.id) != Some(*item),
+            Self::Follow => before != Some(item),
             Self::Start | Self::More => false,
-        };
-        fresh
-            .iter()
-            .filter(changed)
-            .filter_map(Target::of)
-            .collect()
+        }
     }
 }
 

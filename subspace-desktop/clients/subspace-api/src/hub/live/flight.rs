@@ -55,6 +55,8 @@ impl Flight {
 /// The live re-reads the hub may have out: the open issue and the list head.
 #[derive(Debug, Default)]
 pub(in crate::hub) struct LiveReads {
+    /// Whether the stream that was last ready follows projects.
+    pub follows: bool,
     pub issue: Flight,
     pub list: Flight,
     // A normal first load may still have an older response in flight.

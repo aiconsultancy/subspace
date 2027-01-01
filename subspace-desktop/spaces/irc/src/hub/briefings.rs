@@ -4,12 +4,14 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Utc};
 use gpui_kit::{App, Task};
 use subspace_api_client::{
     Error,
     channel_status::{Action, ChannelStatus},
 };
 use subspace_client_irc::{BufferKey, Target};
+mod pace;
 mod polling;
 mod receipts;
 pub(crate) use polling::tick;
@@ -20,7 +22,6 @@ use crate::hub::Hub;
 /// Buffer target IDs start at one. Zero opens Comms, even before IRC connects.
 pub(crate) const COMMS_TARGET: u64 = 0;
 const MAX_OFFLINE: Duration = Duration::from_secs(600);
-const REFRESH: Duration = Duration::from_secs(15);
 #[cfg(test)]
 mod tests;
 
@@ -121,7 +122,27 @@ fn coverage(read_ok: bool, status: &ChannelStatus) -> Coverage {
 }
 
 type Items = BTreeMap<String, Vec<ChannelStatus>>;
+type Reads = BTreeMap<String, Answer>;
+use pace::Pace;
 use receipts::Receipt;
+
+/// What a fleet's read came back with, and when.
+struct Answer {
+    at: Instant,
+    /// The same moment, to compare with the times in it.
+    clock: DateTime<Utc>,
+    read: Result<Vec<ChannelStatus>, Error>,
+}
+
+impl Answer {
+    fn now(read: Result<Vec<ChannelStatus>, Error>) -> Self {
+        Self {
+            at: Instant::now(),
+            clock: Utc::now(),
+            read,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Feed {
@@ -132,9 +153,10 @@ pub(crate) struct Feed {
     // Retain only activation while an offline snapshot expires.
     enabled: BTreeMap<String, HashSet<Option<String>>>,
     reconnected: HashSet<String>,
-    refresh_requested: bool,
+    pace: Pace,
     receipts: BTreeMap<String, Receipt>,
-    checked: Option<Instant>,
+    /// When each fleet's last read ended, whatever came of it.
+    checked: BTreeMap<String, Instant>,
     confirmed: BTreeMap<String, Instant>,
     fetch: Option<Task<()>>,
 }
@@ -168,38 +190,7 @@ pub(crate) fn history_page(
     Some(page)
 }
 
-/// A transport failure may retain a same-reader snapshot. Refusals,
-/// invalid replies, unsupported routes and lost sessions must evict it.
-fn refresh(previous: &Items, reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> Items {
-    reads
-        .into_iter()
-        .filter_map(|(fleet, result)| {
-            let values = match result {
-                Ok(values) => values,
-                Err(error) if transient(&error) => previous.get(&fleet)?.clone(),
-                Err(_) => return None,
-            };
-            Some((fleet, values))
-        })
-        .collect()
-}
-
 impl Feed {
-    /// Coalesce bursts. A signal received during a read schedules one more read.
-    pub(crate) fn source_changed(&mut self) {
-        self.refresh_requested = true;
-    }
-
-    fn refresh_due(&self, now: Instant) -> bool {
-        let delay = if self.refresh_requested {
-            Duration::from_secs(1)
-        } else {
-            REFRESH
-        };
-        self.checked
-            .is_none_or(|t| now.saturating_duration_since(t) >= delay)
-    }
-
     fn display_coverage(&self, fleet: &str, connected: bool, status: &ChannelStatus) -> Coverage {
         match coverage(!self.failed_reads.contains(fleet), status) {
             Coverage::Current if !connected || self.awaiting_snapshot.contains(fleet) => {
@@ -217,7 +208,7 @@ impl Feed {
                 .as_ref()
                 .is_some_and(|s| s.fleets.iter().any(|f| f == fleet))
         {
-            self.checked = None;
+            self.checked.remove(fleet);
             self.awaiting_snapshot.insert(fleet.into());
             if self.fetch.is_some() {
                 self.reconnected.insert(fleet.into());
@@ -225,6 +216,8 @@ impl Feed {
         }
     }
 
+    /// A transport failure may retain a same-reader snapshot. Refusals,
+    /// invalid replies, unsupported routes and lost sessions must evict it.
     fn evict_refused(&mut self, fleet: &str, error: &Error) -> bool {
         if transient(error) {
             return false;
@@ -234,71 +227,46 @@ impl Feed {
         self.items.remove(fleet).is_some()
     }
 
-    fn apply(&mut self, mut reads: BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) -> bool {
-        // A pre-reconnect result cannot introduce requests or announcements.
-        // Honour access refusals, but retain the previous view on stale success.
-        reads.retain(|fleet, result| result.is_err() || !self.reconnected.contains(fleet));
-        let failed = reads
+    /// Takes in one read of some or all fleets; the others keep what they
+    /// had. Returns whether there is anything new to show.
+    fn take_in(&mut self, reads: Reads) -> bool {
+        let reconnected = std::mem::take(&mut self.reconnected);
+        let mut news = !reconnected.is_empty();
+        for (fleet, answer) in reads {
+            // A pre-reconnect result cannot introduce requests or announcements.
+            // Honour access refusals, but retain the previous view on stale success.
+            let stale = reconnected.contains(&fleet);
+            if !stale {
+                news |= self.checked.insert(fleet.clone(), answer.at).is_none();
+            }
+            if !stale || answer.read.is_err() {
+                news |= self.land(fleet, answer);
+            }
+        }
+        news
+    }
+
+    fn land(&mut self, fleet: String, answer: Answer) -> bool {
+        let mut list = match answer.read {
+            Ok(list) => list,
+            Err(error) => {
+                let evicted = self.evict_refused(&fleet, &error);
+                return self.failed_reads.insert(fleet) || evicted;
+            }
+        };
+        let routes = list
             .iter()
-            .filter(|(_, read)| read.is_err())
-            .map(|(fleet, _)| fleet.clone())
+            .filter(|s| s.enabled)
+            .map(|s| s.ship_id.clone())
             .collect();
-
-        let changed = self.failed_reads != failed || !self.awaiting_snapshot.is_empty();
-        let prior_failed = std::mem::replace(&mut self.failed_reads, failed);
-        for (fleet, read) in &reads {
-            match read {
-                Ok(list) => {
-                    let routes = list
-                        .iter()
-                        .filter(|s| s.enabled)
-                        .map(|s| s.ship_id.clone())
-                        .collect();
-                    self.enabled.insert(fleet.clone(), routes);
-                }
-                Err(error) if !transient(error) => {
-                    self.enabled.remove(fleet);
-                }
-                _ => {}
-            }
-        }
-        self.record_success(&reads);
-        let mut result = refresh(&self.items, reads);
-        for fleet in &self.reconnected {
-            if !self.failed_reads.contains(fleet)
-                && let Some(previous) = self.items.get(fleet)
-            {
-                result.insert(fleet.clone(), previous.clone());
-            }
-        }
-        self.confirmed.retain(|fleet, _| result.contains_key(fleet));
-        let installed = self.install(result);
-        if !self.reconnected.is_empty() {
-            self.checked = None;
-            self.failed_reads
-                .extend(prior_failed.intersection(&self.reconnected).cloned());
-            self.reconnected.clear();
-            return true;
-        }
-        installed || changed
-    }
-
-    fn record_success(&mut self, reads: &BTreeMap<String, Result<Vec<ChannelStatus>, Error>>) {
-        for (fleet, result) in reads {
-            if result.is_ok() {
-                self.awaiting_snapshot.remove(fleet);
-                self.confirmed.insert(fleet.clone(), Instant::now());
-            }
-        }
-    }
-
-    fn install(&mut self, result: Items) -> bool {
-        let first = self.checked.replace(Instant::now()).is_none();
-        if first || self.items != result {
-            self.items = result;
-            return true;
-        }
-        false
+        self.enabled.insert(fleet.clone(), routes);
+        self.confirmed.insert(fleet.clone(), answer.at);
+        self.pace.landed(&fleet, &mut list, answer.clock);
+        let failed = self.failed_reads.remove(&fleet);
+        let awaited = self.awaiting_snapshot.remove(&fleet);
+        let changed = self.items.get(&fleet) != Some(&list);
+        self.items.insert(fleet, list);
+        failed || awaited || changed
     }
 
     fn expire(&mut self, now: Instant) -> bool {
@@ -308,8 +276,11 @@ impl Feed {
     }
 
     fn drop_expired(&mut self, now: Instant) {
-        self.confirmed
-            .retain(|_, at| now.saturating_duration_since(*at) < MAX_OFFLINE);
+        let mut confirmed = std::mem::take(&mut self.confirmed);
+        confirmed.retain(|fleet, at| {
+            self.announced(fleet) || now.saturating_duration_since(*at) < MAX_OFFLINE
+        });
+        self.confirmed = confirmed;
         self.items
             .retain(|fleet, _| self.confirmed.contains_key(fleet));
     }
@@ -321,10 +292,13 @@ impl Feed {
             .zip(new.as_ref())
             .filter(|(old, next)| old.account == next.account && old.actor == next.actor)
         else {
+            // Nothing but what is on screen outlives the reader.
+            let views = std::mem::take(&mut self.pace.views);
             *self = Feed {
                 scope: new,
                 ..Feed::default()
             };
+            self.pace.views = views;
             return;
         };
         if old.selection != next.selection || old.fleets != next.fleets {
@@ -335,9 +309,10 @@ impl Feed {
             self.enabled.clear();
         }
         self.reconnected.clear();
+        self.pace.restart();
         self.scope = new;
         self.fetch = None;
-        self.checked = None;
+        self.checked.clear();
     }
 
     fn follows(&self, hub: &Hub, cx: &App) -> bool {
@@ -345,7 +320,7 @@ impl Feed {
             .as_ref()
             .is_some_and(|s| s.revision == hub.initiatives.catalog.read(cx).revision())
             && self.valid(hub, cx)
-            && !self.refresh_due(Instant::now())
+            && self.due(Instant::now()).is_empty()
     }
 
     fn valid(&self, hub: &Hub, cx: &App) -> bool {
@@ -396,9 +371,7 @@ impl Hub {
     }
 
     pub(crate) fn briefing_pending(&self, buffer: &BufferKey, cx: &App) -> bool {
-        if self.briefings.checked.is_some()
-            || (!self.is_running() && self.briefings.fetch.is_none())
-        {
+        if !self.is_running() && self.briefings.fetch.is_none() {
             return false;
         }
         let Target::Channel(name) = &buffer.target else {
@@ -407,7 +380,8 @@ impl Hub {
         let Some(place) = route(&self.roster(&buffer.network, cx), name) else {
             return false;
         };
-        !self.briefings.items.contains_key(&place.fleet)
+        !self.briefings.checked.contains_key(&place.fleet)
+            && !self.briefings.items.contains_key(&place.fleet)
             && Scope::read(self, cx).is_some_and(|scope| scope.fleets.contains(&place.fleet))
     }
 

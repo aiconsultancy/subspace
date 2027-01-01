@@ -32,7 +32,7 @@ pub struct DocumentTemplateRow {
     pub updated_at: DateTime<Utc>,
 }
 
-const FEATURE: Option<Feature> = Some(Feature::DocumentTemplates);
+const FEATURES: &[Feature] = &[Feature::DocumentTemplates];
 
 /// Where a copy goes. A project form checks the version it opened on.
 #[derive(Clone, Copy)]
@@ -76,7 +76,7 @@ impl Client {
         self.read_documents(Request {
             path: vec!["document-templates"],
             query,
-            feature: FEATURE,
+            features: FEATURES,
             ..Default::default()
         })
     }
@@ -96,17 +96,17 @@ impl Client {
         }
         // Keep the type shown in the form, including an explicit no type.
         body["documentTypeId"] = json!(type_id);
-        if let TemplateTarget::Child { parent, .. } = target {
-            if !self.supports_document_nesting()? {
-                return Err(Error::Unsupported.into());
-            }
+        let features = if let TemplateTarget::Child { parent, .. } = target {
             body["parentId"] = json!(parent);
-        }
+            &[Feature::DocumentTemplates, Feature::DocumentNesting]
+        } else {
+            FEATURES
+        };
         self.write_core_document(
             Request {
                 path: vec!["documents"],
                 body,
-                feature: FEATURE,
+                features,
                 ..Default::default()
             },
             StatusCode::CREATED,

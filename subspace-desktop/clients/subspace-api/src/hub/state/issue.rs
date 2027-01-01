@@ -132,6 +132,12 @@ impl IssueSnapshot {
     pub fn identifier(&self) -> &str {
         &self.identifier
     }
+    /// What the issue is called: its key once it is read, which a move may
+    /// have changed, or what it was opened by until then.
+    pub fn key(&self) -> &str {
+        let read = self.detail.as_ref();
+        read.map_or(&self.identifier, |detail| &detail.fields.identifier)
+    }
     // qual:allow(dry, boilerplate) reason: "Readers preserve the immutable snapshot boundary."
     pub fn profile_id(&self) -> &str {
         &self.profile_id

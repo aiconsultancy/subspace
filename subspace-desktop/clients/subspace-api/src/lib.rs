@@ -15,6 +15,7 @@ pub mod device_pairing;
 pub mod device_token;
 pub mod documents;
 mod embedded_proxy;
+mod features;
 mod fixture;
 pub mod hub;
 pub mod initiative_admin;
@@ -63,6 +64,9 @@ pub use embedded_proxy::{
     configure_embedded_proxy, configure_embedded_proxy_with_ca, pairing_agent,
     private_root_fingerprint, system_pairing_agent,
 };
+use features::Features;
+#[cfg(any(test, feature = "test-support"))]
+pub use features::Watch as OpenStream;
 pub use fixture::fixture_from_env;
 pub use irc_credential::{HeadquartersServer, IrcCredential};
 pub use list::{ListQuery, ListTab};
@@ -98,6 +102,8 @@ pub struct Client {
     access_jwt: Option<Secret>,
     device_account: Option<u64>,
     agent: ureq::Agent,
+    /// What the server offers the signed-in account.
+    features: Features,
     /// Whether a hub built on this client follows live updates.
     live: bool,
     native_lease: Option<NativeLease>,
@@ -153,6 +159,7 @@ impl Client {
             device_account: None,
             live: true,
             agent: native::agent(native_generation, &route)?,
+            features: Features::of_lease(native_generation),
             native_lease: Some(NativeLease(native_generation)),
             backend,
             org: (backend == Backend::Nett)
@@ -166,8 +173,10 @@ impl Client {
     #[cfg(any(debug_assertions, feature = "test-support"))]
     pub fn loopback(api: &str, jwt: Option<Secret>) -> Result<Self, Error> {
         let base = fixture::loopback_url(api)?;
+        let features = Features::default();
         Ok(Self {
-            agent: transport::agent_for(&base),
+            agent: transport::agent_for(&base, &features),
+            features,
             base,
             access_jwt: cfg!(debug_assertions).then_some(jwt).flatten(),
             device_account: None,
@@ -190,26 +199,16 @@ impl Client {
         let mut client = Self::loopback(api, token)?;
         client.backend = Backend::Nett;
         client.org = org.map(str::to_owned);
-        client.agent = transport::agent_with_flow(&client.base, Some(client.account_key()));
+        let flow = Some(client.account_key());
+        client.agent = transport::agent_with_flow(&client.base, flow, &client.features);
         Ok(client)
     }
 
     #[cfg(debug_assertions)]
     fn debug_override(api: &str, path: Option<&std::path::Path>) -> Result<Self, Error> {
         // Validate before reading the assertion: only explicit loopback can use it.
-        let base = fixture::loopback_url(api)?;
-        let jwt = fixture::read_access_jwt(path)?;
-        Ok(Self {
-            agent: transport::agent_for(&base),
-            base,
-            access_jwt: jwt,
-            device_account: None,
-            live: true,
-            native_lease: None,
-            backend: Backend::Subspace,
-            org: None,
-            route: Route::Direct,
-        })
+        fixture::loopback_url(api)?;
+        Self::loopback(api, fixture::read_access_jwt(path)?)
     }
 
     /// Disables the issue update stream, for tests that
