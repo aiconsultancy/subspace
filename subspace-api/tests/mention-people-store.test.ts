@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Database, databaseLayer } from "../src/db";
 import * as sqlite from "../src/db/sqlite-schema";
@@ -111,8 +112,8 @@ test("SQLite validates new mentions and renders unavailable members in old text"
         const read = (ids: string[]) => mentionPeopleSqlite(tx, data.org, ids);
         yield* assertNewMentions(data, (body, old) => validatedMentionsWith(read, body, old));
         const [active, inactive, foreign] = data.users;
-        const people = yield* read([active.id, inactive.id, foreign.id]);
-        expect(people.map(({ id }) => id).sort()).toEqual([active.id, inactive.id]);
+        const people = yield* read([inactive.id, foreign.id, active.id]);
+        expect(people.map(({ id }) => id)).toEqual([active.id, inactive.id]);
         assertPlacement(people);
         expect(
           mentionStatuses(mention(inactive.id), new Map(people.map((row) => [row.id, row]))),
@@ -153,6 +154,23 @@ describe.skipIf(!testDatabase)("PostgreSQL mention people", () => {
           );
           expect(people.map(({ id }) => id).sort()).toEqual([active.id, inactive.id]);
           assertPlacement(people);
+          // A page of threads can name more people than one statement has bind parameters.
+          const many = Array.from({ length: 66_000 }, () => crypto.randomUUID());
+          const known = many.slice(0, 20);
+          yield* db.insert(postgres.users).values(
+            known.map((id) => ({
+              id,
+              organisationId: data.org,
+              subject: id,
+              displayName: "One of many",
+            })),
+          );
+          // With statistics the plan no longer gives the order of the IDs by itself.
+          yield* db.execute(sql`analyze users`);
+          for (const ids of [many, known]) {
+            const found = yield* mentionPeople(db, member!, ids);
+            expect(found.map(({ id }) => id)).toEqual(known.toSorted());
+          }
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
     } finally {

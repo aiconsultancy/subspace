@@ -9,6 +9,47 @@ const root = `${comments}/${commentId(1)}`;
 const reply = `${comments}/${commentId(2)}`;
 const archive = { method: "PATCH", body: { archived: true, version: 1 } };
 
+describe("the comments mock", () => {
+  it("sends the first replies with each root only when asked", async () => {
+    const second = await call(comments, {
+      method: "POST",
+      body: { body: "A second reply", parentCommentId: commentId(1) },
+    });
+
+    const plain = await call<{ items: object[] }>(comments);
+
+    const first = await call<{ items: object[]; nextCursor: string }>(
+      `${root}/replies?limit=1`,
+    );
+
+    expect(plain.body.items[0]).not.toHaveProperty("replies");
+    expect(first.body.items).toHaveLength(1);
+    await expect(
+      call(
+        `${root}/replies?cursor=${encodeURIComponent(first.body.nextCursor)}`,
+      ),
+    ).resolves.toMatchObject({ body: { items: [second.body] } });
+    await expect(call(`${comments}?replies=1`)).resolves.toMatchObject({
+      body: {
+        items: [
+          { id: commentId(1), replies: first.body },
+          ...plain.body.items.slice(1),
+        ],
+      },
+    });
+  });
+
+  it.each([
+    ["01", 200],
+    ["1.", 400],
+    ["11", 400],
+  ])("answers a reply limit of %s as the API does", async (limit, status) => {
+    await expect(call(`${comments}?replies=${limit}`)).resolves.toMatchObject({
+      status,
+    });
+  });
+});
+
 describe("the thread archive mock", () => {
   it("only lets writers archive roots on visible issues", async () => {
     await expect(call(reply, archive)).resolves.toMatchObject({ status: 400 });

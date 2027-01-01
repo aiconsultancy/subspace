@@ -322,6 +322,8 @@ export const CommentFilters = {
 export const CommentListQuery = Schema.Struct({
   ...PageQuery,
   archived: Schema.optional(Schema.Literals(["true", "false"])),
+  /** How many first replies to send with each root. Without it the roots come alone. */
+  replies: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))),
   from: CommentFilters.from,
   kind: Schema.optionalKey(
     Schema.ArrayEnsure(Schema.String).pipe(
@@ -359,6 +361,11 @@ export const Comment = Schema.Struct({
   media: Schema.Array(Attachment),
   mentions: Schema.Array(Mention),
 }).annotate({ identifier: "Comment" });
+/** `replies.nextCursor` continues on the thread's own replies route. */
+export const RootComment = Schema.Struct({
+  ...Comment.fields,
+  replies: Schema.optionalKey(pageOf(Comment)),
+}).annotate({ identifier: "RootComment" });
 const commentAuthor = { actualAuthor: absent, authorId: absent };
 export const CommentInput = Schema.Struct({
   ...commentAuthor,
