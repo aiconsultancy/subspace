@@ -1152,13 +1152,37 @@ function exercise(engine: Engine, names: ReadonlyMap<string, string>) {
 
 const namesOf = (data: Fixture) => new Map(data.states.map((state) => [state.id, state.name]));
 
+const cycleFilters = [
+  ["none", undefined],
+  ["unplanned", undefined],
+  ["none", "own"],
+  ["unplanned", "own"],
+  [ids.cycles.c3, "own"],
+  ["3", "own"],
+] as const;
+
+/** How SQLite reads the issues of each filter. */
+function scanCycles(db: SqliteDatabase, member: Member) {
+  return Effect.forEach(cycleFilters, ([cycle, project]) =>
+    Effect.gen(function* () {
+      const { where } = yield* issueConditionsSqlite(db, member, { cycle: [cycle], project });
+      const plan = yield* db.all<{ detail: string }>(
+        sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
+      );
+      const access = plan.find(({ detail }) => /\b(?:SCAN|SEARCH) issues\b/u.test(detail))?.detail;
+      return { cycle, project, access };
+    }),
+  );
+}
+
 function runSqlite() {
   return withSqlite((db) =>
     Effect.gen(function* () {
       const data = fixture();
       yield* insertSqlite(db, data);
       const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
-      return yield* exercise(sqliteEngine(db, member!), namesOf(data));
+      const run = yield* exercise(sqliteEngine(db, member!), namesOf(data));
+      return { run, cycleScans: yield* scanCycles(db, member!) };
     }),
   );
 }
@@ -1170,45 +1194,21 @@ let sqliteRun: ReturnType<typeof runSqlite> | undefined;
 
 test("SQLite issue lists and groups match the fixed fixture", async () => {
   sqliteRun = runSqlite();
-  expect((await sqliteRun).results).toEqual(expected);
+  expect((await sqliteRun).run.results).toEqual(expected);
 });
 
-test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numbers", () =>
-  withSqlite((db) =>
-    Effect.gen(function* () {
-      yield* insertSqlite(db, fixture());
-      const [member] = yield* db.select().from(sqlite.users).where(eq(sqlite.users.id, ids.ada));
-      const filters = [
-        ["none", undefined],
-        ["unplanned", undefined],
-        ["none", "own"],
-        ["unplanned", "own"],
-        [ids.cycles.c3, "own"],
-        ["3", "own"],
-      ] as const;
-      const scans = [];
-      for (const [cycle, project] of filters) {
-        const { where } = yield* issueConditionsSqlite(db, member!, { cycle: [cycle], project });
-        const plan = yield* db.all<{ detail: string }>(
-          sql`explain query plan ${boundedIssueCount(sqlite, ids.org, where)}`,
-        );
-        scans.push({
-          cycle,
-          project,
-          access: plan.find(({ detail }) => /\b(?:SCAN|SEARCH) issues\b/u.test(detail))?.detail,
-        });
-      }
-      expect(scans).toEqual(
-        filters.map(([cycle, project]) => ({
-          cycle,
-          project,
-          access: expect.stringContaining(
-            "issues_organisation_cycle_idx (organisation_id=? AND cycle_id=?)",
-          ),
-        })),
-      );
-    }),
-  ));
+test("SQLite uses the cycle index for unplanned issues, cycle IDs and cycle numbers", async () => {
+  const { cycleScans } = await (sqliteRun ??= runSqlite());
+  expect<unknown>(cycleScans).toEqual(
+    cycleFilters.map(([cycle, project]) => ({
+      cycle,
+      project,
+      access: expect.stringContaining(
+        "issues_organisation_cycle_idx (organisation_id=? AND cycle_id=?)",
+      ),
+    })),
+  );
+});
 
 describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
   test("match the same expectations and SQLite cursors on the same fixture", async () => {
@@ -1223,7 +1223,7 @@ describe.skipIf(!testDatabase)("PostgreSQL issue lists", () => {
         }).pipe(Effect.provide(databaseLayer(database.url))),
       );
       expect(postgresRun.results).toEqual(expected);
-      expect(postgresRun).toEqual(await (sqliteRun ?? runSqlite()));
+      expect(postgresRun).toEqual((await (sqliteRun ?? runSqlite())).run);
     } finally {
       await database.drop();
     }
