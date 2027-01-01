@@ -1,11 +1,14 @@
 //! Channel actions use their origin and explicit thread root, never the action ID.
+mod fallback;
+mod history;
+
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
-use subspace_client_irc::{Command, Event};
+use subspace_client_irc::{Event, Line};
 
+use super::board::{press, show_statuses};
 use super::fixture;
 use crate::fixtures::{channel, message, network_id};
-use crate::hub::briefings::Scope;
 use crate::hub::{Hub, attention};
 use crate::tests::{
     initiatives::fleet::{aurora, ship},
@@ -24,27 +27,35 @@ enum Page {
 }
 
 fn publish(hub: &Entity<Hub>, root: &str, page: Page, cx: &mut VisualTestContext) {
-    hub.update(cx, |hub, cx| {
-        hub.briefings.scope = Scope::read(hub, cx);
-        let mut status = fixture(matches!(page, Page::Ship).then_some("s-lark"));
-        let action = &mut status.actions[0];
-        action.reference = "channel".into();
-        action.kind = "question".into();
-        action.title = "Approve the release?".into();
-        action.ship_id = (!matches!(page, Page::Starbase)).then(|| "s-lark".into());
-        action.thread_root_id = Some(root.into());
-        hub.briefings
-            .apply([("aurora".into(), Ok(vec![status]))].into());
-        cx.notify();
-    });
-    cx.run_until_parked();
+    let mut status = fixture(matches!(page, Page::Ship).then_some("s-lark"));
+    let action = &mut status.actions[0];
+    action.reference = "channel".into();
+    action.kind = "question".into();
+    action.title = "Approve the release?".into();
+    action.ship_id = (!matches!(page, Page::Starbase)).then(|| "s-lark".into());
+    action.thread_root_id = Some(root.into());
+    show_statuses(hub, vec![status], cx);
     cx.update(|window, cx| window.render_frame(cx));
 }
 
-fn root_message() -> subspace_client_irc::Line {
+fn root_message() -> Line {
     let mut line = message(&channel(SHIP), "mira", "What about the release?", 4);
     line.id = Some(ROOT.into());
     line
+}
+
+fn message_tags() -> Event {
+    Event::Capabilities {
+        network: network_id(),
+        enabled: vec![crate::thread::MESSAGE_TAGS.into()],
+    }
+}
+
+/// The server answers a request for the ship channel's history.
+fn load_history(hub: &Entity<Hub>, lines: Vec<Line>, cx: &mut VisualTestContext) {
+    let buffer = channel(SHIP);
+    inject(hub, vec![Event::Around { buffer, lines }], cx);
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -57,10 +68,7 @@ fn reply_opens_messages_and_focuses_the_exact_thread(cx: &mut TestAppContext) {
     inject(
         &hub,
         vec![
-            Event::Capabilities {
-                network: network_id(),
-                enabled: vec![crate::thread::MESSAGE_TAGS.into()],
-            },
+            message_tags(),
             Event::Line(root_message()),
             Event::Line(answer),
         ],
@@ -71,8 +79,7 @@ fn reply_opens_messages_and_focuses_the_exact_thread(cx: &mut TestAppContext) {
     channel_input.update_in(cx, |input, window, cx| input.set_text("Unsent", window, cx));
     publish(&hub, ROOT, Page::Ship, cx);
     let before = hub.read_with(cx, |hub, _| hub.sent().len());
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
+    press("brief-open-a", cx);
     cx.update(|window, cx| window.render_frame(cx));
     board.read_with(cx, |b, cx| {
         assert!(!crate::view::reading_status(b, cx));
@@ -85,10 +92,8 @@ fn reply_opens_messages_and_focuses_the_exact_thread(cx: &mut TestAppContext) {
     });
     cx.simulate_input("My answer");
     cx.run_until_parked();
-    cx.update(|window, cx| window.click("workspace-inspector-close", cx));
-    cx.run_until_parked();
-    cx.update(|window, cx| window.click("irc-comms-nav", cx));
-    cx.run_until_parked();
+    press("workspace-inspector-close", cx);
+    press("irc-comms-nav", cx);
     board.read_with(cx, |b, _| assert!(b.comms.active));
     cx.update(|window, cx| {
         window.render_frame(cx);
@@ -112,105 +117,6 @@ fn reply_opens_messages_and_focuses_the_exact_thread(cx: &mut TestAppContext) {
     assert_eq!(hub.read_with(cx, |hub, _| hub.sent().len()), before);
 }
 
-#[gpui_kit::test]
-fn starbase_question_loads_only_the_source_channel_and_rechecks_after_history(
-    cx: &mut TestAppContext,
-) {
-    let (board, hub, cx) = ship(cx);
-    let room = channel(SHIP);
-    let base = channel(STARBASE);
-    inject(
-        &hub,
-        vec![Event::Joined {
-            buffer: base.clone(),
-        }],
-        cx,
-    );
-    board.update(cx, |b, cx| view::reveal(b, &base, cx));
-    cx.run_until_parked();
-    publish(&hub, ROOT, Page::RolledUp, cx);
-    board.read_with(cx, |b, _| assert_eq!(b.dock.focused.as_ref(), Some(&base)));
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    board.read_with(cx, |b, _| assert_eq!(b.dock.focused.as_ref(), Some(&room)));
-    hub.read_with(cx, |hub, _| {
-        assert!(hub.sent().iter().any(|command| {
-            matches!(command, Command::LoadAround {buffer, id: Some(id), ..}
-                if *buffer == room && id == ROOT)
-        }));
-    });
-    inject(
-        &hub,
-        vec![Event::Around {
-            buffer: room.clone(),
-            lines: vec![root_message()],
-        }],
-        cx,
-    );
-    cx.run_until_parked();
-    cx.update(|window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("irc-reply-editor").is_none());
-        assert_eq!(
-            window.find("irc-thread-reply-refused").label(),
-            Some(crate::thread::NO_REPLY_TAG)
-        );
-    });
-    board.read_with(cx, |b, _| assert_eq!(b.threads.chosen(&room), Some(ROOT)));
-}
-
-#[gpui_kit::test]
-fn expired_root_never_replies_to_the_latest_message(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    let room = channel(SHIP);
-    let mut retained = message(&room, "mira", "Earlier reply", 5);
-    retained.id = Some("retained".into());
-    retained.reply_to = Some(ROOT.into());
-    let mut latest = message(&room, "mira", "Unrelated", 6);
-    latest.id = Some("recent".into());
-    inject(&hub, vec![Event::Line(retained), Event::Line(latest)], cx);
-    publish(&hub, ROOT, Page::Ship, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    inject(
-        &hub,
-        vec![Event::Around {
-            buffer: room.clone(),
-            lines: vec![],
-        }],
-        cx,
-    );
-    cx.run_until_parked();
-    board.read_with(cx, |b, cx| {
-        assert!(b.threads.chosen(&room).is_none());
-        let view = b.dock.open[&room].entity.read(cx);
-        assert_eq!(
-            view.composer().read(cx).text(cx),
-            "/ask Regarding “Approve the release?”, "
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn a_reply_id_cannot_redirect_a_request_into_another_thread(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    let mut nested = root_message();
-    nested.reply_to = Some("unrelated-root".into());
-    inject(&hub, vec![Event::Line(nested)], cx);
-    publish(&hub, ROOT, Page::Ship, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    board.read_with(cx, |b, cx| {
-        let room = channel(SHIP);
-        assert!(b.threads.chosen(&room).is_none());
-        let view = b.dock.open[&room].entity.read(cx);
-        assert_eq!(
-            view.composer().read(cx).text(cx),
-            "/ask Regarding “Approve the release?”, "
-        );
-    });
-}
-
 #[test]
 fn thread_ids_are_bounded_and_only_for_channel_requests() {
     let mut a = fixture(None).actions.remove(0);
@@ -227,45 +133,6 @@ fn thread_ids_are_bounded_and_only_for_channel_requests() {
         a.thread_root_id = Some(malformed.into());
         assert_eq!(attention::thread_root(&a), None);
     }
-}
-
-#[gpui_kit::test]
-fn an_invalid_root_offers_only_a_channel_draft(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    publish(&hub, "other-room/root", Page::Ship, cx);
-    let before = hub.read_with(cx, |hub, _| hub.sent().len());
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    board.read_with(cx, |b, cx| {
-        let view = b.dock.open[&channel(SHIP)].entity.read(cx);
-        assert_eq!(
-            view.composer().read(cx).text(cx),
-            "/ask Regarding “Approve the release?”, "
-        );
-    });
-    assert_eq!(hub.read_with(cx, |hub, _| hub.sent().len()), before);
-}
-
-#[gpui_kit::test]
-fn changed_request_during_history_load_does_not_open_or_mark_read(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    publish(&hub, ROOT, Page::Ship, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    publish(&hub, "new-root", Page::Ship, cx);
-    inject(
-        &hub,
-        vec![Event::Around {
-            buffer: channel(SHIP),
-            lines: vec![root_message()],
-        }],
-        cx,
-    );
-    cx.run_until_parked();
-    board.read_with(cx, |b, cx| {
-        assert!(b.threads.chosen(&channel(SHIP)).is_none());
-        assert_eq!(attention::requests(b, cx, true, true).len(), 1);
-    });
 }
 
 #[gpui_kit::test]
@@ -289,10 +156,7 @@ fn starbase_thread_can_outlive_its_agent(cx: &mut TestAppContext) {
     inject(
         &hub,
         vec![
-            Event::Capabilities {
-                network: network_id(),
-                enabled: vec![crate::thread::MESSAGE_TAGS.into()],
-            },
+            message_tags(),
             Event::Joined {
                 buffer: base.clone(),
             },
@@ -320,64 +184,10 @@ fn starbase_thread_can_outlive_its_agent(cx: &mut TestAppContext) {
         assert_eq!(attention::requests(b, cx, true, true).len(), 1);
     });
     publish(&hub, ROOT, Page::Starbase, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
+    press("brief-open-a", cx);
     board.read_with(cx, |b, cx| {
         assert!(view::inspector_open(b, cx));
         assert_eq!(b.threads.chosen(&base), Some(ROOT));
         assert!(attention::requests(b, cx, true, true).is_empty());
-    });
-}
-
-#[gpui_kit::test]
-fn attachment_only_draft_is_left_alone(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    let front = board.read_with(cx, |b, _| b.dock.open[&channel(SHIP)].entity.clone());
-    let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("notes.txt");
-    std::fs::write(&path, "Fixture notes").unwrap();
-    front.update(cx, |v, cx| {
-        crate::uploads::outgoing::paths(v, vec![path], cx)
-    });
-    cx.run_until_parked();
-    publish(&hub, "", Page::Ship, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    front.read_with(cx, |v, cx| {
-        assert!(!v.reading_status(cx));
-        assert_eq!(v.tray.items.len(), 1);
-        assert!(v.composer().read(cx).text(cx).is_empty());
-    });
-}
-
-#[gpui_kit::test]
-fn history_after_a_channel_switch_cannot_steal_focus(cx: &mut TestAppContext) {
-    let (board, hub, cx) = ship(cx);
-    let base = channel(STARBASE);
-    inject(
-        &hub,
-        vec![Event::Joined {
-            buffer: base.clone(),
-        }],
-        cx,
-    );
-    publish(&hub, ROOT, Page::Ship, cx);
-    cx.update(|window, cx| window.click("brief-open-a", cx));
-    cx.run_until_parked();
-    board.update(cx, |b, cx| view::reveal(b, &base, cx));
-    cx.run_until_parked();
-    inject(
-        &hub,
-        vec![Event::Around {
-            buffer: channel(SHIP),
-            lines: vec![root_message()],
-        }],
-        cx,
-    );
-    cx.run_until_parked();
-    board.read_with(cx, |b, cx| {
-        assert_eq!(b.dock.focused.as_ref(), Some(&base));
-        assert!(b.threads.chosen(&channel(SHIP)).is_none());
-        assert_eq!(attention::requests(b, cx, true, true).len(), 1);
     });
 }

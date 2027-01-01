@@ -1,4 +1,7 @@
+mod board;
 mod notifications;
+mod quiet;
+mod reads;
 mod refresh;
 mod replies;
 mod ui;

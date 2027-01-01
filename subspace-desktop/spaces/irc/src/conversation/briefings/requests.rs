@@ -9,6 +9,9 @@ use subspace_client_irc::Target;
 use subspace_framework::dashboard::action::{Intent, action_button};
 use subspace_framework::lucide::IconName;
 
+/// The longest request title the API accepts, in characters.
+const MAX_REQUEST_TITLE: usize = 200;
+
 pub(super) fn open_request(
     conversation: &Conversation,
     key: &Route,
@@ -91,10 +94,10 @@ impl Conversation {
 }
 
 fn question_prefix(title: &str) -> String {
-    // Match the request title limit and keep IRC control codes out of a draft.
+    // Keep IRC control codes out of a draft.
     let plain = title
         .chars()
-        .take(200)
+        .take(MAX_REQUEST_TITLE)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
     let title = plain.split_whitespace().collect::<Vec<_>>().join(" ");
