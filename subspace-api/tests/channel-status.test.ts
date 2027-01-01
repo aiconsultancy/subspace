@@ -800,7 +800,16 @@ function verifyFleetCounts(f: ReturnType<typeof fixture>, owner: Member, admiral
     const approvals = yield* insertApprovals(f, reader, [
       { issue: movedIssue, projectId: f.project.id, number: 200 },
       { issue: f.issue, originalProjectId: hiddenIssue.projectId, number: 201 },
+      {
+        issue: hiddenIssue,
+        originalProjectId: f.project.id,
+        projectId: f.project.id,
+        number: 203,
+      },
     ]);
+    // The reader sees the decision, but not what it asks about a document whose issue is hidden.
+    const hiddenTarget = approvals[2]!.decision.id;
+    expect((yield* decisionDetail(reader, hiddenTarget)).choices).toBeNull();
     const first = yield* channelStatus(reader, fleet, {});
     expect(first.actions.map(({ id }) => id)).toEqual([requestId(null, addressed.id)]);
     const next = yield* channelStatus(reader, second, {});
