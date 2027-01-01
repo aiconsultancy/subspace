@@ -91,7 +91,6 @@ fn a_changed_directory_reads_the_projects_and_keeps_what_the_person_is_writing()
     let serving = added.clone();
     let rest = api(Arc::new(AtomicI64::new(1)));
     let server = super::Server::new(move |seen| match route(&seen.path) {
-        // Another project would otherwise count as another access of this account.
         "/api/v1/me" => {
             let me = json!({"userId":"fixture","displayName":"Fixture","kind":"human",
                 "features":["initiativeMembershipRoles"]});
@@ -105,6 +104,7 @@ fn a_changed_directory_reads_the_projects_and_keeps_what_the_person_is_writing()
     super::ready_and_caught_up(&hub, &mut peer);
     let held = (hub.issue_write_scope().unwrap(), hub.scope_epoch());
     let before = (server.count("GET", PROJECTS), server.sent("GET"));
+    let told = hub.reference_version();
 
     added.store(true, Ordering::SeqCst);
     peer.chunk(b"event: directoryChanged\ndata: null\n\n");
@@ -114,6 +114,12 @@ fn a_changed_directory_reads_the_projects_and_keeps_what_the_person_is_writing()
     assert_eq!(after, (before.0 + 1, before.1 + 1), "and nothing else");
     assert!((hub.issue_write_scope().unwrap(), hub.scope_epoch()) == held);
     assert_eq!(hub.directory_changes(), 1);
+    assert!(hub.reference_version() > told, "others know its key now");
+    // The same change found by a stream that reads everything.
+    added.store(false, Ordering::SeqCst);
+    hub.recheck_access_for_test();
+    wait(&hub, |snapshot| snapshot.projects().len() == 1);
+    assert!((hub.issue_write_scope().unwrap(), hub.scope_epoch()) == held);
     hub.stop();
 }
 

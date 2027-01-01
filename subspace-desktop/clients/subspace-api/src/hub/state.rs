@@ -1,4 +1,5 @@
 mod identity;
+mod projects;
 use crate::{
     ListQuery,
     model::{IssueGroups, Me, Project},
@@ -198,7 +199,9 @@ pub(super) struct State {
     pub pending_activity: Option<crate::ActivityQuery>,
     pub references: ResolutionCache<ReferenceCard>,
     pub reference_errors: ReferenceErrors,
-    reference_count: usize,
+    pub reference_revision: u64,
+    /// The access, whether references are answered at all, and how many are held.
+    reference_scope: (ScopeGeneration, bool, usize),
     pub drafts: super::comments::Drafts,
     pub attachment_buffers: Vec<std::sync::Weak<[u8]>>,
     /// Every standalone upload, kept under its issue's ID: the open
@@ -252,7 +255,8 @@ impl State {
             pending_activity: None,
             references: ResolutionCache::new(ResolutionScope::new(crate::PROFILE_ID, origin, 0)),
             reference_errors: ReferenceErrors::default(),
-            reference_count: 0,
+            reference_revision: 0,
+            reference_scope: Default::default(),
             drafts: HashMap::new(),
             attachment_buffers: Vec::new(),
             uploads: super::files::UploadStore::default(),
@@ -310,15 +314,6 @@ impl State {
             self.snapshot.generation.0,
         ));
         self.reference_errors.clear();
-    }
-
-    pub fn reference_version(&mut self, now: Instant) -> u64 {
-        let count = self.references.cards(now).count();
-        if count != self.reference_count {
-            self.reference_count = count;
-            self.changed();
-        }
-        self.snapshot.version
     }
 }
 

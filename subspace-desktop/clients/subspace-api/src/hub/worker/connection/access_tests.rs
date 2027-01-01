@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use subspace_framework::client_test_support::Mock;
 
-fn project(editable: bool) -> Value {
+fn project(key: &str, editable: bool) -> Value {
     json!({
-        "id": "project-fixture",
-        "key": "FIX",
+        "id": key,
+        "key": key,
         "name": "Fixture project",
         "defaultStateId": "todo",
         "access": { "source": "direct", "canEditWork": editable }
@@ -23,9 +23,12 @@ fn project(editable: bool) -> Value {
 #[derive(Clone, Copy)]
 struct Served {
     user: &'static str,
+    admin: bool,
     mode: &'static str,
     access: &'static str,
     editable: bool,
+    /// Whether there is another project.
+    added: bool,
     me: u16,
     projects: u16,
     initiatives: u16,
@@ -33,9 +36,11 @@ struct Served {
 
 const LIMITED: Served = Served {
     user: "first",
+    admin: false,
     mode: "scoped",
     access: "available",
     editable: true,
+    added: false,
     me: 200,
     projects: 200,
     initiatives: 200,
@@ -64,10 +69,14 @@ impl Held {
             let (status, body) = match request.path.split('?').next().unwrap() {
                 "/api/v1/me" => {
                     let me = json!({"userId": now.user, "kind": "human", "displayName": "Fixture",
-                        "initiativeAccessMode": now.mode, "accessStatus": now.access});
+                        "isAdmin": now.admin, "initiativeAccessMode": now.mode, "accessStatus": now.access});
                     (now.me, me.to_string())
                 }
-                "/api/v1/projects" => (now.projects, page(vec![project(now.editable)], None)),
+                "/api/v1/projects" => {
+                    let added = now.added.then(|| project("NEW", true));
+                    let projects = [project("FIX", now.editable)].into_iter().chain(added);
+                    (now.projects, page(projects.collect(), None))
+                }
                 "/api/v1/me/initiatives" => (now.initiatives, page(vec![], None)),
                 _ => common(request),
             };
@@ -84,7 +93,7 @@ impl Held {
     fn read(&self, now: Served) -> (Result<(), Doubt>, usize) {
         *self.served.lock().unwrap() = now;
         let before = self.mock.requests().len();
-        let read = read_access(&self.hub.0);
+        let read = read_access(&self.hub.0).map(drop);
         (read, self.mock.requests().len() - before)
     }
 }
@@ -97,11 +106,28 @@ impl Drop for Held {
 
 #[test]
 fn revalidation_detects_demotion_and_revocation() {
-    let project = |editable| -> Project { serde_json::from_value(project(editable)).unwrap() };
+    let project =
+        |editable| -> Project { serde_json::from_value(project("FIX", editable)).unwrap() };
     let contributor = [project(true)];
     assert!(same_project_access(&contributor, &[project(true)]));
     assert!(!same_project_access(&contributor, &[project(false)]));
     assert!(!same_project_access(&contributor, &[]));
+}
+
+#[test]
+fn another_project_is_another_access_only_for_whoever_does_not_see_them_all() {
+    let administrator = Served {
+        admin: true,
+        ..LIMITED
+    };
+    for (first, same) in [(LIMITED, false), (EVERYWHERE, true), (administrator, true)] {
+        let added = Served {
+            added: true,
+            ..first
+        };
+        let (read, _) = Held::new(first).read(added);
+        assert_eq!(read, same.then_some(()).ok_or(Doubt::Changed));
+    }
 }
 
 #[test]
@@ -156,7 +182,11 @@ fn a_change_retires_the_access_before_anything_else_is_asked() {
         access: "waitingForInitiative",
         ..LIMITED
     };
-    for now in [another, waiting, EVERYWHERE] {
+    let promoted = Served {
+        admin: true,
+        ..LIMITED
+    };
+    for now in [another, waiting, promoted, EVERYWHERE] {
         assert_eq!(held.read(now), (Err(Doubt::Changed), 1));
     }
     let demoted = Served {

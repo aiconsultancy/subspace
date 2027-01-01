@@ -40,17 +40,17 @@ pub(super) fn bootstrap(shared: &Shared, job: &Job) {
         Ok((
             me,
             AccessCatalogue {
-                mut projects,
+                projects,
                 initiatives,
             },
         )) => {
-            if matches!(job.task, Task::ReloadProjects) && !retire {
-                retain_workflow_states(&mut projects, &mut state.snapshot.projects);
+            if !matches!(job.task, Task::ReloadProjects) {
+                // A connection that starts again reads their states again.
+                state.snapshot.projects.clear();
             }
             state.snapshot.me = Some(me);
             state.member_initiatives = initiatives;
-            state.snapshot.projects = projects;
-            state.project_refresh.replaced();
+            state.install_projects(projects);
             state.snapshot.status = HubStatus::Ready;
             state.initial_access_retry = false;
             state.initial_access_ready = false;
@@ -144,11 +144,9 @@ pub(super) fn refresh_projects(shared: &Shared, job: &Job, revision: u64) {
         return;
     }
     if state.project_refresh.finish(revision, Instant::now())
-        && let Ok(mut projects) = projects
+        && let Ok(projects) = projects
     {
-        retain_workflow_states(&mut projects, &mut state.snapshot.projects);
-        state.snapshot.projects = projects;
-        state.project_refresh.replaced();
+        state.install_projects(projects);
         state.changed();
     }
 }
@@ -160,7 +158,11 @@ pub(super) fn recheck_access(shared: &Shared, job: &Job, revision: u64) {
         return;
     }
     match read {
-        Ok(()) => {}
+        Ok(fresh) => {
+            state.member_initiatives = fresh.initiatives;
+            state.install_projects(fresh.projects);
+            state.changed();
+        }
         Err(Doubt::Unread) => state.project_refresh.failed(Instant::now()),
         Err(Doubt::Changed) => {
             shared.reload_project_access(&mut state);
@@ -190,18 +192,21 @@ impl From<Error> for Doubt {
 }
 
 /// Reads the access and compares each part as soon as it is there, so that a
-/// change does not wait for what comes after it.
-fn read_access(shared: &Shared) -> Result<(), Doubt> {
+/// change does not wait for what comes after it. Whoever sees every project has
+/// the same access when there is another one.
+fn read_access(shared: &Shared) -> Result<AccessCatalogue, Doubt> {
     let profile = shared.client.me();
     unchanged(person_holds(&lock(&shared.state), &profile))?;
     let me = profile?;
+    let every = me.is_admin || me.scoped_access().is_none();
     let projects = projects_for(&shared.client, &me)?;
-    unchanged(same_project_access(
-        &lock(&shared.state).snapshot.projects,
-        &projects,
-    ))?;
+    unchanged(every || same_project_access(&lock(&shared.state).snapshot.projects, &projects))?;
     let initiatives = initiatives_for(&shared.client, &me)?;
-    unchanged(lock(&shared.state).member_initiatives == initiatives)
+    unchanged(every || lock(&shared.state).member_initiatives == initiatives)?;
+    Ok(AccessCatalogue {
+        projects,
+        initiatives,
+    })
 }
 
 fn unchanged(same: bool) -> Result<(), Doubt> {
@@ -212,7 +217,9 @@ fn person_holds(state: &super::State, profile: &Result<Me, Error>) -> bool {
     let held = state.snapshot.me.as_ref();
     let scope = held.and_then(Me::scoped_access);
     match profile {
-        Ok(me) => held.is_some_and(|old| old.user_id == me.user_id && scope == me.scoped_access()),
+        Ok(me) => held.is_some_and(|old| {
+            old.user_id == me.user_id && old.is_admin == me.is_admin && scope == me.scoped_access()
+        }),
         // Limited access is not kept without the server's word for it.
         Err(_) => scope.is_none(),
     }
@@ -233,19 +240,6 @@ fn same_project_access(before: &[Project], after: &[Project]) -> bool {
                     && previous.access == project.access
             })
         })
-}
-
-fn retain_workflow_states(fresh: &mut [Project], cached: &mut [Project]) {
-    for project in fresh {
-        if let Some(previous) = cached.iter_mut().find(|previous| {
-            previous.id == project.id
-                && previous.key == project.key
-                && previous.default_state_id == project.default_state_id
-                && previous.archived_at == project.archived_at
-        }) {
-            project.states = std::mem::take(&mut previous.states);
-        }
-    }
 }
 
 fn resume_reads(shared: &Shared, state: &mut super::State, job: &Job) {
