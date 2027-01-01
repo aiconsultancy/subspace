@@ -361,10 +361,12 @@ of this holds. Otherwise everything is read, as with the first one.
 - No read of the sign-in has failed since the last stream opened. An answer that
   broke off has failed too.
 - It is not the fifth in a row, which comes about every 15 minutes. Names, new
-  people and uploads send no event and are that old at most. Workflow choices
-  that were loaded stay as they are until the app connects anew.
-- It covers all that shows. One with 64 projects does not, nor does any with an
-  open issue or rows of an archived project.
+  people, a project's new lead and uploads send no event and are that old at
+  most. So is the progress of a tracker in the list whose sub-issues are in
+  another project. Workflow choices that were loaded stay as they are until the
+  app connects anew or the project's default is not among them.
+- It follows the projects of the open issue and of every row, and for the All
+  projects list every project. It cannot follow an archived one, or more than 64.
 
 Three things are read with each stream, as it does not tell of them:
 
@@ -378,9 +380,10 @@ Three things are read with each stream, as it does not tell of them:
 
 `directoryChanged` comes to people who see every project when a project or an
 initiative was added, moved or archived, a fleet was renamed or somebody else's
-access changed. The projects are then read and replaced in place, which keeps
-unsaved edits, and the initiatives with their fleets are read again. Both are
-also read whenever everything is, in case one of these reads failed.
+access changed. The access is then read again as below, which replaces the
+projects in place and keeps unsaved edits, and so are the initiatives with their
+fleets. Both are also read whenever everything is, in case one of these reads
+failed.
 
 **Other Spaces.** The responder publishes `changed` when another Space may get
 another answer (`Hub::reference_version`: another access, other project keys, a
