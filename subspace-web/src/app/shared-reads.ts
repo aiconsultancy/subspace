@@ -15,10 +15,48 @@ const isDetail = ({ queryKey }: Query) =>
 
 const inCapitals = (name: unknown) => String(name).toUpperCase();
 
+function refreshDecisionLists(client: QueryClient) {
+  for (const queryKey of [decisionKeys.lists, decisionKeys.allCounts])
+    refreshReads(client, { queryKey });
+}
+
+/** A comment changes only the comments; any other change can bring one too. */
+function refreshDecision(
+  client: QueryClient,
+  {
+    decisionId,
+    identifier,
+    action,
+  }: Extract<LiveEvent, { type: "decisionChanged" }>,
+) {
+  // Without its ID it can be any decision.
+  refreshReads(client, {
+    queryKey:
+      decisionId === null
+        ? decisionKeys.all
+        : decisionKeys.comments(decisionId),
+  });
+
+  if (!changesDecision(action)) return;
+
+  refreshDecisionCards(client, [decisionId, identifier]);
+  refreshDecisionLists(client);
+
+  // Its page reads it by either name. One that is not sent can be any decision's.
+  for (const name of [decisionId, identifier])
+    refreshReads(client, {
+      queryKey:
+        name === null ? decisionKeys.details : decisionKeys.detail(name),
+    });
+
+  if (decisionId !== null)
+    refreshReads(client, { queryKey: decisionKeys.revisions(decisionId) });
+}
+
 /**
- * Refreshes what every page shares: the tiles, the issue and decision details,
- * and the decision lists and counts. Other issue reads are only marked stale
- * when nothing shows them, as the stream stays open without their page.
+ * Refreshes what every page shares: the tiles, the issue details and all
+ * reads of decisions. Other issue reads are only marked stale when nothing
+ * shows them, as the stream stays open without their page.
  */
 function refreshShared(client: QueryClient, event: LiveEvent) {
   const missed = event.type === "ready" && event.reconnected;
@@ -49,32 +87,12 @@ function refreshShared(client: QueryClient, event: LiveEvent) {
     });
   }
 
-  const decision =
-    event.type === "decisionChanged" && changesDecision(event.action)
-      ? event
-      : null;
+  if (event.type === "decisionChanged") refreshDecision(client, event);
 
-  if (decision) {
-    const { decisionId, identifier } = decision;
-
-    refreshDecisionCards(client, [decisionId, identifier]);
-
-    // Its page reads it by either name, and can be opened again from the list.
-    for (const name of [decisionId, identifier])
-      if (name !== null)
-        refreshReads(client, { queryKey: decisionKeys.detail(name) });
-
-    if (decisionId !== null)
-      refreshReads(client, { queryKey: decisionKeys.revisions(decisionId) });
-  }
-
-  if (missed)
-    refreshReads(client, { queryKey: decisionKeys.all, type: "inactive" });
+  if (missed) refreshReads(client, { queryKey: decisionKeys.all });
 
   // A decision no longer shows a primary issue that moved to another project.
-  if (missed || decision || change?.action === "issueMoved")
-    for (const queryKey of [decisionKeys.lists, decisionKeys.allCounts])
-      refreshReads(client, { queryKey });
+  if (change?.action === "issueMoved") refreshDecisionLists(client);
 }
 
 /** Keeps the shared reads current until the returned function runs. */

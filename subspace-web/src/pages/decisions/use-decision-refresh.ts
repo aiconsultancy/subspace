@@ -1,4 +1,3 @@
-import { decisionCommentKey } from "@/integrations/decisions/comments.ts";
 import { useServices } from "@/app/services-context.ts";
 import { decisionKeys } from "@/integrations/decisions/keys.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
@@ -7,8 +6,6 @@ import { issueKeys } from "@/integrations/issues/keys.ts";
 import {
   useLiveRefresh,
   useOnAccessChange,
-  useOnDecisionChange,
-  useOnDecisionComment,
 } from "@/integrations/live/hooks.ts";
 
 import { readLatest, refreshReads } from "@/integrations/live/refresh.ts";
@@ -17,10 +14,10 @@ import { designIssueId } from "./lifecycle.ts";
 import type { DecisionDetail } from "@/integrations/decisions/types.ts";
 
 /**
- * Keeps one decision's page current. A reconnection, or a change to one
- * of its linked issues (which may rename it), reads it and its history
- * again in place; an access change clears every decision and reads again
- * after `onAccessChange`.
+ * Keeps one decision's page current. The shared reads follow the decision
+ * itself and its comments. A change to one of its linked issues (which may
+ * rename it) reads it and its history again in place; an access change clears
+ * every decision and reads again after `onAccessChange`.
  */
 export function useDecisionRefresh(
   reference: string,
@@ -30,32 +27,7 @@ export function useDecisionRefresh(
   const { api, queryClient } = useServices();
   const projectKey = decision?.projectKey;
 
-  const refreshDecision = () => {
-    refreshReads(queryClient, { queryKey: decisionKeys.detail(reference) });
-  };
-
-  const refreshComments = () => {
-    if (decision)
-      refreshReads(queryClient, { queryKey: decisionCommentKey(decision.id) });
-  };
-
-  const isOther = (id: string | null) =>
-    id !== null && decision !== undefined && decision.id !== id;
-
-  useOnDecisionComment((id) => {
-    if (!isOther(id)) refreshComments();
-  });
-
-  useOnDecisionChange((id) => {
-    if (isOther(id)) return;
-
-    refreshComments();
-    refreshDecision();
-  });
-
   useLiveRefresh(projectKey === undefined ? [] : [projectKey], (change) => {
-    if (change === null) refreshComments();
-
     const issueId = decision && designIssueId(decision);
 
     if (issueId && (change === null || change.issueId === issueId)) {
@@ -63,18 +35,14 @@ export function useDecisionRefresh(
       refreshReads(queryClient, { queryKey: issueKeys.detail(issueId) });
     }
 
-    const linked =
-      change === null ||
-      decision?.issues.items.some((issue) => issue.id === change.issueId);
+    if (!decision?.issues.items.some(({ id }) => id === change?.issueId))
+      return;
 
-    if (linked !== true) return;
-
-    refreshDecision();
-
-    if (decision)
-      refreshReads(queryClient, {
-        queryKey: decisionKeys.revisions(decision.id),
-      });
+    for (const queryKey of [
+      decisionKeys.detail(reference),
+      decisionKeys.revisions(decision.id),
+    ])
+      refreshReads(queryClient, { queryKey });
   });
 
   useOnAccessChange(() => {

@@ -12,8 +12,8 @@ export async function openSession(projects: readonly string[] = ["PLAT"]) {
 
   const stops = [
     keepSharedReads(services),
-    services.live.start(),
     services.live.watch(projects),
+    services.live.start(),
   ];
 
   onTestFinished(() => {

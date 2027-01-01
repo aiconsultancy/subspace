@@ -103,33 +103,19 @@ export function useLiveConnection() {
   useEffect(() => live.start(), [live]);
 }
 
-type DecisionListener = (decisionId: string | null) => void;
-
-function useDecisionEvents(comments: boolean, listener: DecisionListener) {
+/** Refresh data derived from decisions on the shared stream; not for a comment on one. */
+export function useOnDecisionChange(listener: () => void) {
   const { live } = useServices();
   const onChange = useEffectEvent(listener);
 
   useEffect(
     () =>
       live.subscribe((event) => {
-        if (
-          event.type === "decisionChanged" &&
-          changesDecision(event.action) !== comments
-        )
-          onChange(event.decisionId);
+        if (event.type === "decisionChanged" && changesDecision(event.action))
+          onChange();
       }),
-    [live, comments],
+    [live],
   );
-}
-
-/** Refresh data derived from decisions on the shared stream; not for a comment on one. */
-export function useOnDecisionChange(listener: DecisionListener) {
-  useDecisionEvents(false, listener);
-}
-
-/** Runs for each comment on a decision that is added, edited or removed. */
-export function useOnDecisionComment(listener: DecisionListener) {
-  useDecisionEvents(true, listener);
 }
 
 type DocumentListener = (documentId: string | null) => void;

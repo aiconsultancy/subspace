@@ -56,7 +56,9 @@ describe("the shared reads", () => {
       decisionKeys.detail(id),
       decisionKeys.detail("D-00042-PLAT"),
       decisionKeys.revisions(id),
+      decisionKeys.comments(id),
       decisionKeys.detail("D-00041-PLAT"),
+      decisionKeys.comments("abcdef00-0000-4000-8000-000000000041"),
     ];
 
     const stale = () =>
@@ -67,35 +69,42 @@ describe("the shared reads", () => {
     for (const queryKey of reads) queryClient.setQueryData(queryKey, "cached");
 
     stream.decisionChanged(id, "D-00042-PLAT", "comment.created");
-    expect(stale()).toStrictEqual([false, false, false, false]);
+    expect(stale()).toStrictEqual([false, false, false, true, false, false]);
     stream.decisionChanged(id, "D-00042-PLAT");
-    expect(stale()).toStrictEqual([true, true, true, false]);
+    expect(stale()).toStrictEqual([true, true, true, true, false, false]);
+    stream.decisionChanged(id);
+    expect(stale()).toStrictEqual([true, true, true, true, true, false]);
+    stream.decisionChanged();
+    expect(stale()).toStrictEqual(reads.map(() => true));
   });
 
-  it("read an issue again after a reconnection, and no project's workflow", async () => {
+  it("read issues and decisions again after a reconnection, and no project's workflow", async () => {
     const { queryClient, show, stream } = await openSession();
 
-    const shown = [issueKeys.detail("PLAT-31"), issueKeys.workflow("PLAT")].map(
-      (queryKey) => {
-        const queryFn = vi.fn<() => string>().mockReturnValue("new");
+    const shown = [
+      issueKeys.detail("PLAT-31"),
+      decisionKeys.comments("decision-1"),
+      issueKeys.workflow("PLAT"),
+    ].map((queryKey) => {
+      const queryFn = vi.fn<() => string>().mockReturnValue("new");
 
-        queryClient.setQueryData(queryKey, "cached");
-        show(
-          new QueryObserver(queryClient, {
-            queryKey,
-            queryFn,
-            staleTime: Infinity,
-          }),
-        );
+      queryClient.setQueryData(queryKey, "cached");
+      show(
+        new QueryObserver(queryClient, {
+          queryKey,
+          queryFn,
+          staleTime: Infinity,
+        }),
+      );
 
-        return queryFn;
-      },
-    );
+      return queryFn;
+    });
 
     stream.reconnect();
     await vi.waitFor(() => {
       expect(shown[0]).toHaveBeenCalledTimes(1);
+      expect(shown[1]).toHaveBeenCalledTimes(1);
     });
-    expect(shown[1]).not.toHaveBeenCalled();
+    expect(shown[2]).not.toHaveBeenCalled();
   });
 });
