@@ -1,4 +1,5 @@
 //! A cancellable HTTP stream for issue, decision and document hints.
+mod answer;
 mod backoff;
 mod follow;
 mod protocol;
@@ -13,7 +14,7 @@ use crate::{Client, Error, Features, NativeLease, features, fixture, native, pac
 use protocol::Records;
 use reqwest::{
     StatusCode,
-    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue},
+    header::{ACCEPT, AUTHORIZATION, HeaderMap, HeaderValue},
     redirect::Policy,
 };
 use rustls_platform_verifier::BuilderVerifierExt as _;
@@ -244,7 +245,8 @@ pub(crate) async fn connect(
         return Err(LiveError::Refused);
     }
     client.features.heed(response.status());
-    check_response(&response, client.backend == crate::Backend::Nett)?;
+    let nett = client.backend == crate::Backend::Nett;
+    answer::check(&response, projects.is_empty(), nett)?;
     Ok(EventStream {
         features: client.features.clone(),
         watch: None,
@@ -263,41 +265,6 @@ async fn private_bearer(url: url::Url, lease: Option<u64>) -> Result<HeaderValue
             _ => LiveError::Refused,
         })?
         .ok_or(LiveError::Refused)
-}
-
-/// Subspace API's refusals keep their meaning; NETT's also say why, so the
-/// hub can wait as asked, renew the bearer or check access again.
-fn check_response(response: &Response, nett: bool) -> Result<(), LiveError> {
-    match response.status() {
-        StatusCode::OK => {}
-        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => {
-            return Err(LiveError::Unavailable);
-        }
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE if nett => {
-            let wait = response
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.trim().parse::<u64>().ok());
-            return Err(LiveError::Busy(wait));
-        }
-        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => {
-            return Err(LiveError::Network);
-        }
-        StatusCode::UNAUTHORIZED if nett => return Err(LiveError::Unauthorized),
-        StatusCode::FORBIDDEN if nett => return Err(LiveError::Forbidden),
-        _ => return Err(LiveError::Refused),
-    }
-    let mime = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next());
-    if mime.is_some_and(|value| value.trim().eq_ignore_ascii_case(MEDIA_TYPE)) {
-        Ok(())
-    } else {
-        Err(LiveError::Refused)
-    }
 }
 
 pub(crate) struct EventStream {

@@ -150,6 +150,11 @@ async fn missing_refused_and_invalid_streams_are_classified() {
     assert_eq!(connect(&denied).await.err(), Some(LiveError::Refused));
     let json = Server::new(|_| (200, "{}".into()));
     assert_eq!(connect(&json).await.err(), Some(LiveError::Refused));
+    for passing in [429, 500, 502, 503, 504] {
+        let failing = Server::new(move |_| (passing, "{}".into()));
+        let error = connect(&failing).await.err();
+        assert_eq!(error, Some(LiveError::Network), "{passing}");
+    }
 }
 
 #[tokio::test]

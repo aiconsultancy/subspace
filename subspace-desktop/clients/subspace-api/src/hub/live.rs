@@ -121,7 +121,7 @@ async fn run_subspace(weak: &Weak<Shared>, client: &crate::Client, http: &crate:
         if missing && !own {
             catalogue::request(weak, scope.generation, Reason::Missing);
         }
-        let delay = if own && (missing || error == LiveError::Refused) {
+        let delay = if own && missing {
             live::ASK_AGAIN
         } else {
             backoff.next(rand::random_range(0.0..=1.0))

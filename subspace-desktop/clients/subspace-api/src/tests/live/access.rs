@@ -12,6 +12,7 @@ use std::{
 };
 
 const ME: &str = "/api/v1/me";
+const DOCUMENT: &str = "event: documentChanged\ndata: {\"documentId\":\"document\",\"action\":\"revision.created\"}\n\n";
 
 /// An API whose access can be asked for again, with `updates` as the status
 /// of its stream.
@@ -58,7 +59,26 @@ fn the_persons_own_stream_tells_the_inbox_alone() {
     wait(&hub, |_| hub.inbox_hints() == before.0 + 1);
     peer.chunk(b"event: notificationsChanged\ndata: {\"total\":1,\"groups\":[]}\n\n");
     wait(&hub, |_| hub.inbox_hints() == before.0 + 2);
+    // Every document that the person may read changes here. What brings a
+    // notification says so itself.
+    let epoch = hub.scope_epoch();
+    peer.chunk(DOCUMENT.as_bytes());
+    peer.chunk(b"event: accessChanged\ndata: null\n\n");
+    wait(&hub, |_| hub.scope_epoch() != epoch);
+    assert_eq!(hub.inbox_hints(), before.0 + 2);
     assert_eq!(hub.hints(), before.1, "nothing that others follow changed");
+    hub.stop();
+}
+
+#[test]
+fn an_older_api_tells_the_inbox_by_the_documents_that_change() {
+    let server = served(200);
+    let hub = Hub::from_client(client(&server), "Subspace API");
+    let mut peer = server.own_peer();
+    let before = hub.inbox_hints();
+    peer.ready();
+    peer.chunk(DOCUMENT.as_bytes());
+    wait(&hub, |_| hub.inbox_hints() == before + 2);
     hub.stop();
 }
 
@@ -70,15 +90,33 @@ fn each_stream_that_opens_reads_the_access_whatever_the_profile_held_names() {
         _ => crate::tests::common_path(&seen.path),
     });
     let hub = Hub::from_client(client(&server), "Subspace API");
+    let read = |times: usize| {
+        wait(&hub, |_| server.count("GET", ME) == times);
+        wait(&hub, |_| server.count("GET", "/api/v1/projects") == times);
+    };
+    let mut first = server.own_peer();
+    read(1);
+    first.ready();
+    read(2);
+    first.close();
+    let mut second = server.own_peer();
+    second.ready();
+    read(3);
+    hub.stop();
+}
+
+#[test]
+fn a_gateway_that_fails_for_a_moment_does_not_turn_live_updates_off() {
+    let asked = AtomicUsize::new(0);
+    let server = Server::new(move |seen| match route(&seen.path) {
+        UPDATES if asked.fetch_add(1, Ordering::SeqCst) == 0 => (502, String::new()),
+        UPDATES => sse(seen),
+        _ => crate::tests::common_path(&seen.path),
+    });
+    let hub = Hub::from_client(client(&server), "Subspace API");
     let mut peer = server.own_peer();
-    assert_eq!(server.count("GET", ME), 1);
-    for reads in 2..=3 {
-        peer.ready();
-        wait(&hub, |_| server.count("GET", ME) == reads);
-        wait(&hub, |_| server.count("GET", "/api/v1/projects") == reads);
-        peer.close();
-        peer = server.own_peer();
-    }
+    peer.announcing();
+    wait(&hub, |snapshot| snapshot.live() == LiveStatus::Live);
     hub.stop();
 }
 

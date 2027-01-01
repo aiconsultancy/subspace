@@ -24,6 +24,8 @@ pub(super) struct Session {
     generation: ScopeGeneration,
     /// Whether the stream follows projects, or the person alone.
     follows: bool,
+    /// Whether it says itself when the person's notifications changed.
+    badges: bool,
     issue: Due,
     list: Due,
     live_since: Option<Instant>,
@@ -37,6 +39,7 @@ impl Session {
         Self {
             generation,
             follows: false,
+            badges: false,
             issue: Due::new(ISSUE_SPACING),
             list: Due::new(LIST_SPACING),
             live_since: None,
@@ -64,7 +67,7 @@ impl Session {
     ) -> Result<(), LiveError> {
         self.follows = !projects.is_empty();
         let mut stream = live::connect(http, client, projects).await?;
-        stream.ready().await?;
+        self.badges = stream.ready().await?;
         if !set_status(weak, LiveStatus::Live, Some(self.generation)) {
             return Ok(());
         }
@@ -91,11 +94,10 @@ impl Session {
             };
             match record {
                 Some(Record::Changed(event)) => self.hint(&shared, &event),
-                Some(
-                    Record::DecisionChanged(_)
-                    | Record::DocumentChanged(_)
-                    | Record::NotificationsChanged,
-                ) => self.count_hint(&shared),
+                Some(Record::DecisionChanged(_) | Record::DocumentChanged(_)) if !self.badges => {
+                    self.count_hint(&shared)
+                }
+                Some(Record::NotificationsChanged) => self.count_hint(&shared),
                 Some(Record::AccessChanged) => access_changed(&shared, self.generation),
                 Some(_) => {}
                 None => self.apply(&shared),
@@ -128,8 +130,8 @@ impl Session {
         }
     }
 
-    /// Decision and document changes can bring notifications, so readers of
-    /// the counts read again.
+    /// Notifications changed, or a decision or a document did, which can bring
+    /// some: readers of the counts read again.
     fn count_hint(&self, shared: &Shared) {
         let mut state = lock(&shared.state);
         if state.current(self.generation) {
