@@ -12,7 +12,7 @@ import {
   UpdateHub,
   updateHubLayer,
   type Subscriber,
-  type Update,
+  type Notice,
 } from "../src/updates";
 import { sqliteIssueChanges } from "../src/updates/sqlite";
 import { withSqlite } from "./local-sqlite";
@@ -112,7 +112,7 @@ function reviseIssue(activity: SqliteIssueActivity, fixture: Fixture, version: n
 }
 
 const subscriber = (memberId: string, organisationId: string, projects: readonly string[]) =>
-  Effect.map(Queue.dropping<Update, Done>(8), (queue): Subscriber => ({
+  Effect.map(Queue.dropping<Notice, Done>(8), (queue): Subscriber => ({
     organisationId,
     memberId,
     projects: new Set(projects),
@@ -130,9 +130,9 @@ const admit = (hub: Hub, subject: Subscriber) =>
     return "offline" as const;
   });
 
-const changeOf = (update: Update) => (update === "accessChanged" ? update : update.data);
+const changeOf = ({ update }: Notice) => (update === "accessChanged" ? update : update.data);
 
-const next = (queue: Queue.Queue<Update, Done>) =>
+const next = (queue: Queue.Queue<Notice, Done>) =>
   Queue.take(queue).pipe(
     Effect.timeoutOption("2 seconds"),
     Effect.map((received) => Option.getOrNull(Option.map(received, changeOf))),
@@ -176,9 +176,9 @@ describe("the SQLite issue update source", () => {
         const foreign = yield* subscriber("foreign", fixture.otherOrg, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, home)).toBe("accepted");
-            expect(yield* admit(hub, other)).toBe("accepted");
-            expect(yield* admit(hub, foreign)).toBe("accepted");
+            expect(yield* admit(hub, home)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, other)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, foreign)).toMatchObject({ resumed: false });
 
             yield* reviseIssue(activity, fixture, 2);
             expect(yield* next(home.queue)).toMatchObject({
@@ -208,7 +208,7 @@ describe("the SQLite issue update source", () => {
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, home)).toBe("accepted");
+            expect(yield* admit(hub, home)).toMatchObject({ resumed: false });
 
             const rolledBack = yield* Effect.exit(
               activity.withIssueActivity((tx, append) =>
@@ -256,7 +256,7 @@ describe("the SQLite issue update source", () => {
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, home)).toBe("accepted");
+            expect(yield* admit(hub, home)).toMatchObject({ resumed: false });
             yield* reviseIssue(activity, fixture, 3);
             expect(yield* next(home.queue)).toMatchObject({ version: 3 });
           }),
@@ -298,8 +298,8 @@ describe("the SQLite issue update source", () => {
         const foreign = yield* subscriber("foreign", fixture.otherOrg, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, home)).toBe("accepted");
-            expect(yield* admit(hub, foreign)).toBe("accepted");
+            expect(yield* admit(hub, home)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, foreign)).toMatchObject({ resumed: false });
 
             yield* db.transaction((tx) =>
               Effect.gen(function* () {
@@ -329,7 +329,7 @@ describe("the SQLite issue update source", () => {
         const home = yield* subscriber("home", fixture.org, [fixture.home.id]);
         yield* withHub(source, (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, home)).toBe("accepted");
+            expect(yield* admit(hub, home)).toMatchObject({ resumed: false });
 
             const rolledBack = yield* Effect.exit(
               db.transaction((tx) =>

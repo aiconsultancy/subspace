@@ -6,7 +6,7 @@ import {
   UpdateHub,
   updateHubLayer,
   type Subscriber,
-  type Update,
+  type Notice,
 } from "../src/updates";
 
 const organisationA = "00000000-0000-4000-8000-000000000001";
@@ -44,7 +44,7 @@ const newSubscriber = (
   organisationId: string,
   projects: readonly string[],
 ): Effect.Effect<Subscriber> =>
-  Effect.map(Queue.dropping<Update, Done>(8), (queue) => ({
+  Effect.map(Queue.dropping<Notice, Done>(8), (queue) => ({
     organisationId,
     memberId,
     projects: new Set(projects),
@@ -74,9 +74,9 @@ const admit = (hub: Hub, subscriber: Subscriber) =>
     return "offline" as const;
   });
 
-const changeOf = (update: Update) => (update === "accessChanged" ? update : update.data);
+const changeOf = ({ update }: Notice) => (update === "accessChanged" ? update : update.data);
 
-const receive = (queue: Queue.Queue<Update, Done>, within: Duration.Input = "2 seconds") =>
+const receive = (queue: Queue.Queue<Notice, Done>, within: Duration.Input = "2 seconds") =>
   Queue.take(queue).pipe(
     Effect.timeoutOption(within),
     Effect.map((received) => Option.getOrNull(Option.map(received, changeOf))),
@@ -92,9 +92,9 @@ describe("the backend-neutral update hub", () => {
         const carol = yield* newSubscriber("carol", organisationB, [projectB]);
         yield* withHub(sourceOf(payloads), (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, alice)).toBe("accepted");
-            expect(yield* admit(hub, bob)).toBe("accepted");
-            expect(yield* admit(hub, carol)).toBe("accepted");
+            expect(yield* admit(hub, alice)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, bob)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, carol)).toMatchObject({ resumed: false });
 
             yield* Queue.offer(payloads, change({ identifier: "ALPHA-1" }));
             yield* Queue.offer(payloads, change({ projectId: projectB, identifier: "BETA-1" }));
@@ -118,7 +118,7 @@ describe("the backend-neutral update hub", () => {
         const alice = yield* newSubscriber("alice", organisationA, [projectA]);
         yield* withHub(sourceOf(payloads), (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, alice)).toBe("accepted");
+            expect(yield* admit(hub, alice)).toMatchObject({ resumed: false });
             yield* Queue.offer(payloads, "not a notification");
             yield* Queue.offer(payloads, change({ identifier: "ALPHA-1" }));
 
@@ -136,7 +136,7 @@ describe("the backend-neutral update hub", () => {
         const alice = yield* newSubscriber("alice", organisationA, [projectA]);
         yield* withHub(sourceOf(payloads), (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, alice)).toBe("accepted");
+            expect(yield* admit(hub, alice)).toMatchObject({ resumed: false });
 
             yield* Queue.end(payloads);
 
@@ -171,7 +171,7 @@ describe("the backend-neutral update hub", () => {
             expect(hub.subscribe(alice)).toBe("offline");
 
             yield* Deferred.succeed(gate, void 0);
-            expect(yield* admit(hub, alice)).toBe("accepted");
+            expect(yield* admit(hub, alice)).toMatchObject({ resumed: false });
 
             yield* Queue.offer(payloads, change({ identifier: "ALPHA-1" }));
             expect(yield* receive(alice.queue)).toMatchObject({ identifier: "ALPHA-1" });
@@ -190,9 +190,9 @@ describe("the backend-neutral update hub", () => {
         const carol = yield* newSubscriber("carol", organisationB, [projectB]);
         yield* withHub(sourceOf(payloads), (hub) =>
           Effect.gen(function* () {
-            expect(yield* admit(hub, alice)).toBe("accepted");
-            expect(yield* admit(hub, accessOnly)).toBe("accepted");
-            expect(yield* admit(hub, carol)).toBe("accepted");
+            expect(yield* admit(hub, alice)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, accessOnly)).toMatchObject({ resumed: false });
+            expect(yield* admit(hub, carol)).toMatchObject({ resumed: false });
 
             yield* Queue.offer(payloads, change({ identifier: "ALPHA-1" }));
             yield* Queue.offer(payloads, accessChanged(organisationA));

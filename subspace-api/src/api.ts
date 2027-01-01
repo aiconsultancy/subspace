@@ -215,6 +215,7 @@ import { viewGroup, viewHandlers } from "./views";
 import { workflowGroup, workflowHandlers } from "./workflow";
 import {
   IssueChangeSource,
+  replyWithPosition,
   updateHubLayer,
   UpdateHub,
   updatesGroup,
@@ -630,6 +631,7 @@ const identityLive = HttpApiBuilder.group(api, "identity", (handlers) =>
       handleDb(
         Effect.gen(function* () {
           const member = yield* CurrentMember;
+          yield* replyWithPosition;
           const profile = yield* initiativeProfile(member);
           if (!query.includeDirectory || profile.accessStatus === "waitingForInitiative")
             return profile;

@@ -28897,6 +28897,14 @@
         "operationId": "updates.subscribe",
         "parameters": [
           {
+            "name": "last-event-id",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
             "name": "badges",
             "in": "query",
             "schema": {
@@ -29142,11 +29150,14 @@
                                 "enum": [
                                   true
                                 ]
+                              },
+                              "resumed": {
+                                "type": "boolean",
+                                "enum": [
+                                  true
+                                ]
                               }
                             },
-                            "required": [
-                              "badges"
-                            ],
                             "additionalProperties": false
                           },
                           {

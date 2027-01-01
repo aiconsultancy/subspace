@@ -11,7 +11,8 @@ import {
   type IssueChange,
   readAccessVersionOnBackend,
   type Subscriber,
-  subscriberChangesStream,
+  subscriberChangesStream as changesStream,
+  type Notice,
   type Update,
   visibleIssueOnBackend,
 } from "../src/updates";
@@ -22,6 +23,16 @@ const USER = "00000000-0000-4000-8000-000000000002";
 const VISIBLE_PROJECT = "00000000-0000-4000-8000-000000000010";
 const HIDDEN_PROJECT = "00000000-0000-4000-8000-000000000011";
 const ISSUE_ID = "00000000-0000-4000-8000-000000000020";
+
+const offer = (queue: Subscriber["queue"], update: Update) =>
+  Queue.offerUnsafe(queue, { seq: 1, organisationId: ORG, update });
+
+/** The events of a stream, without the position after each. */
+const subscriberChangesStream = <E, R>(...args: Parameters<typeof changesStream<E, R>>) =>
+  changesStream(...args).pipe(
+    Stream.filter((frame) => frame.startsWith("event:")),
+    Stream.map((frame) => frame.replace(/^id: .*\n/mu, "")),
+  );
 
 const issueChange = (overrides: Partial<IssueChange> = {}): IssueChange => ({
   projectKey: "VIS",
@@ -39,7 +50,7 @@ describe("SSE subscriber access caching", () => {
   test("delivers repeated events from cached policy while revalidating scoped issue placement", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
         const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
@@ -59,7 +70,7 @@ describe("SSE subscriber access caching", () => {
         let issueLookups = 0;
         const stream = subscriberChangesStream(
           subscriber,
-          { access: initialAccess, revision: 0 },
+          { run: "", access: initialAccess, revision: 0 },
           () =>
             Effect.sync(() => {
               accessReads++;
@@ -78,23 +89,23 @@ describe("SSE subscriber access caching", () => {
             }),
         );
 
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: "VIS-0" }),
         });
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 3, parentIdentifier: "HID-9" }),
         });
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "projectEvidenceChanged",
           projectId: VISIBLE_PROJECT,
           trackerProjectId: VISIBLE_PROJECT,
           data: { projectKey: "VIS" },
         });
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "projectEvidenceChanged",
           projectId: VISIBLE_PROJECT,
           trackerProjectId: HIDDEN_PROJECT,
@@ -118,7 +129,7 @@ describe("SSE subscriber access caching", () => {
   test("delivers admin issue updates without access or issue placement lookups", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
         const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
@@ -138,7 +149,7 @@ describe("SSE subscriber access caching", () => {
         let issueLookups = 0;
         const stream = subscriberChangesStream(
           subscriber,
-          { access: adminAccess, revision: 0 },
+          { run: "", access: adminAccess, revision: 0 },
           () =>
             Effect.sync(() => {
               accessReads++;
@@ -151,7 +162,7 @@ describe("SSE subscriber access caching", () => {
             }),
         );
 
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: "HID-9" }),
@@ -174,7 +185,7 @@ describe("SSE subscriber access caching", () => {
     async (event) => {
       const events = await Effect.runPromise(
         Effect.gen(function* () {
-          const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+          const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
           const subscriber: Subscriber = {
             organisationId: ORG,
             memberId: USER,
@@ -206,7 +217,7 @@ describe("SSE subscriber access caching", () => {
 
           const stream = subscriberChangesStream(
             subscriber,
-            { access: granted, revision: 0 },
+            { run: "", access: granted, revision: 0 },
             () =>
               Effect.sync(() => {
                 accessReads++;
@@ -216,7 +227,7 @@ describe("SSE subscriber access caching", () => {
           );
 
           // An event was already queued when the operator lost access.
-          Queue.offerUnsafe(
+          offer(
             queue,
             event === "channelStatusChanged"
               ? { event, fleetId: ORG, data: null }
@@ -230,10 +241,10 @@ describe("SSE subscriber access caching", () => {
           // Revoke access and notify the subscriber as UpdateHub does.
           currentAccess = revoked;
           subscriber.accessRevision++;
-          Queue.offerUnsafe(queue, "accessChanged");
+          offer(queue, "accessChanged");
 
           // Subsequent event for the revoked project must never be delivered.
-          Queue.offerUnsafe(queue, {
+          offer(queue, {
             event: "issueChanged",
             projectId: VISIBLE_PROJECT,
             data: issueChange({ version: 3, parentIdentifier: null }),
@@ -241,7 +252,9 @@ describe("SSE subscriber access caching", () => {
           const delivered = yield* stream.pipe(Stream.take(1), Stream.runCollect);
           expect(accessReads).toBe(1);
           // The stale payloads were dropped and the access hint remains available for a fresh read.
-          expect(yield* Queue.take(queue).pipe(Effect.timeout("2 seconds"))).toBe("accessChanged");
+          expect(yield* Queue.take(queue).pipe(Effect.timeout("2 seconds"))).toMatchObject({
+            update: "accessChanged",
+          });
           expect(Queue.sizeUnsafe(queue)).toBe(0);
           expect(subscriber.projects.size).toBe(0);
           return delivered;
@@ -257,7 +270,7 @@ describe("SSE subscriber access caching", () => {
   test("delivers before revocation and stops after an in-flight accessChanged invalidation", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
         const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
@@ -286,7 +299,7 @@ describe("SSE subscriber access caching", () => {
 
         const stream = subscriberChangesStream(
           subscriber,
-          { access: granted, revision: 0 },
+          { run: "", access: granted, revision: 0 },
           () =>
             Effect.sync(() => {
               accessReads++;
@@ -296,7 +309,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         const received: string[] = [];
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: null }),
@@ -309,10 +322,10 @@ describe("SSE subscriber access caching", () => {
               // Revoke after the first cached event is delivered.
               currentAccess = revoked;
               subscriber.accessRevision++;
-              Queue.offerUnsafe(queue, "accessChanged");
+              offer(queue, "accessChanged");
             } else if (received.length === 2) {
               // Attempt another event after revocation, then end the stream.
-              Queue.offerUnsafe(queue, {
+              offer(queue, {
                 event: "issueChanged",
                 projectId: VISIBLE_PROJECT,
                 data: issueChange({ version: 3, parentIdentifier: null }),
@@ -431,7 +444,7 @@ describe("SSE subscriber access caching", () => {
               },
             ]);
 
-            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
             const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
@@ -458,7 +471,7 @@ describe("SSE subscriber access caching", () => {
 
             const stream = subscriberChangesStream(
               subscriber,
-              { access: adminInitial, revision: 0 },
+              { run: "", access: adminInitial, revision: 0 },
               () => Effect.succeed(demoted),
               (update, visible, isAdmin) => {
                 seenAdminFlags.push(isAdmin);
@@ -474,14 +487,14 @@ describe("SSE subscriber access caching", () => {
             const received: string[] = [];
             // First event triggers demotion from admin (isAdmin=true) to member (isAdmin=false).
             subscriber.accessRevision = 1;
-            Queue.offerUnsafe(queue, "accessChanged");
+            offer(queue, "accessChanged");
 
             yield* Stream.runForEach(stream, (event) =>
               Effect.sync(() => {
                 received.push(event);
                 if (received.length === 1) {
                   // Source-side move notice for an issue now in HIDDEN_PROJECT must be dropped by real DB lookup.
-                  Queue.offerUnsafe(queue, {
+                  offer(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
@@ -492,7 +505,7 @@ describe("SSE subscriber access caching", () => {
                     }),
                   });
                   // Notice for issue with hidden parent triggers real visibleIssueOnBackend lookup with refreshed isAdmin=false.
-                  Queue.offerUnsafe(queue, {
+                  offer(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
@@ -526,7 +539,7 @@ describe("SSE subscriber access caching", () => {
   test("re-reads access per event when useCache is disabled so async revocation cannot leak queued updates", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
         const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
@@ -554,7 +567,7 @@ describe("SSE subscriber access caching", () => {
 
         const stream = subscriberChangesStream(
           subscriber,
-          { access: granted, revision: 0 },
+          { run: "", access: granted, revision: 0 },
           () =>
             Effect.sync(() => {
               accessReads++;
@@ -566,7 +579,7 @@ describe("SSE subscriber access caching", () => {
           false,
         );
 
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, identifier: "VIS-SECRET", parentIdentifier: null }),
@@ -586,7 +599,7 @@ describe("SSE subscriber access caching", () => {
   test("refreshes cached access when an external SQLite writer increments data_version", async () => {
     const events = await Effect.runPromise(
       Effect.gen(function* () {
-        const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+        const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
         const subscriber: Subscriber = {
           organisationId: ORG,
           memberId: USER,
@@ -616,7 +629,7 @@ describe("SSE subscriber access caching", () => {
 
         const stream = subscriberChangesStream(
           subscriber,
-          { access: granted, revision: 0, externalVersion: 1 },
+          { run: "", access: granted, revision: 0, externalVersion: 1 },
           () =>
             Effect.sync(() => {
               accessReads++;
@@ -627,7 +640,7 @@ describe("SSE subscriber access caching", () => {
         );
 
         const received: string[] = [];
-        Queue.offerUnsafe(queue, {
+        offer(queue, {
           event: "issueChanged",
           projectId: VISIBLE_PROJECT,
           data: issueChange({ version: 2, parentIdentifier: null }),
@@ -640,7 +653,7 @@ describe("SSE subscriber access caching", () => {
               // Simulate out-of-process CLI deactivation advancing SQLite data_version without accessChanged.
               currentAccess = deactivated;
               externalVersion = 2;
-              Queue.offerUnsafe(queue, {
+              offer(queue, {
                 event: "issueChanged",
                 projectId: VISIBLE_PROJECT,
                 data: issueChange({ version: 3, parentIdentifier: null }),
@@ -670,7 +683,7 @@ describe("SSE subscriber access caching", () => {
             const db = yield* openSqlite(path);
             const activity = sqliteIssueActivity(db, () => Effect.void);
             const selected = { backend: "sqlite" as const, ...activity };
-            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
             const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
@@ -701,7 +714,7 @@ describe("SSE subscriber access caching", () => {
             );
 
             // Queue an update BEFORE revocation commits; PubSub never advances subscriber.accessRevision.
-            Queue.offerUnsafe(queue, {
+            offer(queue, {
               event: "issueChanged",
               projectId: VISIBLE_PROJECT,
               data: issueChange({ version: 4, identifier: "VIS-LEAK", parentIdentifier: null }),
@@ -718,7 +731,7 @@ describe("SSE subscriber access caching", () => {
 
             const stream = subscriberChangesStream(
               subscriber,
-              { access: granted, revision: 0, externalVersion: initialVersion },
+              { run: "", access: granted, revision: 0, externalVersion: initialVersion },
               () => Effect.sync(() => currentAccess),
               (update) => Effect.succeed(update.data),
               readVersion,
@@ -801,7 +814,7 @@ describe("SSE subscriber access caching", () => {
               createdById: USER,
             });
 
-            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
             const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
@@ -824,7 +837,7 @@ describe("SSE subscriber access caching", () => {
             );
 
             // Ordinary update queued while the issue was still in VISIBLE_PROJECT.
-            Queue.offerUnsafe(queue, {
+            offer(queue, {
               event: "issueChanged",
               projectId: VISIBLE_PROJECT,
               data: issueChange({
@@ -838,7 +851,7 @@ describe("SSE subscriber access caching", () => {
 
             const stream = subscriberChangesStream(
               subscriber,
-              { access: scoped, revision: 0, externalVersion: initialVersion },
+              { run: "", access: scoped, revision: 0, externalVersion: initialVersion },
               () =>
                 Effect.sync(() => {
                   accessReads++;
@@ -949,7 +962,7 @@ describe("SSE subscriber access caching", () => {
               },
             ]);
 
-            const queue = yield* Queue.dropping<Update, import("effect/Cause").Done>(16);
+            const queue = yield* Queue.dropping<Notice, import("effect/Cause").Done>(16);
             const subscriber: Subscriber = {
               organisationId: ORG,
               memberId: USER,
@@ -984,7 +997,7 @@ describe("SSE subscriber access caching", () => {
               }).pipe(Effect.andThen(readAccessVersionOnBackend(ORG)));
 
             // 1. Visible issue update completes in one snapshot with zero standalone version reads.
-            Queue.offerUnsafe(queue, {
+            offer(queue, {
               event: "issueChanged",
               projectId: VISIBLE_PROJECT,
               data: issueChange({ version: 2, parentIdentifier: null }),
@@ -993,7 +1006,7 @@ describe("SSE subscriber access caching", () => {
             const received: string[] = [];
             const stream = subscriberChangesStream(
               subscriber,
-              { access: scoped, revision: 0, externalVersion: initialVersion },
+              { run: "", access: scoped, revision: 0, externalVersion: initialVersion },
               () => Effect.sync(() => currentAccess),
               (update, visible, admin) => visibleIssueOnBackend(ORG, admin, update, visible),
               readVersion,
@@ -1011,7 +1024,7 @@ describe("SSE subscriber access caching", () => {
                     .update(sqlite.issues)
                     .set({ projectId: HIDDEN_PROJECT, stateId: HID_STATE })
                     .where(eq(sqlite.issues.id, ISSUE_ID));
-                  Queue.offerUnsafe(queue, {
+                  offer(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
@@ -1021,7 +1034,7 @@ describe("SSE subscriber access caching", () => {
                       parentIdentifier: null,
                     }),
                   });
-                  Queue.offerUnsafe(queue, {
+                  offer(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({
@@ -1041,7 +1054,7 @@ describe("SSE subscriber access caching", () => {
                     .set({ active: false })
                     .where(eq(sqlite.users.id, USER));
                   currentAccess = revoked;
-                  Queue.offerUnsafe(queue, {
+                  offer(queue, {
                     event: "issueChanged",
                     projectId: VISIBLE_PROJECT,
                     data: issueChange({

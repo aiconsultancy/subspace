@@ -79,8 +79,9 @@ SQLite unless you choose PostgreSQL.
 
 SQLite delivers live updates only for writes made by the running API
 process. Host administration commands and separate database clients do
-not send updates to connected clients. A live stream does not replay past
-commits.
+not send updates to connected clients. A client that
+[resumes its stream](#resuming-an-update-stream) hears of a change that such a
+command made to its access, but not of other changes.
 
 Set `DATABASE_BACKEND=sqlite` and `SQLITE_DATABASE_PATH` to an absolute file
 path. Unset `DATABASE_URL` and `DATABASE_POOL_SIZE`; SQLite refuses either
@@ -1473,7 +1474,8 @@ Local Compose defaults to `NODE_ENV=development`. Production deployments use TLS
 for clients and the backing database and take credentials from runtime configuration.
 
 Update streams return 429 at the configured limits and 503 while the listener
-reconnects. Clients can retry with backoff and refresh their issue data over REST.
+reconnects. Clients can retry with backoff. They refresh their data over REST unless
+the stream [resumed](#resuming-an-update-stream).
 
 ### File storage
 
@@ -3437,7 +3439,8 @@ alike, and so does every retry: a token is accepted once.
   the token left.
 - **Long-lived streams.** The update stream (`GET /api/v1/updates`) ends when the token that opened it expires, or after
   three minutes, whichever comes first. The client then reconnects with a fresh
-  token and refreshes over REST.
+  token. It refreshes over REST only if the stream did not
+  [resume](#resuming-an-update-stream).
 - **Live badges.** Add `badges=true` to the same stream, with or without
   project keys. When the `ready` data contains `"badges":true`, the stream
   sends `notificationsChanged` with the signed-in member's unread total and
@@ -3475,6 +3478,31 @@ database, and the agent credential routes neither list nor revoke one.
 Revoking a device refuses its next request: the token checks the credential each
 time. As with agents, it does not close an update stream already open, which ends
 within three minutes.
+
+### Resuming an update stream
+
+A client that reconnects can learn what it missed and keep what it shows. The
+API process keeps its last 4,096 notices in memory, none older than ten minutes,
+and sends the missed ones again under the access that the client has now.
+
+- **Position.** Every event has an `id`. It is the client's position: the client
+  has everything up to there. Keep the newest one and never read its content. An
+  `id` without an event moves the position too: something happened that the client
+  may not see. An empty `id` takes it away: the API could not read an event.
+- **Reconnecting.** Send the position in the `Last-Event-ID` header. If the `data`
+  of `ready` contains `"resumed":true`, the events that the client missed follow
+  and there is nothing to refresh. Otherwise events may be lost, as the position
+  is from another API process, from before a restart or too old, or the client
+  missed more than 64 events: refresh over REST and go on from the `id` of `ready`.
+- **Access.** If the client's access changed while it was away, `accessChanged`
+  follows a `ready` that resumed.
+- **Another project.** A position covers only the projects of its stream. To add a
+  project, or `badges=true`, send a position from before the client first read what
+  it shows of it. The API may then send events again that the client has.
+- **The first stream.** `GET /api/v1/me` returns a position in its
+  `Updates-Position` header. A client that reads its pages after that reply can
+  start its first stream there, and misses no change between its reads and the
+  stream.
 
 ### Invites
 

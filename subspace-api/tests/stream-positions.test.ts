@@ -1,0 +1,351 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Clock, Effect, Queue, Stream } from "effect";
+import type { Done } from "effect/Cause";
+import {
+  IssueChangeSource,
+  type Notice,
+  type Subscriber,
+  UpdateHub,
+  updateHubLayer,
+} from "../src/updates";
+import { parsePosition } from "../src/updates/positions";
+import { updateEvents } from "./decision-collaboration-fixture";
+import { type Caller, documentsStack, type DocumentsStack, type Engine } from "./documents-stack";
+import { testDatabase } from "./entra-stack";
+
+const id = (last: number) => `00000000-0000-4000-8000-${String(last).padStart(12, "0")}`;
+const organisationId = id(1);
+const [home, other] = [id(2), id(3)];
+const [reader, fleet] = [id(4), id(5)];
+
+const issue = (number: number, projectId = home) =>
+  JSON.stringify({
+    organisationId,
+    projectId,
+    projectKey: "HOME",
+    issueId: id(number),
+    identifier: `HOME-${number}`,
+    parentIdentifier: null,
+    version: 1,
+    action: "issueUpdated",
+    actorType: "human",
+    occurredAt: "2026-12-02T09:00:00.000Z",
+  });
+const accessNotice = JSON.stringify({ organisationId, accessChanged: true });
+const inboxNotice = JSON.stringify({ organisationId, inboxUserId: reader });
+const fleetNotice = (fleetId: string) => JSON.stringify({ organisationId, fleetId });
+
+type Hub = (typeof UpdateHub)["Service"];
+type Send = (...payloads: string[]) => Effect.Effect<void>;
+
+type Tools = {
+  /** Returns once the hub has handled the notices. */
+  readonly send: Send;
+  readonly passTime: (ms: number) => void;
+  /** Ends the listener. The hub starts another. */
+  readonly loseListener: Effect.Effect<void>;
+};
+
+const withHub = (body: (hub: Hub, tools: Tools) => Effect.Effect<void>) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      let payloads = yield* Queue.unbounded<string, Done>();
+      const real = yield* Clock.Clock;
+      let passed = 0;
+      const clock = Object.assign(Object.create(real), {
+        currentTimeMillisUnsafe: () => passed,
+        // Before the hub starts another listener.
+        sleep: () => Effect.void,
+      }) as Clock.Clock;
+      yield* Effect.gen(function* () {
+        const hub = yield* UpdateHub;
+        const handled = yield* join(hub, [id(9)]);
+        const send: Send = (...notices) =>
+          Queue.offerAll(payloads, [...notices, issue(9, id(9))]).pipe(
+            Effect.andThen(Queue.take(handled.queue)),
+            Effect.orDie,
+            Effect.asVoid,
+          );
+        yield* body(hub, {
+          send,
+          passTime: (ms) => {
+            passed += ms;
+          },
+          loseListener: Effect.gen(function* () {
+            const before = hub.position();
+            const ended = payloads;
+            payloads = yield* Queue.unbounded<string, Done>();
+            yield* Queue.end(ended);
+            while (hub.position() === before) yield* Effect.yieldNow;
+          }),
+        });
+      }).pipe(
+        Effect.provide(updateHubLayer({ perUser: 20, total: 20 })),
+        Effect.provideService(Clock.Clock, clock),
+        Effect.provideService(
+          IssueChangeSource,
+          IssueChangeSource.of({ open: () => Effect.sync(() => Stream.fromQueue(payloads)) }),
+        ),
+      );
+    }),
+  );
+
+/** Opens a stream, from a position if one is given. */
+const join = (hub: Hub, projects: readonly string[], from?: string | null, badges = false) =>
+  Effect.gen(function* () {
+    const queue = yield* Queue.dropping<Notice, Done>(128);
+    const subscriber: Subscriber = {
+      organisationId,
+      memberId: reader,
+      projects: new Set(projects),
+      badges,
+      accessRevision: 0,
+      queue,
+    };
+    let admission = hub.subscribe(subscriber, parsePosition(from ?? undefined));
+    while (admission === "offline") {
+      yield* Effect.yieldNow;
+      admission = hub.subscribe(subscriber, parsePosition(from ?? undefined));
+    }
+    if (admission === "full") throw new Error("The hub is full.");
+    return { ...admission, subscriber, queue };
+  });
+
+const numbers = (queue: Queue.Queue<Notice, Done>) =>
+  Effect.map(Queue.clear(queue), (notices) =>
+    notices.map(({ update }) =>
+      update !== "accessChanged" && update.event === "issueChanged"
+        ? Number(update.data.identifier.slice(5))
+        : update,
+    ),
+  );
+
+const positionOf = ({ run, seq }: { run: string; seq: number }) => `${run}.${seq}.`;
+
+describe("a position in the update stream", () => {
+  test("gives a client that returns what it missed, in order, and then what follows", () =>
+    withHub((hub, { send }) =>
+      Effect.gen(function* () {
+        const first = yield* join(hub, [home]);
+        yield* send(issue(1));
+        const [heard] = yield* Queue.clear(first.queue);
+        hub.remove(first.subscriber);
+        yield* send(issue(2), issue(3, other), issue(4), issue(5, other));
+
+        const now = parsePosition(hub.position()!)!.seq;
+        const second = yield* join(hub, [home], positionOf({ ...first, seq: heard!.seq }));
+        expect(second).toMatchObject({ resumed: true, seq: heard!.seq });
+        yield* send(issue(6));
+        const notices = yield* Queue.clear(second.queue);
+        expect(notices.map(({ update }) => update)).toMatchObject(
+          [2, 4, 6].map((number) => ({ data: { identifier: `HOME-${number}` } })),
+        );
+
+        // The last one that it missed takes it past the other project's, so only the sixth is new.
+        expect(notices[1]!.seq).toBe(now);
+        const third = yield* join(hub, [home], positionOf({ ...first, seq: notices[1]!.seq }));
+        expect(yield* numbers(third.queue)).toEqual([6]);
+        const fourth = yield* join(hub, [home], positionOf({ ...first, seq: notices[2]!.seq }));
+        expect(fourth).toMatchObject({ resumed: true });
+        expect(yield* numbers(fourth.queue)).toEqual([]);
+      }),
+    ));
+
+  test("gives a page that adds a project what that project missed, whatever else is open", () =>
+    withHub((hub, { send }) =>
+      Effect.gen(function* () {
+        const before = hub.position();
+        const tab = yield* join(hub, [home]);
+        yield* send(issue(1, other), issue(2));
+        const added = yield* join(hub, [home, other], before);
+        expect(yield* numbers(added.queue)).toEqual([1, 2]);
+        expect(yield* numbers(tab.queue)).toEqual([2]);
+      }),
+    ));
+
+  test("reads a count once, however often it changed, and says that access may have", () =>
+    withHub((hub, { send }) =>
+      Effect.gen(function* () {
+        const before = hub.position();
+        yield* send(
+          ...Array.from({ length: 50 }, () => [
+            inboxNotice,
+            fleetNotice(fleet),
+            accessNotice,
+          ]).flat(),
+          issue(1),
+          fleetNotice(id(6)),
+        );
+        const tab = yield* join(hub, [home], before, true);
+        expect(tab.subscriber.accessRevision).toBe(1);
+        expect(yield* numbers(tab.queue)).toMatchObject([
+          { event: "notificationsChanged" },
+          { event: "channelStatusChanged", fleetId: fleet },
+          "accessChanged",
+          1,
+          { event: "channelStatusChanged", fleetId: id(6) },
+        ]);
+      }),
+    ));
+
+  const burst = (count: number, project = home) =>
+    Array.from({ length: count }, () => issue(1, project));
+  const lost: [string, (tools: Tools) => Effect.Effect<void>][] = [
+    ["it missed more than a stream holds", ({ send }) => send(...burst(65))],
+    [
+      "the notices since then are more than the hub keeps",
+      ({ send }) => send(...burst(4096, other)),
+    ],
+    [
+      "a notice since then is too old to be kept",
+      ({ send, passTime }) =>
+        send(issue(1, other)).pipe(
+          Effect.tap(() => Effect.sync(() => passTime(600_001))),
+          Effect.andThen(send(issue(2, other))),
+        ),
+    ],
+    [
+      "a newer API process sent what this one does not know",
+      ({ send }) => send(JSON.stringify({ organisationId, somethingNew: true })),
+    ],
+    ["nobody listened for a time", ({ loseListener }) => loseListener],
+  ];
+  test.each(lost)("does not resume when %s", (_case, happen) =>
+    withHub((hub, tools) =>
+      Effect.gen(function* () {
+        const before = hub.position();
+        yield* tools.send(...burst(64));
+        expect(yield* join(hub, [home], before)).toMatchObject({ resumed: true });
+        yield* happen(tools);
+        const tab = yield* join(hub, [home], before);
+        expect(tab).toMatchObject({ resumed: false });
+        expect(yield* numbers(tab.queue)).toEqual([]);
+        // From here on it can resume again.
+        expect(yield* join(hub, [home], positionOf(tab))).toMatchObject({ resumed: true });
+      }),
+    ),
+  );
+
+  test("does not resume in another process, or from what is not a position", () =>
+    withHub((hub) =>
+      Effect.gen(function* () {
+        const elsewhere = yield* Effect.promise(async () => {
+          let position: string | null = null;
+          await withHub((another) =>
+            Effect.sync(() => {
+              position = another.position();
+            }),
+          );
+          return position;
+        });
+        const { run, seq } = yield* join(hub, [home]);
+        for (const from of [elsewhere, null, "", "42", `${run}.${seq + 1}.`])
+          expect(yield* join(hub, [home], from)).toMatchObject({ resumed: false });
+      }),
+    ));
+});
+
+for (const engine of ["sqlite", "postgres"] satisfies Engine[]) {
+  describe.skipIf(engine === "postgres" && !testDatabase)(`resuming a stream on ${engine}`, () => {
+    let api: DocumentsStack;
+    let projects: { id: string; key: string }[];
+
+    beforeAll(async () => {
+      api = await documentsStack(engine);
+      const work = await api.initiative("Work");
+      const more = await api.initiative("More");
+      projects = [
+        { ...(await api.project("NAV", work.id)), key: "NAV" },
+        { ...(await api.project("OTH", more.id)), key: "OTH" },
+      ];
+    }, 60_000);
+    afterAll(() => api?.close());
+
+    /** Creates an issue and returns its identifier, once another client has heard of it. */
+    async function change(key: string) {
+      const control = updateEvents(await api.updates(key));
+      expect(await control.next()).toMatchObject({ event: "ready" });
+      const project = projects.find((item) => item.key === key)!;
+      const { identifier } = await api.post<{ identifier: string }>(
+        "/issues",
+        { projectId: project.id, title: "An example", summary: "A summary." },
+        api.admin,
+        201,
+      );
+      while (!JSON.stringify(await control.next()).includes(identifier));
+      await control.close();
+      return identifier;
+    }
+
+    /** The first events of a stream, as many as asked for, and the position after them. */
+    async function events(count: number, project: string, by: Caller, from?: string) {
+      const response = await api.updates(project, by, from);
+      expect(response.status).toBe(200);
+      const stream = updateEvents(response);
+      const received: unknown[] = [];
+      while (received.length < count) received.push(await stream.next());
+      await stream.close();
+      return { received, position: stream.position() };
+    }
+    const issueChanged = (identifier: string) =>
+      expect.objectContaining({
+        event: "issueChanged",
+        data: expect.objectContaining({ identifier }),
+      });
+    const resumed = { event: "ready", data: { resumed: true } };
+    const accessChanged = { event: "accessChanged", data: null };
+    const startOf = async (by: Caller) =>
+      (await api.send("/me", by, "GET")).headers.get("Updates-Position")!;
+
+    test("a page misses nothing between its first read and its stream, or between two streams", async () => {
+      const start = await startOf(api.viewer);
+      const first = await change("NAV");
+      const opened = await events(2, "NAV", api.viewer, start);
+      expect(opened.received).toEqual([resumed, issueChanged(first)]);
+
+      await change("OTH");
+      const quiet = await events(1, "NAV", api.viewer, opened.position);
+      expect(quiet.received).toEqual([resumed]);
+
+      const second = await change("NAV");
+      const renewed = await events(2, "NAV", api.viewer, quiet.position);
+      expect(renewed.received).toEqual([resumed, issueChanged(second)]);
+
+      const unknown = await events(1, "NAV", api.viewer);
+      expect(unknown.received).toEqual([{ event: "ready", data: null }]);
+    });
+
+    test("a client whose access ended meanwhile hears of it, and of nothing that it cannot read", async () => {
+      const start = await startOf(api.viewer);
+      const { position } = await events(1, "NAV&project=OTH", api.viewer, start);
+      const hidden = await change("OTH");
+      const roster = `/initiatives/${(await api.call<{ initiativeId: string }>(200, "/projects/OTH")).initiativeId}/members`;
+      const { version } = await api.call<{ version: number }>(200, roster);
+      await api.call(200, `${roster}/${api.viewer.id}?version=${version}`, api.admin, "DELETE");
+      const seen = await change("NAV");
+
+      const refused = await api.updates("NAV&project=OTH", api.viewer, position);
+      expect(refused.status).toBe(404);
+      expect(await refused.text()).not.toContain(hidden);
+      for (const from of [position, start]) {
+        const { received } = await events(3, "NAV", api.viewer, from);
+        expect(received).toEqual([resumed, accessChanged, issueChanged(seen)]);
+      }
+    });
+
+    test("a client hears of a change of access that sent no notice", async () => {
+      const { position } = await events(1, "NAV", api.viewer, await startOf(api.viewer));
+      const fleetId = crypto.randomUUID();
+      const org = api.organisationId;
+      await api.run(`insert into fleets (id, organisation_id, slug, name)
+        values ('${fleetId}', '${org}', 'example', 'Example fleet')`);
+      await api.run(`insert into fleet_access_grants (organisation_id, fleet_id, user_id, role)
+        values ('${org}', '${fleetId}', '${api.viewer.id}', 'admiral')`);
+      const told = await events(2, "NAV", api.viewer, position);
+      expect(told.received).toEqual([resumed, accessChanged]);
+      const after = await change("NAV");
+      const { received } = await events(2, "NAV", api.viewer, told.position);
+      expect(received).toEqual([resumed, issueChanged(after)]);
+    });
+  });
+}
