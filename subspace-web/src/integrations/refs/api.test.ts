@@ -1,6 +1,7 @@
 import { HttpResponse, http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
+import { fetchDesignProposals } from "@/integrations/decisions/api.ts";
 import { decisionQuery } from "@/integrations/decisions/queries.ts";
 import { issueQuery } from "@/integrations/issues/queries.ts";
 import { problem } from "@/mocks/http.ts";
@@ -164,15 +165,24 @@ describe("apiRefResolver", () => {
     expect(calls).toStrictEqual([50, 10]);
   });
 
-  it("reads at most four records at once where a replica lacks their cards", async () => {
+  it("shares a limit of four with the design check where a replica lacks their cards", async () => {
     const { api, queryClient } = await createPageServices();
     const { promise: held, resolve: release } = Promise.withResolvers<void>();
     let reading = 0;
     let most = 0;
 
+    const items = Array.from({ length: 10 }, (_, index) => ({
+      id: `PLAT-${index + 1}`,
+      status: "proposed",
+      hasChoices: true,
+    }));
+
     answerWithoutCards();
     server.use(
-      http.get("*/api/v1/issues/:reference", async () => {
+      http.get("*/api/v1/decisions", () =>
+        HttpResponse.json({ items, nextCursor: null }),
+      ),
+      http.get(/\/api\/v1\/(?:decisions|issues)\/./u, async () => {
         reading += 1;
         most = Math.max(most, reading);
         await held;
@@ -183,23 +193,27 @@ describe("apiRefResolver", () => {
     );
 
     // Every tile has its own resolver.
-    const tiles = Promise.all(
-      Array.from({ length: 10 }, async (_, index) =>
-        apiRefResolver(
-          api,
-          queryClient,
-        )({ kind: "issue", key: `PLAT-${index + 1}` }),
-      ),
-    );
+    const tile = async (kind: "issue" | "pullRequest", key: string) =>
+      apiRefResolver(api, queryClient)({ kind, key });
+
+    const { signal } = new AbortController();
+    const check = fetchDesignProposals(api, "PLAT-12", signal, true);
 
     await vi.waitFor(() => {
       expect(reading).toBe(4);
     });
+    const tiles = Promise.all(items.map(async ({ id }) => tile("issue", id)));
+
+    // The first is in the tiles' call. Once the second is back, they have asked for their records.
+    await tile("pullRequest", "marsh/tracker#43");
+    await tile("pullRequest", "marsh/tracker#43");
     release();
 
-    await expect(tiles).resolves.toStrictEqual(
-      Array.from({ length: 10 }, () => null),
-    );
+    await expect(tiles).resolves.toStrictEqual(items.map(() => null));
+    await expect(check).resolves.toStrictEqual({
+      approvals: [],
+      incomplete: true,
+    });
     expect(most).toBe(4);
   });
 

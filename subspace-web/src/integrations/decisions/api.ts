@@ -1,7 +1,6 @@
-import { detailsAtOnce, readDecisionCard } from "@/integrations/refs/cards.ts";
+import { readDecisionCard, readDetail } from "@/integrations/refs/cards.ts";
 import { isApiError } from "@/lib/api/errors.ts";
 import { collectPages } from "@/lib/api/pages.ts";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency.ts";
 
 import type { ApiClient } from "@/lib/api/client.ts";
 import type {
@@ -132,22 +131,16 @@ export async function fetchDesignProposals(
     { limit: decisionPageSize },
   );
 
-  const candidates = await Promise.all(
+  const proposals = await Promise.all(
     items
       .filter((item) => item.status === "proposed" && item.hasChoices)
-      .map(async ({ id }) => ({
-        id,
-        card: cards ? await readDecisionCard(api, id) : undefined,
-      })),
-  );
+      .map(async ({ id }) => {
+        const card = cards ? await readDecisionCard(api, id) : undefined;
 
-  const proposals = await mapWithConcurrency(
-    candidates,
-    detailsAtOnce,
-    async ({ id, card }, stop) =>
-      card === undefined
-        ? readInFull(api, id, AbortSignal.any([signal, stop]))
-        : card,
+        return card === undefined
+          ? readDetail(api, async () => readInFull(api, id, signal))
+          : card;
+      }),
   );
 
   const approvals = proposals.flatMap((proposal) => {

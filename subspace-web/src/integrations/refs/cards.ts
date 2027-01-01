@@ -7,7 +7,7 @@ import type { ReferenceCard } from "./types.ts";
 const cardCallLimit = 50;
 
 /** Records to read at once where each one is a request of its own. */
-export const detailsAtOnce = 4;
+const detailsAtOnce = 4;
 
 interface Call {
   readonly references: Set<string>;
@@ -17,7 +17,7 @@ interface Call {
 /** The call each client is still filling. */
 const filling = new WeakMap<ApiClient, Call>();
 
-/** Each tile has a resolver of its own, so they share their client's limit. */
+/** The tiles and the design check of a page share their client's limit. */
 const detailLimits = new WeakMap<
   ApiClient,
   ReturnType<typeof limitConcurrency>
