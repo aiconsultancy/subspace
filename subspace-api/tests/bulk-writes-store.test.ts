@@ -213,8 +213,8 @@ function checkEnrolled(
   for (const issue of enrolled)
     for (const time of [issue.cycleJoinedAt, issue.updatedAt, issue.lastActivityAt])
       expect(time?.getTime(), issue.id).toBeGreaterThanOrEqual(from.getTime());
-  const batch = new Set(batchIssues.map(({ id }) => id));
-  expect(enrolled.filter(({ id, version }) => batch.has(id) && version !== 2)).toEqual([]);
+  // One issue was edited before. Each goes on from its own version.
+  expect(enrolled.map(({ version }) => version).sort()).toEqual([...Array(71).fill(2), 3]);
 }
 
 function checkCycleActivity(

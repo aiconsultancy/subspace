@@ -685,6 +685,17 @@ test("SQLite stops probing after a level fills the move limit", () =>
             children!.params,
           );
           expect(childRows).toHaveLength(500);
+          // With fewer children than the limit, the next level fills only what is left.
+          yield* connection.$client.unsafe(
+            "update issues set parent_id = null where parent_id = ? and number between 1000 and 1002",
+            [ids.root],
+          );
+          statements.length = 0;
+          expect(yield* planning.subtree(ids.org, ids.root, false)).toHaveLength(501);
+          const levels = yield* Effect.forEach(statements.slice(0, -1), ({ sql, params }) =>
+            connection.$client.unsafe<{ id: string }>(sql, params),
+          );
+          expect(levels.map(({ length }) => length)).toEqual([498, 2]);
           const leaf = yield* planning.subtree(ids.org, ids.standalone, false);
           expect(leaf.map(({ id }) => id)).toEqual([ids.standalone]);
           yield* tx
