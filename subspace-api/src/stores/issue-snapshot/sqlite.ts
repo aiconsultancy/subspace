@@ -54,8 +54,19 @@ function labelRows(db: SqliteReader, facts: SnapshotQueries, batch: readonly str
     .orderBy(sql`${sqlite.labels.name} collate binary`, asc(sqlite.labels.id));
 }
 
-export const headRowsQuery = (db: SqliteReader, facts: SnapshotQueries, batch: readonly string[]) =>
-  db.select().from(sqlite.issueActivity).where(facts.newestActivity(batch));
+/** The newest activity of each issue, as PostgreSQL picks it: one step into the index for each. */
+export const headRowsQuery = (db: SqliteReader, organisationId: string, batch: readonly string[]) =>
+  db.select().from(sqlite.issueActivity).where(sql`${sqlite.issueActivity.id} in (select (
+      select entry.id from ${sqlite.issueActivity} as entry
+      where entry.organisation_id = ${sqlite.issues.organisationId}
+        and entry.issue_id = ${sqlite.issues.id}
+        and (entry.kind <> 'comment.created' or entry.data->>'imported' is null)
+      order by entry.created_at desc, entry.id desc limit 1
+    ) from ${sqlite.issues}
+    where ${and(
+      eq(sqlite.issues.organisationId, organisationId),
+      inArray(sqlite.issues.id, [...batch]),
+    )})`);
 
 export function pullRows(
   db: SqliteReader,
@@ -92,7 +103,7 @@ function readSqliteIssueFacts(
     const counts = yield* db.all<SnapshotCount>(
       facts.counts(sqliteReferenceIds, ids, parents, visible),
     );
-    const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, facts, batch));
+    const heads = yield* forBatches(ids, (batch) => headRowsQuery(db, organisationId, batch));
     const projectByIssue = new Map(rows.map(({ issue }) => [issue.id, issue.projectId]));
     const safeActivity = yield* scopeWorkReferencesWith(
       sqliteWorkReferenceStore(db),

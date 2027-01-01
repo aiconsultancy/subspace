@@ -3,11 +3,13 @@ import { sql } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
 import { sqliteReferenceIds } from "../src/db/reference-ids";
+import { Database, databaseLayer } from "../src/db";
 import { openSqlite } from "../src/db/sqlite";
 import * as sqlite from "../src/db/sqlite-schema";
-import { snapshotCountsPostgres } from "../src/stores/issue-snapshot/postgres";
+import { readPostgresHeads, snapshotCountsPostgres } from "../src/stores/issue-snapshot/postgres";
 import { snapshotQueries } from "../src/stores/issue-snapshot/query";
 import { headRowsQuery } from "../src/stores/issue-snapshot/sqlite";
+import { isolatedDatabase, testDatabase } from "./entra-stack";
 import { isolatedSqliteDatabase, withSqlite } from "./local-sqlite";
 
 const ORG = "00000000-0000-4000-8000-000000000001";
@@ -22,8 +24,7 @@ describe("SQLite issue snapshot headRows query plan", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const db = yield* openSqlite(path);
-            const facts = snapshotQueries(sqlite, ORG);
-            const built = headRowsQuery(db, facts, [ISSUE_A, ISSUE_B]).toSQL();
+            const built = headRowsQuery(db, ORG, [ISSUE_A, ISSUE_B]).toSQL();
             return yield* db.$client.unsafe<{ readonly detail: string }>(
               `EXPLAIN QUERY PLAN ${built.sql}`,
               built.params,
@@ -42,6 +43,41 @@ describe("SQLite issue snapshot headRows query plan", () => {
     }
   });
 });
+
+type Plan = {
+  readonly "Node Type": string;
+  readonly "Relation Name"?: string;
+  readonly "Index Name"?: string;
+  readonly Plans?: readonly Plan[];
+};
+
+test.skipIf(!testDatabase)(
+  "PostgreSQL steps into the head index from each issue and reads no other activity",
+  async () => {
+    const { client, url, drop } = await isolatedDatabase("issue_snapshot_plan");
+    try {
+      const built = await Effect.runPromise(
+        Effect.map(Database, (db) => readPostgresHeads(db, ORG, [ISSUE_A, ISSUE_B]).toSQL()).pipe(
+          Effect.provide(databaseLayer(url, 1)),
+        ),
+      );
+      // The tables are empty, so without this a scan would do for any form.
+      await client.query("set enable_seqscan = off; set enable_bitmapscan = off");
+      const explained = await client.query(`explain (format json) ${built.sql}`, built.params);
+      const reads: string[] = [];
+      const walk = (node: Plan, above: readonly string[]) => {
+        const path = [...above, node["Node Type"]];
+        if (node["Relation Name"] === "issue_activity")
+          reads.push([...path.slice(-3), node["Index Name"]].join(" > "));
+        for (const child of node.Plans ?? []) walk(child, path);
+      };
+      walk(explained.rows[0]["QUERY PLAN"][0].Plan, []);
+      expect(reads).toEqual(["Nested Loop > Limit > Index Scan > issue_activity_head_idx"]);
+    } finally {
+      await drop();
+    }
+  },
+);
 
 test("SQLite finds the blockers and the parents of a page by their IDs", () =>
   withSqlite((db) =>

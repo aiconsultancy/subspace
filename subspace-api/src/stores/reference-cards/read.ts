@@ -370,7 +370,7 @@ export const readReferenceCards = (member: Member, keys: ReferenceKeys) =>
                 ),
                 progress: (ids) =>
                   readSqliteIssueProgress(tx, member.organisationId, ids, projects ?? undefined),
-                heads: (ids) => headRowsQuery(tx, snapshots, ids),
+                heads: (ids) => headRowsQuery(tx, member.organisationId, ids),
                 pulls: (ids) => pullRows(tx, snapshots, ids, policy !== null),
                 people: (ids) => mentionPeopleSqlite(tx, member.organisationId, ids),
                 uploads,

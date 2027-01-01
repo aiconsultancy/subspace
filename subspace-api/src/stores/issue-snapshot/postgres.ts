@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getColumns, inArray, isNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import { postgresIdArray } from "../../db/reference-ids";
@@ -45,7 +45,6 @@ const tables = {
   labels,
   comments,
   todos,
-  issueActivity,
   issueRelations,
   states,
   pullRequestLinks,
@@ -61,12 +60,31 @@ export const snapshotCountsPostgres = (
   visible: ReadableProjects | undefined,
 ) => snapshotQueries(tables, organisationId).counts(postgresIdArray, ids, parents, visible);
 
-/** The newest activity of each issue. Its `data` is not scoped to the reader yet. */
-export const readPostgresHeads = (db: PgDatabase, organisationId: string, ids: readonly string[]) =>
-  db
+/**
+ * The newest activity of each issue, by creation time and then ID. The import of a comment is not
+ * one. Each issue takes one step from the end of its own entries in the index; to compare all
+ * entries of a busy issue takes far longer. Its `data` is not scoped to the reader yet.
+ */
+export function readPostgresHeads(db: PgDatabase, organisationId: string, ids: readonly string[]) {
+  const head = db
     .select()
     .from(issueActivity)
-    .where(snapshotQueries(tables, organisationId).newestActivity(ids));
+    .where(
+      and(
+        eq(issueActivity.organisationId, issues.organisationId),
+        eq(issueActivity.issueId, issues.id),
+        sql`(${issueActivity.kind} <> 'comment.created' or ${issueActivity.data}->>'imported' is null)`,
+      ),
+    )
+    .orderBy(desc(issueActivity.createdAt), desc(issueActivity.id))
+    .limit(1)
+    .as("head");
+  return db
+    .select(getColumns(head))
+    .from(issues)
+    .crossJoinLateral(head)
+    .where(and(eq(issues.organisationId, organisationId), inArray(issues.id, ids)));
+}
 
 export function readPostgresPulls(
   db: PgDatabase,

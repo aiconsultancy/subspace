@@ -13,7 +13,6 @@ type Tables = Pick<
   | "labels"
   | "comments"
   | "todos"
-  | "issueActivity"
   | "issueRelations"
   | "states"
   | "pullRequestLinks"
@@ -42,7 +41,6 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     labels,
     comments,
     todos,
-    issueActivity,
     issueRelations,
     states,
     pullRequestLinks,
@@ -121,22 +119,8 @@ export function snapshotQueries(schema: Tables, organisationId: string) {
     `;
   };
 
-  /**
-   * The newest activity of each issue, by creation time and then ID. The import of a comment is
-   * not one. Each issue takes one step from the end of its own entries in the index; to compare
-   * all entries of a busy issue takes far longer.
-   */
-  const newestActivity = (ids: readonly string[]) => sql`${issueActivity.id} in (select (
-      select entry.id from ${issueActivity} as entry
-      where entry.organisation_id = ${issues.organisationId} and entry.issue_id = ${issues.id}
-        and (entry.kind <> 'comment.created' or entry.data->>'imported' is null)
-      order by entry.created_at desc, entry.id desc limit 1
-    ) from ${issues}
-    where ${and(eq(issues.organisationId, organisationId), inArray(issues.id, [...ids]))})`;
-
   return {
     counts,
-    newestActivity,
     labels: {
       join: and(eq(labels.organisationId, organisationId), eq(labels.id, issueLabels.labelId)),
       filter: (ids: readonly string[]) => issueScope(issueLabels, ids),
