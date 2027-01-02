@@ -2608,6 +2608,29 @@ The guard uses the fleet's loopback CLIProxyAPI management route. When the
 installed Stargate supports `usage collect`, fleets without Slack quota
 reports or a paired CLIProxyAPI management panel use a snapshot.
 `subspace-fleet-usage-collect.timer` runs the collector once a minute.
+On a fleet with the collector, an install, upgrade or restore with systemd
+then runs it and waits up to 45 seconds for a run that read the proxy's
+account list and published it as a new snapshot file, not only one that
+exited cleanly. This does not show that Claude or Codex answered, or that
+anyone has signed in. If no run does, it warns that the guard keeps its last
+state until a reading works, so it can neither start nor lift a pause; the
+install still succeeds. The whole check, its warnings included, ends after at
+most a minute. To find the cause, run
+`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-usage-collect.service -u subspace-fleet-proxy.service`.
+"Could not publish usage snapshot" means the collector could not write its
+file; "Usage snapshot published" without a reading means it ran but could not
+read the proxy, so look at the proxy's lines. It also looks like that when the
+proxy has more than 10 accounts to read, which Stargate does not read at all;
+the proxy's lines then say nothing. With the collector, Stargate
+needs `/var/lib/subspace-fleet/usage-guard/quota.json` to be a regular file
+with a single link, where v0.57.0 followed a symbolic link. It also refuses
+the file if any directory above it, from `/` down, is a symbolic link (such
+as `/var/lib` moved to another disk), is writable by its group or by everyone,
+or is owned by anyone but root or the gateway's user. The same check warns
+once, about the first of these paths that breaks the rule. The gateway then
+logs "Usage guard could not update its quota policy", which
+`sudo journalctl --namespace=subspace-fleet -u subspace-fleet-gateway.service`
+shows.
 The installer pins and installs the Stargate code as root. The collector
 runs as the proxy UID, which owns the OAuth
 files. CLIProxyAPI offers no scoped management key. The proxy user owns
@@ -3034,9 +3057,27 @@ subspace-github-officer merge --repo REPOSITORY_KEY --pr NUMBER --expected-head 
 ```
 
 Claude captains use the same operation through `github_officer.operate`.
+Who may merge what depends on the installed Stargate:
+
+- **v0.58.0 and later**: a captain may merge only another registered
+  captain's pull request, or one from a trusted App in `peerMergeAuthors`
+  (below), such as a remote captain or the Chief Engineer's App, never its
+  own. Stargate no longer checks for a human approval: GitHub's branch rules
+  are the only place one is required, so an operator who wants one must
+  require reviews there. Stargate still checks the head, the target branch
+  and that the pull request is mergeable.
+  A fleet with one captain has nobody to merge its pull requests: a person
+  merges them, or another fleet's captain does, once that fleet's own
+  `peerMergeAuthors` names this captain's App for the repository and lets its
+  captain merge there. Captains are told to hand each of their own pull
+  requests to another captain who is allowed to merge it into its target
+  branch, or to a person.
+- **v0.57.0 and earlier**: a captain may merge only its own App's pull request,
+  and only after a human approved the exact head.
+
 Existing OpenCode sessions can also use the original `subspace-github gh pr merge`
 wrapper for `captainMergeRepositories`. It enforces the checkout, squash method
-and full reviewed head SHA.
+and full reviewed head SHA, but checks neither the author nor an approval.
 
 **Cross-fleet peer merge authors.** In `fleet.json`, set
 `githubPolicy.peerMergeAuthors` to a map such as
@@ -3047,8 +3088,8 @@ numeric ID of its bot user (the pull request's `user.id`, not the App or
 installation ID). List at most 20 distinct Apps and bot user IDs per
 repository, none of them local officer Apps. Setup requires a Stargate adapter
 that supports `trustedRemoteAuthors` when any authors are listed. No remote
-credentials are installed. Self-merge stays refused and the existing review
-and check requirements still apply.
+credentials are installed. The officer `merge` operation still refuses a
+captain's own pull request; GitHub's branch rules still apply.
 
 Use the full SHA the captain reviewed and check the repository's approval
 and CI requirements first. The helper scopes the installation token to that
@@ -4966,6 +5007,7 @@ run `python3 -B subspace-installer/tests/policy_test.py`,
 `python3 -B subspace-installer/tests/headscale_test.py`,
 `python3 -B subspace-installer/tests/private_network_test.py`,
 `python3 -B subspace-installer/tests/sessions_test.py`,
+`python3 -B subspace-installer/tests/usage_check_test.py`,
 `python3 -B subspace-installer/tests/crew_mapping_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_test.py`,
 `python3 -B subspace-installer/tests/fleet_job_push_test.py`,

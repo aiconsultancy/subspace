@@ -9,7 +9,7 @@ import sys
 from agent_files import MAX_BYTES, agent_directory, write_private
 import agentsview
 import crew_mapping
-from github_policy import officer_github_repositories
+from github_policy import officer_github_repositories, trusted_merge_authors
 from installer_io import APP
 import screenshots
 import suco
@@ -471,8 +471,13 @@ def liaison_documents(cfg, person, values, home, has_tracker):
             "claudePrompt": instructions + "\n" + skills["fleet-captain"].partition("\n---\n")[2]}
 
 
-def role_documents(cfg, person, references, home, *, flint=False, pr_close=False):
-    """Instructions and skills for an officer, plus a system prompt per crew member it hosts."""
+def role_documents(cfg, person, references, home, *, flint=False, features=None):
+    """Instructions and skills for an officer, plus a system prompt per crew member it hosts. features are the
+    installed Stargate's (runtime.STARGATE_FEATURES), or None for none, because the GitHub text depends on them:
+    pr_close offers pr-close; merge_target lets a captain merge into a named target (mergeTargets), which an older
+    Stargate ignores; peer_merge lets a captain merge only another captain's pull request, never its own."""
+    has = features.has if features is not None else (lambda _name: False)
+    peer_merges = has("peer_merge")
     role = person["role"].replace("_", "-")
     api = cfg.get("api") or {}
     has_tracker = api.get("agentMcpUrl") or api.get("enrolment")
@@ -518,7 +523,7 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
         ) + BRIEFING_GUIDANCE
     guard_status = "on" if (cfg.get("usageGuard") or {}).get("enabled") else "off"
     values["guardStatus"] = f"The automated usage guard is {guard_status} for this fleet."
-    github_ops = github_officer_operations(cfg, person, pr_close=pr_close)
+    github_ops = github_officer_operations(cfg, person, pr_close=has("pr_close"))
     claude = (person.get("harness") or {}).get("type") == "claude-sdk"
     github_tool = "`github_officer.operate`" if claude else "`subspace-github-officer`"
     pull_request = (f"Open the pull request with {github_tool}, using `pr-create`." if "pr-create" in github_ops
@@ -619,8 +624,12 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
                 "the issue key and what prevented you from confirming it. A tracker's state follows its direct "
                 "children, so verify that state after closing the last open child.\n"
             )
+    # The instructions name merging only for repositories the installed Stargate can merge in; permissions and policy
+    # are not changed here.
+    merge_repos = person.get("mergeCheckouts", {}) | (person.get("mergeTargets", {}) if has("merge_target") else {})
+    listed_ops = [operation for operation in github_ops if operation != "merge" or merge_repos]
     if github_ops and (not claude or person["role"] == "captain"):
-        names = ", ".join(f"`{name}`" for name in github_ops)
+        names = ", ".join(f"`{name}`" for name in listed_ops)
         repository_option = "its `repo` field" if claude else "`--repo`"
         instructions += (
             "\n## GitHub repository operations\n\n"
@@ -637,15 +646,29 @@ def role_documents(cfg, person, references, home, *, flint=False, pr_close=False
             )
     if person.get("delegatesCoding"):
         instructions += DELEGATE_GUIDANCE
-    if "merge" in github_ops:
-        merge_repos = person.get("mergeCheckouts", {}) | person.get("mergeTargets", {})
+    if "merge" in listed_ops:
         repos = ", ".join(f"`{name}`" for name in merge_repos)
         expected_head = "the `expected-head` field" if claude else "`--expected-head`"
+        whose, own = (("other captains' pull requests",
+                       "Never merge your own pull request: hand it to another captain who is allowed to merge it into "
+                       "its target branch, or to a person if there is none, with its URL and full head SHA.")
+                      if peer_merges else ("pull requests", "Handle the merge yourself."))
+        # With peer_merge, the Apps githubPolicy.peerMergeAuthors names (remote captains, the Chief Engineer's App) are
+        # trusted authors too, as the registry's trustedRemoteAuthors says.
+        trusted = {key: [author["app"] for author in rows]
+                   for key, rows in trusted_merge_authors(cfg, merge_repos).items()} if peer_merges else {}
+        if len(trusted) == 1:
+            (key, apps), = trusted.items()
+            own += (f" In `{key}` you may also merge pull requests from these trusted GitHub Apps: "
+                    + ", ".join(f"`{app}`" for app in apps) + ".")
+        elif trusted:
+            listed = (f"in `{key}`, " + ", ".join(f"`{app}`" for app in apps) for key, apps in trusted.items())
+            own += " You may also merge pull requests from these trusted GitHub Apps: " + "; ".join(listed) + "."
         instructions += (
             "\n## Merging pull requests\n\n"
-            f"You may squash-merge pull requests from the root of your own checkout of {repos}. "
+            f"You may squash-merge {whose} from the root of your own checkout of {repos}. "
             f"Check repository approvals and CI first, then use the `merge` operation in {github_tool}. "
-            f"Pass the full SHA you reviewed in {expected_head}. Handle the merge yourself.\n"
+            f"Pass the full SHA you reviewed in {expected_head}. {own}\n"
         )
     if role == "captain" and person.get("crew") and (review := cfg.get("captainReviewPeers")):
         instructions += (

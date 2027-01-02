@@ -54,7 +54,7 @@ import fleet_records
 import fleet_checkout
 import fleet_job
 import irc_accounts
-from github_policy import github_repository, github_repository_key, officer_github_repositories
+from github_policy import github_repository, github_repository_key, officer_github_repositories, trusted_merge_authors
 import memory
 import mockups
 import nett_install
@@ -71,6 +71,7 @@ import standard_channels
 import stargate_source as stargate_source_tools
 from stargate_source import Feature, StargateFeatures
 import toolchains
+import usage_check
 import fleet_sections
 from engineer_trust import read_trusted
 from fleet_sections import (ERGO_ACCOUNT, GATEWAY_UNIT, RETIRED_UNITS, STARGATE_API_PORT,
@@ -2599,7 +2600,6 @@ def configure_github_officer_tools(cfg, source, homes):
     registry = {}
     repositories = officer_github_repositories(cfg)
     workflow_repos = {repository.lower() for repository in cfg.get("workflowRepositories", [])}
-    peer_authors = cfg.get("peerMergeAuthors", {})
     for person in cfg["members"]:
         app = person.get("githubApp")
         if not app or not repositories:
@@ -2617,8 +2617,8 @@ def configure_github_officer_tools(cfg, source, homes):
                 row["mergeTarget"] = {"checkout": str(home / "workspace" / key), "base": branch}
             elif person.get("mergeCheckouts", {}).get(key) == f"{owner}/{name}":
                 row["mergeCheckout"] = str(home / "workspace" / key)
-            if ("mergeTarget" in row or "mergeCheckout" in row) and repository in peer_authors:
-                row["trustedRemoteAuthors"] = peer_authors[repository]
+            if ("mergeTarget" in row or "mergeCheckout" in row) and (authors := trusted_merge_authors(cfg, [key])):
+                row["trustedRemoteAuthors"] = authors[key]
             repos[key] = row
         registry["ss-" + person["id"]] = {
             "home": str(home), "role": person["role"], "login": app["botLogin"],
@@ -2818,6 +2818,13 @@ STARGATE_FEATURES = {
     "officer_model": Feature(IRC_SCHEMA, "officerModel: Schema.optional"),
     "engineer_probe": Feature(IRC_SCHEMA, "engineerProbe: Schema.optional"),
     "pr_close": Feature("scripts/github-officer.ts", '"pr-close": ['),
+    # stargate#496: a captain merges only another captain's pull request (#497 then drops the approval check). It
+    # only chooses the captain's merge instructions (render_fleet), never a requirement.
+    "peer_merge": Feature("scripts/github-review.ts", "Ask a different registered captain to merge this PR"),
+    # stargate#480: a captain may merge into a named target (captainMergeTargets); older releases ignore it. The
+    # adapter moved to the plugin in #481. Like peer_merge, it only chooses the captain's instructions.
+    "merge_target": Feature("plugins/opencode/github/local-app.ts", "mergeTarget: Schema.optionalKey",
+                            ("scripts/github-local-app.ts",)),
     "peer_merge_authors": Feature("plugins/opencode/github/local-app.ts",
                                   "trustedRemoteAuthors: Schema.optionalKey", also=(
                                       ("plugins/opencode/github/local-app.ts", "policy.trustedRemoteAuthors ="),)),
@@ -4072,6 +4079,29 @@ def usage_collector_units(cfg, source, management_key, stage, account):
         "", "[Install]", "WantedBy=timers.target", "",
     ]), 0o644)
     return USAGE_COLLECTOR_UNITS
+
+
+def usage_gateway_uid():
+    """The primary gateway's user ID, which may own the guard's state directories, or None if it is not known."""
+    try:
+        return pwd.getpwnam(next(check.user for check in gateway_record() or () if check.primary)).pw_uid
+    except (OSError, KeyError, StopIteration, Invalid):
+        return None
+
+
+def check_usage_collection():
+    """The first quota reading after an install (usage_check.check), when the collector is installed: it only
+    warns. The verb limits itself in time first (usage_check.limit_to)."""
+    service = USAGE_COLLECTOR_UNITS[0]
+    try:
+        if service not in fleet_sections.decode_unit_list(UNITS.read_text())[0]:
+            return True
+    except (OSError, ValueError):
+        return True
+    state = usage_guard_file()
+    return usage_check.check(collector=service, proxy=f"{PREFIX}proxy.service", snapshot=USAGE_SNAPSHOT,
+                             state_file=state, directories=(*reversed(state.parent.parents), state.parent),
+                             gateway_uid=usage_gateway_uid())
 
 
 def activate_proxy():
@@ -5933,7 +5963,6 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
     write(OFFICER_EXPORT_TMPFILES, f"e {STATE}/file-exports/* - - - 30d -\n", 0o644)
     install_screenshots(cfg)
     flint = cfg["screenshots"] and screenshots.flint_ready(screenshots.pins())
-    pr_close = source.has("pr_close")
     homes = {}
     documents = {}
     for person in cfg["members"]:
@@ -5949,7 +5978,7 @@ def render_fleet(cfg, extra, source, prune, *, install: bool, request_stage=None
         if mockups.enabled(cfg, person):
             run("mkdir", "-p", "-m", "700", "--", mockups.staging(home), user=user)
         references = STATE / "references" / agent_id if cfg["repositories"] else None
-        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, pr_close=pr_close)
+        documents[agent_id] = role_documents(cfg, person, references, home, flint=flint, features=source)
         if enrolled(cfg) and not person.get("humanControlled"):
             add_request_guidance(documents[agent_id], [SUBSPACE_REQUEST.name])
         subprocess.run(
@@ -6599,6 +6628,30 @@ def write_prepare_stage(stage, cfg, config, private, inputs):
         write_private(stage / "irc-certs" / f"{member_id}.pem", bundle.encode("ascii"))
 
 
+def captain_merge_lines(cfg, source):
+    """The plan's lines for captain squash merges; a named target on a Stargate without merge_target is ignored."""
+    lines = []
+    if repos := cfg["captainMergeRepositories"]:
+        lines.append(f"Captain squash merges enabled for {', '.join(repos)}. "
+                     "Each captain needs a GitHub App with Contents write.")
+    for repo, branch in cfg["captainMergeTargets"].items():
+        lines.append(f"Captain squash merges enabled for {repo} into {branch}. "
+                     "Each captain needs a GitHub App with Contents write." if source.has("merge_target") else
+                     f"Captain squash merges for {repo} into {branch} are configured, but this Stargate ignores "
+                     "captainMergeTargets, so captains cannot merge there.")
+    return lines
+
+
+def peer_merge_rule(cfg, source):
+    """The selected Stargate's merge rule as a line of its own, for a fleet whose captains merge and a Stargate with
+    peer_merge (stargate#496, #497); else None."""
+    if (cfg["captainMergeRepositories"] or cfg["captainMergeTargets"]) and source.has("peer_merge"):
+        return ("Captain squash merges: a captain can merge only another captain's pull request, or one from a "
+                "trusted App in githubPolicy.peerMergeAuthors. Stargate no longer checks for a human approval, so "
+                "require reviews in GitHub's branch rules if a person must approve.")
+    return None
+
+
 def print_plan(cfg, saved_config, bundles, source, managed):
     count = sum(len(person["crew"]) for person in cfg["members"])
     print(f"Fleet {cfg['slug']} has {len(cfg['members']) - 1} captains, {count} crew and one rear admiral. "
@@ -6651,12 +6704,10 @@ def print_plan(cfg, saved_config, bundles, source, managed):
         print(line)
     if line := captain_tools_line(cfg):
         print(line)
-    if repos := cfg["captainMergeRepositories"]:
-        print(f"Captain squash merges enabled for {', '.join(repos)}. "
-              "Each captain needs a GitHub App with Contents write.")
-    for repo, branch in cfg["captainMergeTargets"].items():
-        print(f"Captain squash merges enabled for {repo} into {branch}. "
-              "Each captain needs a GitHub App with Contents write.")
+    for line in captain_merge_lines(cfg, source):
+        print(line)
+    if rule := peer_merge_rule(cfg, source):
+        print(rule)
     for repo, authors in cfg.get("peerMergeAuthors", {}).items():
         print(f"Trusted remote captain Apps for {repo}: {', '.join(author['app'] for author in authors)}.")
     for person in cfg["members"]:
@@ -7543,6 +7594,10 @@ def install_prepare(options):
     with boundary:
         checked = checked_install(options, preparing=True, **restore)
     require(checked.inputs is not None, "Prepare needs verified host inputs.")
+    if not restore and (rule := peer_merge_rule(checked.cfg, checked.features)):
+        # A real install, upgrade or guided setup prepares without showing a plan, so the operator learns the selected
+        # Stargate's merge rule here; a restore adds nothing new.
+        print(rule)
     write_prepare_stage(options.stage, checked.cfg, checked.config, checked.private, checked.inputs)
     if checked.cfg["engineer"]:
         (options.stage / "engineer-enabled").touch()
@@ -7870,6 +7925,9 @@ def run_command(verb, tail):
         print(f"{PREFIX}{PREVIEW_PUBLISHER}.service")
     elif verb == "collector-units":
         print(*USAGE_COLLECTOR_UNITS, sep="\n")
+    elif verb == "check-usage-collection":
+        usage_check.limit_to(usage_check.LIMIT)
+        check_usage_collection()
     elif verb == "activate-proxy":
         activate_proxy()
     elif verb == "share-previews":

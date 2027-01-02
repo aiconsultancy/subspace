@@ -37,6 +37,8 @@ MOVED = (
     ("engineer_rule=/etc/sudoers.d/ss-fleet-engineer", 'engineer_rule="$TRACE_ROOT/sudoers.d/ss-fleet-engineer"'),
     ("/usr/local/bin/subspace-fleetctl", '"$TRACE_ROOT/bin/subspace-fleetctl"'),
     ("/etc/systemd/system", "$TRACE_ROOT/systemd"),
+    ("/etc/needrestart", "$TRACE_ROOT/needrestart"),
+    ("/etc/apt", "$TRACE_ROOT/apt"),
     ("/proc/1/comm", '"$TRACE_ROOT/comm"'),
     ("(( EUID == 0 ))", "true"),
 )
@@ -118,8 +120,10 @@ elif script == "runtime.py" and verb == "render":
     etc, systemd = Path(root) / "etc", Path(root) / "systemd"
     units = os.environ["TRACE_UNITS"].split() + os.environ["TRACE_ENGINEER_UNITS"].split()
     (etc / "units").write_text("".join(unit + "\n" for unit in units))
+    oneshots = os.environ.get("TRACE_ONESHOT", "").split()  # Timer jobs, which runtime renders with no [Install].
     for unit in units:
-        (systemd / unit).write_text(f"[Unit]\nDescription={unit}\n\n[Install]\nWantedBy=multi-user.target\n")
+        install = "" if unit in oneshots else "\n[Install]\nWantedBy=multi-user.target\n"
+        (systemd / unit).write_text(f"[Unit]\nDescription={unit}\n{install}")
 elif name == "dpkg":
     print("amd64")
 elif name == "dpkg-query":

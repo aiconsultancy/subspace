@@ -9,6 +9,7 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -247,6 +248,17 @@ class Refusals(unittest.TestCase):
                 self.assert_untouched(run, message)
                 self.assertIn("The restore stopped before changing anything.", run["stderr"])
                 self.assertNotIn('"extra"', run["stderr"] + run["stdout"])
+
+
+class TraceSandbox(unittest.TestCase):
+    def test_the_traced_install_sh_names_no_host_path_it_could_write(self):
+        """Every path under /etc, /usr/local or /var that install.sh names in code is moved into the trace's sandbox
+        (install_trace.MOVED), so a traced run never writes to the machine running the tests."""
+        script = (TREE / "install.sh").read_text()
+        for old, new in install_trace.MOVED:
+            script = script.replace(old, new)
+        code = "\n".join(line.split(" #", 1)[0] for line in script.splitlines() if not line.lstrip().startswith("#"))
+        self.assertEqual(re.findall(r"(?<![\w$}/.-])(?:/etc|/usr/local|/var)/[^\s\"')]*", code), [])
 
 
 class RestoreRun(unittest.TestCase):

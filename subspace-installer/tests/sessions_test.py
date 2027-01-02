@@ -431,6 +431,8 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         self.start(patch.object(runtime, "OFFICER_EXPORT_TMPFILES",
                                 root / "tmpfiles.d" / runtime.OFFICER_EXPORT_TMPFILES.name))
         self.start(patch.object(runtime.mockups, "TMPFILES", root / "tmpfiles.d" / "preview.conf"))
+        self.start(patch.object(runtime.nett_install, "TMPFILES",
+                                root / "tmpfiles.d" / runtime.nett_install.TMPFILES.name))
         self.start(patch.object(runtime.mockups, "SOCKETS", root / "run" / "previews"))
         self.real_write = runtime.write
         self.real_install_toolchains = runtime.install_toolchains
@@ -512,7 +514,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
 
     def test_local_render_cleans_up_only_inside_the_fixture(self):
         stale = (runtime.AGENT_TMPFILES, runtime.SUBSPACE_REQUEST,
-                 runtime.APP / "bin" / runtime.crew_mapping.COMMAND)
+                 runtime.APP / "bin" / runtime.crew_mapping.COMMAND, runtime.nett_install.TMPFILES)
         for path in stale:
             self.assertTrue(path.is_relative_to(self.root.name), path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -2280,10 +2282,7 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
         (self.state / "engine.seed").write_text("00" * 32 + "\n")
         rendered = {}
         for mode, (config, secrets) in self.fleets().items():
-            for path in sorted(Path(self.root.name).rglob("*"), reverse=True):
-                if path.is_file() and path.name != "engine.seed":
-                    path.unlink()
-            runtime.subprocess.run.reset_mock()
+            self.fresh_fleet()
             rendered[mode] = self.render_mode(config, secrets)
         if os.environ.get("SUBSPACE_UPDATE_GOLDEN") == "1":
             GOLDEN.parent.mkdir(exist_ok=True)
@@ -2293,6 +2292,42 @@ class InstalledFleet(setup_stubs.OfflineStargateTest):
             self.assertEqual(sorted(rendered[mode]), sorted(golden[mode]), mode)
             for name, text in golden[mode].items():
                 self.assertEqual(rendered[mode][name], text, f"{mode}: {name}")
+
+    def fresh_fleet(self):
+        """Remove what the last render wrote and the calls it recorded, so the next render installs a new fleet; the
+        engine seed stays."""
+        for path in sorted(Path(self.root.name).rglob("*"), reverse=True):
+            if path.is_file() and path.name != "engine.seed":
+                path.unlink()
+        runtime.subprocess.run.reset_mock()
+
+    def test_a_merging_captain_is_told_the_installed_stargate_s_rule(self):
+        """A captain with a GitHub App in a captainMergeRepositories repository, rendered with and without Stargate's
+        peer-merge rule: the instructions written for it say which pull requests it may merge."""
+        config, secrets = self.fleets()["plain-names"]
+        config["githubPolicy"] = {"captainMergeRepositories": ["example/project"]}
+        config["captains"][0]["githubApp"] = {"appId": 1, "installationId": 2, "clientId": "fixture-client",
+                                              "botLogin": "fixture[bot]", "botId": 3}
+        common = ("Check repository approvals and CI first, then use the `merge` operation in "
+                  "`subspace-github-officer`. Pass the full SHA you reviewed in `--expected-head`. ")
+        expected = {
+            False: "You may squash-merge pull requests from the root of your own checkout of `project`. " + common
+                   + "Handle the merge yourself.",
+            True: "You may squash-merge other captains' pull requests from the root of your own checkout of `project`. "
+                  + common + "Never merge your own pull request: hand it to another captain who is allowed to merge "
+                  "it into its target branch, or to a person if there is none, with its URL and full head SHA.",
+        }
+        for supported, paragraph in expected.items():
+            self.fresh_fleet()
+            with self.subTest(peer_merge=supported), feature("peer_merge", supported):
+                self.render_mode(config, secrets)
+                written = [json.loads(call.kwargs["input"])["instructions"]
+                           for call in runtime.subprocess.run.call_args_list
+                           if call.args and call.args[0][:3] == ["runuser", "-u", "ss-ouzel"]
+                           and call.args[0][-1] == "role"]
+                self.assertTrue(written)
+                self.assertEqual({text.split("\n## Merging pull requests\n\n", 1)[1].split("\n", 1)[0]
+                                  for text in written}, {paragraph})
 
     def test_the_plain_names_delegate_captain_cannot_publish_through_fleet_job_and_its_crew_can(self):
         """The installed policy of the example fleet as set up now: its captain with crew delegates, so its server's
