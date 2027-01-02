@@ -66,25 +66,26 @@ impl Access {
 
 /// The process has one signed-in account, and so one access.
 #[cfg(not(test))]
-fn access() -> &'static Access {
+fn with_access<T>(read: impl FnOnce(&Access) -> T) -> T {
     static ACCESS: Access = Access::new();
-    &ACCESS
+    read(&ACCESS)
 }
 
 #[cfg(test)]
-use tests::access;
+use tests::with_access;
 
 /// Changes when the API tells the desktop to discard the current project access.
 pub fn access_revision() -> u64 {
-    access().revision.load(Ordering::Acquire)
+    with_access(|access| access.revision.load(Ordering::Acquire))
 }
 
 pub(crate) fn project_access_changed() {
-    let access = access();
-    access.revision.fetch_add(1, Ordering::AcqRel);
-    if let Ok(mut verified) = access.verified.lock() {
-        *verified = None;
-    }
+    with_access(|access| {
+        access.revision.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut verified) = access.verified.lock() {
+            *verified = None;
+        }
+    });
     if let Some(service) = DESKTOP.get() {
         for board in [Source::Issues, Source::Decisions, Source::Projects] {
             service.visibility_changed(board.id());
@@ -136,19 +137,22 @@ pub fn rebind(source: Source) -> Option<u64> {
 
 fn current_scope(scope: &Scope) -> bool {
     let generation = signed_in_generation();
-    access().verified.lock().is_ok_and(|verified| {
-        verified
-            .as_ref()
-            .filter(|identity| {
-                Some(identity.generation) == generation && identity.revision == access_revision()
-            })
-            .and_then(|identity| identity.scope.as_ref())
-            .is_some_and(|current| {
-                current.app == scope.app
-                    && current.endpoint == scope.endpoint
-                    && current.tenant == scope.tenant
-                    && current.account == scope.account
-            })
+    with_access(|access| {
+        access.verified.lock().is_ok_and(|verified| {
+            verified
+                .as_ref()
+                .filter(|identity| {
+                    Some(identity.generation) == generation
+                        && identity.revision == access_revision()
+                })
+                .and_then(|identity| identity.scope.as_ref())
+                .is_some_and(|current| {
+                    current.app == scope.app
+                        && current.endpoint == scope.endpoint
+                        && current.tenant == scope.tenant
+                        && current.account == scope.account
+                })
+        })
     })
 }
 
@@ -214,7 +218,7 @@ impl Cache {
         if client.service() == crate::Backend::Nett && client.organisation().is_none() {
             return None;
         }
-        let scope = identity(client, &service, source, generation)?;
+        let scope = with_access(|access| identity(access, client, &service, source, generation))?;
         // Repeat the activation only when necessary. A policy change can
         // retire the old lease and move the board back to an unbound store.
         let lease = service
@@ -337,10 +341,16 @@ fn desktop_service() -> Option<Service> {
 #[cfg(test)]
 mod tests;
 
-fn identity(client: &Client, service: &Service, source: Source, generation: u64) -> Option<Scope> {
+fn identity(
+    access: &Access,
+    client: &Client,
+    service: &Service,
+    source: Source,
+    generation: u64,
+) -> Option<Scope> {
     client.current().ok()?;
     let revision = access_revision();
-    if let Some(identity) = access()
+    if let Some(identity) = access
         .verified
         .lock()
         .ok()?
@@ -361,7 +371,7 @@ fn identity(client: &Client, service: &Service, source: Source, generation: u64)
         tenant: client.organisation().unwrap_or_default().to_owned(),
         account: me.user_id,
     });
-    let mut verified = access().verified.lock().ok()?;
+    let mut verified = access.verified.lock().ok()?;
     if revision != access_revision() {
         return None;
     }
