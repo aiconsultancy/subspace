@@ -37,6 +37,9 @@ run = "bash scripts/run-app.sh"
 
 [tasks.capture]
 description = "macOS/Linux screenshots from an isolated debug capture build with fixture data"
+# uv runs scripts/capture.py. Only this task needs it, so `mise install`, as
+# the release workflow runs it, does not install it.
+tools = { "aqua:astral-sh/uv" = "0.13.14" }
 run = "bash scripts/capture.sh"
 
 [tasks.test]
