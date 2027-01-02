@@ -2608,6 +2608,7 @@ describe.skipIf(!origin)("round two HTTP contracts", () => {
     "/projects/PAR/milestones",
     "/projects/PAR/repositories",
     "/projects/PAR/review-requirements",
+    "/projects/PAR/code-reviews",
     "/issue-cycles?project=PAR",
     "/issues?project=PAR",
     "/issues/groups?project=PAR&groupBy=state",

@@ -44,7 +44,7 @@ function isText(value: unknown, max: number): value is string {
   );
 }
 
-const modelName = /^(?:opus|sol|[^\s/:]+\/\S+)$/u;
+const modelName = /^(?:opus|sol|[A-Za-z0-9][\w.-]*\/[^\s,]+)$/u;
 const readyName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 
 function isReview(value: unknown): value is CodeReview {

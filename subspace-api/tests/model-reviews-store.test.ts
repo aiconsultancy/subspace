@@ -1564,6 +1564,8 @@ describe("code review limits", () => {
     ["a ready-made name that reads as a file", [{ ...review, name: ".env" }]],
     ["a ready-made name that reads as a path", [{ ...review, name: "../notes" }]],
     ["a model that nothing runs", [{ ...review, models: ["fable"] }]],
+    ["a model that reads as an option", [{ ...review, models: ["--agent=build/x"] }]],
+    ["two models in one", [{ ...review, models: ["a/b,c/d"] }]],
     ["no model", [{ ...review, models: [] }]],
     ["the same model twice", [{ ...review, models: ["sol", "sol"] }]],
     ["blank words", [{ ...review, instructions: " \n" }]],

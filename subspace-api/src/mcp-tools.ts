@@ -57,7 +57,6 @@ import { resolveReferences, ResolveInput } from "./references";
 import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
 import {
-  CodeReviewsInput,
   documentReviewStatus,
   getCodeReviews,
   getRequirements,
@@ -68,7 +67,6 @@ import {
   recordReview,
   RecordReview,
   RequirementsInput,
-  setCodeReviews,
   setRequirements,
 } from "./reviews";
 import { Version } from "./initiative-contract";
@@ -472,17 +470,10 @@ export const mcpTools = {
     { receipt: (requirements) => Struct.pick(requirements, ["project", "version"]) },
   ),
   subspace_get_code_reviews: tool(
-    "Get the reviews a project wants for its code. Ready-made reviews have null instructions.",
+    "Get the reviews a project wants for its code. Ready-made reviews have null instructions. People change them in the project's settings.",
     true,
     Schema.Struct(project),
     (member, { project }) => getCodeReviews(member, project),
-  ),
-  subspace_set_code_reviews: tool(
-    "Replace a project's code reviews using its current version. Requires the project lead or an administrator.",
-    false,
-    Schema.Struct({ ...project, ...CodeReviewsInput.fields }),
-    (member, { project, ...input }) => setCodeReviews(member, project, input),
-    { receipt: (saved) => Struct.pick(saved, ["project", "version"]) },
   ),
   subspace_record_review: tool(
     "Record review evidence for an issue or document revision.",

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { ModelChoice } from "./ModelChoice.tsx";
 import { OwnReview } from "./OwnReview.tsx";
-import { offered, readyId } from "./rows.ts";
+import { describe, offered, readyId } from "./rows.ts";
 import { useReviews } from "./use-reviews.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -131,7 +131,21 @@ export function ReviewSettings({
           </fieldset>
           {form.theirs === null ? null : (
             <Callout tone="warning">
-              Somebody else changed these reviews. They are now: {form.theirs}.{" "}
+              {form.theirs.length === 0
+                ? "Somebody else turned every review off."
+                : "Somebody else changed these reviews. They are now:"}
+              <ul className="my-2 list-disc pl-5">
+                {form.theirs.map((review) => (
+                  <li key={review.name}>
+                    {describe(review)}
+                    {review.instructions === null ? null : (
+                      <p className="break-words whitespace-pre-line text-muted-foreground">
+                        {review.instructions}
+                      </p>
+                    )}
+                  </li>
+                ))}
+              </ul>
               <Button size="sm" variant="outline" onClick={form.handleReplace}>
                 Replace with mine
               </Button>

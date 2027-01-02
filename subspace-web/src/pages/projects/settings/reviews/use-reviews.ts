@@ -7,14 +7,7 @@ import {
 import { toApiError, unlessGone } from "@/lib/api/errors.ts";
 import { writeProblem } from "@/lib/api/messages.ts";
 
-import {
-  describe,
-  newRow,
-  readyId,
-  rowsProblem,
-  toReviews,
-  toRows,
-} from "./rows.ts";
+import { newRow, readyId, rowsProblem, toReviews, toRows } from "./rows.ts";
 
 import type { Row } from "./rows.ts";
 
@@ -70,7 +63,7 @@ export function useReviews(reference: string, editable: boolean) {
       ? writeProblem(toApiError(write.error), "reviews")
       : null,
     dirty: draft !== null,
-    theirs: overtaken && !write.isPending ? describe(saved.reviews) : null,
+    theirs: overtaken && !write.isPending ? saved.reviews : null,
     pending: write.isPending,
     saved: write.isSuccess,
     disabled: !editable || write.isPending,

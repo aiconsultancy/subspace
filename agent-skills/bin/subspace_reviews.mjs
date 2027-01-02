@@ -16,6 +16,8 @@ export function reviewLines(reviews, folder = () => mkdtempSync(join(tmpdir(), "
     if (instructions === null && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
       throw new TokenError(`${JSON.stringify(name)} is not the name of a ready-made review.`);
     }
+    const unknown = models.find(model => !/^(?:opus|sol|[A-Za-z0-9][\w.-]*\/[^\s,]+)$/.test(model));
+    if (unknown !== undefined) throw new TokenError(`${JSON.stringify(unknown)} is not a model that can review.`);
     if (instructions !== null) {
       directory ??= folder();
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");

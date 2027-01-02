@@ -3980,7 +3980,8 @@ a `name`, one to five `models` and `instructions`. Instructions are null for a
 ready-made review, such as `defect-review` from the
 [AICD skills marketplace](https://github.com/aiconsultancy/skills-marketplace),
 and hold the project's own words otherwise. A model is `opus`, `sol` or
-`provider/model` for one that OpenCode runs. Subspace stores the list and does
+`provider/model` for one that OpenCode runs. Agents can read the list through MCP
+and cannot change it there. Subspace stores the list and does
 not run it: see [`subspace_reviews.mjs`](../agent-skills/README.md). Saving
 document `review-requirements` leaves this list as it is.
 

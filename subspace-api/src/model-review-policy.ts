@@ -36,11 +36,9 @@ export const ReviewRequirementsInput = Schema.Struct({
 export const CodeReviews = Schema.Array(
   Schema.Struct({
     name: Line(60),
-    models: Schema.Array(Line(100).check(Schema.isPattern(/^(?:opus|sol|[^\s/:]+\/\S+)$/u))).check(
-      Schema.isMinLength(1),
-      Schema.isMaxLength(5),
-      Schema.isUnique(),
-    ),
+    models: Schema.Array(
+      Line(100).check(Schema.isPattern(/^(?:opus|sol|[A-Za-z0-9][\w.-]*\/[^\s,]+)$/u)),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(5), Schema.isUnique()),
     instructions: Schema.NullOr(Paragraph(10_000).check(Schema.isPattern(/\S/u))),
   }).check(
     // The command that runs the reviews looks this name up on each person's own computer, so it

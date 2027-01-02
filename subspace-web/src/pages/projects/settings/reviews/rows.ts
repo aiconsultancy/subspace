@@ -96,7 +96,7 @@ export function toReviews(rows: readonly Row[]): CodeReview[] {
   return rows.map((row) => ({
     name: row.name.trim(),
     models: modelsOf(row),
-    instructions: row.instructions?.trim() ?? null,
+    instructions: row.instructions,
   }));
 }
 
@@ -118,6 +118,8 @@ export function offered(rows: readonly Row[]) {
 export function rowsProblem(rows: readonly Row[]) {
   const names = rows.map((row) => row.name.trim());
 
+  if (rows.length > 20) return "Choose at most 20 reviews.";
+
   if (names.includes("")) return "Give each of your reviews a name.";
 
   if (new Set(names).size < names.length)
@@ -134,24 +136,27 @@ export function rowsProblem(rows: readonly Row[]) {
   const unclear = models.some(
     (list) =>
       list.length === 0 ||
-      list.some((model) => !/^(?:opus|sol|[^\s/:]+\/\S+)$/u.test(model)),
+      list.some(
+        (model) => !/^(?:opus|sol|[A-Za-z0-9][\w.-]*\/[^\s,]+)$/u.test(model),
+      ),
   );
 
   return unclear ? "Write an OpenCode model as provider/model." : null;
 }
 
-/** The reviews in a sentence, for a person who has to choose between two lists. */
-export function describe(reviews: readonly CodeReview[]) {
-  const names = toRows(reviews).map((row) => {
-    const ready =
-      row.instructions === null
-        ? readyMade.find((item) => item.name === row.name)
-        : undefined;
+/** A saved review as a person reads it. */
+export function describe(review: CodeReview) {
+  const [row] = toRows([review]);
 
-    const who = row.choice === "other" ? row.other : choices[row.choice].label;
+  const ready =
+    review.instructions === null
+      ? readyMade.find((item) => item.name === review.name)
+      : undefined;
 
-    return `${ready?.label ?? row.name} (${who})`;
-  });
+  const who =
+    row && row.choice !== "other"
+      ? choices[row.choice].label
+      : review.models.join(", ");
 
-  return names.join(", ") || "none";
+  return `${ready?.label ?? review.name} (${who})`;
 }

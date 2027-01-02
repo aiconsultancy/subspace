@@ -98,15 +98,14 @@ describe("project reviews", () => {
       version: 1,
       reviews: [
         { name: "thermo-nuclear-review", models: ["sol"], instructions: null },
+        { name: "Plain English", models: ["opus"], instructions: "New words." },
       ],
     });
     await user.click(save);
-
-    const warning = await panel.findByText(
-      /They are now: Security and correctness \(GPT Sol\)/u,
-    );
-
-    expect(warning).toBeVisible();
+    await expect(
+      panel.findByText("Security and correctness (GPT Sol)"),
+    ).resolves.toBeVisible();
+    expect(panel.getByText("New words.")).toBeVisible();
     expect(save).toBeDisabled();
     await user.click(panel.getByRole("button", { name: "Replace with mine" }));
     await user.click(save);
@@ -124,7 +123,7 @@ describe("project reviews", () => {
     const own = {
       name: "defect-review",
       models: ["sol", "opus", "example/model:1"],
-      instructions: "Look for defects our way.",
+      instructions: "  Look for defects our way.\n",
     };
 
     await send("PUT", endpoint, { version: 1, reviews: [own] });

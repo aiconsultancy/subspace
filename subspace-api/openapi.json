@@ -52750,7 +52750,7 @@
                               "type": "string",
                               "maxLength": 100,
                               "minLength": 1,
-                              "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
+                              "pattern": "^(?:opus|sol|[A-Za-z0-9][\\w.-]*\\/[^\\s,]+)$"
                             },
                             "minItems": 1,
                             "maxItems": 5,
@@ -52927,7 +52927,7 @@
                               "type": "string",
                               "maxLength": 100,
                               "minLength": 1,
-                              "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
+                              "pattern": "^(?:opus|sol|[A-Za-z0-9][\\w.-]*\\/[^\\s,]+)$"
                             },
                             "minItems": 1,
                             "maxItems": 5,
@@ -53074,7 +53074,7 @@
                             "type": "string",
                             "maxLength": 100,
                             "minLength": 1,
-                            "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
+                            "pattern": "^(?:opus|sol|[A-Za-z0-9][\\w.-]*\\/[^\\s,]+)$"
                           },
                           "minItems": 1,
                           "maxItems": 5,

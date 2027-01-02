@@ -25,6 +25,11 @@ test("refuses a ready-made name that could be a file on this computer", () => {
   }
 });
 
+test("refuses a model that could be an option of a command", () => {
+  assert.throws(() => reviewLines([{ name: "defect-review", models: ["--agent=build/x"], instructions: null }]),
+    /not a model that can review/);
+});
+
 test("makes no folder when every review is ready-made", () => {
   assert.deepEqual(reviewLines([{ name: "defect-review", models: ["opus"], instructions: null }],
     () => assert.fail("no folder is needed")), ["defect-review:opus"]);
