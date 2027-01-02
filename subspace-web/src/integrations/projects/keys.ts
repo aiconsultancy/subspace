@@ -11,6 +11,8 @@ export const projectKeys = {
   ...projectReads,
   reviews: (reference: string) =>
     [...projectReads.project(reference), "review-requirements"] as const,
+  codeReviews: (reference: string) =>
+    [...projectReads.project(reference), "code-reviews"] as const,
   candidates: (reference: string) =>
     [...projectReads.project(reference), "approval-candidates"] as const,
   progress: (projectKey: string) =>

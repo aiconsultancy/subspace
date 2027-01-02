@@ -1,7 +1,7 @@
 import { ProjectTemplates } from "@/pages/documents/templates/ProjectTemplates.tsx";
 import { ProjectRepositories } from "@/pages/projects/components/ProjectRepositories.tsx";
 
-import { ApprovalSettings } from "./approvals/ApprovalSettings.tsx";
+import { approvalSections } from "./approval-sections.tsx";
 import { ArchiveSettings } from "./ArchiveSettings.tsx";
 import { DetailSettings } from "./DetailSettings.tsx";
 import { PlacementSettings } from "./PlacementSettings.tsx";
@@ -32,11 +32,7 @@ export function useSettingsSections(project: Project) {
       label: "Planning",
       panel: <PlanningSettings project={project} editable={editable} />,
     },
-    {
-      id: "approvals",
-      label: "Approvals",
-      panel: <ApprovalSettings project={project} editable={editable} />,
-    },
+    ...approvalSections(project, editable),
     {
       id: "templates",
       label: "Templates",
