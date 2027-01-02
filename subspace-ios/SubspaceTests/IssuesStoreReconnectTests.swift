@@ -40,7 +40,10 @@ final class IssuesStoreReconnectTests: XCTestCase {
             XCTAssertEqual(service.calls("catalogue"), catalogues, "nothing is sent while it waits")
 
             sleeper.advance(delay)
-            await eventually { self.service.allSubscriptions.count == subscriptions + 1 }
+            // The catch-up runs in a task of its own, so its read can come after the subscription.
+            await eventually {
+                self.service.allSubscriptions.count == subscriptions + 1 && self.service.calls("catalogue") > catalogues
+            }
             XCTAssertEqual(service.calls("catalogue"), catalogues + 1, "one catch-up per attempt")
         }
         for (earlier, later) in zip(delays, delays.dropFirst()) {

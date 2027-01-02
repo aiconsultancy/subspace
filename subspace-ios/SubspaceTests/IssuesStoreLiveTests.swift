@@ -130,7 +130,9 @@ final class IssuesStoreLiveTests: XCTestCase {
 
         let lists = service.calls("list")
         session.scenePhaseChanged(.active)
-        await eventually { service.openSubscriptions.count == 1 }
+        // The store subscribes before it reads the list.
+        await eventually { service.openSubscriptions.count == 1 && service.calls("list") > lists }
+        XCTAssertEqual(service.openSubscriptions.count, 1)
         XCTAssertEqual(service.calls("list"), lists + 1, "the return catches up")
         session.shutdown()
     }

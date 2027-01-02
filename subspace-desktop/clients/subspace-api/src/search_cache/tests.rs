@@ -9,10 +9,17 @@ use crate::native::test_lease;
 use crate::tests::{common, decisions, detail, page, reference_cards, row};
 use crate::{Client, DecisionQuery, IssueQuery, NativeLease, PageRequest};
 
-use super::{Cache, Source, current_scope, project_access_changed};
+use super::{Access, Cache, Source, current_scope, project_access_changed};
 
 thread_local! {
     pub(super) static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
+    static ACCESS: Access = const { Access::new() };
+}
+
+/// A test has an access of its own, as the hubs of other tests report changes
+/// of theirs at any time, each in a thread of the hub.
+pub(super) fn with_access<T>(read: impl FnOnce(&Access) -> T) -> T {
+    ACCESS.with(read)
 }
 
 struct TestCache(PathBuf);
@@ -247,7 +254,10 @@ fn assert_scoped_cache_is_disabled_until_access_changes() {
         }
         reply(request)
     });
-    for source in [Source::Issues, Source::Decisions, Source::Projects] {
+    assert!(Cache::for_client(&client, Source::Issues).is_none());
+    // As the hub of another test does.
+    std::thread::spawn(project_access_changed).join().unwrap();
+    for source in [Source::Decisions, Source::Projects] {
         assert!(Cache::for_client(&client, source).is_none());
     }
     let reads = || {

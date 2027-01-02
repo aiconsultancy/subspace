@@ -103,6 +103,22 @@ fn begin_read(board: &Entity<Issues>, cx: &mut VisualTestContext) {
     });
 }
 
+/// Opens an issue and draws it while its evidence is read. That read waits for
+/// GPUI's test executor, which does not run here, so it is still out however
+/// early the hub has the issue.
+fn begin_visit(board: &Entity<Issues>, issue: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        board.update(cx, |board, cx| {
+            board.open_detail(format!("SUB-{issue}"), cx);
+            let hub = board.hub.clone().unwrap();
+            wait_for(|| super::read_key(&hub.snapshot()).is_some_and(|key| key.issue == issue));
+            board.poll_hub(cx);
+            assert!(board.evidence_pending());
+        });
+        window.render_frame(cx);
+    });
+}
+
 #[gpui_kit::test]
 fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppContext) {
     let state = Arc::new(AtomicU16::new(503));
@@ -124,14 +140,7 @@ fn properties_show_the_count_after_the_first_successful_read(cx: &mut TestAppCon
     assert!(has(cx, "issue-evidence-retry"));
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: 0 items"));
 
-    board.update(cx, |board, cx| board.open_detail("SUB-2".into(), cx));
-    settle_board(&board, cx, |board| {
-        board.issue_view.issue_evidence.key.is_some()
-    });
-    cx.update(|window, cx| {
-        assert!(board.read(cx).evidence_pending());
-        window.render_frame(cx);
-    });
+    begin_visit(&board, "2", cx);
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: Loading…"));
     wait_for_evidence(&board, cx);
     assert_eq!(label(cx, COUNT).as_deref(), Some("Evidence: 0 items"));
@@ -216,16 +225,7 @@ fn returning_to_an_issue_renders_its_cached_rows_during_the_read(cx: &mut TestAp
     assert!(!has(cx, ENTRY));
 
     state.store(2, Ordering::Release);
-    cx.update(|window, cx| {
-        board.update(cx, |board, cx| {
-            board.open_detail("SUB-1".into(), cx);
-            let hub = board.hub.clone().unwrap();
-            wait_for(|| super::read_key(&hub.snapshot()).is_some_and(|key| key.issue == "1"));
-            board.poll_hub(cx);
-            assert!(board.evidence_pending());
-        });
-        window.render_frame(cx);
-    });
+    begin_visit(&board, "1", cx);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("First read"));
     wait_for_evidence(&board, cx);
     assert_eq!(label(cx, ENTRY).as_deref(), Some("Changed read"));

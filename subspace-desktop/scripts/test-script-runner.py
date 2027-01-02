@@ -480,7 +480,12 @@ class ScriptRunnerSignalTests(unittest.TestCase):
         project = base / "project" / "subspace-desktop" / "scripts"
         project.mkdir(parents=True)
         runner = project / RUNNER.name
-        shutil.copy2(RUNNER, runner)
+        # The bootout below stays out on purpose, which must not use up the
+        # steps that the runner waits before it kills a group.
+        text = RUNNER.read_text()
+        patience = "tries < 20"
+        self.assertEqual(text.count(patience), 1)
+        runner.write_text(text.replace(patience, "tries < 100"))
         for script in (DESKTOP_SESSION_FIXTURE, DESKTOP_SESSION_HELPER):
             shutil.copy2(script, project / script.name)
         quick_python = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
@@ -497,6 +502,8 @@ class ScriptRunnerSignalTests(unittest.TestCase):
         marker = base / "waiting"
         real_grep = shutil.which("grep")
         real_sleep = shutil.which("sleep")
+        real_python = shutil.which("python3")
+        real_rm = shutil.which("rm")
         uname = wrappers / "uname"
         uname.write_text("#!/bin/sh\necho Darwin\n")
         uname.chmod(0o755)
@@ -514,6 +521,34 @@ class ScriptRunnerSignalTests(unittest.TestCase):
             f'exec {shlex.quote(real_grep)} "$@"\n'
         )
         grep.chmod(0o755)
+        # The interrupted helper's bootout stays out until the fixture removes
+        # its folder, which it must not do before the helper has ended. So the
+        # bootout gives up after 1.5 seconds, longer than the fixture takes to
+        # stop its jobs.
+        removed = base / "removed"
+        removed_early = base / "removed-early"
+        rm = wrappers / "rm"
+        rm.write_text(
+            "#!/bin/sh\n"
+            f'[ "$2" != "${{FIXTURE:-none}}" ] || : >{shlex.quote(str(removed))}\n'
+            f'exec {shlex.quote(real_rm)} "$@"\n'
+        )
+        rm.chmod(0o755)
+        python = wrappers / "python3"
+        python.write_text(
+            "#!/bin/sh\n"
+            f'if [ "$2" = "bootout" ] && [ -e {shlex.quote(str(marker))} ]; then\n'
+            "\tstep=0\n"
+            f"\twhile [ ! -e {shlex.quote(str(removed))} ] && [ $step -lt 15 ]; do\n"
+            f"\t\t{shlex.quote(real_sleep)} 0.1\n"
+            "\t\tstep=$((step + 1))\n"
+            "\tdone\n"
+            f"\t[ ! -e {shlex.quote(str(removed))} ] || : >{shlex.quote(str(removed_early))}\n"
+            "\texit 0\n"
+            "fi\n"
+            f'exec {shlex.quote(real_python)} "$@"\n'
+        )
+        python.chmod(0o755)
         env = os.environ.copy()
         env["PATH"] = f"{wrappers}{os.pathsep}{env['PATH']}"
         env["TMPDIR"] = str(tmp)
@@ -576,6 +611,7 @@ class ScriptRunnerSignalTests(unittest.TestCase):
                             "stopped desktop-session mock survived outer runner interruption")
             self.assertTrue(process_alive(unrelated.pid), "fixture signalled an unrelated process")
             self.assertTrue(group_alive(unrelated.pid))
+            self.assertFalse(removed_early.exists(), "fixture removed its folder under a running helper")
             self.assertFalse(fixture_dir.exists(), "fixture folder was not removed")
             self.assertEqual(list(tmp.glob("subspace-script-tests.*")), [], "runner left logs behind")
         finally:
