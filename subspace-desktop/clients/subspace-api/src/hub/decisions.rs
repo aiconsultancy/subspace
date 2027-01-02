@@ -35,7 +35,7 @@ enum Read {
 }
 
 pub(super) struct DecisionsRequest {
-    identifier: String,
+    issue: String,
     page: PageRequest,
     epoch: u64,
     depth: usize,
@@ -169,8 +169,9 @@ fn dispatch_pending(shared: &Shared, state: &mut State) {
         .issue
         .as_ref()
         .filter(|issue| issue.status == IssueStatus::Loaded)
-        // An older API lists none for a key that the issue had before it moved.
-        .and_then(|issue| issue.decisions.request(issue.key()))
+        // By its ID: a key can also name the issue that had it before, and an
+        // older API lists none for a key from before a move.
+        .and_then(|issue| issue.decisions.request(&issue.detail.as_ref()?.fields.id))
     {
         shared.enqueue(state, Task::Decisions(request), ReadPriority::Visible);
     }
@@ -243,14 +244,14 @@ impl IssueDecisions {
         true
     }
 
-    fn request(&self, identifier: &str) -> Option<DecisionsRequest> {
+    fn request(&self, issue: &str) -> Option<DecisionsRequest> {
         let read = self.pending?;
         let cursor = match read {
             Read::More => Some(self.page.as_ref()?.next_cursor.clone()?),
             _ => None,
         };
         Some(DecisionsRequest {
-            identifier: identifier.into(),
+            issue: issue.into(),
             page: PageRequest {
                 limit: PAGE_SIZE,
                 cursor,
@@ -330,7 +331,7 @@ pub(super) fn load(shared: &Shared, job: &Job, request: &DecisionsRequest) {
 /// A refresh follows its own cursor chain to the requested depth.
 /// If any part fails, the existing rows stay intact.
 fn fetch(shared: &Shared, job: &Job, request: &DecisionsRequest) -> Result<DecisionPages, Error> {
-    let query = DecisionQuery::for_issue(&request.identifier);
+    let query = DecisionQuery::for_issue(&request.issue);
     let mut page = shared.client.decisions(&query, &request.page)?;
     let items = std::mem::take(&mut page.items);
     extend_unique(&mut page.items, items, |a, b| a.id == b.id);

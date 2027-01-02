@@ -123,12 +123,10 @@ fn follow_loaded(shared: &Shared, state: &mut crate::hub::state::State, identifi
     }
 }
 
-/// Reads again what an issue has beside its detail. `identifier` is the one in
-/// its detail, by which its media lists are found, not one from before a move.
+/// Reads again what an issue has beside its detail.
 pub(super) fn queue_rest(shared: &Shared, state: &mut crate::hub::State, identifier: &str) {
     milestone::queue(shared, state);
     crate::hub::todos::queue(shared, state);
-    state.refresh_media(identifier);
     crate::hub::decisions::refresh(shared, state);
     for task in [
         super::Task::Refresh(identifier.into()),
