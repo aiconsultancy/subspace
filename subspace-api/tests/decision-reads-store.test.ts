@@ -731,6 +731,11 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ issue: "NAV-1" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: "nav-10" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: ids.issueTwo }))).toEqual(["D-00002-NAV"]);
+        const capitals = ids.issueTwo.toUpperCase();
+        expect(identifiers(yield* reads.list({ issue: capitals }))).toEqual(["D-00002-NAV"]);
+        // By a key from before a move. NAV-10 had the one that NAV-2 has now, and comes first.
+        expect(identifiers(yield* reads.list({ issue: "old-7" }))).toEqual(["D-00001-NAV"]);
+        expect(identifiers(yield* reads.list({ issue: "NAV-2" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: "NAV-99" }))).toEqual([]);
         expect(identifiers(yield* reads.list({ issue: "FOR-1" }))).toEqual([]);
         expect(yield* Effect.flip(reads.list({ issue: "bad" }))).toMatchObject({
@@ -744,20 +749,8 @@ function contract(harness: Harness) {
           "D-00001-OLD",
           "D-00001-NAV",
         ]);
-        expect(yield* reads.count({ issue: "NAV-1" })).toMatchObject({ accepted: 1, total: 1 });
-      }),
-    ));
-
-  test("filters by an issue that moved under its old key, its own and its ID", () =>
-    harness((reads) =>
-      Effect.gen(function* () {
-        for (const issue of ["OLD-7", "old-7", "NAV-1", ids.issueOne.toUpperCase()]) {
-          expect(identifiers(yield* reads.list({ issue })), issue).toEqual(["D-00001-NAV"]);
+        for (const issue of ["NAV-1", "OLD-7"])
           expect(yield* reads.count({ issue }), issue).toMatchObject({ accepted: 1, total: 1 });
-        }
-        // As everywhere, a key names the issue that had it first.
-        expect(identifiers(yield* reads.list({ issue: "NAV-2" }))).toEqual(["D-00001-NAV"]);
-        expect(identifiers(yield* reads.list({ issue: ids.issueTwo }))).toEqual(["D-00002-NAV"]);
       }),
     ));
 

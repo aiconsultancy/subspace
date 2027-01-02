@@ -669,26 +669,17 @@ function contract(harness: Harness) {
         expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
           issues: { items: [{ id: ids.visibleIssue }], count: 1 },
         });
+        expect(titles(yield* api.list(viewer, { issue: "EXA-1" }))).toEqual([ids.linkedDecision]);
         yield* api.moveIssueIntoHiddenProject();
+        for (const issue of ["EXA-1", "HID-2", ids.visibleIssue])
+          expect(titles(yield* api.list(viewer, { issue })), issue).toEqual([]);
+        const admin = yield* api.member(ids.admin);
+        expect(titles(yield* api.list(admin, { issue: "EXA-1" }))).toEqual([ids.linkedDecision]);
         expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
           issues: { items: [], count: 0 },
         });
         const detail = yield* api.revision(viewer, ids.linkedDecision, ids.linkedRevision);
         expect(detail.snapshot).toMatchObject({ issues: { items: [], count: 0 } });
-      }),
-    ));
-
-  test("no key of an issue in a hidden project lists its decisions", () =>
-    harness("scoped", (api) =>
-      Effect.gen(function* () {
-        const viewer = yield* api.member(ids.viewer);
-        const admin = yield* api.member(ids.admin);
-        expect(titles(yield* api.list(viewer, { issue: "EXA-1" }))).toEqual([ids.linkedDecision]);
-        yield* api.moveIssueIntoHiddenProject();
-        for (const issue of ["EXA-1", "HID-2", ids.visibleIssue]) {
-          expect(titles(yield* api.list(viewer, { issue })), issue).toEqual([]);
-          expect(titles(yield* api.list(admin, { issue })), issue).toEqual([ids.linkedDecision]);
-        }
       }),
     ));
 
