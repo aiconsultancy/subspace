@@ -1,0 +1,47 @@
+{
+  "type": "diff",
+  "version": "9",
+  "dialect": "postgres",
+  "id": "fd66156d-960e-4d63-9be4-075615810f9b",
+  "prevIds": [
+    "376b3b47-35d7-428b-b4e7-485d6b60491c"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "project_review_requirements",
+        "code_reviews"
+      ],
+      "writes": [
+        "s|col|public.project_review_requirements.code_reviews",
+        "n|col|public.project_review_requirements.code_reviews",
+        "e|col|public.project_review_requirements.code_reviews"
+      ],
+      "reads": [
+        "n|tbl|public.project_review_requirements",
+        "n|sch|public"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "project_review_requirements",
+        "name": "code_reviews",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    }
+  ]
+}

@@ -5,10 +5,12 @@ import { projectDocumentTypes, projectReviewRequirements } from "../../db/sqlite
 import { validateHumanApprovalTypesWith } from "../../document-approval-policy";
 import type { Member } from "../../identity";
 import {
+  codeReviewsAudit,
   emptyReviewRequirements,
   type ReviewRequirementsInput,
   writeReviewRequirementsWith,
 } from "../../model-review-policy";
+import type { CodeReview } from "../../schema";
 import { recordAuditSqlite } from "../audit/sqlite";
 
 type SqliteTransaction = Parameters<Parameters<SqliteDatabase["transaction"]>[0]>[0];
@@ -77,5 +79,45 @@ export function writeReviewRequirementsSqlite(
     id,
     version,
     input,
+  );
+}
+
+export function readCodeReviewsSqlite(db: Reader, organisationId: string, projectId: string) {
+  return Effect.map(
+    db
+      .select({ codeReviews: projectReviewRequirements.codeReviews })
+      .from(projectReviewRequirements)
+      .where(
+        and(
+          eq(projectReviewRequirements.organisationId, organisationId),
+          eq(projectReviewRequirements.projectId, projectId.toLowerCase()),
+        ),
+      ),
+    ([row]) => row?.codeReviews ?? [],
+  );
+}
+
+export function writeCodeReviewsSqlite(
+  tx: SqliteTransaction,
+  member: Member,
+  projectId: string,
+  version: number,
+  codeReviews: readonly CodeReview[],
+) {
+  const id = projectId.toLowerCase();
+  return Effect.andThen(
+    tx
+      .insert(projectReviewRequirements)
+      .values({
+        organisationId: member.organisationId,
+        projectId: id,
+        kinds: emptyReviewRequirements(),
+        codeReviews,
+      })
+      .onConflictDoUpdate({
+        target: [projectReviewRequirements.organisationId, projectReviewRequirements.projectId],
+        set: { codeReviews },
+      }),
+    recordAuditSqlite(tx, member, codeReviewsAudit(id, version)),
   );
 }

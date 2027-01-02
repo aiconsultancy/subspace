@@ -4,7 +4,7 @@ import type { ReviewRequirementsInput, StoredReviewRequirements } from "../../mo
 import { byKey, page } from "../../paging";
 import { person } from "../../projects";
 import { problem } from "../../problems";
-import { reviewReasoning } from "../../schema";
+import { type CodeReview, reviewReasoning } from "../../schema";
 import { dateTime } from "../../validation";
 import type { ReviewKindValue } from "../document-reads/contract";
 import { requireDocument, requireIssue, requireRevision } from "../document-reads/policy";
@@ -155,11 +155,12 @@ export function getRequirementsWith(store: ModelReviewReads, member: Member, ref
   });
 }
 
-export function setRequirementsWith(
+/** Moves the project to its next version, for its lead or an administrator. */
+function nextVersionWith(
   store: ProjectReviewStore,
   member: Member,
   reference: string,
-  input: { readonly version: number; readonly kinds: typeof ReviewRequirementsInput.Type },
+  expected: number,
 ) {
   return Effect.gen(function* () {
     yield* store.lockIssues();
@@ -168,15 +169,51 @@ export function setRequirementsWith(
       return yield* Effect.fail(
         problem(403, "Review requirements can be set by the project lead or an administrator."),
       );
-    if (project.archivedAt || input.version !== project.version)
+    if (project.archivedAt || expected !== project.version)
       return yield* Effect.fail(
         problem(409, "The project is archived or its version is stale.", project.version),
       );
     const version = project.version + 1;
-    if (!(yield* store.advanceProjectVersion(project.id, input.version, version)))
+    if (!(yield* store.advanceProjectVersion(project.id, expected, version)))
       return yield* Effect.fail(problem(409, "The project version is stale."));
-    const kinds = yield* store.writeRequirements(project.id, version, input.kinds);
-    return { project: project.key, version, kinds };
+    return { id: project.id, project: project.key, version };
+  });
+}
+
+export function setRequirementsWith(
+  store: ProjectReviewStore,
+  member: Member,
+  reference: string,
+  input: { readonly version: number; readonly kinds: typeof ReviewRequirementsInput.Type },
+) {
+  return Effect.gen(function* () {
+    const { id, ...saved } = yield* nextVersionWith(store, member, reference, input.version);
+    const kinds = yield* store.writeRequirements(id, saved.version, input.kinds);
+    return { ...saved, kinds };
+  });
+}
+
+export function getCodeReviewsWith(store: ModelReviewReads, member: Member, reference: string) {
+  return Effect.gen(function* () {
+    const { project } = yield* readProjectWith(store, member, reference);
+    return {
+      project: project.key,
+      version: project.version,
+      reviews: yield* store.codeReviews(project.id),
+    };
+  });
+}
+
+export function setCodeReviewsWith(
+  store: ProjectReviewStore,
+  member: Member,
+  reference: string,
+  input: { readonly version: number; readonly reviews: readonly CodeReview[] },
+) {
+  return Effect.gen(function* () {
+    const { id, ...saved } = yield* nextVersionWith(store, member, reference, input.version);
+    yield* store.writeCodeReviews(id, saved.version, input.reviews);
+    return { ...saved, reviews: input.reviews };
   });
 }
 

@@ -1,8 +1,6 @@
 import { Effect } from "effect";
-import type { SqliteDatabase } from "../../db/sqlite";
 import * as sqlite from "../../db/sqlite-schema";
 import type { Member } from "../../identity";
-import type { ReviewRequirementsInput } from "../../model-review-policy";
 import { documentReadStoreSqlite } from "../document-reads/sqlite";
 import {
   type SqliteIssueTransaction,
@@ -14,12 +12,14 @@ import { projectAccessSqlite } from "../project-access/sqlite";
 import { lookupProjectSqlite } from "../project-lookup/sqlite";
 import { projectVersionCas } from "../project-version-cas/query";
 import {
+  readCodeReviewsSqlite,
   readReviewRequirementsSqlite,
+  writeCodeReviewsSqlite,
   writeReviewRequirementsSqlite,
 } from "../review-settings/sqlite";
 import type { IssueReviewStore, ModelReviewReads, ProjectReviewStore } from "./contract";
 import { reviewQueries } from "./queries";
-import { type ReviewRecord, recordReviewWith, setRequirementsWith } from "./policy";
+import { type ReviewRecord, recordReviewWith } from "./policy";
 
 // SQLite stores canonical lower-case UUID text; PostgreSQL compares UUIDs without regard to case.
 const canonical = (id: string) => id.toLowerCase();
@@ -39,6 +39,7 @@ export function modelReviewReadsSqlite(
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectSqlite(tx, canonical(organisationId), reference, policy),
     requirements: (projectId) => readReviewRequirementsSqlite(tx, org, projectId),
+    codeReviews: (projectId) => readCodeReviewsSqlite(tx, org, projectId),
     reviews: (issueId, filter) =>
       tx
         .select({ row: sqlite.issueReviews, author: sqlite.users })
@@ -71,6 +72,8 @@ export function projectReviewStoreSqlite(
         .pipe(Effect.map((rows) => rows.length > 0)),
     writeRequirements: (projectId, version, input) =>
       writeReviewRequirementsSqlite(tx, member, projectId, version, input),
+    writeCodeReviews: (projectId, version, reviews) =>
+      writeCodeReviewsSqlite(tx, member, projectId, version, reviews),
   };
 }
 
@@ -99,17 +102,6 @@ export function issueReviewStoreSqlite(
     touchIssue: (issueId) => touchIssueSqlite(tx, org, issueId),
     recordActivity: (activity) => append(activity).pipe(Effect.asVoid),
   };
-}
-
-export function setRequirementsSqlite(
-  db: SqliteDatabase,
-  member: Member,
-  reference: string,
-  input: { readonly version: number; readonly kinds: typeof ReviewRequirementsInput.Type },
-) {
-  return db.transaction((tx) =>
-    setRequirementsWith(projectReviewStoreSqlite(tx, member), member, reference, input),
-  );
 }
 
 export function recordReviewSqlite(

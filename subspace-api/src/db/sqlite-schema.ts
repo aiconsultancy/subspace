@@ -22,6 +22,7 @@ import type { AnswerProvenance } from "../decision-provenance";
 import type { Passage } from "../document-comments";
 import { issueEvidenceSources } from "../issue-evidence-sources";
 import { notificationTypes } from "../notification-types";
+import type { CodeReview } from "../schema";
 
 // SQLite declarations of the final PostgreSQL schema, for the baseline in drizzle-sqlite/. Names
 // match PostgreSQL so tests/sqlite-schema.test.ts can compare them. The
@@ -2771,11 +2772,13 @@ export const projectReviewRequirements = sqliteTable(
           { model: string; reasoning: (typeof reviewReasoning)[number] | null }[]
         >
       >("kinds").notNull(),
+    codeReviews: json<readonly CodeReview[]>("code_reviews").notNull().default([]),
   },
   (t) => [
     ...canonicalUuids("project_review_requirements", t.organisationId, t.projectId),
     primaryKey({ columns: [t.organisationId, t.projectId] }),
     jsonCheck("project_review_requirements", t.kinds, "object"),
+    jsonCheck("project_review_requirements", t.codeReviews, "array"),
     foreignKey({
       columns: [t.organisationId, t.projectId],
       foreignColumns: [projects.organisationId, projects.id],

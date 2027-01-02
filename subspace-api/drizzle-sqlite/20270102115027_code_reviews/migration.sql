@@ -1,0 +1,1 @@
+ALTER TABLE `project_review_requirements` ADD `code_reviews` text DEFAULT '[]' NOT NULL CONSTRAINT "project_review_requirements_code_reviews_json" CHECK(json_valid("code_reviews") and json_type("code_reviews") = 'array');
