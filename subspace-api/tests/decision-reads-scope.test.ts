@@ -181,6 +181,9 @@ const issueRows = [
   },
 ];
 
+/** What a move keeps of the key that the visible issue had. */
+const movedKey = { organisationId: ids.org, identifier: "EXA-1", issueId: ids.visibleIssue };
+
 const decisionBase = {
   organisationId: ids.org,
   recordedById: ids.admin,
@@ -346,7 +349,7 @@ type Api = {
   readonly member: (userId: string) => Effect.Effect<Member, unknown>;
   readonly list: (
     member: Member,
-    query?: { readonly limit?: number; readonly cursor?: string },
+    query?: { readonly limit?: number; readonly cursor?: string; readonly issue?: string },
   ) => Effect.Effect<
     { readonly items: readonly { readonly id: string; readonly canAnswer: boolean }[] },
     unknown
@@ -393,7 +396,7 @@ function sqliteApi(db: SqliteDatabase): Api {
           identifier: "HID-2",
         })
         .where(eq(sqlite.issues.id, ids.visibleIssue))
-        .pipe(Effect.asVoid),
+        .pipe(Effect.andThen(db.insert(sqlite.issueAliases).values(movedKey)), Effect.asVoid),
     create: (member, input) =>
       createDecisionSqlite(
         sqliteIssueActivity(db, () => Effect.void),
@@ -433,7 +436,7 @@ function postgresApi(db: PgDb): Api {
           identifier: "HID-2",
         })
         .where(eq(postgres.issues.id, ids.visibleIssue))
-        .pipe(Effect.asVoid),
+        .pipe(Effect.andThen(db.insert(postgres.issueAliases).values(movedKey)), Effect.asVoid),
     create: (member, input) =>
       db.transaction((tx) => createDecisionWith(decisionWritesPostgres(tx, member), member, input)),
     setMode: (mode) =>
@@ -666,7 +669,12 @@ function contract(harness: Harness) {
         expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
           issues: { items: [{ id: ids.visibleIssue }], count: 1 },
         });
+        expect(titles(yield* api.list(viewer, { issue: "EXA-1" }))).toEqual([ids.linkedDecision]);
         yield* api.moveIssueIntoHiddenProject();
+        for (const issue of ["EXA-1", "HID-2", ids.visibleIssue])
+          expect(titles(yield* api.list(viewer, { issue })), issue).toEqual([]);
+        const admin = yield* api.member(ids.admin);
+        expect(titles(yield* api.list(admin, { issue: "EXA-1" }))).toEqual([ids.linkedDecision]);
         expect(yield* api.get(viewer, ids.linkedDecision)).toMatchObject({
           issues: { items: [], count: 0 },
         });

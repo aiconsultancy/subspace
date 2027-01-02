@@ -80,13 +80,13 @@ fn keep_only_same_reader_data_on_transient_failures() {
     }
 }
 
-const FLEETS: [&str; 3] = ["aurora", "borealis", "corona"];
+pub(super) const FLEETS: [&str; 3] = ["aurora", "borealis", "corona"];
 
 /// A reader's three fleets over time that passes at once, with Channels out
 /// of sight until [`Session::look`]: every fleet that is due is read, and
 /// `answer` is what the API says.
-struct Session {
-    feed: Feed,
+pub(super) struct Session {
+    pub(super) feed: Feed,
     now: Instant,
     /// The fleets that are announced. The others are only observed.
     operated: &'static [&'static str],
@@ -94,7 +94,7 @@ struct Session {
 }
 
 impl Session {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut session = Self {
             feed: Feed::default(),
             now: Instant::now(),
@@ -115,7 +115,7 @@ impl Session {
         }));
     }
 
-    fn hear(&mut self, update: ChannelUpdate) {
+    pub(super) fn hear(&mut self, update: ChannelUpdate) {
         if self.feed.hear(update, self.now) {
             let operated = self.operated.iter().map(|fleet| fleet.to_string());
             self.feed.pace.operated = Some(operated.collect());
@@ -127,7 +127,7 @@ impl Session {
     }
 
     /// The fleets read in the next `seconds`, in order.
-    fn run(&mut self, seconds: u64) -> Vec<String> {
+    pub(super) fn run(&mut self, seconds: u64) -> Vec<String> {
         let mut read = Vec::new();
         for _ in 0..seconds {
             self.now += Duration::from_secs(1);

@@ -99,7 +99,8 @@ export type SearchPlan =
 export type DecisionFilterPlan = {
   readonly project?: { readonly id: string } | { readonly key: string };
   readonly projectIds?: readonly string[];
-  readonly issue?: { readonly id: string } | { readonly identifier: string };
+  /** The ID of an issue or a key of it, also one that it had before it moved. */
+  readonly issue?: string;
   readonly madeByType?: DecisionMaker;
   readonly assigneeId?: string;
   readonly tag?: string;
@@ -464,12 +465,7 @@ export function decisionFilterPlan(filters: DecisionFilters) {
         : isUuid(project)
           ? { id: project }
           : { key: project.toUpperCase() },
-    issue:
-      issue === undefined
-        ? undefined
-        : isUuid(issue)
-          ? { id: issue }
-          : { identifier: issue.toUpperCase() },
+    issue,
     madeByType,
     assigneeId,
     tag,

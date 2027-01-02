@@ -5,14 +5,14 @@ use crate::{Error, PageRequest, model::IssueMedia};
 use serde_json::{Value, json};
 use subspace_framework::client_test_support::Mock;
 
-pub(super) fn descriptor(id: &str) -> Value {
+pub(crate) fn descriptor(id: &str) -> Value {
     json!({"mediaId":id,"kind":"image","fileName":"Fixture.png","contentType":"image/png",
         "sizeBytes":4,"url":"https://untrusted.example.invalid/ignored","sha256":"fixture"})
 }
 fn media() -> IssueMedia {
     serde_json::from_value(descriptor("media-1")).unwrap()
 }
-pub(super) fn metadata(id: &str) -> Value {
+pub(crate) fn metadata(id: &str) -> Value {
     json!({"id":id,"issueId":"1","fileName":"Fixture.png","contentType":"image/png",
         "sizeBytes":4,"url":"/api/v1/issues/media/media-1","sha256":"fixture",
         "createdAt":"2026-11-16T12:00:00Z","uploadedBy":person("me")})

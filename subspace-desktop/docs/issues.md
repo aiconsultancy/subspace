@@ -699,10 +699,11 @@ opener (or the Issues board if the opener is gone). Escape again follows the
 issue's own Back destination, including the original channel if you arrived
 from one. Opening a linked issue keeps that first destination too.
 
-The hub requests `GET /v1/decisions?issue=<identifier>&limit=50` only after
-the tab is selected. It follows opaque cursors and removes duplicate IDs
-without reordering. A repeated cursor ends **Show more** and keeps the rows
-already loaded. Issue refresh starts a fresh cursor chain and reads to
+The hub requests `GET /v1/decisions?issue=<id>&limit=50` only after the tab is
+selected. It asks by ID, as a key can also name another issue that had it
+before, and an older API lists nothing for a key from before a move. It follows
+opaque cursors and removes duplicate IDs without reordering. A repeated cursor
+ends **Show more** and keeps the rows already loaded. Issue refresh starts a fresh cursor chain and reads to
 the loaded page depth, plus the page a pending **Show more** asked for. It
 keeps any existing rows until all those pages succeed; retryable failures
 leave the rows in place. A list 403 from

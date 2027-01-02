@@ -359,6 +359,13 @@ const decisionIssueRows = [
   { organisationId: ids.foreign, decisionId: ids.foreignDecision, issueId: ids.foreignIssue },
 ];
 
+const issueAliasRows = [
+  { organisationId: ids.org, identifier: "OLD-7", issueId: ids.issueOne },
+  // The key that NAV-2 holds now was NAV-10's.
+  { organisationId: ids.org, identifier: "NAV-2", issueId: ids.issueTen },
+  { organisationId: ids.foreign, identifier: "NAV-99", issueId: ids.foreignIssue },
+];
+
 const ownerRecord = { userId: ids.owner, displayName: "Owner", available: true, kind: "human" };
 const revisionRows = [
   {
@@ -404,6 +411,7 @@ function seedSqlite(db: SqliteDatabase) {
     yield* db
       .insert(sqlite.issues)
       .values(issueRows.map((row) => ({ ...row, ...issueTextValues(row) })));
+    yield* db.insert(sqlite.issueAliases).values(issueAliasRows);
     yield* db
       .insert(sqlite.decisions)
       .values(decisionRows.map((row) => ({ ...row, ...decisionTextValues(row) })));
@@ -419,6 +427,7 @@ function seedPostgres(db: PgDb) {
     yield* db.insert(postgres.projects).values(projectRows);
     yield* db.insert(postgres.states).values(stateRows);
     yield* db.insert(postgres.issues).values(issueRows);
+    yield* db.insert(postgres.issueAliases).values(issueAliasRows);
     yield* db.insert(postgres.decisions).values(decisionRows);
     yield* db.insert(postgres.decisionIssues).values(decisionIssueRows);
     yield* db.insert(postgres.decisionRevisions).values(revisionRows);
@@ -722,6 +731,11 @@ function contract(harness: Harness) {
         expect(identifiers(yield* reads.list({ issue: "NAV-1" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: "nav-10" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: ids.issueTwo }))).toEqual(["D-00002-NAV"]);
+        const capitals = ids.issueTwo.toUpperCase();
+        expect(identifiers(yield* reads.list({ issue: capitals }))).toEqual(["D-00002-NAV"]);
+        // By a key from before a move. NAV-10 had the one that NAV-2 has now, and comes first.
+        expect(identifiers(yield* reads.list({ issue: "old-7" }))).toEqual(["D-00001-NAV"]);
+        expect(identifiers(yield* reads.list({ issue: "NAV-2" }))).toEqual(["D-00001-NAV"]);
         expect(identifiers(yield* reads.list({ issue: "NAV-99" }))).toEqual([]);
         expect(identifiers(yield* reads.list({ issue: "FOR-1" }))).toEqual([]);
         expect(yield* Effect.flip(reads.list({ issue: "bad" }))).toMatchObject({
@@ -735,7 +749,8 @@ function contract(harness: Harness) {
           "D-00001-OLD",
           "D-00001-NAV",
         ]);
-        expect(yield* reads.count({ issue: "NAV-1" })).toMatchObject({ accepted: 1, total: 1 });
+        for (const issue of ["NAV-1", "OLD-7"])
+          expect(yield* reads.count({ issue }), issue).toMatchObject({ accepted: 1, total: 1 });
       }),
     ));
 

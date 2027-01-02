@@ -8,8 +8,8 @@ use std::sync::{
 };
 use subspace_framework::client_test_support::Mock;
 
-const FIRST: &str = "/api/v1/decisions?issue=SUB-1&limit=50";
-const NEXT: &str = "/api/v1/decisions?issue=SUB-1&limit=50&cursor=next";
+const FIRST: &str = "/api/v1/decisions?issue=1&limit=50";
+const NEXT: &str = "/api/v1/decisions?issue=1&limit=50&cursor=next";
 const NEW: &str = "00000000-0000-0000-0000-000000000001";
 const OLD: &str = "00000000-0000-0000-0000-000000000003";
 
@@ -149,8 +149,8 @@ fn a_partial_refresh_keeps_old_pages_and_retry_starts_a_new_cursor_chain() {
             _ => (200, page(vec![named(NEW, "Retry head")], Some("fresh"))),
         },
         NEXT => (200, page(vec![named(OLD, "Original tail")], Some("held"))),
-        "/api/v1/decisions?issue=SUB-1&limit=50&cursor=broken" => (500, "{}".into()),
-        "/api/v1/decisions?issue=SUB-1&limit=50&cursor=fresh" => {
+        "/api/v1/decisions?issue=1&limit=50&cursor=broken" => (500, "{}".into()),
+        "/api/v1/decisions?issue=1&limit=50&cursor=fresh" => {
             (200, page(vec![named(OLD, "Retry tail")], Some("done")))
         }
         _ => common(request),
@@ -185,9 +185,9 @@ fn a_partial_refresh_keeps_old_pages_and_retry_starts_a_new_cursor_chain() {
             FIRST,
             NEXT,
             FIRST,
-            "/api/v1/decisions?issue=SUB-1&limit=50&cursor=broken",
+            "/api/v1/decisions?issue=1&limit=50&cursor=broken",
             FIRST,
-            "/api/v1/decisions?issue=SUB-1&limit=50&cursor=fresh"
+            "/api/v1/decisions?issue=1&limit=50&cursor=fresh"
         ]
     );
     hub.stop();

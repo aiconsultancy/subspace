@@ -1,5 +1,6 @@
 mod board;
 mod notifications;
+mod pull_requests;
 mod quiet;
 mod reads;
 mod refresh;

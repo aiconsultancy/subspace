@@ -88,9 +88,10 @@ of requests differs from
 `GET /api/v1/me/channel-request-counts`, as an officer that has stopped
 announces none. It also reads every fleet when
 access changes, when a person opens or returns to Channels or opens Status, and
-on live issue and decision hints in the subscribed projects and local pull
-request changes. Bursts within one second share a read. A reply that was asked
-for before access changed is dropped. While Channels is in front, a fleet is
+on live issue and decision hints in the subscribed projects. It reads none for
+what the PRs Space reads from GitHub: a status shows what the API knows of a pull
+request. Bursts within one second share a read. A reply that was asked for before
+access changed is dropped. While Channels is in front, a fleet is
 also read again just after the first of its officers is overdue and at least
 every two minutes, since an officer that stops renewing announces nothing, and
 when its window comes back to the front, as after the computer slept.

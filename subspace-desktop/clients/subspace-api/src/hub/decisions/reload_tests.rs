@@ -10,9 +10,9 @@ use std::time::Duration;
 use subspace_framework::client_test_support::Mock;
 
 const DEADLINE: Duration = Duration::from_secs(5);
-const FIRST: &str = "/api/v1/decisions?issue=SUB-1&limit=50";
-const OLD_NEXT: &str = "/api/v1/decisions?issue=SUB-1&limit=50&cursor=old";
-const FRESH_NEXT: &str = "/api/v1/decisions?issue=SUB-1&limit=50&cursor=fresh";
+const FIRST: &str = "/api/v1/decisions?issue=1&limit=50";
+const OLD_NEXT: &str = "/api/v1/decisions?issue=1&limit=50&cursor=old";
+const FRESH_NEXT: &str = "/api/v1/decisions?issue=1&limit=50&cursor=fresh";
 const OLD_TAIL_ID: &str = "00000000-0000-0000-0000-000000000003";
 const FRESH_TAIL_ID: &str = "00000000-0000-0000-0000-000000000006";
 
@@ -46,7 +46,7 @@ fn pending_job(hub: &Hub, read: Read) -> Job {
     let mut state = lock(&hub.0.state);
     let issue = state.snapshot.issue.as_mut().unwrap();
     assert!(issue.decisions.stage(Some(read)));
-    let request = issue.decisions.request(&issue.identifier).unwrap();
+    let request = issue.decisions.request("1").unwrap();
     let job = Job::new(&state, Task::Decisions(request));
     assert!(job.current(&state));
     job

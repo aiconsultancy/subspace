@@ -3977,7 +3977,8 @@ Decision and document revisions are available through the versioned REST routes.
 
 `GET /api/v1/decisions` sorts by creation time and ID, newest first. It
 filters by `issue`, `project`, `status`, `madeByType`, and the exact
-lower-case `tag`. Use `q` to search the title, decision, context, why,
+lower-case `tag`. An `issue` is named by its ID or its key, also by one that
+it had before it moved. Use `q` to search the title, decision, context, why,
 implications and alternatives with the same literal, case-insensitive
 comparison as issue search. An identifier query
 such as `D-00042-EXA` matches that reference only. `D-00042` matches the same

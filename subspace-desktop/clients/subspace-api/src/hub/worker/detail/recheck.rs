@@ -198,6 +198,7 @@ pub(super) fn take_recheck(
         issue.milestone_name = None;
     }
     let needs_relations = crate::hub::issue::retain_legacy_relations(shared, issue, &mut detail);
+    let id = detail.fields.id.clone();
     issue.detail = Some(detail);
     super::replaced_pages(issue);
     issue.confirmed_at = Some(Instant::now());
@@ -208,6 +209,8 @@ pub(super) fn take_recheck(
         crate::hub::issue::queue_first_relations(shared, state);
     }
     if whole {
+        // Not as it was opened, which may be by a key from before a move.
+        state.refresh_media(&id);
         super::queue_rest(shared, state, identifier);
     }
     state.changed();

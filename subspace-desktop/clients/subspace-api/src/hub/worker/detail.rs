@@ -127,7 +127,6 @@ fn follow_loaded(shared: &Shared, state: &mut crate::hub::state::State, identifi
 pub(super) fn queue_rest(shared: &Shared, state: &mut crate::hub::State, identifier: &str) {
     milestone::queue(shared, state);
     crate::hub::todos::queue(shared, state);
-    state.refresh_media(identifier);
     crate::hub::decisions::refresh(shared, state);
     for task in [
         super::Task::Refresh(identifier.into()),

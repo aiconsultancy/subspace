@@ -22,7 +22,7 @@ mod issue_evidence;
 mod issue_moves;
 mod issue_writes;
 mod live;
-mod media;
+pub(crate) mod media;
 mod memberships;
 mod nett;
 mod notifications;
