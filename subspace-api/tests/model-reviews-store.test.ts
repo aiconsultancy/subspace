@@ -1,7 +1,7 @@
 import { insertIssueDocumentsPostgres, insertIssueDocumentsSqlite } from "./issue-document-fixture";
 import { describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import type { Member } from "../src/identity";
 import { Database, databaseLayer } from "../src/db";
 import { SelectedDatabase } from "../src/db/selected";
@@ -12,7 +12,10 @@ import {
   getRequirements,
   issueReviewStatus,
   listReviews,
+  CodeReviewsInput,
+  getCodeReviews,
   recordReview,
+  setCodeReviews,
   setRequirements,
   documentReviewStatus,
 } from "../src/reviews";
@@ -113,6 +116,7 @@ type Requirements = {
     readonly { readonly model: string; readonly reasoning: Reasoning | null }[]
   >;
 };
+type CodeReviews = typeof CodeReviewsInput.Type & { readonly project: string };
 type Page = { readonly items: readonly Review[]; readonly nextCursor: string | null };
 type State = {
   readonly reviews: number;
@@ -129,6 +133,12 @@ type Engine = {
   readonly member: (actor: Actor) => Effect.Effect<Member, unknown>;
   readonly scope: () => Effect.Effect<void, unknown>;
   readonly requirements: (reference: string) => Effect.Effect<Requirements, unknown>;
+  readonly codeReviews: (reference: string) => Effect.Effect<CodeReviews, unknown>;
+  readonly setCodeReviews: (
+    actor: Actor,
+    reference: string,
+    input: typeof CodeReviewsInput.Type,
+  ) => Effect.Effect<CodeReviews, unknown>;
   readonly setRequirements: (
     actor: Actor | Member,
     reference: string,
@@ -630,6 +640,10 @@ function sqliteEngine(
       }),
     requirements: (reference) =>
       Effect.flatMap(member("owner"), (m) => onSelected(getRequirements(m, reference))),
+    codeReviews: (reference) =>
+      Effect.flatMap(member("editor"), (m) => onSelected(getCodeReviews(m, reference))),
+    setCodeReviews: (actor, reference, input) =>
+      Effect.flatMap(member(actor), (m) => onSelected(setCodeReviews(m, reference, input))),
     setRequirements: (actor, reference, input, abort = false) =>
       Effect.flatMap(member(actor), (m) =>
         abort
@@ -752,6 +766,18 @@ function postgresEngine(db: PgDb): Engine {
     requirements: (reference) =>
       Effect.flatMap(member("owner"), (m) =>
         getRequirements(m, reference).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        ),
+      ),
+    codeReviews: (reference) =>
+      Effect.flatMap(member("editor"), (m) =>
+        getCodeReviews(m, reference).pipe(
+          Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
+        ),
+      ),
+    setCodeReviews: (actor, reference, input) =>
+      Effect.flatMap(member(actor), (m) =>
+        setCodeReviews(m, reference, input).pipe(
           Effect.provideService(SelectedDatabase, { backend: "postgres", db }),
         ),
       ),
@@ -928,6 +954,29 @@ function cases(run: Harness) {
           version: 2,
           kinds: { spec: [{ model: "Example Reviewer", reasoning: null }] },
         });
+      }),
+    ));
+
+  test("code reviews are read by a contributor and set by the lead, against the current version", () =>
+    run((engine) =>
+      Effect.gen(function* () {
+        yield* engine.seed();
+        const reviews = [{ name: "defect-review", models: ["opus", "sol"], instructions: null }];
+        const set = (actor: Actor, version: number) =>
+          engine.setCodeReviews(actor, "NAV", { version, reviews });
+        expect(yield* Effect.flip(set("editor", 1))).toMatchObject({ status: 403 });
+        expect(yield* Effect.flip(set("owner", 9))).toMatchObject({ status: 409 });
+        expect(yield* engine.codeReviews("NAV")).toEqual({
+          project: "NAV",
+          version: 1,
+          reviews: [],
+        });
+        const saved = { project: "NAV", version: 2, reviews };
+        expect(yield* set("owner", 1)).toEqual(saved);
+        expect(yield* engine.codeReviews("NAV")).toEqual(saved);
+        expect((yield* engine.state(ids.issue)).audit).toEqual(["projectCodeReviewsUpdated"]);
+        yield* engine.setProject({ archivedAt: new Date() });
+        expect(yield* Effect.flip(set("owner", 2))).toMatchObject({ status: 409 });
       }),
     ));
 
@@ -1493,5 +1542,35 @@ describe.skipIf(!testDatabase)("PostgreSQL model reviews", () => {
     } finally {
       await database.drop();
     }
+  });
+});
+
+describe("code review limits", () => {
+  const review = { name: "defect-review", models: ["opus"], instructions: null };
+  const accepts = (...reviews: unknown[]) =>
+    Schema.decodeUnknownExit(CodeReviewsInput)({ version: 1, reviews })._tag === "Success";
+
+  test("accepts ready-made reviews, own words and OpenCode models", () => {
+    expect(
+      accepts(review, {
+        name: "../Our words",
+        models: ["sol", "provider/model:32b"],
+        instructions: "Look for jargon.",
+      }),
+    ).toBe(true);
+  });
+
+  test.each([
+    ["a ready-made name that reads as a file", [{ ...review, name: ".env" }]],
+    ["a ready-made name that reads as a path", [{ ...review, name: "../notes" }]],
+    ["a model that nothing runs", [{ ...review, models: ["fable"] }]],
+    ["a model that reads as an option", [{ ...review, models: ["--agent=build/x"] }]],
+    ["two models in one", [{ ...review, models: ["a/b,c/d"] }]],
+    ["no model", [{ ...review, models: [] }]],
+    ["the same model twice", [{ ...review, models: ["sol", "sol"] }]],
+    ["blank words", [{ ...review, instructions: " \n" }]],
+    ["the same name twice", [review, review]],
+  ])("refuses %s", (_why, reviews) => {
+    expect(accepts(...reviews)).toBe(false);
   });
 });

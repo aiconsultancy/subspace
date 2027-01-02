@@ -42,6 +42,7 @@ Hazel and Finch, works on `MOB`. Every ship has a status from its captain, in
 | A question answered in Slack, and one in IRC                  | `D-00019-WEB`, `D-00017-WEB`                      |
 | An issue with several open decisions                          | `WEB-3`                                           |
 | Evidence by a person and by an agent, with pictures           | `WEB-2`                                           |
+| Ready-made code reviews, and one in the project’s own words   | `WEB`, in its settings                            |
 | Documents of a project and an initiative linked to an issue   | `WEB-19`                                          |
 | A document that another project and several issues use        | **Customer portal brief** in `WEB`                |
 | Finished work without evidence                                | `WEB-13`, `PLAT-8`, `MOB-7`                       |

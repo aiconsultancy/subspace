@@ -58,6 +58,7 @@ import { TextPageInput, readTextPage } from "./text-page";
 import type { SelectedDatabase } from "./db/selected";
 import {
   documentReviewStatus,
+  getCodeReviews,
   getRequirements,
   issueReviewStatus,
   IssueReviewStatus,
@@ -467,6 +468,12 @@ export const mcpTools = {
     Schema.Struct({ ...project, ...RequirementsInput.fields }),
     (member, { project, ...input }) => setRequirements(member, project, input),
     { receipt: (requirements) => Struct.pick(requirements, ["project", "version"]) },
+  ),
+  subspace_get_code_reviews: tool(
+    "Get the reviews a project wants for its code. Ready-made reviews have null instructions. People change them in the project's settings.",
+    true,
+    Schema.Struct(project),
+    (member, { project }) => getCodeReviews(member, project),
   ),
   subspace_record_review: tool(
     "Record review evidence for an issue or document revision.",

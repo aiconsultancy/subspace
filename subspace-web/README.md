@@ -323,6 +323,9 @@ Administrators manage the organisation’s document types in
 Use **Document approvals** in the project settings to manage human approval
 and model review requirements. See [Document types and approvals](docs/changes/document-policy/README.md).
 
+Use **Reviews** to choose the reviews of a project's code, ready-made or in your
+own words. See [Project reviews](docs/changes/project-reviews/README.md).
+
 Use **Document templates** to add, edit and archive what a new document in the
 project can start from. Project leads and administrators can change them. See
 [Document templates](docs/changes/document-templates/README.md).

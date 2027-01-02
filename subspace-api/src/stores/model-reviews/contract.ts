@@ -1,7 +1,7 @@
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors";
 import type { Effect } from "effect";
 import type { ReviewRequirementsInput, StoredReviewRequirements } from "../../model-review-policy";
-import type { issueReviews, users } from "../../schema";
+import type { CodeReview, issueReviews, users } from "../../schema";
 import type { DocumentReadStore, ReviewKindValue } from "../document-reads/contract";
 import type { IssueActivity } from "../issue-activity/activity";
 import type { ProjectReads } from "../project-access/contract";
@@ -33,6 +33,7 @@ export type ReviewEvidence =
 export type ModelReviewReads = ProjectReads & {
   readonly documents: DocumentReadStore;
   readonly requirements: (projectId: string) => Query<StoredReviewRequirements>;
+  readonly codeReviews: (projectId: string) => Query<readonly CodeReview[]>;
   readonly reviews: (issueId: string, filter: ReviewFilter) => Query<ReviewWithAuthor[]>;
   readonly approvedReviews: (
     issueId: string,
@@ -56,6 +57,11 @@ export type ProjectReviewStore = ModelReviewReads & {
     version: number,
     input: typeof ReviewRequirementsInput.Type,
   ) => Query<StoredReviewRequirements>;
+  readonly writeCodeReviews: (
+    projectId: string,
+    version: number,
+    reviews: readonly CodeReview[],
+  ) => Query<unknown>;
 };
 
 /** The reads and writes that record a review, in one write transaction. */

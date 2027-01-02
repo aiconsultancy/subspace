@@ -2314,6 +2314,14 @@ export const documentFavourites = pgTable(
 );
 
 export const reviewReasoning = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** A review a project wants for its code: a ready-made one by name, or one in its own words. */
+export type CodeReview = {
+  readonly name: string;
+  /** Each model makes a review of its own. */
+  readonly models: readonly string[];
+  /** The project's own words. Null for a ready-made review. */
+  readonly instructions: string | null;
+};
 export const reviewVerdicts = ["approved", "changesRequested", "commented"] as const;
 
 export const issueDocuments = pgTable(
@@ -2394,6 +2402,7 @@ export const projectReviewRequirements = pgTable(
         >
       >()
       .notNull(),
+    codeReviews: jsonb("code_reviews").$type<readonly CodeReview[]>().notNull().default([]),
   },
   (t) => [
     primaryKey({ columns: [t.organisationId, t.projectId] }),

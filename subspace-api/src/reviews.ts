@@ -3,6 +3,7 @@ import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import { onBackend } from "./db/selected";
 import { sqliteReadSnapshot } from "./db/sqlite";
 import {
+  CodeReviews,
   Model,
   Reasoning,
   ReviewRequirement as Requirement,
@@ -16,7 +17,7 @@ import { BearerAuth, handleDb, ValidationErrors, versionedApi } from "./middlewa
 import { endpointErrors } from "./problems";
 import { Person } from "./projects";
 import { reviewVerdicts } from "./schema";
-import type { ModelReviewReads } from "./stores/model-reviews/contract";
+import type { ModelReviewReads, ProjectReviewStore } from "./stores/model-reviews/contract";
 import {
   issueReviewStorePostgres,
   modelReviewReadsPostgres,
@@ -24,16 +25,18 @@ import {
 } from "./stores/model-reviews/postgres";
 import {
   documentReviewStatusWith,
+  getCodeReviewsWith,
   getRequirementsWith,
   issueReviewStatusWith,
   listReviewsWith,
   recordReviewWith,
+  setCodeReviewsWith,
   setRequirementsWith,
 } from "./stores/model-reviews/policy";
 import {
   modelReviewReadsSqlite,
+  projectReviewStoreSqlite,
   recordReviewSqlite,
-  setRequirementsSqlite,
 } from "./stores/model-reviews/sqlite";
 import {
   Line,
@@ -50,6 +53,12 @@ const Verdict = Schema.Literals(reviewVerdicts);
 export const RequirementsInput = Schema.Struct({
   version: Version,
   kinds: ReviewRequirementsInput,
+});
+export const CodeReviewsInput = Schema.Struct({ version: Version, reviews: CodeReviews });
+const ProjectCodeReviews = Schema.Struct({
+  project: Ref,
+  version: Version,
+  reviews: CodeReviews,
 });
 const ProjectRequirements = Schema.Struct({ project: Ref, version: Version, kinds: Kinds });
 const target = {
@@ -118,18 +127,37 @@ export function getRequirements(member: Member, reference: string) {
   return withReviewReads(member, (store) => getRequirementsWith(store, member, reference));
 }
 
+/** Changes one project's review settings in a transaction. */
+function withReviewSettings<A, E>(
+  member: Member,
+  change: (store: ProjectReviewStore) => Effect.Effect<A, E>,
+) {
+  return onBackend({
+    postgres: (db) => db.transaction((tx) => change(projectReviewStorePostgres(tx, member))),
+    sqlite: ({ db }) => db.transaction((tx) => change(projectReviewStoreSqlite(tx, member))),
+  });
+}
+
 export function setRequirements(
   member: Member,
   reference: string,
   input: typeof RequirementsInput.Type,
 ) {
-  return onBackend({
-    postgres: (db) =>
-      db.transaction((tx) =>
-        setRequirementsWith(projectReviewStorePostgres(tx, member), member, reference, input),
-      ),
-    sqlite: ({ db }) => setRequirementsSqlite(db, member, reference, input),
-  });
+  return withReviewSettings(member, (store) =>
+    setRequirementsWith(store, member, reference, input),
+  );
+}
+
+export function getCodeReviews(member: Member, reference: string) {
+  return withReviewReads(member, (store) => getCodeReviewsWith(store, member, reference));
+}
+
+export function setCodeReviews(
+  member: Member,
+  reference: string,
+  input: typeof CodeReviewsInput.Type,
+) {
+  return withReviewSettings(member, (store) => setCodeReviewsWith(store, member, reference, input));
 }
 
 export function listReviews(member: Member, reference: string, query: typeof ListReviewQuery.Type) {
@@ -170,6 +198,17 @@ export const reviewGroup = HttpApiGroup.make("reviews")
       params,
       payload: RequirementsInput,
       success: ProjectRequirements,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.get("codeReviews", "/projects/:reference/code-reviews", {
+      params,
+      success: ProjectCodeReviews,
+      error: endpointErrors,
+    }),
+    HttpApiEndpoint.put("setCodeReviews", "/projects/:reference/code-reviews", {
+      params,
+      payload: CodeReviewsInput,
+      success: ProjectCodeReviews,
       error: endpointErrors,
     }),
     HttpApiEndpoint.get("reviews", "/issues/:reference/reviews", {
@@ -214,6 +253,16 @@ export const reviewHandlers = (
       handleDb(
         Effect.flatMap(CurrentMember, (member) =>
           setRequirements(member, params.reference, payload),
+        ),
+      ),
+    )
+    .handle("codeReviews", ({ params }) =>
+      handleDb(Effect.flatMap(CurrentMember, (member) => getCodeReviews(member, params.reference))),
+    )
+    .handle("setCodeReviews", ({ params, payload }) =>
+      handleDb(
+        Effect.flatMap(CurrentMember, (member) =>
+          setCodeReviews(member, params.reference, payload),
         ),
       ),
     )

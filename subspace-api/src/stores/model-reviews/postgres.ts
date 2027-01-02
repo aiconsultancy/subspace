@@ -2,7 +2,12 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { type Database } from "../../db";
 import type { Member } from "../../identity";
-import { readReviewRequirements, writeReviewRequirements } from "../../model-review-policy";
+import {
+  readCodeReviews,
+  readReviewRequirements,
+  writeCodeReviews,
+  writeReviewRequirements,
+} from "../../model-review-policy";
 import { lockInitiativeWrites } from "../../organisation-lock";
 import { issueReviews, projects, users } from "../../schema";
 import { documentReadStorePostgres } from "../document-reads/postgres";
@@ -27,6 +32,7 @@ export function modelReviewReadsPostgres(db: Db, member: Member): ModelReviewRea
     projectLookup: (organisationId, reference, policy) =>
       lookupProjectPostgres(db, organisationId, reference, policy),
     requirements: (projectId) => readReviewRequirements(db, org, projectId),
+    codeReviews: (projectId) => readCodeReviews(db, org, projectId),
     reviews: (issueId, filter) =>
       db
         .select({ row: issueReviews, author: users })
@@ -56,6 +62,8 @@ export function projectReviewStorePostgres(db: Db, member: Member): ProjectRevie
         .pipe(Effect.map((rows) => rows.length > 0)),
     writeRequirements: (projectId, version, input) =>
       writeReviewRequirements(db, member, projectId, version, input),
+    writeCodeReviews: (projectId, version, reviews) =>
+      writeCodeReviews(db, member, projectId, version, reviews),
   };
 }
 

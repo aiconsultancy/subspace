@@ -39,6 +39,9 @@ export type DeleteState =
 export type ReviewRequirements =
   operations["reviews.requirements"]["responses"][200]["content"]["application/json"]["kinds"];
 
+export type CodeReview =
+  operations["reviews.codeReviews"]["responses"][200]["content"]["application/json"]["reviews"][number];
+
 export type ApprovalCandidate =
   operations["projects.approvalCandidates"]["responses"][200]["content"]["application/json"]["items"][number];
 
