@@ -43,7 +43,7 @@ export function isChoice(value: string): value is Choice {
 }
 
 export interface Row {
-  /** Stays the same while the person renames the review. */
+  /** Says which row this is, whatever its name. Made by `readyId` for a ready-made review. */
   readonly id: string;
   readonly name: string;
   /** Null for a ready-made review. */
@@ -52,6 +52,8 @@ export interface Row {
   /** What the person typed for an OpenCode model. */
   readonly other: string;
 }
+
+export const readyId = (name: string) => `ready-${name}`;
 
 export function newRow(id: string, name: string, own: boolean): Row {
   return {
@@ -64,30 +66,29 @@ export function newRow(id: string, name: string, own: boolean): Row {
 }
 
 export function toRows(reviews: readonly CodeReview[]): Row[] {
-  return reviews.map(({ name, models, instructions }) => {
-    const saved = models.join(", ");
+  return reviews.map(({ name, models, instructions }, index) => {
+    const saved = models.toSorted().join(" ");
 
     const choice =
       Object.keys(choices)
         .filter((key) => isChoice(key))
-        .find((key) => choices[key].models.join(", ") === saved) ?? "other";
+        .find((key) => choices[key].models.join(" ") === saved) ?? "other";
 
     return {
-      id: name,
+      id: instructions === null ? readyId(name) : `own-${String(index)}`,
       name,
       instructions,
       choice,
-      other: choice === "other" ? saved : "",
+      other: choice === "other" ? models.join(", ") : "",
     };
   });
 }
 
 function modelsOf({ choice, other }: Row) {
   return choice === "other"
-    ? other
-        .split(",")
-        .map((model) => model.trim())
-        .filter(Boolean)
+    ? [...new Set(other.split(",").map((model) => model.trim()))].filter(
+        Boolean,
+      )
     : choices[choice].models;
 }
 
@@ -125,12 +126,32 @@ export function rowsProblem(rows: readonly Row[]) {
   if (rows.some((row) => row.instructions?.trim() === ""))
     return "Write what each of your reviews should check.";
 
-  const unclear = rows.some(
-    (row) =>
-      row.choice === "other" &&
-      (modelsOf(row).length === 0 ||
-        modelsOf(row).some((model) => !model.includes("/"))),
+  const models = rows.map((row) => modelsOf(row));
+
+  if (models.some((list) => list.length > 5))
+    return "Choose at most 5 models for a review.";
+
+  const unclear = models.some(
+    (list) =>
+      list.length === 0 ||
+      list.some((model) => !/^(?:opus|sol|[^\s/:]+\/\S+)$/u.test(model)),
   );
 
   return unclear ? "Write an OpenCode model as provider/model." : null;
+}
+
+/** The reviews in a sentence, for a person who has to choose between two lists. */
+export function describe(reviews: readonly CodeReview[]) {
+  const names = toRows(reviews).map((row) => {
+    const ready =
+      row.instructions === null
+        ? readyMade.find((item) => item.name === row.name)
+        : undefined;
+
+    const who = row.choice === "other" ? row.other : choices[row.choice].label;
+
+    return `${ready?.label ?? row.name} (${who})`;
+  });
+
+  return names.join(", ") || "none";
 }

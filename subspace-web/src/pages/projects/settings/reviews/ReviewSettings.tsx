@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button.tsx";
 
 import { ModelChoice } from "./ModelChoice.tsx";
 import { OwnReview } from "./OwnReview.tsx";
-import { offered } from "./rows.ts";
+import { offered, readyId } from "./rows.ts";
 import { useReviews } from "./use-reviews.ts";
 
 import type { Project } from "@/integrations/projects/types.ts";
@@ -53,7 +53,7 @@ export function ReviewSettings({
             <h3 className="font-semibold">Ready-made reviews</h3>
             {offered(form.rows).map(({ name, label, about }) => {
               const id = `${prefix}-${name}`;
-              const row = form.rows.find((item) => item.id === name);
+              const row = form.rows.find((item) => item.id === readyId(name));
 
               return (
                 <div
@@ -85,7 +85,7 @@ export function ReviewSettings({
                     review={label}
                     row={row}
                     onChange={(values) => {
-                      form.update(name, values);
+                      form.update(readyId(name), values);
                     }}
                   />
                 </div>
@@ -129,22 +129,24 @@ export function ReviewSettings({
               </Button>
             ) : null}
           </fieldset>
-          {form.stale ? (
+          {form.theirs === null ? null : (
             <Callout tone="warning">
-              This project changed while you were editing.{" "}
-              <Button size="sm" variant="outline" onClick={form.handleKeep}>
-                Keep my review edits
+              Somebody else changed these reviews. They are now: {form.theirs}.{" "}
+              <Button size="sm" variant="outline" onClick={form.handleReplace}>
+                Replace with mine
               </Button>
             </Callout>
+          )}
+          {form.error && form.theirs === null ? (
+            <Callout tone="error">{form.error}</Callout>
           ) : null}
-          {form.error ? <Callout tone="error">{form.error}</Callout> : null}
           {editable ? (
             <div className="flex flex-wrap items-center gap-2">
               <Button
                 size="sm"
                 disabled={
                   !form.dirty ||
-                  form.stale ||
+                  form.theirs !== null ||
                   form.pending ||
                   form.problem !== null
                 }

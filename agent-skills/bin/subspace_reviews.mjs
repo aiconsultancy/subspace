@@ -1,6 +1,6 @@
-// Prints the code reviews that an issue's project has turned on, one `review:model` a line, for the
-// run-reviews command of the AICD skills marketplace. A review in the project's own words is saved as a
-// text file, and its line names that file.
+// Prints the code reviews that an issue's project has turned on, one `review:model` a line. The
+// run-reviews command of the AICD skills marketplace calls it. A review in the project's own words is
+// saved as a text file, and its line names that file.
 
 import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,10 @@ export function reviewLines(reviews, folder = () => mkdtempSync(join(tmpdir(), "
   let directory;
   return reviews.flatMap(({ name, models, instructions }, index) => {
     let review = name;
+    // The command would take a name that is not a skill's for a file on this computer.
+    if (instructions === null && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+      throw new TokenError(`${JSON.stringify(name)} is not the name of a ready-made review.`);
+    }
     if (instructions !== null) {
       directory ??= folder();
       const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");

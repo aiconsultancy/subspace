@@ -6,8 +6,8 @@ import { describe, expect, it } from "vitest";
 import { call, send } from "@/test/mock-requests.ts";
 import { renderApp } from "@/test/render.tsx";
 
-const path = "/projects/PLAT/settings";
-const endpoint = "/projects/PLAT/code-reviews";
+const path = "/projects/WEB/settings";
+const endpoint = "/projects/WEB/code-reviews";
 
 async function open() {
   const user = userEvent.setup();
@@ -90,19 +90,26 @@ describe("project reviews", () => {
     });
   });
 
-  it("keeps unsaved edits when the project changes elsewhere", async () => {
+  it("shows another person's list before replacing it", async () => {
     const { user, panel } = await open();
+    const save = panel.getByRole("button", { name: "Save reviews" });
     await user.click(panel.getByRole("checkbox", { name: "Defects" }));
-    await send("PUT", endpoint, { version: 1, reviews: [] });
-    await user.click(panel.getByRole("button", { name: "Save reviews" }));
-
-    const keep = await panel.findByRole("button", {
-      name: "Keep my review edits",
+    await send("PUT", endpoint, {
+      version: 1,
+      reviews: [
+        { name: "thermo-nuclear-review", models: ["sol"], instructions: null },
+      ],
     });
+    await user.click(save);
 
-    expect(panel.getByRole("button", { name: "Save reviews" })).toBeDisabled();
-    await user.click(keep);
-    await user.click(panel.getByRole("button", { name: "Save reviews" }));
+    const warning = await panel.findByText(
+      /They are now: Security and correctness \(GPT Sol\)/u,
+    );
+
+    expect(warning).toBeVisible();
+    expect(save).toBeDisabled();
+    await user.click(panel.getByRole("button", { name: "Replace with mine" }));
+    await user.click(save);
     await panel.findByText("Reviews saved.");
     await expect(saved()).resolves.toMatchObject({
       version: 3,
@@ -110,6 +117,30 @@ describe("project reviews", () => {
         { name: "thermo-nuclear-code-quality-review" },
         { name: "Plain English" },
       ],
+    });
+  });
+
+  it("keeps an own review apart from the ready-made one of the same name", async () => {
+    const own = {
+      name: "defect-review",
+      models: ["sol", "opus", "example/model:1"],
+      instructions: "Look for defects our way.",
+    };
+
+    await send("PUT", endpoint, { version: 1, reviews: [own] });
+    const { user, panel } = await open();
+    const defects = panel.getByRole("checkbox", { name: "Defects" });
+    expect(defects).not.toBeChecked();
+    await user.click(defects);
+    expect(
+      panel.getByText("Give each review its own name."),
+    ).toBeInTheDocument();
+    await user.click(defects);
+    await user.click(panel.getByRole("checkbox", { name: "Tests" }));
+    await user.click(panel.getByRole("button", { name: "Save reviews" }));
+    await panel.findByText("Reviews saved.");
+    await expect(saved()).resolves.toMatchObject({
+      reviews: [own, { name: "thermo-nuclear-test-review", models: ["opus"] }],
     });
   });
 

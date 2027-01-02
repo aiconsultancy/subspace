@@ -36,9 +36,21 @@ export const ReviewRequirementsInput = Schema.Struct({
 export const CodeReviews = Schema.Array(
   Schema.Struct({
     name: Line(60),
-    models: Schema.Array(Model).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
-    instructions: Schema.NullOr(Paragraph(10_000)),
-  }),
+    models: Schema.Array(Line(100).check(Schema.isPattern(/^(?:opus|sol|[^\s/:]+\/\S+)$/u))).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(5),
+      Schema.isUnique(),
+    ),
+    instructions: Schema.NullOr(Paragraph(10_000).check(Schema.isPattern(/\S/u))),
+  }).check(
+    // The command that runs the reviews looks this name up on each person's own computer, so it
+    // must never read as a path.
+    Schema.makeFilter(({ name, instructions }) =>
+      instructions !== null || /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(name)
+        ? undefined
+        : "Name a ready-made review in lower case with hyphens.",
+    ),
+  ),
 ).check(
   Schema.isMaxLength(20),
   Schema.makeFilter((reviews) =>

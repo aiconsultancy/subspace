@@ -14,11 +14,13 @@ administrator can change them.
 
 Subspace keeps the list. It does not run the reviews or hold up a merge. To
 run them on the last commit of a branch, install the marketplace's
-`thermo-nuclear-reviews` plugin and use its `run-reviews` skill with the key
-of the issue that asked for the change.
+`thermo-nuclear-reviews` plugin, version 1.2.0 or later, and use its
+`run-reviews` skill with the key of the issue that asked for the change. It
+reads the project's list through the `subspace_reviews.mjs` helper.
 
-If somebody saves first, **Keep my review edits** applies yours to the new
-version.
+If somebody else changes the reviews while you edit them, the page shows their
+list. Choose **Replace with mine** to save yours instead, or discard your
+edits.
 
 ## Mock examples
 

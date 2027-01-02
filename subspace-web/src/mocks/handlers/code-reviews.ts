@@ -12,7 +12,7 @@ import type { CodeReview } from "@/integrations/projects/types.ts";
 
 const seed: [string, CodeReview[]][] = [
   [
-    "PLAT",
+    "WEB",
     [
       { name: "defect-review", models: ["opus", "sol"], instructions: null },
       {
@@ -44,6 +44,9 @@ function isText(value: unknown, max: number): value is string {
   );
 }
 
+const modelName = /^(?:opus|sol|[^\s/:]+\/\S+)$/u;
+const readyName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+
 function isReview(value: unknown): value is CodeReview {
   return (
     isRecord(value) &&
@@ -51,8 +54,13 @@ function isReview(value: unknown): value is CodeReview {
     Array.isArray(value["models"]) &&
     value["models"].length > 0 &&
     value["models"].length <= 5 &&
-    value["models"].every((model) => isText(model, 100)) &&
-    (value["instructions"] === null || isText(value["instructions"], 10_000))
+    new Set(value["models"]).size === value["models"].length &&
+    value["models"].every(
+      (model) => isText(model, 100) && modelName.test(model),
+    ) &&
+    (value["instructions"] === null
+      ? readyName.test(value["name"])
+      : isText(value["instructions"], 10_000))
   );
 }
 

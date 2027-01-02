@@ -19,6 +19,12 @@ test("names ready-made reviews and saves the project's own words to files", t =>
     "# Plain English: words!\n\nFlag jargon.\nSay what to do.\n");
 });
 
+test("refuses a ready-made name that could be a file on this computer", () => {
+  for (const name of [".env", "../notes", "/etc/hosts", "a b"]) {
+    assert.throws(() => reviewLines([{ name, models: ["opus"], instructions: null }]), /not the name of a ready-made review/);
+  }
+});
+
 test("makes no folder when every review is ready-made", () => {
   assert.deepEqual(reviewLines([{ name: "defect-review", models: ["opus"], instructions: null }],
     () => assert.fail("no folder is needed")), ["defect-review:opus"]);

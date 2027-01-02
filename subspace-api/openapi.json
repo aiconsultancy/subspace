@@ -52750,16 +52750,18 @@
                               "type": "string",
                               "maxLength": 100,
                               "minLength": 1,
-                              "pattern": "[\\p{L}\\p{N}]"
+                              "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
                             },
                             "minItems": 1,
-                            "maxItems": 5
+                            "maxItems": 5,
+                            "uniqueItems": true
                           },
                           "instructions": {
                             "anyOf": [
                               {
                                 "type": "string",
-                                "maxLength": 10000
+                                "maxLength": 10000,
+                                "pattern": "\\S"
                               },
                               {
                                 "type": "null"
@@ -52925,16 +52927,18 @@
                               "type": "string",
                               "maxLength": 100,
                               "minLength": 1,
-                              "pattern": "[\\p{L}\\p{N}]"
+                              "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
                             },
                             "minItems": 1,
-                            "maxItems": 5
+                            "maxItems": 5,
+                            "uniqueItems": true
                           },
                           "instructions": {
                             "anyOf": [
                               {
                                 "type": "string",
-                                "maxLength": 10000
+                                "maxLength": 10000,
+                                "pattern": "\\S"
                               },
                               {
                                 "type": "null"
@@ -53070,16 +53074,18 @@
                             "type": "string",
                             "maxLength": 100,
                             "minLength": 1,
-                            "pattern": "[\\p{L}\\p{N}]"
+                            "pattern": "^(?:opus|sol|[^\\s/:]+\\/\\S+)$"
                           },
                           "minItems": 1,
-                          "maxItems": 5
+                          "maxItems": 5,
+                          "uniqueItems": true
                         },
                         "instructions": {
                           "anyOf": [
                             {
                               "type": "string",
-                              "maxLength": 10000
+                              "maxLength": 10000,
+                              "pattern": "\\S"
                             },
                             {
                               "type": "null"
