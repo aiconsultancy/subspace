@@ -142,15 +142,28 @@ mise run e2e        # when routes, the shell or the theme change
   (the top bar's `h1`), an optional description, actions (top right) and
   width (`full` by default, `narrow` for short forms and notices).
 - **Live updates.** Call `useLiveRefresh(projectKeys, refresh)` with the
-  project keys the page shows; `refresh` gets the change, or null after a
-  reconnection. `useOnAccessChange` runs after the person's access changed.
-  Never open your own stream.
-- **Access resets.** Anything that caches data outside TanStack Query (the
-  file-blob cache, for one) registers a reset with
-  `services.accessResets.register(fn)`. Resets run on every access change
+  project keys the page shows; `refresh` gets the issue changes that the
+  stream sends for them. To read again, call `useRefreshReads()` in the
+  component and pass query filters to the function it returns: it joins
+  repeated refreshes of one query, and lets a hidden tab wait until somebody
+  sees it. Documents of a project or an initiative have events of their own:
+  `useOnDocumentChange` for a revision, `useOnDocumentComment` for a comment.
+  An issue's documents come with the changes of that issue, and the shell
+  refreshes the decisions of the projects that the page watches. When events
+  may be lost, and when the stream is renewed after about 15 minutes, the
+  shell reads again what shows, so a page needs no code for that. Only a list
+  that must then start at page one does it itself, as
+  `integrations/project-evidence/live.ts` does. `useOnAccessChange` runs when
+  the person's access may have changed. Never open your own stream.
+- **Access resets.** Data outside TanStack Query that must not outlast the
+  person's access (the file-blob cache, for one) registers a reset with
+  `services.accessResets.register(fn)`, and what may stay until the session
+  ends with `services.sessionResets`. Access resets run on every access change
   and whenever a session ends (sign-out, expiry, a refused paired key) or
-  a different account signs in; the query cache is cleared then too. The shared file-blob cache's
-  `clearAll()` is registered there when the file libraries are merged.
+  a different account signs in. An access change also forgets the kinds of
+  record listed in `app/access-reads.ts`. A new query that no reset clears is
+  only read again, with the old answer on screen until then, so add each new
+  kind of record there. The end of a session clears the whole query cache.
 - **Tokens.** Get a bearer token from `services.auth.getAccessToken()` for
   each request, through the API client or the live stream; never cache or
   reuse one. A paired browser's token is valid for one request. Tokens and
