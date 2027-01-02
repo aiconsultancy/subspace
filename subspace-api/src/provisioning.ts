@@ -37,6 +37,8 @@ export const FleetProvisionSpec = Schema.Struct({
   fleetAccess: Schema.optional(FleetAccessSpec),
   initiative: Schema.optional(Schema.Struct({ id: Uuid, adopt: Schema.optional(Schema.Boolean) })),
   repositories: Schema.optional(SetRepos.fields.repositories),
+  // When true, this fleet's active rear admiral and captains that the specification leaves out are deactivated.
+  deactivateMissing: Schema.optional(Schema.Boolean),
 });
 
 type Spec = typeof FleetProvisionSpec.Type;

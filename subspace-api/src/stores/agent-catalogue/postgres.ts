@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import type { Database } from "../../db";
 import { cursorTime } from "../../paging";
@@ -79,6 +79,18 @@ export function agentEditsPostgres(tx: Db): AgentCatalogueEdits {
           ),
         ([row]) => row,
       ),
+    fleetOfficers: (organisationId, fleetId) =>
+      tx
+        .select()
+        .from(users)
+        .where(
+          and(
+            eq(users.organisationId, organisationId),
+            eq(users.agentFleetId, fleetId),
+            inArray(users.agentRank, ["rearAdmiral", "captain"]),
+            eq(users.active, true),
+          ),
+        ),
     claimants: (organisationId, claim) =>
       tx.execute<NameHolder>(
         agentClaimantsQuery(

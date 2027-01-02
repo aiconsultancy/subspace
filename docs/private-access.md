@@ -68,7 +68,10 @@ even in a terminal, print only the command for a new one. Agent dispatch works
 as on other fleets, through the officers' signed access; demo data needs
 development sign-in, so `--demo` is refused. An officer taken out of the
 roster keeps an active agent record, which setup names and an administrator
-deactivates, and a renamed ship gets a second record.
+deactivates. A ship given a name another ship of the fleet already has moves
+its captain to that ship: first rename the ship that has the name now, in a run
+of its own (an administrator renames one without a captain through the API),
+then the other; to exchange two names, go through a temporary one.
 
 **Existing guided fleets:** production sign-in removes the local API block
 from `fleet.json`. Officers lose installer-managed tracker access (Subspace

@@ -384,12 +384,42 @@ for (const kind of ["sqlite", "postgres"] as const) {
       expect(provisioned.exitCode).toBe(0);
       const result = JSON.parse(provisioned.stdout) as {
         fleetId: string;
+        ownerId: string;
+        ownerUsername: string;
         ownerCreated: boolean;
+        deactivated: string[];
         grant: { token: string };
       };
       expect(result.fleetId).toMatch(uuid);
+      expect(result.deactivated).toEqual([]);
       expect(result.ownerCreated).toBe(false);
       expect(result.grant.token.length).toBeGreaterThan(0);
+      const [owner] = await target.query(
+        `SELECT username FROM users WHERE id = '${result.ownerId}'`,
+      );
+      expect(result.ownerUsername).toBe(String(owner?.["username"]));
+
+      // The real command takes deactivateMissing: the captain left out is deactivated.
+      const retired = await run(
+        "provision-fleet.ts",
+        [],
+        { ...target.env, ...pairingEnv },
+        {
+          root: true,
+          stdin: JSON.stringify({
+            ...JSON.parse(fleetSpec),
+            captains: [],
+            deactivateMissing: true,
+          }),
+        },
+      );
+      expect(retired.exitCode).toBe(0);
+      expect(JSON.parse(retired.stdout).deactivated).toEqual(["aurora-vireo"]);
+      const [vireo] = await target.query(
+        "SELECT active FROM users WHERE display_name = 'aurora-vireo'",
+      );
+      expect(vireo).toBeDefined();
+      expect(Boolean(vireo!["active"])).toBe(false);
     }, 60_000);
 
     test("Stargate registration preserves the rest of the catalogue and refuses replacement", async () => {
